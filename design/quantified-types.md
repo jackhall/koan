@@ -357,6 +357,8 @@ lattice, not an unknown type, so nothing here is checked by consistency.
   that holds on every arm of the selection it reads.
 - [A `FOR ALL` name bounded from below](../roadmap/types/bounds-from-below.md)
   — a body returning a value it builds at the name.
+- [What a `FOR ALL` group states of its names](../roadmap/types/group-constraints.md)
+  — the constraints a group declares, past one upper bound.
 - [Unplanned work](../roadmap/types/README.md#unplanned-work) — a head
   projecting a `FOR ALL` name, and a use's candidates checked for coverage at
   load.

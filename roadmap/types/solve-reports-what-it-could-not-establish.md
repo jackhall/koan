@@ -74,4 +74,7 @@ call of `WRAP` at `Number` solves `Elt` again to learn that it is `Outer`.
 
 **Requires:** none.
 
-**Unblocks:** none — a leaf.
+**Unblocks:**
+
+- [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
+  — a check through a solve reads its solution written over names.

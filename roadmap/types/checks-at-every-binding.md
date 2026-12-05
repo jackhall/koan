@@ -94,9 +94,15 @@ them property laws whose generated programs hold checks a binding decides.
   `EXPR FOR ALL #{Elt: :{size :Any}} #(DESCRIBE x :Elt) -> Str = #(SHOW (x.size))`,
   with `SHOW` at `Number` and at `Str`, the declaration loads, and a binding
   that leaves `SHOW` no candidate is refused where it is bound.
-- A check over a name declared `Any`, or over a module binder, is decided
-  where that name is bound:
-  `EXPR #(PLAIN y :Any) -> :{size :Number} = #(y)` loads.
+- A check over a name declared `Any`, over a module binder, or over a
+  `:Type` parameter is decided where that name is bound:
+  `EXPR #(PLAIN y :Any) -> :{size :Number} = #(y)` loads, and so does
+
+  ```koan
+  EXPR #(CAST y :Any TO Ty :Type) -> Any = #(
+    LET v :Ty = y
+    v)
+  ```
 - The graph lays no check question that only a `FOR ALL` name's binding
   decides: a test over the programs above counts none.
 - The property laws' generated programs hold every check that reads a
@@ -118,6 +124,12 @@ them property laws whose generated programs hold checks a binding decides.
   [unplanned work](README.md#unplanned-work).
 - *A requirement no bound states — decided.* Refused. `FRESH` loads under
   [a bound from below](bounds-from-below.md).
+- *A `:Type` parameter — decided.* The rule reads `FOR ALL` names alone. A
+  `:Type` parameter declares no bound a message could ask for, so a check
+  over one stays its binding's.
+- *Which bound licenses applying a value — open.* Whether a bound that is a
+  union of lists, dicts and function types licenses `(x 0)`, ruled with
+  [what a group states of its names](group-constraints.md).
 - *How the load reads a derived name from above — open.* (1) Each rule that
   types a derived name gives, beside its closed ends, an upper end written
   over names — `RETYPED TO Elt` at most `Elt`, a decided name at most the
@@ -128,7 +140,12 @@ them property laws whose generated programs hold checks a binding decides.
 
 ## Dependencies
 
-**Requires:** none.
+**Requires:**
+
+- [What a `FOR ALL` group states of its names](group-constraints.md) — the
+  constraints a refusal here asks for.
+- [A solve reports what it could not establish](solve-reports-what-it-could-not-establish.md)
+  — a solve's solution written over names, which a check through it reads.
 
 **Unblocks:**
 
