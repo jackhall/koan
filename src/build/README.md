@@ -584,8 +584,17 @@ its door and no more.
   — where a type a frame closes stays warm across hops.
 - [An exhaustive check](../../roadmap/one-build/exhaustive-check.md) — an
   opt-in load that also starts from every entry, keeping only refusals.
-- [A module passed through an alias, a capture, a view or a member read](../../roadmap/one-build/captures-and-views-traced.md)
-  — a call's mapping written through each, so the load makes the callee's
-  instance.
+- [A view and a content tree under a binding](../../roadmap/one-build/views-and-trees-under-a-binding.md)
+  — a held view's static type, and the suite's door reading a tree under a
+  binding.
+- [A module passed through an alias, a capture, a retype or a member read](../../roadmap/one-build/aliases-and-captures-traced.md)
+  — a call's mapping written as a content tree, so the load makes the
+  callee's instance.
+- [A module passed through a view](../../roadmap/one-build/views-traced.md)
+  — the view tree node in a call's mapping.
+- [A module passed through a member of a view or of a body that captures](../../roadmap/one-build/view-members-traced.md)
+  — a member chain read past both.
+- [A module passed through a nominal value](../../roadmap/one-build/nominal-values-traced.md)
+  — a record value, a variant and an arm's `it` in a call's mapping.
 - [A callee read by a member path or a call's result](../../roadmap/one-build/callees-read-by-path.md)
   — a callee the text does not name reached by a call's edge.

@@ -1,7 +1,7 @@
 # A module pinned at its paths however it is held
 
 A module held by a `:!` over a parameter declared `:Any`, or read through a
-record's field or a retyped binder's member, typed as its `LET` spelling is.
+retyped binder's member, typed as its `LET` spelling is.
 
 **Problem.** A value the run retypes by its fit to a signature type leaving a
 head parameter unpinned is typed exactly at that type
@@ -17,7 +17,7 @@ SIG Outer = #[(VAL inner :Counter)]
 MODULE outer = ((LET inner = ints))
 ```
 
-three kinds of program are refused at load (`no overload of ECHO _ admits
+two kinds of program are refused at load (`no overload of ECHO _ admits
 this argument`), though each one's `LET` spelling prints `0`:
 
 - **A hold over a parameter declared `:Any`.** A binder is a module binder
@@ -54,20 +54,6 @@ this argument`), though each one's `LET` spelling prints `0`:
   and not others. The instance laws draw no module parameter declared `:Any`
   ([`generate.rs`](../../src/dispatch/tests/generate.rs)), so no law reaches
   the case.
-- **A read through a record's field.** A field read is not pinned
-  (`module_chain` in [the walk's paths](../../src/dispatch/walk/paths.rs)),
-  so this is refused at load:
-
-  ```koan
-  EXPR #(GO rr :{c :Counter}) -> Any = #(ECHO rr.c)
-  PRINT (GO {c = ints})
-  ```
-
-  The run's path binding (`path_binding` in
-  [paths.rs](../../src/elaborate/paths.rs)) reads a path through module
-  members alone, so a written `:(rr.c.Carrier)` faults at run with
-  `` `Carrier` names no binding visible here ``. With `(LET i = rr.c)` first,
-  `ECHO i` prints `0` and `:(i.Carrier)` binds.
 - **A member of a retyped binder.** A member read off a binder the run
   retyped to a signature is not pinned, so this is refused at load:
 
@@ -94,8 +80,6 @@ this argument`), though each one's `LET` spelling prints `0`:
   place, and an instance equals a fresh load over it
   ([properties](../../src/build/README.md#properties)).
 - A value not a module held at such a binder faults at the hold.
-- `PRINT (GO {c = ints})` over `ECHO rr.c` above prints `0`, decided at load,
-  and a written `:(rr.c.Carrier)` binds at run.
 - Each of the three `ECHO o.inner` programs above prints `0`, decided at
   load.
 
@@ -110,15 +94,15 @@ this argument`), though each one's `LET` spelling prints `0`:
   names, the type its module carries and its content
   ([what a bind site binds](../../design/binding-graph.md#what-a-bind-site-binds));
   measure the views and instances it adds before landing.
-- *A path through a record's field — open.* Alternatives: the run's path
-  binding steps through a record's field as it does a module's member; or a
-  field read roots its paths at its own site, as a part held in place does.
 - *A retyped module's members — open.* Alternatives: a member of a binder
   exact at a pinned application reads its class off that application, as a
   written path does; or the member read is a holder of its own, as its `LET`
   spelling is.
 
 ## Dependencies
+
+A module read through a record's field is
+[a module read out of a nominal parameter](../one-build/nominal-parameters-traced.md)'s.
 
 **Requires:** none.
 

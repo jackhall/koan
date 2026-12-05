@@ -31,6 +31,7 @@ hand.
 - [What a `FOR ALL` group states of its names](group-constraints.md)
 - [A head reading its parameters' types](head-parameter-reads.md)
 - [A hold no binding can fit, refused at load](hold-no-binding-fits.md)
+- [A member read through a view](member-reads-through-views.md)
 - [A module pinned at its paths however it is held](module-binder-by-hold.md)
 - [A nested projection](nested-projection.md)
 - [The overlap check over a parametric registration](parametric-overlap.md)
@@ -92,6 +93,17 @@ as surprises, not scheduled.
   name only the return reads is solved to its bound, `Module`, so `-> Out`
   would hide them too. Each such functor would declare its result's signature
   or return `Any`. Undecided.
+- **Whether a callable may declare an `Any` return.** `-> Any` opts a
+  callable out of its return check
+  ([functions](../../tutorial/04-functions.md)): the value keeps the type it
+  carries, as it does under `-> Module` and `-> Code`. A call's type is then
+  not its declaration's, so the caller's binder is typed by an answer inside
+  the callee, through the results chained across calls and the rule for a
+  tail loop ([edges](../../design/binding-graph.md#edges)). Refusing
+  `-> Any` would have every callable state what it returns. It removes none
+  of that typing while `-> Module` stands, the entry above seen from its
+  other side, and the tutorial's chapters on errors and quoting lean on
+  `-> Any` throughout. Undecided.
 - **Anonymous structural recursion in types.** A data cycle ties only through
   a callable or a tagged nominal value
   ([the tie](../../src/knot/README.md#the-tie)), so `LET a = [1 a]` or a ring of

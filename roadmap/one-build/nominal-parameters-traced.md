@@ -1,10 +1,10 @@
 # A module read out of a nominal parameter
 
-A call's mapping written past a record or union parameter to the module it
-holds.
+A module read out of a record or union parameter, typed at load as its `LET`
+spelling is, and a call's mapping written past the parameter to it.
 
 **Problem.** Under
-[a module passed through an alias, a capture, a view or a member read](captures-and-views-traced.md)
+[a module passed through a nominal value](nominal-values-traced.md)
 a content tree's leaf is load content or a name of a body, and only a type
 name or a module binder is a name of the graph
 ([what a bind site binds](../../design/binding-graph.md#what-a-bind-site-binds)):
@@ -37,12 +37,34 @@ PRINT "start"
 PRINT (GO {c = strs})
 ```
 
+A module read through a record's field is not typed exactly either. A field
+read is not [pinned at its paths](../../src/dispatch/README.md#static-types)
+(`module_chain` in [the walk's paths](../../src/dispatch/walk/paths.rs)), so
+a pin over a callable's own variable never solves against it, and this is
+refused at load (`no overload of ECHO _ admits this argument`):
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = #(elem.zero)
+MODULE ints = ((LET zero = 0))
+EXPR #(GO rr :{c :Counter}) -> Any = #(ECHO rr.c)
+PRINT (GO {c = ints})
+```
+
+The run's path binding (`path_binding` in
+[paths.rs](../../src/elaborate/paths.rs)) reads a path through module
+members alone, so a written `:(rr.c.Carrier)` faults at run with
+`` `Carrier` names no binding visible here ``. With `(LET i = rr.c)` first,
+`ECHO i` prints `0` and `:(i.Carrier)` binds.
+
 **Acceptance criteria.**
 
 - In the first program, the load makes `CARRIER`'s instance for
   `(CARRIER xs.head)`, and the instances `CARRIER`'s other callers reach are
   unchanged.
 - The second program refuses the load and prints nothing.
+- `PRINT (GO {c = ints})` over `ECHO rr.c` above prints `0`, decided at load,
+  and a written `:(rr.c.Carrier)` binds at run.
 - The property laws hold unchanged
   ([properties](../../src/build/README.md#properties)).
 
@@ -54,11 +76,16 @@ PRINT (GO {c = strs})
   content becomes load content, named by its digest. Recommended: the
   projection, since a bind site then files a view only on what its
   questions read.
+- *A path through a record's field — open.* The run's path binding steps
+  through a record's field as it does a module's member; or a field read
+  roots its paths at its own site, as a part held in place does. Under the
+  projection above, a field read is rooted at the name the parameter binds
+  for that part.
 
 ## Dependencies
 
 **Requires:**
 
-- [A module passed through an alias, a capture, a view or a member read](captures-and-views-traced.md) — the content tree this extends.
+- [A module passed through a nominal value](nominal-values-traced.md) — the building tree node this reads a parameter's part through.
 
 **Unblocks:** none.

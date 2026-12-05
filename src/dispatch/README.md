@@ -449,11 +449,19 @@ fixed:
   operand whose signature can never fit the ascribed one, which the meet test
   cannot say, since signatures meet to a set and never to `Never`. It is
   exactly the view's signature over an operand whose [content tree](#paths) is
-  closed, since the load computes the carriers the run keys on that content, and
-  at most the ascribed type otherwise. A call or member read whose tree is a
-  view is likewise exactly the view's signature over a closed tree, and at most
-  the view's application otherwise, and one whose tree is a closed retype is
-  exactly the type the load computed for it;
+  closed at a closed application, since the load computes the carriers the run
+  keys on that content. A view a binder holds whole, at a closed application or
+  one written over names, and a `:|` written in place at a closed application,
+  are otherwise exactly the **view rule** over the view's **shown
+  application**: the ascribed application with each head parameter it leaves
+  unpinned pinned at the path through the binder, or through the `:|`'s own
+  site. The rule's type is a
+  [derived name](../build/README.md#derived-names), `(VIEW OF …)`, which a
+  binding closes to the signature the view carries, so it holds at the load
+  and under every binding. Where no shown application can be built, a view is
+  at most its application. A call or member read whose tree is a view is typed
+  alike, and one whose tree is a closed retype is exactly the type the load
+  computed for it;
 - a member read `m.f` is the member's type in its operand's upper end, a
   signature, an application of one or a meet of those, each pin substituted,
   the meet of what each declares under a meet. The run reads the member through
@@ -1878,9 +1886,11 @@ tutorial snippet is checked against its shown output by
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
 - [A module pinned at its paths however it is held](../../roadmap/types/module-binder-by-hold.md)
-  — a hold over a parameter declared `:Any`, a field read and a retyped
-  binder's member, each solving a pin over a callable's own variable as its
-  `LET` spelling does.
+  — a hold over a parameter declared `:Any` and a retyped binder's member,
+  each solving a pin over a callable's own variable as its `LET` spelling
+  does.
+- [A member read through a view](../../roadmap/types/member-reads-through-views.md)
+  — a path through a view's nested module member, typed at load.
 - [The overlap check over a parametric registration](../../roadmap/types/parametric-overlap.md)
   — a quantified registration checked at load.
 - [A surfaced head reads only the parameters its shape names](../../roadmap/types/surfaced-head-parameters.md)
