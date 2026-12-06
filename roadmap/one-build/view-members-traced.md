@@ -3,11 +3,11 @@
 A call's mapping read through a member chain past a view, and past a body
 that captures.
 
-**Problem.** Under
-[a module passed through an alias, a capture, a retype or a member read](aliases-and-captures-traced.md)
-a member chain over a parameter is read out of the binding's closed tree
-through bodies that capture nothing. Two bindings end the chain, so the
-callee's instance waits for a run cell. Under
+**Problem.** A call's mapping reads a member chain over a parameter out of
+the binding's closed tree through bodies that capture nothing
+([the binding graph's text](../../src/build/README.md#the-binding-graphs-text)).
+Two bindings end the chain, so the callee's instance waits for a run cell.
+Under
 
 ```koan
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
@@ -73,7 +73,6 @@ second.
 
 **Requires:**
 
-- [A module passed through an alias, a capture, a retype or a member read](aliases-and-captures-traced.md) — the member chain this reads further.
 - [A member read through a view](../types/member-reads-through-views.md) — tree application's step through a view's tree.
 
 **Unblocks:** none — a leaf.

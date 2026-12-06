@@ -35,6 +35,7 @@ mod modules;
 mod named_code;
 mod narrowing;
 mod owners;
+mod passes;
 mod paths;
 #[cfg(feature = "perf")]
 mod perf;

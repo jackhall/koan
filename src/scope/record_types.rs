@@ -254,9 +254,6 @@ fn typed_types(typed: &Typed<'_>, each: &mut Each<'_>) {
         points_types(points, each);
     }
     for (_, traced) in traced.iter() {
-        for (_, fixed) in traced.fixed.iter() {
-            fixed.each_type(&mut |kt| each(kt.into()));
-        }
         for (_, passed) in traced.passes.iter() {
             match passed {
                 Passing::Fixed(fixed) => fixed.each_type(&mut |kt| each(kt.into())),
@@ -265,6 +262,7 @@ fn typed_types(typed: &Typed<'_>, each: &mut Each<'_>) {
                     each(typed.lower.into());
                     each(typed.upper.into());
                 }
+                Passing::Module(tree) => tree_types(tree, each),
                 Passing::Point(_) => {}
             }
         }
@@ -316,7 +314,7 @@ pub(super) fn undecided_types(selection: &Selection<'_>, each: &mut Each<'_>) {
 }
 
 /// Every type `tree` names, its subtrees' included.
-pub(super) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
+pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
     match tree {
         Tree::TypeValue { named, .. } => each((*named).into()),
         Tree::Leaf(Leaf::Call { call, .. }) => {

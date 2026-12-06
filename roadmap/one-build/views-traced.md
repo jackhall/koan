@@ -3,10 +3,9 @@
 A call's mapping written through a `:|` view over the caller's names, so the
 load makes the callee's instance.
 
-**Problem.** Under
-[a module passed through an alias, a capture, a retype or a member read](aliases-and-captures-traced.md)
-a call's mapping follows a passing tree node and a retype. A `:|` over a
-parameter still maps nothing, so its callee's instance waits for a run cell
+**Problem.** A call's mapping follows a passing tree node and a retype
+([the binding graph's text](../../src/build/README.md#the-binding-graphs-text)).
+A `:|` over a parameter maps nothing, so its callee's instance waits for a run cell
 and a refusal the text decides faults at run
 ([refusal](../../src/build/README.md#refusal)). Under
 
@@ -88,9 +87,6 @@ It faults alike with the view held by a `LET`, and over a view of a view.
 
 ## Dependencies
 
-**Requires:**
-
-- [A module passed through an alias, a capture, a retype or a member read](aliases-and-captures-traced.md) — the tree term this adds a tree node to.
-- [A view and a content tree under a binding](views-and-trees-under-a-binding.md) — a held view's static type holds.
+**Requires:** none — the tree term the view tree node joins is laid.
 
 **Unblocks:** none — a leaf.

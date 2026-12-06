@@ -32,6 +32,7 @@ use super::records::{Fixed, Restamp};
 use super::rigid::rigid_answer;
 use super::runs::{GuardKind, Run};
 use super::shape::{Segment, ShapeError, Site, Slot};
+use super::tree::Tree;
 use super::typed::{CandidateRoute, StaticInstance, StaticType};
 
 /// A rule decided at `site` of `segment`'s body, beside its asks and the payload of each outcome.
@@ -66,11 +67,11 @@ impl Payload<'_> {
     pub fn each_type(&self, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
         use super::record_types::Named;
         match self {
-            Payload::Candidate(candidate) => {
+            Payload::Candidate { candidate, passes } => {
                 for point in candidate.points.into_iter().flatten() {
                     each(point.upper.into());
                 }
-                let passed = (candidate.passes.iter()).flat_map(|passes| passes.slots.iter());
+                let passed = (passes.iter()).flat_map(|passes| passes.slots.iter());
                 for (_, passing) in passed {
                     match passing {
                         Passing::Fixed(fixed) => fixed.each_type(&mut |kt: KType| each(kt.into())),
@@ -79,6 +80,7 @@ impl Payload<'_> {
                             each(typed.lower.into());
                             each(typed.upper.into());
                         }
+                        Passing::Module(tree) => super::record_types::tree_types(tree, each),
                         Passing::Point(_) => {}
                     }
                 }
@@ -304,8 +306,13 @@ impl SiteAnswer {
 pub enum Payload<'a> {
     /// A use's selection question's layout: its first arm.
     Selection(Selecting),
-    /// A candidate a use may select, by where its asks sit.
-    Candidate(&'a Selectable<'a>),
+    /// A candidate a use may select, by where its asks sit, beside what its call passes where it
+    /// calls a callable body of a closed registration: the mapping the binding graph's fold lays
+    /// on the candidate's arm.
+    Candidate {
+        candidate: &'a Selectable<'a>,
+        passes: Option<Passes<'a>>,
+    },
     /// A `MATCH` arm's or a retype's restamp.
     Restamp(Restamp),
     /// A type the outcome hands back.
@@ -494,26 +501,24 @@ pub struct Selectable<'a> {
     /// a frame retypes its value to a closed head's return, so run alone, its return is exactly
     /// the head's.
     pub retyped: Option<u16>,
-    /// Where it calls a callable body of a closed registration, what its call passes there.
-    pub passes: Option<Passes<'a>>,
     /// The type it wants each member argument at ([`Selecting::members`]), written over names.
     pub wanted: &'a [Parametric],
 }
 
 /// What a candidate's call passes its callee, written over names: the mapping a call gives the
 /// names at its callee's entry, laid for every candidate a binding may select.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Passes<'a> {
     /// The callee's body.
     pub callee: Segment,
     /// What it passes at each callee slot it passes anything at, sorted by slot.
-    pub slots: &'a [(Slot, Passing)],
+    pub slots: &'a [(Slot, Passing<'a>)],
 }
 
 /// What a call passes at one of its callee's slots, written over names.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Passing {
-    /// Load content, or the caller's own slot passed on bare.
+#[derive(Clone, Copy, Debug)]
+pub enum Passing<'a> {
+    /// A closed type, or a type name of the caller's own passed on bare.
     Fixed(Fixed),
     /// The candidate's point at its group's variable, by index: its upper end where its exact
     /// ask is yes, else nothing.
@@ -523,6 +528,10 @@ pub enum Passing {
     /// The static type of an argument at a parameter declared `Any`, written over names: the type
     /// its value carries under a binding that makes it exact.
     Carried(Interval),
+    /// A module, by the content tree its callee's parameter binds: the argument's tree retyped to
+    /// the parameter's closed declared type, over load content or one leaf on a binder of a body
+    /// on the call's lexical chain or a call's holder, which the walk follows.
+    Module(&'a Tree<'a>),
 }
 
 impl Selectable<'_> {
@@ -534,10 +543,6 @@ impl Selectable<'_> {
             needs: collect(lay, self.needs.iter().copied()),
             lacks: collect(lay, self.lacks.iter().copied()),
             points: (self.points).map(|points| collect(lay, points.iter().copied())),
-            passes: (self.passes).map(|passes| Passes {
-                slots: collect(lay, passes.slots.iter().copied()),
-                ..passes
-            }),
             ..*self
         }
     }
@@ -878,7 +883,7 @@ fn selection(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
         unreachable!("a selection question's first arm is its layout");
     };
     let candidate = |at: u32| match arms[at as usize] {
-        Payload::Candidate(candidate) => candidate,
+        Payload::Candidate { candidate, .. } => candidate,
         _ => unreachable!("a selection question's arms past its layout are its candidates"),
     };
     let count = u32::from(layout.refusals) - 1;

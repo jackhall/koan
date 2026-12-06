@@ -97,9 +97,7 @@ view a fresh load builds.
 
 ## Dependencies
 
-**Requires:**
-
-- [A module passed through an alias, a capture, a retype or a member read](aliases-and-captures-traced.md) — the tree term these tree nodes join.
+**Requires:** none — the tree term these tree nodes join is laid.
 
 **Unblocks:**
 

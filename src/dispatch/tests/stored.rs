@@ -25,11 +25,11 @@ use crate::memory::Bump;
 use crate::parse::ExpressionPart;
 use crate::program::{CellSubstrate, LoadError};
 use crate::scope::{
-    Answer, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer,
-    Content as ContentRecord, DerivedId, DerivedTerm, Fixed, InstanceRead, Laying, NameAddress,
-    Passing, Payload, Point, Posed, Question, Run, Segment, Selectable, Selection, ShapeError,
-    SiteAnswer, SiteQuestion, SiteRule, Slot, Spellings, Static, StaticInstance, StaticType,
-    decide, each_part, free_variables, part_of,
+    Answer, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer, DerivedId,
+    DerivedTerm, Fixed, InstanceRead, Laying, NameAddress, Passing, Payload, Point, Posed,
+    Question, Run, Segment, Selectable, Selection, ShapeError, SiteAnswer, SiteQuestion, SiteRule,
+    Slot, Spellings, Static, StaticInstance, StaticType, decide, each_part, free_variables,
+    part_of,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -729,12 +729,16 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                 let (SiteAnswer::Arm(arm), [_, arms @ ..]) = (decided, question.arms) else {
                     continue;
                 };
-                let Payload::Candidate(chosen) = arms[usize::from(arm) - 1] else {
+                let Payload::Candidate {
+                    candidate: chosen,
+                    passes,
+                } = arms[usize::from(arm) - 1]
+                else {
                     continue;
                 };
                 // What its call passes: each closed term, applied.
                 let shapes = load.shapes();
-                for (slot, passing) in chosen.passes.iter().flat_map(|passes| {
+                for (slot, passing) in passes.iter().flat_map(|passes| {
                     let callee = shapes.shape_at(passes.callee);
                     (passes.slots.iter()).map(move |(slot, passing)| {
                         (spelled_slot(symbols, callee, *slot), *passing)
@@ -753,6 +757,12 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                             .map(|point| point.upper),
                         Passing::Type(ty) => Some(ty),
                         Passing::Carried(typed) => Some(typed.upper),
+                        Passing::Module(tree) => {
+                            if let Some(line) = module_line(types, symbols, *tree) {
+                                lines.push(canonical(&format!("{key} passes {slot} {line}")));
+                            }
+                            continue;
+                        }
                     };
                     let closed =
                         |ty: Parametric| match apply(types, &scratch, naming, ty.into(), &named) {
@@ -770,7 +780,7 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                             types,
                             symbols,
                             shapes.shape_at(shapes.owner(question.segment)),
-                            Fixed::Content(ContentRecord::Type(closed)),
+                            Fixed::Type(closed),
                         );
                         lines.push(canonical(&format!("{key} passes {slot} {line}")));
                     }
@@ -805,7 +815,7 @@ fn selected(question: &SiteQuestion<'_>, decided: SiteAnswer) -> Option<String> 
         panic!("a selection question's first arm is its layout");
     };
     let position = |at: usize| match arms[at] {
-        Payload::Candidate(candidate) if candidate.one => usize::from(candidate.position),
+        Payload::Candidate { candidate, .. } if candidate.one => usize::from(candidate.position),
         _ => usize::MAX,
     };
     Some(match decided {
@@ -845,7 +855,7 @@ fn runs_drift(question: &SiteQuestion<'_>, decided: SiteAnswer) -> Vec<String> {
     let asks: Vec<Question<'_>> = question.asks.iter().map(|posed| posed.question).collect();
     let candidates: Vec<Selectable<'_>> = (arms.iter())
         .filter_map(|arm| match arm {
-            Payload::Candidate(candidate) => Some(**candidate),
+            Payload::Candidate { candidate, .. } => Some(**candidate),
             _ => None,
         })
         .collect();
@@ -886,7 +896,7 @@ fn routes(
         panic!("a selection question's first arm is its layout");
     };
     let candidate = |at: usize| match arms[at] {
-        Payload::Candidate(candidate) => candidate,
+        Payload::Candidate { candidate, .. } => candidate,
         _ => panic!("a selection question's arms past its layout are its candidates"),
     };
     match decided {
@@ -915,8 +925,8 @@ fn spelled_slot(symbols: &SymbolInterner, body: &BodyShape<'_>, slot: Slot) -> S
     symbols.display(body.slot_name(slot).symbol()).to_string()
 }
 
-/// What a call passes at a slot, as the trace records it: a closed type, a module at the type it
-/// carries in, or a slot of the caller `owner`, passed on, by its name.
+/// What a call passes at a slot, as the trace records it: a closed type, or a type name of the
+/// caller `owner`, passed on, by its name.
 fn fixed_line(
     types: &Chain<'_, '_, '_, '_>,
     symbols: &SymbolInterner,
@@ -925,10 +935,28 @@ fn fixed_line(
 ) -> String {
     let named = |ty: KType| display_name(Parametric::from(ty), types, symbols).to_string();
     match fixed {
-        Fixed::Content(ContentRecord::Type(ty)) => format!("type {}", named(ty)),
-        Fixed::Content(ContentRecord::Module { at, .. }) => format!("module at {}", named(at)),
+        Fixed::Type(ty) => format!("type {}", named(ty)),
         Fixed::Passed(from) => format!("on {}", spelled_slot(symbols, owner, from)),
     }
+}
+
+/// What a call passes a module parameter where its content tree is closed, which no binding
+/// changes: the type a header retypes it to, else its bare module. `None` for an open tree, which
+/// only a binding of a module binder closes.
+fn module_line(
+    types: &Chain<'_, '_, '_, '_>,
+    symbols: &SymbolInterner,
+    tree: crate::scope::Tree<'_>,
+) -> Option<String> {
+    if !tree.closed() {
+        return None;
+    }
+    Some(match tree {
+        crate::scope::Tree::Retyped { carried, .. } => {
+            format!("module at {}", display_name(carried, types, symbols))
+        }
+        _ => "module bare".to_string(),
+    })
 }
 
 /// What the restart `source`'s walk fixed at each site a converted rule decides, keyed as
@@ -1014,10 +1042,23 @@ fn restarted_lines(source: &str, bound: &Bound) -> Result<Vec<String>, String> {
             if let Some(traced) = traced.get(&(*segment, *site)) {
                 let callee = shapes.shape_at(traced.callee);
                 let owner = shapes.shape_at(shapes.owner(*segment));
-                for (slot, fixed) in traced.fixed {
-                    let slot = spelled_slot(symbols, callee, *slot);
-                    let line = fixed_line(&types, symbols, owner, *fixed);
-                    lines.push(canonical(&format!("{key} passes {slot} {line}")));
+                for (slot, passing) in traced.passes {
+                    let line = match *passing {
+                        Passing::Fixed(fixed) => Some(fixed_line(&types, symbols, owner, fixed)),
+                        Passing::Type(ty) => types
+                            .concrete(ty)
+                            .map(|ty| fixed_line(&types, symbols, owner, Fixed::Type(ty))),
+                        Passing::Carried(typed) => types
+                            .concrete(typed.upper)
+                            .filter(|upper| types.concrete(typed.lower) == Some(*upper))
+                            .map(|ty| fixed_line(&types, symbols, owner, Fixed::Type(ty))),
+                        Passing::Module(tree) => module_line(&types, symbols, *tree),
+                        Passing::Point(_) => None,
+                    };
+                    if let Some(line) = line {
+                        let slot = spelled_slot(symbols, callee, *slot);
+                        lines.push(canonical(&format!("{key} passes {slot} {line}")));
+                    }
                 }
             }
             if let Some(points) = facts.selection(&types, &closing, shape, *site) {
@@ -1103,14 +1144,17 @@ fn a_use_over_a_run_bound_argument_lays_what_its_candidate_passes() {
     stored(source, &mut |_, question, _| {
         if question.rule == SiteRule::Selection {
             for arm in question.arms {
-                if let Payload::Candidate(candidate) = arm {
-                    let passes = candidate.passes.expect("PICK is a callable body");
-                    laid.extend(passes.slots.iter().map(|(_, passing)| *passing));
+                if let Payload::Candidate { passes, .. } = arm {
+                    let passes = passes.expect("PICK is a callable body");
+                    laid.extend(passes.slots.iter().map(|(_, passing)| match passing {
+                        Passing::Point(at) => Some(*at),
+                        _ => None,
+                    }));
                 }
             }
         }
     });
-    assert_eq!(laid, [Passing::Point(0)]);
+    assert_eq!(laid, [Some(0)], "one point, at the group's first variable");
 }
 
 /// Each ask answered rigidly where its door answers, and every `Same` left open answered yes where

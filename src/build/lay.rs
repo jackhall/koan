@@ -33,7 +33,9 @@
 //!   level no body homes — is left out, and counted ([`GraphFacts::left`]): the load lays none.
 //! - **Calls**: each candidate of a use's selection question passes its callee what its laid
 //!   mapping says, on the candidate's arm; a call the text selects, where the question is decided
-//!   by the text or the walk traced the use, passes it at the call's site.
+//!   by the text or the walk traced the use, passes it at the call's site. A module parameter's
+//!   carried and content names are mapped by two terms over the content tree the call passes, a
+//!   bare leaf on a binder by the binder's two names, and a holder by its carried name alone.
 //! - **Holders** ([`held`]): a `LET` binder holding a call's value whole binds at its statement.
 //!   Where an answer through the call gives its type, its arrival — a callable result's answered
 //!   name or closed term — is what an onward call gives it, so the instance that follows the call
@@ -59,16 +61,16 @@ use bindgraph::{
 
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect};
 use crate::scope::{
-    Address, Answer, Asks, Called, Content, Decider, DerivedName, DerivedTerm, Fixed, Leaf,
-    LoadFacts, NameAddress, NodeCapture, Passing, PathEntry, Payload, PointAsk, Question,
-    Resolution, Resolved, Rule, Run, Segment, Selectable, ShapeKind, Shapes, Site, SiteAnswer,
-    SiteQuestion, SiteRule, Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
+    Address, Answer, Asks, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf, LoadFacts,
+    NameAddress, NodeCapture, Passes, Passing, PathEntry, Payload, PointAsk, Question, Resolution,
+    Resolved, Rule, Run, Segment, Selectable, ShapeKind, Shapes, Site, SiteAnswer, SiteQuestion,
+    SiteRule, Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
 };
 use crate::source::SourceRef;
 use crate::type_lattice::{
     DeclaredType, DerivedId, Interval, KKind, KType, Parametric, PathClass, TypeNode, Variable,
 };
-use crate::values::{Chain, ContentDigest, retype_target};
+use crate::values::{Chain, ContentDigest};
 
 /// Where a name stands in the types written over it: a site name's lexical level, or a derived
 /// name by its term's id.
@@ -139,13 +141,18 @@ pub enum GraphTerm<'g> {
         mentions: &'g [(NameId, Nesting)],
         variables: &'g [(NameId, NameVariable)],
     },
-    /// A module the text fixes, by its knot member's digest, which indexes its tree: its content
-    /// name's. Its bare signature and sealing are read off the tree at `site` of `segment`, where
-    /// it is passed.
-    Module {
-        content: ContentDigest,
+    /// A module a call passes by its content tree, written at `site` of `segment` over the module
+    /// binders `binders` lists, each binder's carried name then its content name: the content a
+    /// binding gives the callee's carried name (`carried`) or its content name, read off the tree
+    /// with the binding written in by tree application, where it fits `declared`, the parameter's
+    /// closed declared type.
+    Tree {
+        tree: &'g Tree<'g>,
         segment: Segment,
         site: Site,
+        declared: KType,
+        binders: &'g [NameId],
+        carried: bool,
     },
 }
 
@@ -232,7 +239,11 @@ impl<'g> GraphFacts<'g> {
                     each(typed.lower.into());
                     each(typed.upper.into());
                 }
-                GraphTerm::Name(_) | GraphTerm::Module { .. } => {}
+                GraphTerm::Tree { tree, declared, .. } => {
+                    crate::scope::tree_types(tree, each);
+                    each(declared.into());
+                }
+                GraphTerm::Name(_) => {}
             }
         }
         for ask in self.asks {
@@ -374,7 +385,10 @@ impl Facts for GraphFacts<'_> {
                 mentions.to_vec()
             }
             GraphTerm::Name(name) => vec![(name, Nesting::Bare)],
-            GraphTerm::Module { .. } => vec![],
+            // A leaf under a retype or a member chain deepens no content.
+            GraphTerm::Tree { binders, .. } => {
+                binders.iter().map(|name| (*name, Nesting::Bare)).collect()
+            }
         }
     }
 
@@ -1347,9 +1361,10 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             .then(|| self.site_name(unknown, NameKind::Carried, KType::ANY))
     }
 
-    /// The carried and content names a call into `callee` maps at its slot `slot`: a module
-    /// parameter's, bound at its entry, whose closed declared type is a signature.
-    fn entry_module(&mut self, callee: Segment, slot: Slot) -> Option<(NameId, NameId)> {
+    /// The carried and content names a call into `callee` maps at its slot `slot`, beside its
+    /// closed declared type: a module parameter's, bound at its entry, whose declared type is a
+    /// signature, or `Any`, which binds a module as it is.
+    fn entry_module(&mut self, callee: Segment, slot: Slot) -> Option<(NameId, NameId, KType)> {
         let unknown = Unknown {
             segment: callee,
             at: Address::Slot(slot),
@@ -1369,12 +1384,13 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         let declared = params.get(shape.slot_name(slot).symbol())?;
         // A parameter whose declared type holds a scheme variable maps no module names.
         let declared = self.types.concrete(declared)?;
-        if declared.kind_of(self.types) != KKind::Signature {
+        if declared != KType::ANY && declared.kind_of(self.types) != KKind::Signature {
             return None;
         }
         Some((
             self.site_name(unknown, NameKind::Carried, KType::ANY),
             self.site_name(unknown, NameKind::Content, KType::ANY),
+            declared,
         ))
     }
 
@@ -1679,18 +1695,15 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         ))
     }
 
-    /// The term a call passes where the walk fixed what it passes: load content, or a name of the
-    /// caller's `caller` passed on bare. `None` for a module's content, which no term writes.
+    /// The term a call passes where the walk fixed a type: a closed type, or a type name of the
+    /// caller's `caller` passed on bare.
     fn fixed_term(
         &mut self,
         caller: Segment,
         fixed: Fixed,
     ) -> Option<(TermId, BumpVec<'x, NameId>)> {
         match fixed {
-            Fixed::Content(Content::Type(ty)) => {
-                self.type_term(caller, DeclaredType::Type(Parametric::from(ty)))
-            }
-            Fixed::Content(_) => None,
+            Fixed::Type(ty) => self.type_term(caller, DeclaredType::Type(Parametric::from(ty))),
             Fixed::Passed(slot) => {
                 self.shapes.level(caller, Address::Slot(slot))?;
                 let unknown = Unknown {
@@ -1705,69 +1718,75 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         }
     }
 
-    /// The terms a call maps a module parameter's carried and content names to, where the walk
-    /// fixed what it passes, beside the name each reads: a module the text fixes, its carried type
-    /// retyped to the parameter's declared type; or the caller's own module parameter `caller`,
-    /// passed on bare, its two names. `None` where the retype targets a scheme.
+    /// The terms a call written at `site` of `segment` maps a module parameter of the closed
+    /// declared type `declared` to, its carried name's then its content name's, beside the names
+    /// they read: a bare leaf on a binder, its two names passed on; else two terms over the
+    /// passed tree. `None` where the tree reads a binder the fold names no module of.
     fn module_terms(
         &mut self,
-        caller: Segment,
         (segment, site): (Segment, Site),
-        fixed: Fixed,
-    ) -> Option<[(TermId, Option<NameId>); 2]> {
-        match fixed {
-            Fixed::Content(Content::Module {
-                content,
-                at,
-                declared,
-                ..
-            }) => {
-                let DeclaredType::Type(carried) =
-                    retype_target(self.types, self.scratch, at.into(), declared)
-                else {
-                    return None;
-                };
-                Some([
-                    (
-                        self.term(GraphTerm::Carried {
-                            typed: Interval::point(carried.into()),
-                            mentions: &[],
-                            variables: &[],
-                        }),
-                        None,
-                    ),
-                    (
-                        self.term(GraphTerm::Module {
-                            content,
-                            segment,
-                            site,
-                        }),
-                        None,
-                    ),
-                ])
-            }
-            Fixed::Content(Content::Type(_)) => None,
-            Fixed::Passed(from) => {
-                let unknown = Unknown {
-                    segment: caller,
-                    at: Address::Slot(from),
-                };
-                let names = [NameKind::Carried, NameKind::Content]
-                    .map(|kind| self.site_name(unknown, kind, KType::ANY));
-                Some(names.map(|name| (self.term(GraphTerm::Name(name)), Some(name))))
-            }
+        tree: &'g Tree<'g>,
+        declared: KType,
+    ) -> Option<([TermId; 2], BumpVec<'x, NameId>)> {
+        if let Tree::Leaf(Leaf::Bound {
+            binder,
+            chain: [],
+            within: None,
+            ..
+        }) = *tree
+        {
+            let names = [NameKind::Carried, NameKind::Content]
+                .map(|kind| self.site_name(binder.unknown(), kind, KType::ANY));
+            let mut reads = BumpVec::with_capacity_in(2, self.scratch);
+            reads.extend(names);
+            return Some((names.map(|name| self.term(GraphTerm::Name(name))), reads));
         }
+        let reads = self.passed_names(*tree)?;
+        let binders = collect(self.lay, reads.iter().copied());
+        let terms = [true, false].map(|carried| {
+            self.term(GraphTerm::Tree {
+                tree,
+                segment,
+                site,
+                declared,
+                binders,
+                carried,
+            })
+        });
+        Some((terms, reads))
     }
 
-    /// Where the use `question` sits at is written.
+    /// The names the passed tree `tree` reads: its leaf's binder's carried then content name, or
+    /// none for load content. `None` for a tree the walk does not follow.
+    fn passed_names(&mut self, tree: Tree<'g>) -> Option<BumpVec<'x, NameId>> {
+        let mut names = BumpVec::with_capacity_in(2, self.scratch);
+        let (binder, kinds) = match tree {
+            _ if tree.closed() => return Some(names),
+            Tree::Retyped { source, .. } => return self.passed_names(*source),
+            Tree::Leaf(Leaf::Bound {
+                binder,
+                within: None,
+                ..
+            }) => (binder, &[NameKind::Carried, NameKind::Content][..]),
+            // An answer gives a holder its carried name alone.
+            Tree::Leaf(Leaf::Call {
+                holder: Some(holder),
+                ..
+            }) => (holder, &[NameKind::Carried][..]),
+            _ => return None,
+        };
+        for kind in kinds {
+            names.push(self.site_name(binder.unknown(), *kind, KType::ANY));
+        }
+        Some(names)
+    }
+
+    /// Where the use `question` sits at is written: the node at its site.
     fn written(&self, question: &SiteQuestion<'_>) -> Option<SourceRef> {
-        match self
-            .shapes
-            .shape_at(question.segment)
-            .located(question.site)
-        {
+        let shape = self.shapes.shape_at(question.segment);
+        match shape.located(question.site) {
             crate::scope::Located::Node(node) => Some(node.source),
-            crate::scope::Located::Part(_) => None,
+            crate::scope::Located::Part(_) => shape.node_at(question.site).map(|node| node.source),
         }
     }
 
@@ -1776,15 +1795,16 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         TermId(self.terms.len() as u32 - 1)
     }
 
-    /// What `candidate`'s call, written in `segment`, maps its callee's names to, beside the names
-    /// the mapping reads: `None` where it calls no callable body of the text.
+    /// What `candidate`'s call, written in `segment`, maps its callee's names to by what it
+    /// `passes`, beside the names the mapping reads: `None` where it calls no callable body of the
+    /// text.
     fn mapping(
         &mut self,
         segment: Segment,
         site: Site,
-        candidate: &Selectable<'_>,
+        candidate: &Selectable<'g>,
+        passes: Passes<'g>,
     ) -> Option<Mapped<'x>> {
-        let passes = candidate.passes?;
         let callee = self.body(passes.callee)?;
         let (mapping, reads) = self.slots_mapped(
             (segment, site),
@@ -1797,19 +1817,34 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
 
     /// What a call written at `site` of `segment` into `callee` maps its names to, slot by slot,
     /// beside the names the mapping reads: each type name its entry binds, and each module
-    /// parameter's carried and content names. A point passes where `points`, the selected
-    /// candidate's, solves it closed.
+    /// parameter's carried and content names, by two terms over the tree it passes. A point passes
+    /// where `points`, the selected candidate's, solves it closed.
     fn slots_mapped(
         &mut self,
         (segment, site): (Segment, Site),
         callee: Segment,
-        slots: &[(Slot, Passing)],
+        slots: &[(Slot, Passing<'g>)],
         points: Option<&[PointAsk]>,
     ) -> (BumpVec<'x, (NameId, TermId)>, BumpVec<'x, NameId>) {
         let caller = self.shapes.owner(segment);
         let (mut mapping, mut reads) =
             (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
         for (slot, passing) in slots {
+            if let Passing::Module(tree) = *passing {
+                if let Some((carried, content, declared)) = self.entry_module(callee, *slot)
+                    && let Some(([carried_term, content_term], read)) =
+                        self.module_terms((segment, site), tree, declared)
+                {
+                    mapping.push((carried, carried_term));
+                    mapping.push((content, content_term));
+                    for name in read.iter() {
+                        if !reads.contains(name) {
+                            reads.push(*name);
+                        }
+                    }
+                }
+                continue;
+            }
             if let Passing::Carried(typed) = *passing {
                 if let Some(name) = self.entry_carried(callee, *slot)
                     && let Some((term, read)) = self.carried_term(segment, typed)
@@ -1824,16 +1859,6 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 continue;
             }
             let Some(name) = self.entry_name(callee, *slot) else {
-                if let Passing::Fixed(fixed) = *passing
-                    && let Some((carried, content)) = self.entry_module(callee, *slot)
-                    && let Some([carried_term, content_term]) =
-                        self.module_terms(caller, (segment, site), fixed)
-                {
-                    for (name, (term, read)) in [(carried, carried_term), (content, content_term)] {
-                        mapping.push((name, term));
-                        reads.extend(read.filter(|read| !reads.contains(read)));
-                    }
-                }
                 continue;
             };
             let term = match *passing {
@@ -1845,7 +1870,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     _ => None,
                 },
                 Passing::Fixed(fixed) => self.fixed_term(caller, fixed),
-                Passing::Carried(_) => None,
+                Passing::Carried(_) | Passing::Module(_) => None,
             };
             if let Some((term, read)) = term {
                 mapping.push((name, term));
@@ -1875,10 +1900,10 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             _ => &[],
         };
         if !rigid.open {
-            if let Some(candidate) = taken.arm().and_then(|arm| arms_candidate(candidates, arm))
+            if let Some((candidate, Some(passes))) =
+                taken.arm().and_then(|arm| arms_candidate(candidates, arm))
                 && let Some((callee, mapping, _)) =
-                    self.mapping(question.segment, question.site, candidate)
-                && let Some(passes) = candidate.passes
+                    self.mapping(question.segment, question.site, candidate, passes)
             {
                 let edge = self.text.passes_at(site, callee, mapping.to_vec());
                 self.calls.push(LaidCall {
@@ -1911,12 +1936,15 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         }
         let mut calls = BumpVec::new_in(self.scratch);
         for (at, candidate) in candidates.iter().enumerate() {
-            let Payload::Candidate(candidate) = candidate else {
+            let Payload::Candidate {
+                candidate,
+                passes: Some(passes),
+            } = candidate
+            else {
                 continue;
             };
             if let Some((callee, mapping, read)) =
-                self.mapping(question.segment, question.site, candidate)
-                && let Some(passes) = candidate.passes
+                self.mapping(question.segment, question.site, candidate, *passes)
             {
                 for name in read.iter() {
                     if !reads.contains(name) {
@@ -1936,11 +1964,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         for ask in asks.iter().flatten() {
             self.text.may_ask(id, self.asks[ask.0 as usize].names, *ask);
         }
+        let written = self.written(question);
         for (arm, callee, mapping, into) in calls.iter() {
             let edge = self.text.passes(id, *arm, *callee, mapping.to_vec());
             self.calls.push(LaidCall {
                 callee: *callee,
-                written: self.written(question),
+                written,
                 held: Some(HeldCall {
                     edge,
                     at: (question.segment, question.site),
@@ -2104,11 +2133,14 @@ fn push_name(names: &mut BumpVec<'_, NameId>, name: NameId) {
     }
 }
 
-/// The candidate a selection question's arm `arm` holds: its arms past the layout are its
-/// candidates', then its refusals.
-fn arms_candidate<'a>(candidates: &[Payload<'a>], arm: u16) -> Option<&'a Selectable<'a>> {
+/// The candidate a selection question's arm `arm` holds, beside what its call passes: its arms
+/// past the layout are its candidates', then its refusals.
+fn arms_candidate<'a>(
+    candidates: &[Payload<'a>],
+    arm: u16,
+) -> Option<(&'a Selectable<'a>, Option<Passes<'a>>)> {
     match candidates.get(usize::from(arm).checked_sub(1)?) {
-        Some(Payload::Candidate(candidate)) => Some(candidate),
+        Some(Payload::Candidate { candidate, passes }) => Some((candidate, *passes)),
         _ => None,
     }
 }

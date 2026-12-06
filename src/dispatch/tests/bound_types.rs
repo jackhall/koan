@@ -697,34 +697,6 @@ fn a_binder_over_a_list_of_its_name_is_the_list_its_binding_closes() {
     assert_eq!(typed, ":(LIST OF Number)");
 }
 
-/// A parameter over a name binds its argument retyped to it, which a binding of the name closes:
-/// under `Elt := Named` the argument `x` is keyed at `Named`, as a fresh load with `x :Named` keys
-/// it, though the load could not say whether the retype lays a header.
-#[test]
-#[ignore = "`Door::under` reads `a`'s content tree off the load's record alone; a frame binds it from its run value"]
-fn an_argument_retyped_to_a_name_is_retyped_as_the_binding_closes_it() {
-    let body = |declared: &str, parameter: &str| {
-        format!(
-            "SIG Named = #[(VAL name :Str)]\nLET Sig = :Named\n\
-             EXPR {declared} -> Any = #(\n  EXPR #(KEEP e :{parameter}) -> {parameter} = #(e)\n  \
-             LET a = (KEEP x)\n  a\n)\n"
-        )
-    };
-    let under = opened(&body("FOR ALL #[Elt] #(SUBJECT x :Elt)", "Elt"), |door| {
-        let f = subject(door.root());
-        let elt = unknown(door.symbols(), f, "Elt");
-        let under =
-            (door.under(f, &[(elt, Bound::Type(door.declared("Sig")))])).expect("no refusal");
-        (under.content(f, slot(door.symbols(), f, "a"))).map(|tree| tree.identity())
-    });
-    let fresh = opened(&body("#(SUBJECT x :Named)", "Named"), |door| {
-        let f = subject(door.root());
-        (door.load().content(f, slot(door.symbols(), f, "a"))).map(|tree| tree.identity())
-    });
-    assert!(fresh.is_some());
-    assert_eq!(under, fresh);
-}
-
 /// A field read of a variable is exact under a binding that makes it so: bound to `{f :Number}`,
 /// `x` is exactly that record, so `x.f` is exactly `Number`, where the load gave
 /// `[Never, (FIELD f OF Elt)]`.

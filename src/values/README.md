@@ -931,8 +931,6 @@ knots as deep as the chain of newtypes digests beside it.
   the lazy transformations that run koan code.
 - [Recursion over run-time types](../../roadmap/performance/recursion-over-run-time-types.md)
   — the lattice walks over a value's carried type, as deep as the value.
-- [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)
-  — whether `Module` and `Code` re-stamp a value.
 - [The performance project's unplanned work](../../roadmap/performance/README.md#unplanned-work) — a value's
   weight counting a knot once per reference, and a copied knot keeping a tagged
   payload's hidden fields.

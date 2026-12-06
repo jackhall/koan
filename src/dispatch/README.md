@@ -1702,7 +1702,8 @@ use once, its registered shape and its solving slots alike, and peeking each
 member read's operand of a chain once;
 [under](tests/under.rs) — the test door ([`Door`](tests/under.rs))
 a frame's facts are read through under a binding, the load's records answered
-by the instances its bind sites make, beside a registration whose bound misses
+by the instances its bind sites make, and a content tree or a view's tree read
+under a binding by tree application, beside a registration whose bound misses
 the builtins asking nothing, views over two parameters refusing nothing at the
 load, a scheme over two layers' names reaching the run closed, and the law
 that a callable bounded over an encloser's name prints as a fresh load with
@@ -1741,6 +1742,11 @@ making no instance once its answers repeat, and the load typing each unit
 once, the load's count of the units each walk types unchanged across a run
 whose compositions' loads are counted, and a recursion over a union declared
 over itself holding one instance at every depth;
+[passes](tests/passes.rs) — a module a call passes on through an alias, a
+capture, a retype, a member read or a surfaced name, and one whose binding
+gives its carried type alone, refusing the load where the text decides a
+refusal and instanced at the load where it does not, and a recursion passing
+a member of its parameter to itself building;
 [held](tests/held.rs) — a part held in place answering as its `LET`
 spelling does, by a law over drawn pairs; [licensed](tests/licensed.rs) — a
 spelling over a run-bound name licensed by its bound at load;
@@ -1886,9 +1892,8 @@ tutorial snippet is checked against its shown output by
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
 - [A module pinned at its paths however it is held](../../roadmap/types/module-binder-by-hold.md)
-  — a hold over a parameter declared `:Any` and a retyped binder's member,
-  each solving a pin over a callable's own variable as its `LET` spelling
-  does.
+  — a retyped binder's member solving a pin over a callable's own variable
+  as its `LET` spelling does.
 - [A member read through a view](../../roadmap/types/member-reads-through-views.md)
   — a path through a view's nested module member, typed at load.
 - [The overlap check over a parametric registration](../../roadmap/types/parametric-overlap.md)

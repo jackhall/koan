@@ -62,3 +62,10 @@ as surprises, not scheduled.
   - The shape lays each written member chain's labels together, so a leaf on a
     parameter borrows its chain from the shape and any other leaf joins its own
     chain to them once per root, whatever order the parts are read in.
+- **A passed module's tree applied once per name.** A call passing a module
+  maps its callee's carried and content names by two terms over the one
+  content tree, and `GraphDomain::apply`'s `GraphTerm::Tree` arm
+  ([`graph.rs`](../../src/dispatch/graph.rs)) calls `passed` once per term.
+  So each time a run cell makes an instance, the domain substitutes the tree
+  and reads its operand twice, keeping one half each time. A memo per instance
+  in the domain would share the one application between both terms.

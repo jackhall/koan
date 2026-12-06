@@ -1012,6 +1012,8 @@ pub(super) struct Resumable {
     pub(super) module: bool,
     pub(super) maker: bool,
     pub(super) picks: bool,
+    /// Whether `SUBJECT` takes `o :Outer`, a module whose `inner` member is a `Counter`.
+    pub(super) outer: bool,
     /// The type `m` is declared at.
     pub(super) module_at: ModuleAt,
     /// Whether the body binds the local module `n` and the type binder `Pair` over `Elt`, ahead
@@ -1022,8 +1024,9 @@ pub(super) struct Resumable {
     /// run-bound name in a type binder; only when it takes `m`.
     pub(super) both: bool,
     pub(super) statements: Vec<Statement>,
-    /// What the binding gives each unknown it binds: `Elt`, `Key` and `Item` a closed type, and `m`
-    /// and `n` a module over a drawn `Carrier`. `Pair` is rigid over `Elt`, so no binding binds it.
+    /// What the binding gives each unknown it binds: `Elt`, `Key` and `Item` a closed type, `m` and
+    /// `n` a module over a drawn `Carrier`, and `o` a module whose `inner` is one. `Pair` is rigid
+    /// over `Elt`, so no binding binds it.
     pub(super) bound: Bound,
 }
 
@@ -1036,6 +1039,8 @@ pub(super) struct Bound {
     pub(super) item: Option<Desc>,
     pub(super) module: Option<(Desc, String)>,
     pub(super) local: Option<(Desc, String)>,
+    /// The `Carrier` and `zero` of the module `o`'s `inner` holds.
+    pub(super) outer: Option<(Desc, String)>,
     /// The module the first [`Statement::UndecidedModule`]'s `ha` binds: content the run builds,
     /// holding a call an answer selects among.
     pub(super) held: Option<Built>,
@@ -1064,11 +1069,11 @@ impl Built {
 }
 
 /// The unknowns a [`Bound`] may bind, by the names the program spells them with.
-pub(super) const UNKNOWNS: [&str; 7] = ["Elt", "Key", "Item", "m", "n", "ha", "hq"];
+pub(super) const UNKNOWNS: [&str; 8] = ["Elt", "Key", "Item", "m", "n", "ha", "hq", "o"];
 
 /// The [`UNKNOWNS`] a module binds: each declared as `bound<name>` and at its stamp as
 /// `stamped<name>`.
-pub(super) const MODULES: [&str; 4] = ["m", "n", "ha", "hq"];
+pub(super) const MODULES: [&str; 5] = ["m", "n", "ha", "hq", "o"];
 
 impl Bound {
     /// Each unknown it binds, by name, beside the closed type it binds — a module's `Carrier`.
@@ -1081,17 +1086,19 @@ impl Bound {
             self.local.as_ref().map(|(carrier, _)| carrier),
             self.held.as_ref().map(|held| &held.zero),
             self.built.as_ref().map(|built| &built.zero),
+            self.outer.as_ref().map(|(carrier, _)| carrier),
         ];
         (UNKNOWNS.iter().zip(all))
             .filter_map(|(name, bound)| Some((*name, bound?)))
             .collect()
     }
 
-    /// The module `name`, `m` or `n`, is bound to, declared at the top level.
+    /// The module `name`, `m` or `n`, or `o`'s `inner`, is bound to, declared at the top level.
     fn module_of(&self, name: &str) -> Option<&(Desc, String)> {
         match name {
             "m" => self.module.as_ref(),
             "n" => self.local.as_ref(),
+            "o" => self.outer.as_ref(),
             _ => None,
         }
     }
@@ -1178,6 +1185,18 @@ pub(super) enum Statement {
     Applied,
     /// `LET s = (m :! Counter).zero`: a member read through a hold written in place.
     HeldMember,
+    /// `LET pa = m` and `LET s = (GIVE pa)`: a module passed on through an alias.
+    PassAlias,
+    /// `LET pf = (FN :{} -> Any = #(GIVE m))` and `LET s = (pf {})`: a module passed on through a
+    /// capture.
+    PassCaptured,
+    /// `LET s = (GIVE (m :! Counter))`: a module passed on through a retype.
+    PassRetyped,
+    /// `LET s = (GIVE o.inner)`: a module passed on through a member read.
+    PassMember,
+    /// `LET s = (USING (o :! Outer) SCOPE (GIVE inner))`: a module passed on through a surfaced
+    /// name.
+    PassSurfaced,
     /// `LET s = ((m :! Counter) :! Counter).zero`: a member read through a hold of a hold.
     HeldTwice,
     /// `(m :! Counter)` and `LET s = [(m :! Counter)]`: holds written in place, as a statement and
@@ -1202,6 +1221,9 @@ pub(super) enum Statement {
     ViewInPlace,
     /// A local `MODULE` body, and a view over it.
     ViewLocal,
+    /// A local `MODULE` over `x`, viewed at an application over `Elt` that leaves a parameter
+    /// unpinned ([`PAIRED`]), and a member read through the view.
+    ViewOverName,
     /// A local registration quantified over `Tee`, and a call selecting it at a closed solution.
     Unfolding,
     /// A local registration building a `MODULE` over its parameter, `e :Elt` or quantified
@@ -1253,7 +1275,8 @@ const PREFIX_CLASS: &str = "MODULE pints = ((LET zero = 0) \
      LET pm = (EVAL #($pints) -> Counter)\n\
      LET pv = (pm :| Counter)\nLET pw = (pm :| Counter)\nLET px :(pv.Carrier) = pv.zero\n";
 
-/// What a [`Statement::PartialPath`] reads, declared at the top level ahead of `SUBJECT`.
+/// What a [`Statement::PartialPath`] or a [`Statement::ViewOverName`] reads, declared at the top
+/// level ahead of `SUBJECT`.
 const PAIRED: &str = "SIG Paired FOR ALL #[Left Right] = #[(VAL left :Left) (VAL right :Right)]\n";
 
 /// The quote's code a [`Statement::Quote`] writes.
@@ -1345,6 +1368,7 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
         any::<bool>(),
         any::<bool>(),
         any::<bool>(),
+        any::<bool>(),
         prop_oneof![
             2 => Just(ModuleAt::Counter),
             1 => Just(ModuleAt::Module),
@@ -1371,18 +1395,20 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
         prop::option::weighted(0.4, closed()),
         prop::option::weighted(0.5, carrier()),
         prop::option::weighted(0.5, carrier()),
+        prop::option::weighted(0.5, carrier()),
     );
     // What `MKU` builds over a number or a string, and what `MKB` builds.
     let held = prop::option::weighted(0.6, any::<bool>());
     let built = prop::option::weighted(0.6, Just(()));
     (parameters, bodies, bindings, (held, built)).prop_map(
         |(
-            (key, list, item, module, maker, picks, module_at),
+            (key, list, item, module, maker, picks, outer, module_at),
             (local, pair, statements, both),
             bindings,
             (held, built),
         )| {
-            let (solved, elt, bound_key, bound_item, bound_module, bound_local) = bindings;
+            let (solved, elt, bound_key, bound_item, bound_module, bound_local, bound_outer) =
+                bindings;
             let elt = elt.map(|()| solved);
             let local = local && maker;
             let mut case = Resumable {
@@ -1392,6 +1418,7 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
                 module,
                 maker,
                 picks,
+                outer,
                 module_at: match module {
                     true => module_at,
                     false => ModuleAt::Counter,
@@ -1406,12 +1433,14 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
                     item: bound_item.filter(|_| item),
                     module: bound_module.filter(|_| module),
                     local: bound_local.filter(|_| local),
+                    outer: bound_outer.filter(|_| outer),
                     held: None,
                     built: None,
                 },
             };
             // A statement reads only what the program binds.
             let (module, local, pair, item) = (case.module, case.local, case.pair.is_some(), item);
+            let outer = case.outer;
             let counter = module && case.module_at != ModuleAt::Module;
             case.statements.retain(|statement| match statement {
                 // A path reads a type member `Module` declares none of.
@@ -1427,7 +1456,11 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
                 | Statement::HeldPinned
                 | Statement::ViewParameter
                 | Statement::ViewInPlace
+                | Statement::PassAlias
+                | Statement::PassCaptured
+                | Statement::PassRetyped
                 | Statement::Quote(Quoted::DollarModule) => module,
+                Statement::PassMember | Statement::PassSurfaced => outer,
                 Statement::UsingHead => picks,
                 Statement::Call(Argument::NZero) => local,
                 Statement::Annotated(Typed::Item) | Statement::Ascribed(Typed::Item) => item,
@@ -1555,12 +1588,22 @@ impl EnclosedBound {
 /// a signature type, which makes `x` a module binder in a fresh load with the binding declared.
 pub(super) fn called() -> impl Strategy<Value = (Resumable, String)> {
     let signature = prop::bool::weighted(0.3);
-    (resumable(), carried(), carried(), carrier(), signature).prop_map(
-        |(mut case, (elt, x), (key, k), module, signature)| {
+    (
+        resumable(),
+        carried(),
+        carried(),
+        carrier(),
+        carrier(),
+        signature,
+    )
+        .prop_map(|(mut case, (elt, x), (key, k), module, outer, signature)| {
             case.picks = false;
             (case.statements).retain(|statement| !matches!(statement, Statement::UsingHead));
             if (case.module || case.maker || signature) && case.bound.module.is_none() {
                 case.bound.module = Some(module);
+            }
+            if case.outer && case.bound.outer.is_none() {
+                case.bound.outer = Some(outer);
             }
             let x = match signature {
                 true => Resumable::declared("m"),
@@ -1585,10 +1628,12 @@ pub(super) fn called() -> impl Strategy<Value = (Resumable, String)> {
             if case.maker {
                 arguments.push(format!("(FN :{{}} -> Counter = #({declared}))"));
             }
+            if case.outer {
+                arguments.push(Resumable::declared("o"));
+            }
             let call = format!("PRINT (SUBJECT {})\n", arguments.join(" AND "));
             (case, call)
-        },
-    )
+        })
 }
 
 /// A closed type beside a literal that carries exactly it: a scalar, a list of one element, or a
@@ -1688,6 +1733,11 @@ fn statement() -> impl Strategy<Value = Statement> {
         1 => Just(Statement::RepeatedGuard),
         1 => Just(Statement::Read),
         1 => Just(Statement::HeldMember),
+        1 => Just(Statement::PassAlias),
+        1 => Just(Statement::PassCaptured),
+        1 => Just(Statement::PassRetyped),
+        1 => Just(Statement::PassMember),
+        1 => Just(Statement::PassSurfaced),
         1 => Just(Statement::HeldTwice),
         1 => Just(Statement::HeldInPlace),
         1 => Just(Statement::HeldPinned),
@@ -1698,6 +1748,7 @@ fn statement() -> impl Strategy<Value = Statement> {
         1 => Just(Statement::ViewParameter),
         1 => Just(Statement::ViewInPlace),
         1 => Just(Statement::ViewLocal),
+        1 => Just(Statement::ViewOverName),
         1 => Just(Statement::Unfolding),
         1 => any::<bool>().prop_map(Statement::UnfoldModule),
         1 => any::<bool>().prop_map(Statement::UndecidedModule),
@@ -1730,7 +1781,11 @@ const RESUMABLE_PRELUDE: &str = "SIG Counter FOR ALL #[Carrier] = \
      EXPR FOR ALL #[Tee] #(CHOOSE y :Tee) -> Module = #(MATCH y WITH #{:Number: (NZ), _: (SZ)})\n\
      EXPR #(BOTH2 x :Number AND y :Number) -> Str = #(\"nn\")\n\
      EXPR #(BOTH2 x :Number AND y :Str) -> Str = #(\"ns\")\n\
-     EXPR #(BOTH2 x :Str AND y :Any) -> Number = #(1)\n";
+     EXPR #(BOTH2 x :Str AND y :Any) -> Number = #(1)\n\
+     SIG Outer = #[(VAL inner :Counter)]\n\
+     EXPR #(TELLS x :Number) -> Str = #(\"n\")\n\
+     EXPR #(TELLS x :Any) -> Str = #(\"a\")\n\
+     EXPR #(GIVE c :Counter) -> Str = #(TELLS c.zero)\n";
 
 impl Resumable {
     /// The program, `SUBJECT` written over every unknown — and, beside it, each type the binding
@@ -1769,6 +1824,7 @@ impl Resumable {
         match (name, self.module_at) {
             ("m", ModuleAt::Module) => "Module",
             ("m", ModuleAt::Meet) => "(Counter & Zeroed)",
+            ("o", _) => "Outer",
             _ => "Counter",
         }
     }
@@ -1787,6 +1843,16 @@ impl Resumable {
                 continue;
             }
             out += &match self.bound.module_of(name) {
+                // `o`'s module holds a `Counter` module as its `inner`.
+                Some((carrier, zero)) if name == "o" => format!(
+                    "MODULE {declared}inner = ((LET Carrier = {}) (LET zero = {zero}) \
+                     (LET succ = (FN :{{x :Carrier}} -> Carrier = #(x))))\n\
+                     MODULE {declared} = ((LET inner = {declared}inner))\n\
+                     LET {} :Outer = {declared}\n",
+                    ascribed(carrier, &[]),
+                    Self::stamped(name),
+                    declared = Self::declared(name),
+                ),
                 Some((carrier, zero)) => format!(
                     "MODULE {} = ((LET Carrier = {}) (LET zero = {zero}) \
                      (LET succ = (FN :{{x :Carrier}} -> Carrier = #(x))))\n\
@@ -1832,7 +1898,12 @@ impl Resumable {
         if self.picks {
             parameters.push("p :Picks".to_string());
         }
-        if (self.statements.iter()).any(|statement| matches!(statement, Statement::PartialPath)) {
+        if self.outer && restart.outer.is_none() {
+            parameters.push("o :Outer".to_string());
+        }
+        if (self.statements.iter())
+            .any(|statement| matches!(statement, Statement::PartialPath | Statement::ViewOverName))
+        {
             out += PAIRED;
         }
         if (self.statements.iter()).any(|statement| matches!(statement, Statement::PrefixClass)) {
@@ -1844,6 +1915,9 @@ impl Resumable {
         );
         if self.module && restart.module.is_some() {
             out += &format!("  LET m = {}\n", Self::stamped("m"));
+        }
+        if self.outer && restart.outer.is_some() {
+            out += &format!("  LET o = {}\n", Self::stamped("o"));
         }
         if self.local {
             match &restart.local {
@@ -1953,6 +2027,15 @@ impl Statement {
                 format!("LET s{index} = (MATCH x WITH #{{:Counter: (it.zero), _: (0)}})")
             }
             Statement::HeldMember => format!("LET s{index} = (m :! Counter).zero"),
+            Statement::PassAlias => format!("LET pa{index} = m\n  LET s{index} = (GIVE pa{index})"),
+            Statement::PassCaptured => format!(
+                "LET pf{index} = (FN :{{}} -> Any = #(GIVE m))\n  LET s{index} = (pf{index} {{}})"
+            ),
+            Statement::PassRetyped => format!("LET s{index} = (GIVE (m :! Counter))"),
+            Statement::PassMember => format!("LET s{index} = (GIVE o.inner)"),
+            Statement::PassSurfaced => {
+                format!("LET s{index} = (USING (o :! Outer) SCOPE (GIVE inner))")
+            }
             Statement::HeldTwice => format!("LET s{index} = ((m :! Counter) :! Counter).zero"),
             Statement::HeldInPlace => format!("(m :! Counter)\n  LET s{index} = [(m :! Counter)]"),
             Statement::HeldPinned => {
@@ -1983,6 +2066,11 @@ impl Statement {
                 "MODULE lm{index} = ((LET Carrier = Number) (LET zero = 0) \
                  (LET succ = (FN :{{x :Number}} -> Number = #(x))))\n  \
                  LET v{index} = (lm{index} :| Counter)"
+            ),
+            Statement::ViewOverName => format!(
+                "MODULE lp{index} OVER #[x] = ((LET left = x) (LET right = 0))\n  \
+                 LET v{index} = (lp{index} :| (Paired WITH {{Left = Elt}}))\n  \
+                 LET r{index} = v{index}.right"
             ),
             Statement::Unfolding => format!(
                 "EXPR FOR ALL #[Tee] #(UNF{letter} y :Tee) -> Tee = #(y)\n  \

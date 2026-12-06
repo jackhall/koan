@@ -210,10 +210,10 @@ A rule with a discrete door is laid whole as a **stored site question**
 **asks**, the questions it may ask, written over names; a **decision
 function** from their answers to its outcome, a `SiteAnswer` that holds no
 type; and one **payload** per outcome, what the outcome writes, laid over
-names — a candidate's type, an arm's, a refusal's template. The walk runs the
-decision function with each ask answered rigidly, and an instance runs it with
-each ask answered under its binding, so the load and an instance cannot
-drift. A refusal keeps the types it was judged over the same way, and is
+names — a candidate's type and what its call passes, an arm's, a refusal's
+template. The walk runs the decision function with each ask answered
+rigidly, and an instance runs it with each ask answered under its binding, so
+the load and an instance cannot drift. A refusal keeps the types it was judged over the same way, and is
 worded by reading them, the binding written in. No statement is typed again
 under a binding: a question is the grain of work after the load.
 
@@ -406,7 +406,12 @@ does the same over its own records when it is composed.
   at every binding is decided by the text, and laid as no question.
 - **Calls.** Each candidate of a use's selection question passes its callee
   what its laid mapping says, on the candidate's arm; a call the text
-  selects passes it at the call's site.
+  selects passes it at the call's site. A module parameter's carried and
+  content names, declared at a signature or `Any`, are mapped by two terms
+  over the content tree the call passes
+  ([edges](../../design/binding-graph.md#edges)), each mentioning its leaf's
+  names bare; a bare leaf on a binder at the parameter's own declared type
+  passes the binder's two names on, and a holder its carried name alone.
 - **Holders** ([`held`](lay/held.rs)). A `LET` binder whose right-hand side
   is a call, or an `EVAL` of a module's kind, is a **holder**: a bind site of
   its own, which owns the questions reading it. So is a part held in place,
@@ -513,7 +518,10 @@ oracle.
   ([made](../dispatch/tests/made.rs)), and each a frame makes at a bind site
   under a binding the law stages ([framed](../dispatch/tests/framed.rs)),
   answers every question its node owns as the stored question decides under
-  the names the instance binds.
+  the names the instance binds. The drawn programs include a view a binder
+  holds at an application written over a `FOR ALL` name, and a module a call
+  passes on through an alias, a capture, a retype, a member read and a name a
+  `USING … SCOPE` surfaces.
 - **A run's instance answers as the stored question.** Running a generated
   program that calls `SUBJECT` with values, each instance the run's frames
   make at `SUBJECT`'s bind sites answers every question it owns as the stored
@@ -584,16 +592,13 @@ its door and no more.
   — where a type a frame closes stays warm across hops.
 - [An exhaustive check](../../roadmap/one-build/exhaustive-check.md) — an
   opt-in load that also starts from every entry, keeping only refusals.
-- [A view and a content tree under a binding](../../roadmap/one-build/views-and-trees-under-a-binding.md)
-  — a held view's static type, and the suite's door reading a tree under a
-  binding.
-- [A module passed through an alias, a capture, a retype or a member read](../../roadmap/one-build/aliases-and-captures-traced.md)
-  — a call's mapping written as a content tree, so the load makes the
-  callee's instance.
 - [A module passed through a view](../../roadmap/one-build/views-traced.md)
   — the view tree node in a call's mapping.
 - [A module passed through a member of a view or of a body that captures](../../roadmap/one-build/view-members-traced.md)
   — a member chain read past both.
+- [`Any` is opaque](../../roadmap/types/opaque-any.md) — no name kept for a
+  type a value declared `Any` carries, and a module traced through a
+  `FOR ALL` name.
 - [A module passed through a nominal value](../../roadmap/one-build/nominal-values-traced.md)
   — a record value, a variant and an arm's `it` in a call's mapping.
 - [A callee read by a member path or a call's result](../../roadmap/one-build/callees-read-by-path.md)

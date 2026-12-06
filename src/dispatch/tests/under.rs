@@ -1,7 +1,8 @@
 //! The load's facts over a run-bound name, and a frame's under a binding of it — the load's records
 //! answered by the instances the frame's bind sites make ([`Door::under`]) — read through a test
 //! door ([`Door`]) after the types' root freezes, and the renderers the stored-question laws share
-//! ([`laws`]).
+//! ([`laws`]). A frame's facts hand back the load's content and view trees; the door reads one
+//! under a binding through tree application ([`Door::content_under`], [`Door::view_tree_under`]).
 
 use crate::memory::{Bump, BumpVec, resident};
 use crate::parse::ExpressionPart;
@@ -12,7 +13,7 @@ use crate::build::lay::BaseInstances;
 use crate::memory::Lays;
 use crate::scope::{
     Address, Binding, BodyShape, Bound, EncloserWords, Facts, FactsOver, Handles, LoadFacts,
-    NameAddress, Payload, RecordSource, Segment, ShapeKind, Slot, Static, Unknown,
+    NameAddress, Payload, RecordSource, Segment, ShapeKind, Site, Slot, Static, Tree, Unknown,
 };
 use crate::symbols::{BinderSymbol, SymbolInterner};
 use crate::type_lattice::{KType, display_name};
@@ -183,6 +184,42 @@ impl<'d, 'graph: 'd> Door<'d, 'graph> {
         let refusal = refusal.display(self.symbols(), self.types).to_string();
         (facts, Some(refusal))
     }
+
+    /// The content tree of the binder at `slot` of `shape` under `staged`: the load's, with the
+    /// binding written in by tree application, as a fresh load with it declared reads it.
+    pub(super) fn content_under(
+        &self,
+        shape: &BodyShape<'_>,
+        slot: Slot,
+        staged: &[(Unknown, Bound<'d>)],
+    ) -> Option<Tree<'d>> {
+        crate::dispatch::graph::content_under(
+            self.instances(),
+            self.types,
+            self.bump,
+            shape.segment(),
+            self.bound(staged),
+            slot,
+        )
+    }
+
+    /// The tree of the view the `:|` at `site` of `shape` builds under `staged`, read alike.
+    pub(super) fn view_tree_under(
+        &self,
+        shape: &BodyShape<'_>,
+        site: Site,
+        staged: &[(Unknown, Bound<'d>)],
+    ) -> Option<Tree<'d>> {
+        crate::dispatch::graph::view_tree_under(
+            self.instances(),
+            self.types,
+            self.bump,
+            shape.segment(),
+            self.bound(staged),
+            site,
+        )
+    }
+
     /// The type `name` declares at the top level, closed.
     pub(super) fn declared(&self, name: &str) -> KType {
         let root = self.root();
@@ -903,7 +940,7 @@ pub(super) mod laws {
                 let rendered = case.render();
                 case.module_at == at
                     && case.bound.module.is_some()
-                    && ["m.zero", "(m :|", "(m :!"]
+                    && ["m.zero", "(m :|", "(m :!", "(GIVE m)", "= m\n"]
                         .iter()
                         .any(|read| rendered.contains(read))
             });
@@ -911,6 +948,39 @@ pub(super) mod laws {
                 drawn,
                 "no case binds an `m` declared at {at:?} that it reads"
             );
+        }
+    }
+
+    /// The stored laws draw each module a call passes on — through an alias, a capture, a retype,
+    /// a member read and a surfaced name — under a binding of the module: on a fixed seed, one of
+    /// 256 cases does, for each.
+    #[test]
+    fn the_stored_laws_draw_a_bound_module_passed_on() {
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
+        let mut runner = TestRunner::new_with_rng(
+            ProptestConfig::default(),
+            TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+        );
+        let strategy = super::super::generate::resumable();
+        let cases: Vec<_> = (0..256)
+            .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
+            .collect();
+        for (pass, bound) in [
+            ("(GIVE pa", "m"),
+            ("#(GIVE m)", "m"),
+            ("(GIVE (m :! Counter))", "m"),
+            ("(GIVE o.inner)", "o"),
+            ("SCOPE (GIVE inner)", "o"),
+        ] {
+            let drawn = cases.iter().any(|case| {
+                let binds = match bound {
+                    "m" => case.bound.module.is_some(),
+                    _ => case.bound.outer.is_some(),
+                };
+                binds && case.render().contains(pass)
+            });
+            assert!(drawn, "no case binds `{bound}` and passes it as `{pass}`");
         }
     }
 }

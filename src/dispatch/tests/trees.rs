@@ -583,3 +583,43 @@ fn the_load_finds_every_closed_module_tree_by_its_identity() {
         }
     });
 }
+
+/// A value name a `USING … SCOPE` surfaces is the member it names, read through the tree of the
+/// `USING`'s operand, as a `LET` of the same member read is; through a view, whose tree reads no
+/// member, it is a leaf on the block's parameter. Each is read through a `LET` aliasing it.
+#[test]
+fn a_surfaced_name_s_tree_is_the_member_read_it_names() {
+    use super::under::{opened, slot, subject};
+    use crate::scope::ShapeKind;
+    let prelude = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                   SIG Outer = #[(VAL inner :Counter)]\n\
+                   MODULE ints = ((LET zero = 0))\n\
+                   MODULE outer = ((LET inner = ints))\n\
+                   EXPR #(CHECK m :Counter) -> Any = #(m)\n";
+    let trees = |using: &str| {
+        let source = format!(
+            "{prelude}EXPR #(VIA o :Outer) -> Any = #(\n  (LET held = (o :! Outer).inner)\n  \
+             {using}\n)\nPRINT (VIA outer)\n"
+        );
+        opened(&source, |door| {
+            let via = subject(door.root());
+            let block = (via.nested_shapes().iter())
+                .map(|(_, nested)| *nested)
+                .find(|nested| nested.kind() == ShapeKind::Block)
+                .expect("the `USING` body is a block");
+            let symbols = door.symbols();
+            let held = door.load().content(via, slot(symbols, via, "held"));
+            let surfaced = door.load().content(block, slot(symbols, block, "alias"));
+            (
+                held.map(|tree| tree.identity()),
+                surfaced.map(|tree| (tree.identity(), matches!(tree, Tree::Leaf(_)))),
+            )
+        })
+    };
+    let (held, surfaced) = trees("(USING (o :! Outer) SCOPE ((LET alias = inner) (CHECK alias)))");
+    assert!(held.is_some(), "`held` holds a content tree");
+    assert_eq!(surfaced.map(|(identity, _)| identity), held);
+    let (held, surfaced) = trees("(USING (o :| Outer) SCOPE ((LET alias = inner) (CHECK alias)))");
+    let (identity, leaf) = surfaced.expect("`inner` holds a content tree");
+    assert!(leaf && Some(identity) != held, "{identity:?}");
+}

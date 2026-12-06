@@ -5,7 +5,8 @@
 //! A tree is read in a **scope**: a shape on the pass's chain, whose captures the chain's own
 //! [`follow`](super::Pass::follow) walk resolves, or a `MODULE` body the load reads a member
 //! through, whose captures are its tree's and whose top-level reads are the program's. A name is
-//! the tree of what its binder holds — a body, a knot of closures, a `LET`'s right-hand side — and
+//! the tree of what its binder holds — a body, a knot of closures, a `LET`'s right-hand side — a
+//! value name a `USING … SCOPE` surfaces the member it names read through the operand's tree, and
 //! a parameter a leaf on its binder; a type name written over names is the type value it names,
 //! which a binding closes and a call writes its points into. A member read goes through a body to
 //! the member's binding and through a leaf by extending its chain. Anything else is a leaf on the
@@ -38,8 +39,12 @@
 //!
 //! At each call the load's walk resolves to one callable body — a keyworded use it selected, or
 //! a call by name whose head's tree is a closure — it records what the call passes at each of the
-//! callee's slots ([`Traced`]): load content, or a `FOR ALL` name or parameter of the callable
-//! owning the call passed on bare, a parameter only at its callee's own closed declared type.
+//! callee's slots ([`Traced`]). A type is load content, or a `FOR ALL` name or `:Type` parameter
+//! of the callable owning the call passed on bare at its callee's own closed declared type. A
+//! module is the content tree its callee's parameter binds, the argument's retyped to the
+//! parameter's declared type, where the load follows it ([`followed`]): load content, or one leaf
+//! on a binder of a body on the call's lexical chain read through retypes at closed types and a
+//! chain of members.
 //! The [binding graph's fold](../../build/README.md#the-binding-graphs-text) reads those records as
 //! its calls' edges.
 //!
@@ -52,10 +57,10 @@ use crate::elaborate::judge::{self, NoMarks};
 use crate::memory::{BumpVec, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
-    Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource, Content,
-    Coordinate, Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding, Passing,
-    Point, Position, Revealed, Segment, Selection, ShapeError, ShapeGroupMap, ShapeKind, Site,
-    Slot, Static, StaticCallable, StaticInstance, StaticType, Store, Target, Traced, Tree, Within,
+    Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource, Coordinate,
+    Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding, Passing, Point,
+    Position, Revealed, Segment, Selection, ShapeError, ShapeGroupMap, ShapeKind, Site, Slot,
+    Static, StaticCallable, StaticInstance, StaticType, Store, Target, Traced, Tree, Within,
     part_of,
 };
 use crate::symbols::BinderSymbol;
@@ -513,6 +518,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             };
         }
         if shape.position_of(slot) == Position::PARAMETER {
+            if let Some(read) = self.surfaced_tree(scope, slot, site)? {
+                return Ok(Settled(read));
+            }
             return self.leaf_on(scope, BinderAt::Slot(slot)).map(Settled);
         }
         let tree = match shape.rhs(slot) {
@@ -531,6 +539,33 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             },
             None => Ok(Settled(tree)),
         }
+    }
+
+    /// The tree of the value name a `USING … SCOPE` body at `slot` of `scope`'s shape surfaces,
+    /// read at the part at `site`: the member it names, read through its operand's tree as the run
+    /// binds it. `None` for any other slot, and where the read gives nothing.
+    fn surfaced_tree(
+        &mut self,
+        scope: Scope<'o, 'graph>,
+        slot: Slot,
+        site: Site,
+    ) -> Read<'o, Option<Tree<'o>>> {
+        let shape = self.scope_shape(scope);
+        let (Scope::Chain(level), BinderSymbol::Value(label)) = (scope, shape.slot_name(slot))
+        else {
+            return Ok(None);
+        };
+        let Some(outer) = level.checked_sub(1) else {
+            return Ok(None);
+        };
+        let super::Entering::Surfaced(_, _, operand) = self.entering_of(outer, shape) else {
+            return Ok(None);
+        };
+        let crate::scope::Located::Part(part) = self.chain[outer].shape.located(operand) else {
+            return Ok(None);
+        };
+        let through = self.part_tree(outer, part)?;
+        self.applying().read_member(through, label, site)
     }
 
     /// The tree of the part held in place at `site` of the shape at `level`: its own, built as a
@@ -951,7 +986,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         node: &'graph KExpression<'graph>,
         coordinate: Coordinate,
         site: Site,
-    ) -> Option<(Segment, BumpVec<'p, (Slot, Passing)>)> {
+    ) -> Option<(Segment, BumpVec<'p, (Slot, Passing<'o>)>)> {
         // Content is passed only where the registration is closed.
         let Some((callee, names, quantifier_map, true)) = self.selected_body(level, coordinate)
         else {
@@ -999,17 +1034,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return;
         };
         let points = self.selection_at(level, site);
-        let mut fixed = BumpVec::with_capacity_in(passing.len(), self.scratch);
         let mut passes = BumpVec::with_capacity_in(passing.len(), self.scratch);
         for (slot, passed) in passing.iter() {
             let point = match *passed {
-                Passing::Fixed(passed) => {
-                    fixed.push((*slot, passed));
-                    passes.push((*slot, Passing::Fixed(passed)));
-                    continue;
-                }
                 Passing::Point(at) => points.and_then(|points| points.points.get(at as usize)),
-                Passing::Type(_) | Passing::Carried(_) => {
+                Passing::Fixed(_) | Passing::Type(_) | Passing::Carried(_) | Passing::Module(_) => {
                     passes.push((*slot, *passed));
                     continue;
                 }
@@ -1022,15 +1051,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             if let Some(point) = point {
                 passes.push((*slot, Passing::Type(point)));
             }
-            if let Some(passed) = point.and_then(|point| self.fixed_point(level, point)) {
-                fixed.push((*slot, passed));
-            }
         }
         let traced = Traced {
             callee,
             call: node.source,
             by_name: false,
-            fixed: collect(self.lay, fixed.iter().copied()),
             passes: collect(self.lay, passes.iter().copied()),
         };
         self.record_traced(level, site, traced);
@@ -1078,7 +1103,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return;
         };
         let scratch = self.scratch;
-        let mut fixed = BumpVec::new_in(scratch);
         let mut passing = BumpVec::new_in(scratch);
         if let DeclaredType::Scheme(_) = callable.ktype {
             for (name, index) in callable.quantifier_map.iter() {
@@ -1095,7 +1119,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         .map(|interval| interval.upper),
                 };
                 if let Some(at) = point.and_then(|point| self.fixed_point(level, point)) {
-                    fixed.push((slot, at));
                     passing.push((slot, Passing::Fixed(at)));
                 }
             }
@@ -1112,35 +1135,24 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let declared = (params.and_then(|params| params.get(name.symbol())))
                 .and_then(|declared| judge::static_of(self.types, declared));
             // Past a header the frame binds a module once retyped to the type the header shows,
-            // so only a type passes.
-            let passes = |at: &Fixed| match at {
-                Fixed::Content(Content::Type(_)) => true,
-                Fixed::Content(Content::Module { .. }) => !headed,
-                Fixed::Passed(_) => !headed || matches!(name, BinderSymbol::Type(_)),
+            // and solves a type written over names only then, so only a type the text fixes
+            // passes.
+            let passes = |at: &Passing<'_>| match at {
+                Passing::Fixed(_) => true,
+                Passing::Type(_) | Passing::Carried(_) | Passing::Module(_) => !headed,
+                Passing::Point(_) => false,
             };
-            // The trace records content alone: a type written over names passes none.
-            let argument = self.fixed_argument(level, value, declared, site);
-            if let Some(passed @ (Passing::Type(_) | Passing::Carried(_))) =
-                argument.filter(|_| !headed)
+            if let Some(passed) = self.fixed_argument(level, value, declared, site)
+                && passes(&passed)
             {
                 passing.push((slot, passed));
             }
-            let passed = match argument {
-                Some(Passing::Fixed(at)) => Some(at),
-                _ => None,
-            };
-            if let Some(at) = passed.filter(passes) {
-                fixed.push((slot, at));
-                passing.push((slot, Passing::Fixed(at)));
-            }
         }
-        fixed.sort_by_key(|(slot, _)| *slot);
         passing.sort_by_key(|(slot, _)| *slot);
         let traced = Traced {
             callee: callee.segment(),
             call: node.source,
             by_name: true,
-            fixed: collect(self.lay, fixed.iter().copied()),
             passes: collect(self.lay, passing.iter().copied()),
         };
         self.record_traced(level, site, traced);
@@ -1166,7 +1178,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// exactly, passed on. `None` for any other point.
     fn fixed_point(&self, level: usize, point: Parametric) -> Option<Fixed> {
         if let Some(closed) = judge::static_of(self.types, point) {
-            return Some(Fixed::Content(Content::Type(closed)));
+            return Some(Fixed::Type(closed));
         }
         let TypeNode::Lexical {
             level: variable, ..
@@ -1187,60 +1199,118 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// What the argument `part`, in a use in the shape at `level` at `site`, passes at a parameter
     /// of the closed declared type `declared`: at one declared `Any`, the type it carries
-    /// ([`carried_argument`](Self::carried_argument)); else a module whose static type is an exact
-    /// signature and whose tree is closed; a type value, closed or written over names; or a
-    /// parameter of the callable owning the shape, named bare, at that same closed declared type,
-    /// passed on. `None` for anything else, and where `declared` is not closed.
+    /// ([`carried_argument`](Self::carried_argument)), or a module's content tree, which its frame
+    /// binds as it is; a `FOR ALL` name or `:Type` parameter of the
+    /// callable owning the shape, named bare, at that same closed declared type, passed on; a type
+    /// value, closed or written over names; or, at a signature, the module's content tree
+    /// ([`passed_tree`](Self::passed_tree)). `None` for anything else, and where `declared` is not
+    /// closed.
     fn fixed_argument(
         &mut self,
         level: usize,
         part: &'graph ExpressionPart<'graph>,
         declared: Option<KType>,
         site: Site,
-    ) -> Option<Passing> {
+    ) -> Option<Passing<'o>> {
         let (types, shape) = (self.types, self.chain[level].shape);
         let declared = declared?;
-        if declared == KType::ANY {
+        let module = (self.part_type(level, shape.site(part)))
+            .and_then(|typed| judge::static_of(types, typed.upper))
+            .is_some_and(|closed| closed.kind_of(types) == KKind::Signature);
+        if declared == KType::ANY && !module {
             return self.carried_argument(level, part);
         }
         if let Some(slot) = self.shapes.passed_parameter(shape, part) {
             let owner = self.shape_at(self.shapes.owner(shape.segment()));
-            let own = (self.parameter_types(owner))
-                .and_then(|params| params.get(owner.slot_name(slot).symbol()))
-                .and_then(|own| judge::static_of(types, own));
-            return (own == Some(declared)).then_some(Passing::Fixed(Fixed::Passed(slot)));
+            if let BinderSymbol::Type(_) = owner.slot_name(slot) {
+                let own = (self.parameter_types(owner))
+                    .and_then(|params| params.get(owner.slot_name(slot).symbol()))
+                    .and_then(|own| judge::static_of(types, own));
+                return (own == Some(declared)).then_some(Passing::Fixed(Fixed::Passed(slot)));
+            }
         }
         match self.type_value(level, part) {
-            Some(Static::Closed(named)) => {
-                return Some(Passing::Fixed(Fixed::Content(Content::Type(named))));
-            }
+            Some(Static::Closed(named)) => return Some(Passing::Fixed(Fixed::Type(named))),
             Some(Static::Rigid { value, .. }) => return Some(Passing::Type(value)),
             Some(Static::Unknown) | None => {}
         }
-        let at = (self.part_type(level, shape.site(part)))
-            .and_then(|typed| judge::exactly(types, typed))
-            .filter(|exact| exact.kind_of(types) == KKind::Signature)?;
-        let tree = self.tree(level, part).ok()?;
-        // Only a closed tree.
-        tree.digest()?;
-        // The run's knot member: a retype's bare member, a view or a body itself.
-        let mut member = tree;
-        while let Tree::Retyped { source, .. } = member {
-            member = *source;
+        if declared != KType::ANY && declared.kind_of(types) != KKind::Signature {
+            return None;
+        }
+        let tree = self.passed_tree(level, part, declared, site)?;
+        Some(Passing::Module(resident(self.lay, tree)))
+    }
+
+    /// The content tree the module argument `part`, in a use in the shape at `level` at `site`,
+    /// binds its callee's parameter of the closed declared type `declared`, a signature or `Any`,
+    /// to: its own tree — a
+    /// part held in place's, its holder's — retyped to `declared` as the callee's frame retypes
+    /// it, where the load follows it ([`followed`]). A parameter of a callable passed bare at its
+    /// own declared type is left bare: a retype to the type it is already retyped to is none.
+    fn passed_tree(
+        &mut self,
+        level: usize,
+        part: &'graph ExpressionPart<'graph>,
+        declared: KType,
+        site: Site,
+    ) -> Option<Tree<'o>> {
+        let tree = self.part_tree(level, part).ok()?;
+        let tree = match self.own_declared(tree) {
+            Some(own) if own == declared => tree,
+            _ => (self.applying())
+                .retyped_tree(tree, declared.into(), site)
+                .ok()?,
+        };
+        followed(self.types, self.shapes, tree).then_some(tree)
+    }
+
+    /// The tree of `part`, read in the shape at `level`, as a binder holding it reads it: a part
+    /// held in place's is its holder's, which the walk recorded for it, so the inline spelling
+    /// reads as its `LET` spelling does.
+    fn part_tree(
+        &mut self,
+        level: usize,
+        part: &'graph ExpressionPart<'graph>,
+    ) -> Read<'o, Tree<'o>> {
+        let at = self.chain[level].shape.site(part);
+        let held = (self.chain[level].held.iter())
+            .find(|(held, ..)| *held == at)
+            .map(|(_, tree, tag)| (*tree, *tag));
+        match held {
+            Some((tree, tag)) => {
+                self.gather(tag);
+                Ok(tree)
+            }
+            None => self.tree(level, part),
+        }
+    }
+
+    /// The closed declared type of the parameter `tree` is a bare leaf on, where its callable's
+    /// type is closed.
+    fn own_declared(&self, tree: Tree<'o>) -> Option<KType> {
+        let Tree::Leaf(Leaf::Bound {
+            binder:
+                Binder {
+                    body,
+                    at: BinderAt::Slot(slot),
+                },
+            chain: [],
+            within: None,
+            ..
+        }) = tree
+        else {
+            return None;
+        };
+        let callable = self.shape_at(body);
+        if callable.kind() != ShapeKind::Callable
+            || callable.position_of(slot) != Position::PARAMETER
+        {
+            return None;
         }
         let own = self
-            .carried_type(super::views::Carried::Tree(member), site)
-            .ok()??;
-        debug_assert!(
-            !matches!(tree, Tree::Body { .. }) || at == own,
-            "a bare module is typed its own type: a differing annotation retypes it"
-        );
-        Some(Passing::Fixed(Fixed::Content(Content::Module {
-            content: member.digest()?,
-            at,
-            own,
-            declared,
-        })))
+            .parameter_types(callable)?
+            .get(callable.slot_name(slot).symbol())?;
+        judge::static_of(self.types, own)
     }
 
     /// What the argument `part`, read in the shape at `level`, passes at a parameter declared
@@ -1252,7 +1322,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         &mut self,
         level: usize,
         part: &'graph ExpressionPart<'graph>,
-    ) -> Option<Passing> {
+    ) -> Option<Passing<'o>> {
         let (types, shape) = (self.types, self.chain[level].shape);
         if self.type_value(level, part).is_some() {
             return None;
@@ -1494,4 +1564,45 @@ fn keeps_scheme(shape: &BodyShape<'_>, slot: Slot) -> bool {
                     .map(|form| form.id)
                     == Some(crate::parse::BuiltinShapeId::LetValue)
             })
+}
+
+/// Whether the load follows `tree`, a module's content tree a call passes: one whose term over the
+/// caller's names a binding can apply to the content a run binds. It is load content, a closed tree
+/// whose bare member is a body or a view; a retype at a closed type over a followed tree; a leaf on
+/// a binder of a body on the call's lexical chain, read through any chain of members; or the
+/// holder of a call the load does not unfold, which passes what an answer gives the holder.
+///
+/// A leaf on a block's parameter — a `MATCH` arm's `it`, a surfaced name its operand's tree reads
+/// nothing for — is not followed, nor is a view over a leaf, a wrapping body or knot over one, or a
+/// leaf of another run. Those are the
+/// [view](../../../roadmap/one-build/views-traced.md),
+/// [nominal value](../../../roadmap/one-build/nominal-values-traced.md) and
+/// [partial evaluation](../../../roadmap/one-build/partial-evaluation.md) items'.
+fn followed(
+    types: &crate::values::Chain<'_, '_, '_, '_>,
+    shapes: &crate::scope::Shapes<'_>,
+    tree: Tree<'_>,
+) -> bool {
+    let on_block_parameter = |binder: Binder| {
+        let shape = shapes.shape_at(binder.body);
+        shape.kind() == ShapeKind::Block
+            && matches!(binder.at, BinderAt::Slot(slot) if shape.position_of(slot) == Position::PARAMETER)
+    };
+    match tree {
+        _ if tree.closed() => matches!(tree.bare(), Tree::Body { .. } | Tree::View { .. }),
+        Tree::Retyped {
+            carried, source, ..
+        } => judge::static_of(types, carried).is_some() && followed(types, shapes, *source),
+        Tree::Leaf(Leaf::Bound {
+            binder,
+            within: None,
+            ..
+        }) => !on_block_parameter(binder),
+        Tree::Leaf(Leaf::Call {
+            holder: Some(holder),
+            chain: [],
+            ..
+        }) => !on_block_parameter(holder),
+        _ => false,
+    }
 }

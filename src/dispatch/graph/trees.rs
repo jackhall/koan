@@ -276,8 +276,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     /// tree retyped to a `declared` written over names, is keyed on the type it is retyped to,
     /// which the run retypes one value to one way and a binding closes by retyping again; a closed
     /// one whose own type the load does not know is a leaf no binder names, at `site`. A digest is
-    /// a scalar, which keeps its type, or a type value, which a kind may re-stamp: its tree is then
-    /// such a leaf.
+    /// a scalar, which keeps its type, a type value, which a kind may re-stamp — its tree is then
+    /// such a leaf — or a module a frame binds, retyped as a body is.
     pub fn retyped_tree(
         &mut self,
         tree: Tree<'o>,
@@ -289,7 +289,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         if let Tree::Leaf(Leaf::Unnamed(_)) = tree {
             return Ok(tree);
         }
-        if let Tree::Digest(..) | Tree::TypeValue { .. } = tree {
+        if let Tree::Digest(_, None) | Tree::TypeValue { .. } = tree {
             // A type value retyped to a kind may take it, and its digest names its kind. A
             // run-bound variable is a kind only as a binding gives it: the tree is keyed at it,
             // which a binding retypes it to closed.
@@ -329,7 +329,9 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 };
                 (tree, own)
             }
-            Tree::Body { .. } | Tree::View { .. } => (tree, self.carried(tree, site)?),
+            Tree::Body { .. } | Tree::View { .. } | Tree::Digest(_, Some(_)) => {
+                (tree, self.carried(tree, site)?)
+            }
             _ => (tree, None),
         };
         Ok(match own {

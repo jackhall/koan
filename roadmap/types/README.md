@@ -34,6 +34,7 @@ hand.
 - [A member read through a view](member-reads-through-views.md)
 - [A module pinned at its paths however it is held](module-binder-by-hold.md)
 - [A nested projection](nested-projection.md)
+- [`Any` is opaque](opaque-any.md)
 - [The overlap check over a parametric registration](parametric-overlap.md)
 - [A scheme inside a type over an encloser's names](schemes-inside-types.md)
 - [A solve reports what it could not establish](solve-reports-what-it-could-not-establish.md)
@@ -70,12 +71,6 @@ as surprises, not scheduled.
   type for a type value — the type whose one value is the type value `Number` —
   would carry the denoted type through ordinary static typing. It is a
   [type lattice](../../lattice/src/types/README.md) change.
-- **An instance site refused over an `Any` argument does not say how to fix
-  it.** Where an argument at most `Any` is among those that solve an instance
-  site's variables, the load refuses the site with "nothing fixes `Elt` here"
-  ([instance sites](../../src/dispatch/README.md#static-types)). The message
-  could name the argument and ask for a `FOR ALL` name on the declaration
-  that binds it, or on a helper where nothing binds it.
 - **A family cannot state its variance.** Every type-constructor family is
   covariant in its parameters, so a
   [parameterized union](../../src/elaborate/README.md#families) placing a
@@ -84,26 +79,6 @@ as surprises, not scheduled.
   is refused. Admitting one needs either a variance annotation on the
   declarator — contravariant, or invariant for a pin — or inference over its
   variants, and an order whose application arm reads each parameter's variance.
-- **Whether `Module` and `Code` should re-stamp.** Every type that is one type
-  re-stamps a value at itself, `Type` included, but `Module` and `Code`, the
-  types every module and every quote satisfies, re-stamp nothing
-  ([the type memo](../../src/values/README.md#the-type-memo-and-satisfies)).
-  Were `Module` to re-stamp, a `-> Module` functor would hide all of its
-  result's members. A quantifier does not stand in: a `FOR ALL #{Out: Module}`
-  name only the return reads is solved to its bound, `Module`, so `-> Out`
-  would hide them too. Each such functor would declare its result's signature
-  or return `Any`. Undecided.
-- **Whether a callable may declare an `Any` return.** `-> Any` opts a
-  callable out of its return check
-  ([functions](../../tutorial/04-functions.md)): the value keeps the type it
-  carries, as it does under `-> Module` and `-> Code`. A call's type is then
-  not its declaration's, so the caller's binder is typed by an answer inside
-  the callee, through the results chained across calls and the rule for a
-  tail loop ([edges](../../design/binding-graph.md#edges)). Refusing
-  `-> Any` would have every callable state what it returns. It removes none
-  of that typing while `-> Module` stands, the entry above seen from its
-  other side, and the tutorial's chapters on errors and quoting lean on
-  `-> Any` throughout. Undecided.
 - **Anonymous structural recursion in types.** A data cycle ties only through
   a callable or a tagged nominal value
   ([the tie](../../src/knot/README.md#the-tie)), so `LET a = [1 a]` or a ring of

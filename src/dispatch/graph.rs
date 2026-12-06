@@ -21,7 +21,9 @@
 //!   and the contents the binding gives the names a recipe reads, its content tree substituted
 //!   under the binding ([`Modules`]).
 //! - [`apply`] writes a binding into a term, each name it leaves open written as its open
-//!   variable, and refuses where a derived name's rule cannot compute over the content.
+//!   variable, and refuses where a derived name's rule cannot compute over the content. A module
+//!   a call passes by its content tree is applied through tree application, as a frame binds the
+//!   callee's parameter; a leaf a binding gives a carried type alone passes that type retyped.
 //! - [`union`] and [`rigid`] are the crate's union of contents and an answered name's rigid.
 //! - [`GraphDomain`] is the crate's domain over a base's [`GraphFacts`]: each of the above over
 //!   the names the fold laid ([the fold](crate::build::lay)), which also classes each name a term
@@ -637,7 +639,16 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
                 each(typed.upper.into());
                 (variables.iter()).for_each(|(name, _)| each(self.facts.name(*name).upper.into()));
             }
-            GraphTerm::Module { .. } => {}
+            GraphTerm::Tree {
+                tree,
+                declared,
+                binders,
+                ..
+            } => {
+                crate::scope::tree_types(tree, each);
+                each(declared.into());
+                (binders.iter()).for_each(|name| each(self.facts.name(*name).upper.into()));
+            }
         });
         match *self.facts.term(term) {
             // A module binder's name left open passes nothing: only a type name is open.
@@ -671,21 +682,36 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
                     _ => (lower == upper).then_some(Content::Type(upper)),
                 }
             }
-            GraphTerm::Module {
-                content,
+            GraphTerm::Tree {
+                tree,
                 segment,
                 site,
+                declared,
+                binders,
+                carried,
             } => {
+                let mut named = BumpVec::with_capacity_in(binders.len(), self.scratch);
+                for name in binders {
+                    named.push(self.named(*name, None, binding.get(*name)));
+                }
                 let modules = Modules {
                     facts: self.facts,
                     load: self.load,
                     segment,
                 };
-                let bare = modules.bare(self.types, self.scratch, self.naming, content, site)?;
-                Some(Content::Module {
-                    digest: content,
-                    bare,
-                })
+                let passed = passed(
+                    (self.types, self.scratch, self.naming),
+                    modules,
+                    (tree, site),
+                    declared,
+                    &named,
+                );
+                match carried {
+                    true => passed.carried.map(Content::Carried),
+                    false => {
+                        (passed.content).map(|(digest, bare)| Content::Module { digest, bare })
+                    }
+                }
             }
             GraphTerm::Type { ty, variables, .. } => {
                 self.applied(ty, variables, binding).map(Content::Type)
@@ -729,6 +755,96 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
             | (NameKind::Content, Content::Module { .. }) => true,
             _ => false,
         }
+    }
+}
+
+/// What the module a call passes by its content tree `tree`, written at `site` of the body
+/// `modules` reads, gives its callee's carried and content names, where `named` gives the tree's
+/// binders their contents. Where the binding closes the tree, tree application gives what a frame
+/// binds the callee's parameter to: the type it carries, and its bare member's digest beside its
+/// bare signature and sealing. Where it does not, a leaf read through no member whose binding
+/// gives a carried type alone — a holder's, or a parameter declared `Any` — passes that type,
+/// retyped as the run retypes it, and no content. Where the carried type does not fit `declared`,
+/// the callee's parameter's, the run refuses before the call, and nothing passes.
+fn passed<'g>(
+    (types, scratch, naming): (&'g Chain<'_, '_, '_, 'g>, BumpAllocator<'g>, Naming<'_>),
+    modules: Modules<'_, 'g>,
+    (tree, site): (&'g crate::scope::Tree<'g>, crate::scope::Site),
+    declared: KType,
+    named: &[Named<'g>],
+) -> Passed<'g> {
+    let writes = Writes {
+        written: &[],
+        named,
+        modules: Some(modules),
+        naming,
+    };
+    let (held, module) = match modules.passed(types, scratch, &writes, *tree, site) {
+        Some(operand) => (operand.held, operand.digest.zip(operand.bare)),
+        None => {
+            let leaf = (named.iter()).find_map(|named| match named.content {
+                Some(Content::Carried(carried)) => Some(carried),
+                _ => None,
+            });
+            (
+                leaf.and_then(|leaf| carried_through(types, scratch, *tree, leaf)),
+                None,
+            )
+        }
+    };
+    match held {
+        Some(held)
+            if crate::elaborate::judge::fits(
+                &crate::elaborate::judge::NoMarks,
+                types,
+                scratch,
+                held,
+                declared,
+            ) =>
+        {
+            Passed {
+                carried: Some(held),
+                content: module,
+            }
+        }
+        _ => Passed {
+            carried: None,
+            content: None,
+        },
+    }
+}
+
+/// What a module a call passes gives its callee's names ([`passed`]): its carried name the type
+/// the module carries, and its content name the module's digest beside its bare signature and
+/// sealing, each where the binding gives it.
+struct Passed<'c> {
+    carried: Option<KType>,
+    content: Option<(ContentDigest, Bare<'c>)>,
+}
+
+/// The type a value carrying `leaf`, the type its binding gives the one leaf of `tree`, carries once
+/// retyped through each retype over the leaf, inside out, as tree application retypes a closed
+/// tree. `None` where the leaf is read through a member, or the tree is no such chain of retypes.
+fn carried_through(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    tree: crate::scope::Tree<'_>,
+    leaf: KType,
+) -> Option<KType> {
+    use crate::scope::{Leaf, Tree};
+    match tree {
+        Tree::Retyped {
+            carried, source, ..
+        } => {
+            let own = carried_through(types, scratch, *source, leaf)?;
+            let to = types.concrete(carried)?;
+            match crate::values::retypes_by_header(types, to) {
+                true => crate::values::retype_target(types, scratch, own.into(), to).as_type(),
+                false => Some(own),
+            }
+        }
+        Tree::Leaf(Leaf::Bound { chain: [], .. } | Leaf::Call { chain: [], .. }) => Some(leaf),
+        _ => None,
     }
 }
 
@@ -1008,18 +1124,18 @@ pub(super) fn instance<'graph>(
     instances.instance(node, &binding, &domain, into)
 }
 
-/// `ty`, a type a base record names, read in the body `segment`, with `binding` written in: each
-/// type name's closed type at its level, and each module binder's carried type and module, which
-/// module substitution reads through the class recipes the fold laid. A derived name is the
+/// What `binding` writes, read in the body `segment`, handed to `with`: each type name's closed
+/// type at its level, and each module binder's carried type and module, which module substitution
+/// and tree application read through the class recipes the fold laid. A derived name is the
 /// load's; a name a rule mints over the binding is kept in `scratch`.
-pub(super) fn rebound_under(
-    instances: &Instances<'_>,
+fn with_writes<'graph: 'g, 'g, R>(
+    instances: &Instances<'graph>,
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     segment: crate::scope::Segment,
-    binding: crate::scope::Binding<'_>,
-    ty: DeclaredType<Parametric>,
-) -> crate::scope::Closed {
+    binding: crate::scope::Binding<'g>,
+    with: impl FnOnce(&Writes<'_, '_, 'g>) -> R,
+) -> R {
     let load = instances.load;
     let shapes = load.shapes();
     let minted = Minted::new(scratch);
@@ -1078,36 +1194,7 @@ pub(super) fn rebound_under(
             }
         }
     }
-    // What the binding closes a type to is a function of the body, the type and what the binding
-    // binds: where all three last, it is kept, as a view is, for a later frame to read back.
-    let lasting = types.in_root(ty)
-        && (named.iter()).all(|named| {
-            named
-                .content
-                .is_none_or(|content| lasts(types, load, content))
-        });
-    let mut entries = BumpVec::with_capacity_in(binding.entries().len(), scratch);
-    let keyed = lasting
-        && binding.entries().iter().all(|(unknown, bound)| {
-            let key = match *bound {
-                crate::scope::Bound::Type(closed) | crate::scope::Bound::Carried(closed) => {
-                    Some((*unknown, closed, None))
-                }
-                crate::scope::Bound::Module { carried, tree } => tree
-                    .digest()
-                    .map(|digest| (*unknown, carried, Some(digest))),
-            };
-            key.map(|key| entries.push(key)).is_some()
-        });
-    let key = keyed.then(|| ClosedKey {
-        segment,
-        ty,
-        binding: &entries,
-    });
-    if let Some(closed) = key.and_then(|key| instances.kept_closed(key)) {
-        return closed;
-    }
-    let writes = Writes {
+    with(&Writes {
         written: &written,
         named: &named,
         modules: Some(Modules {
@@ -1116,19 +1203,98 @@ pub(super) fn rebound_under(
             segment,
         }),
         naming,
-    };
-    let closed = rebound(types, scratch, ty, &writes);
-    #[cfg(test)]
-    CLOSED_FRESH.with(|count| count.set(count.get() + 1));
-    let kept = match closed {
-        crate::scope::Closed::Type(ty) => types.in_root(ty),
-        crate::scope::Closed::Partial(ty) => types.in_root(ty),
-        crate::scope::Closed::Same => true,
-    };
-    if let Some(key) = key.filter(|_| kept) {
-        instances.keep_closed(key, closed);
-    }
-    closed
+    })
+}
+
+/// `ty`, a type a base record names, read in the body `segment`, with `binding` written in
+/// ([`with_writes`]). What it closes to is kept where it lasts as long as the load.
+pub(super) fn rebound_under(
+    instances: &Instances<'_>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    segment: crate::scope::Segment,
+    binding: crate::scope::Binding<'_>,
+    ty: DeclaredType<Parametric>,
+) -> crate::scope::Closed {
+    with_writes(instances, types, scratch, segment, binding, |writes| {
+        let load = instances.load;
+        let named = writes.named;
+        // What the binding closes a type to is a function of the body, the type and what the
+        // binding binds: where all three last, it is kept, as a view is, for a later frame to read
+        // back.
+        let lasting = types.in_root(ty)
+            && (named.iter()).all(|named| {
+                named
+                    .content
+                    .is_none_or(|content| lasts(types, load, content))
+            });
+        let mut entries = BumpVec::with_capacity_in(binding.entries().len(), scratch);
+        let keyed = lasting
+            && binding.entries().iter().all(|(unknown, bound)| {
+                let key = match *bound {
+                    crate::scope::Bound::Type(closed) | crate::scope::Bound::Carried(closed) => {
+                        Some((*unknown, closed, None))
+                    }
+                    crate::scope::Bound::Module { carried, tree } => tree
+                        .digest()
+                        .map(|digest| (*unknown, carried, Some(digest))),
+                };
+                key.map(|key| entries.push(key)).is_some()
+            });
+        let key = keyed.then(|| ClosedKey {
+            segment,
+            ty,
+            binding: &entries,
+        });
+        if let Some(closed) = key.and_then(|key| instances.kept_closed(key)) {
+            return closed;
+        }
+        let closed = rebound(types, scratch, ty, writes);
+        #[cfg(test)]
+        CLOSED_FRESH.with(|count| count.set(count.get() + 1));
+        let kept = match closed {
+            crate::scope::Closed::Type(ty) => types.in_root(ty),
+            crate::scope::Closed::Partial(ty) => types.in_root(ty),
+            crate::scope::Closed::Same => true,
+        };
+        if let Some(key) = key.filter(|_| kept) {
+            instances.keep_closed(key, closed);
+        }
+        closed
+    })
+}
+
+/// The content tree of the binder at `slot` of the body `segment` under `binding`: the load's,
+/// with the binding written in by tree application ([`Modules::content_under`]). The suite's
+/// oracle; a frame reads the load's tree.
+#[cfg(test)]
+pub(super) fn content_under<'g: 'x, 'x, 'tier: 'x>(
+    instances: &Instances<'g>,
+    types: &'x Chain<'tier, '_, '_, 'x>,
+    scratch: BumpAllocator<'x>,
+    segment: crate::scope::Segment,
+    binding: crate::scope::Binding<'x>,
+    slot: crate::scope::Slot,
+) -> Option<crate::scope::Tree<'x>> {
+    with_writes(instances, types, scratch, segment, binding, |writes| {
+        (writes.modules?).content_under(writes, types, scratch, slot)
+    })
+}
+
+/// The tree of the view the `:|` at `site` of the body `segment` builds under `binding`, read
+/// alike ([`Modules::view_tree_under`]).
+#[cfg(test)]
+pub(super) fn view_tree_under<'g: 'x, 'x, 'tier: 'x>(
+    instances: &Instances<'g>,
+    types: &'x Chain<'tier, '_, '_, 'x>,
+    scratch: BumpAllocator<'x>,
+    segment: crate::scope::Segment,
+    binding: crate::scope::Binding<'x>,
+    site: crate::scope::Site,
+) -> Option<crate::scope::Tree<'x>> {
+    with_writes(instances, types, scratch, segment, binding, |writes| {
+        (writes.modules?).view_tree_under(writes, types, scratch, site)
+    })
 }
 
 #[cfg(test)]

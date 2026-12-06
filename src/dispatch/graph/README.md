@@ -30,7 +30,13 @@ answered name no answer gives content is its rigid, named by its address too.
   a rigid is freshened apart from every other, so no judgement relates two.
 - **Apply.** `apply` writes a binding into a term, each name it leaves open
   written as its open variable, and gives nothing where a derived name's rule
-  cannot compute over the content.
+  cannot compute over the content. A module a call passes by its content tree
+  is applied by tree application, giving the callee's carried and content
+  names what a frame binds its parameter to. Where the binding leaves the
+  tree open but gives its one leaf, read through no member, a carried type
+  alone, the carried name gets that type retyped as the run retypes it. Where
+  the carried type does not fit the parameter's declared type, nothing
+  passes: the run refuses before the call.
 - **Arrives.** A content arrives at a holder only where a run binding the
   holder at its site would bind exactly it, by the name's kind: a type name a
   concrete type, a carried name the type a module carries, a content name a

@@ -101,11 +101,12 @@ pub use question::{
     Answer, Levels, LevelsOver, Posed, Question, StoreBinds, answer, free_variables, is_module,
     rebound, unsatisfiable,
 };
+pub(crate) use record_types::tree_types;
 pub use record_types::{CloseLaying, Closed, Closer, Laying, Named, rebuilt_closed};
 pub use records::{
-    AtRun, BodyAt, BodyRef, Born, CaptureRead, Closing, CodeSyntax, ComposedRoot, Content, Facts,
-    FactsOver, Fixed, Folds, Held, Holder, Layers, LoadFacts, LoadRecords, NamedVariable, Restamp,
-    Retypes, Traced, Typed, UnitFacts, UnitRecord, UseRead, Written, reads_module_binders,
+    AtRun, BodyAt, BodyRef, Born, CaptureRead, Closing, CodeSyntax, ComposedRoot, Facts, FactsOver,
+    Fixed, Folds, Held, Holder, Layers, LoadFacts, LoadRecords, NamedVariable, Restamp, Retypes,
+    Traced, Typed, UnitFacts, UnitRecord, UseRead, Written, reads_module_binders,
 };
 #[cfg(test)]
 pub(crate) use records::{REBOUND, RIGID_AT_RUN, RecordSource, TERM_PROBES, rigid_at_run};

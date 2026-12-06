@@ -26,7 +26,7 @@ The story across [the build](../src/build/README.md), which types the text,
 | **`SiteAnswer`** | one `SiteQuestion` answered under a binding: the candidate, the arm, the type, settled, or a refusal |
 | **`NameQuestion`** | one judgement about a bound name, or relating a few, with finitely many answers, asked while answering a `SiteQuestion`: does `Elem` fit `Number`? |
 | **`BindsAfter`** edge | this bind site binds later than that one |
-| **`PassesName`** edge | a call gives a callee's bound name its content: the caller's name itself, a type built over the caller's names, or content the text fixes; an **onward call** gives a holder's names their arrival, into the holder's own `BindingNode` |
+| **`PassesName`** edge | a call gives a callee's bound name its content: the caller's name itself, a type built over the caller's names, content the text fixes, or a module's content tree over the caller's names; an **onward call** gives a holder's names their arrival, into the holder's own `BindingNode` |
 | **`AnswersName`** edge | an answer gives an answered name its type: on the arm of the question that decides it, through a call, from the callee's result, or on a site, as a `MATCH` on a value gives the union of its arms |
 | **`AnswerBranch`** edge | an answer chooses which `BindingNode`s follow |
 | **`OpenCaller`** | a mark on a `BindingNode` whose callers the text cannot list: a callable that escapes, one offered to code an `EVAL` runs, a callee reached through a value |
@@ -315,6 +315,34 @@ instance may be made at a type still open over the caller's names: `KEEP`'s
 instance at `LIST OF Item` answers whatever holds for every `Item`, and a
 refusal that holds for every `Item` is found there.
 
+A module argument passes as the **content tree** its callee's parameter binds
+([the load and the run](modules.md#the-load-and-the-run)): the argument's tree,
+read through a `LET` alias, a capture, a member read and a name a
+`USING … SCOPE` surfaces, retyped to the parameter's closed declared type. Its
+one leaf, if any, is a binder of a body on the call's lexical chain, or the
+holder of a call the load does not unfold. The edge applies the tree under the
+caller's binding, so the callee's carried and content names are what a frame
+of the run binds, digest for digest. Where the binding does not close the
+tree, as over a parameter declared `:Any` or a holder, whose binding gives a
+carried type alone, a leaf read through no member passes that type, retyped as
+the run retypes it, to the callee's carried name, and its content name stays
+open. Under
+
+```text
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE strs = ((LET zero = "a"))
+EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(USE m :Counter) -> Any = #(NEEDS m.zero)
+EXPR #(VIA g :Counter) -> Any = #(
+  (LET h = g)
+  (USE h)
+)
+PRINT (VIA strs)
+```
+
+`VIA`'s call gives `USE`'s names `strs` retyped to `Counter`, and `USE`'s
+instance refuses the load.
+
 **`AnswersName`** is how a type reaches an answered name. A caller reads its
 callee's result through the name its statement binds, and never through the
 callee's instance:
@@ -584,3 +612,5 @@ is a reference that evaluates the same graph from scratch.
   — a `FOR ALL` bound inside a type that names an encloser's name.
 - [Partial evaluation of the top level](../roadmap/one-build/partial-evaluation.md)
   — values decided at build, over this graph.
+- [`Any` is opaque](../roadmap/types/opaque-any.md) — no name for the type a
+  value declared `Any` carries, and a call typed by its declaration.

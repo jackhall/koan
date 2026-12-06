@@ -190,6 +190,17 @@ fn identity<'a, S: RecordSource<'a>>(
     (facts.content(f, slot(door.symbols(), f, name))).map(|tree| tree.identity())
 }
 
+/// [`identity`] of the content tree the binder `name` of `SUBJECT` holds under `staged`, read
+/// through the door.
+fn identity_under<'d>(
+    door: &Door<'d, '_>,
+    staged: &[(Unknown, Bound<'d>)],
+    name: &str,
+) -> Option<Identity> {
+    let f = subject(door.root());
+    (door.content_under(f, slot(door.symbols(), f, name), staged)).map(|tree| tree.identity())
+}
+
 /// The site of the node `LET name = <node>` binds in `shape`.
 fn node_of(symbols: &SymbolInterner, shape: &BodyShape<'_>, name: &str) -> Site {
     let Some(ExpressionPart::Expression(node)) = shape.rhs(slot(symbols, shape, name)) else {
@@ -530,7 +541,6 @@ fn a_module_over_a_run_bound_name_is_its_signature_over_the_name() {
 /// tree a binding closes: open at the load, closed under a binding, and over an alias the tree a
 /// fresh load with the name declared reads.
 #[test]
-#[ignore = "the door reads no content tree under a binding: `Facts::content` is the load's record"]
 fn a_module_capturing_a_run_bound_name_closes_its_tree_under_a_binding() {
     let bodies = [
         "#(SUBJECT x :Elt) -> Any = #(\n  MODULE md0 OVER #[Elt] = (LET f = 7)\n  md0\n)\n",
@@ -546,8 +556,10 @@ fn a_module_capturing_a_run_bound_name_closes_its_tree_under_a_binding() {
             );
             let held = "`md0` holds a content tree";
             let load = door.load().content(f, at).expect(held);
-            let under = (door.under(f, &[(elt, Bound::Type(KType::NUMBER))])).expect("no refusal");
-            (load.closed(), under.content(f, at).expect(held).identity())
+            let staged = [(elt, Bound::Type(KType::NUMBER))];
+            (door.under(f, &staged)).expect("no refusal");
+            let under = door.content_under(f, at, &staged).expect(held);
+            (load.closed(), under.identity())
         });
         assert!(!load, "the load's tree is open over `Elt`:\n{body}");
         assert!(matches!(under, Identity::Closed(_)), "{under:?}\n{body}");
@@ -637,7 +649,6 @@ fn a_module_held_in_place_is_refused_by_a_binding_as_a_fresh_load_refuses_it() {
 /// A record holding a content tree with a leaf on a module parameter names the parameter: under a
 /// binding of it, its tree reads as the bound module's, as a fresh load reads it.
 #[test]
-#[ignore = "the door reads no content tree under a binding: `Facts::content` is the load's record"]
 fn binding_a_module_parameter_substitutes_it_into_the_trees_its_records_hold() {
     let source = format!(
         "{COUNTER}{STAMPED_COUNTER}\
@@ -654,10 +665,11 @@ fn binding_a_module_parameter_substitutes_it_into_the_trees_its_records_hold() {
             Bound::Type(_) | Bound::Carried(_) => unreachable!("`stamped` is a module"),
         };
         let staged = [(unknown(symbols, step, "m"), framed(door, "stamped", "ints"))];
-        let under = (door.under(step, &staged)).expect("the binding refuses nothing");
+        (door.under(step, &staged)).expect("the binding refuses nothing");
         (
             before,
-            under.content(step, n).map(|tree| tree.identity()),
+            door.content_under(step, n, &staged)
+                .map(|tree| tree.identity()),
             bound,
         )
     });
@@ -732,28 +744,10 @@ fn an_eval_frame_types_its_code_over_its_dollar_names_as_they_bind() {
     });
 }
 
-/// A quote's `$` capture of a module binder is bound as its source: under `r` bound to `ints`,
-/// `USE`'s code types `$r.zero` as a binding of `$r` itself does.
-#[test]
-#[ignore = "the door binds no quote's `$` capture from its source binder: `$r.zero` stays over `r`"]
-fn a_binding_of_a_captured_module_binder_closes_its_capture_as_its_source() {
-    opened(USE, |door| {
-        let code = code(door);
-        let r = unknown(door.symbols(), subject(door.root()), "r");
-        let under = (door.under(subject(door.root()), &[(r, framed(door, "ints", "ints"))]))
-            .expect("the binding refuses nothing");
-        assert_eq!(
-            under.statement_type(door.types, code, 0),
-            Some(Interval::point(KType::NUMBER.into()))
-        );
-    });
-}
-
 /// A module unknown binds to a closed content tree, so a view over a bound module parameter is
-/// over a closed tree: the load sees an open one, and the frame reads the closed tree the binding
-/// substitutes.
+/// over a closed tree: the load sees an open one, and tree application under a binding reads the
+/// closed tree the binding substitutes, the one a fresh load with the module declared reads.
 #[test]
-#[ignore = "the door reads no view tree under a binding: `Facts::view_tree` is the load's record"]
 fn a_view_over_a_bound_module_is_over_a_closed_tree() {
     let source = format!(
         "{COUNTER}{BOUND_COUNTER}\
@@ -763,15 +757,28 @@ fn a_view_over_a_bound_module_is_over_a_closed_tree() {
         let body = subject(door.root());
         let site = node_of(door.symbols(), body, "v");
         let m = unknown(door.symbols(), body, "m");
-        let under = (door.under(body, &[(m, framed(door, "stamped", "bound"))]))
-            .expect("the binding refuses nothing");
+        let staged = [(m, framed(door, "stamped", "bound"))];
+        (door.under(body, &staged)).expect("the binding refuses nothing");
         (
             (door.load().view_tree(body, site)).map(|tree| tree.closed()),
-            under.view_tree(body, site).map(|tree| tree.closed()),
+            (door.view_tree_under(body, site, &staged)).map(|tree| tree.identity()),
         )
     });
+    let restart = format!(
+        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Any) -> Any = #(\n  LET m = stamped\n  \
+         LET v = (m :| Counter)\n  v\n)\n"
+    );
+    let restarted = opened(&restart, |door| {
+        let body = subject(door.root());
+        let site = node_of(door.symbols(), body, "v");
+        (door.load().view_tree(body, site)).map(|tree| tree.identity())
+    });
     assert_eq!(load, Some(false), "the load sees an open tree");
-    assert_eq!(under, Some(true), "the bound tree is closed");
+    assert!(
+        matches!(under, Some(Identity::Closed(_))),
+        "the bound tree is closed: {under:?}"
+    );
+    assert_eq!(under, restarted, "and a fresh load's");
 }
 
 /// A view a binder holds over a module parameter is the view rule over the paths through its tree
@@ -799,6 +806,71 @@ fn a_view_a_binder_holds_is_the_view_rule_under_every_binding() {
         upper(door, door.load(), subject(door.root()), "w")
     });
     assert!(load.starts_with("(VIEW OF "), "{load}");
+    assert_eq!(under, restarted);
+}
+
+/// `Pair`, a signature over a `Carrier` and a `Tag`, and `ints`, a module that fits it.
+const PAIR: &str = "SIG Pair FOR ALL #[Carrier Tag] = #[(VAL zero :Carrier) (VAL one :Tag)]\n\
+                    MODULE ints = ((LET zero = 0) (LET one = 1))\n";
+
+/// A view a binder holds at an application written over a `FOR ALL` name, leaving `Carrier`
+/// unpinned, carries a type its static type holds: it runs in a debug build over a top-level
+/// module, over a module parameter and inside a closure.
+#[test]
+fn a_view_a_binder_holds_at_an_application_over_a_name_runs() {
+    let programs = [
+        "EXPR FOR ALL #[Elem] #(ONCE t :Elem) -> Any = #(\n  \
+         (LET v = (ints :| (Pair WITH {Tag = Elem})))\n  (v.zero)\n)\n\
+         PRINT (ONCE 1)\n",
+        "EXPR FOR ALL #[Elem] #(TWICE t :Elem m :Pair) -> Any = #(\n  \
+         (LET v = (m :| (Pair WITH {Tag = Elem})))\n  (v.zero)\n)\n\
+         PRINT (TWICE 1 ints)\n",
+        "EXPR FOR ALL #[Elem] #(ONCE t :Elem) -> Any = #(\n  \
+         (LET f = (FN :{k :Number} -> Any = #(\n    \
+         (LET v = (ints :| (Pair WITH {Tag = Elem})))\n    (v.zero)\n  )))\n  \
+         (f {k = 1})\n)\n\
+         PRINT (ONCE 1)\n",
+    ];
+    for program in programs {
+        assert_eq!(
+            super::run(&format!("{PAIR}{program}")),
+            "Carrier(0)",
+            "{program}"
+        );
+    }
+}
+
+/// A view a binder holds at an application written over a `FOR ALL` name is the view rule over its
+/// shown application at the load, exact, and under a binding of the name the view a fresh load
+/// with the name declared builds.
+#[test]
+fn a_view_a_binder_holds_at_an_application_over_a_name_is_the_view_rule_under_every_binding() {
+    let body = |elem: &str| {
+        format!(
+            "#(SUBJECT t :{elem}) -> Any = #(\n  LET v = (ints :| (Pair WITH {{Tag = {elem}}}))\n  v\n)\n"
+        )
+    };
+    let source = format!("{PAIR}EXPR FOR ALL #[Elem] {}", body("Elem"));
+    let (load, under) = opened(&source, |door| {
+        let f = subject(door.root());
+        let elem = unknown(door.symbols(), f, "Elem");
+        let under = (door.under(f, &[(elem, Bound::Type(KType::NUMBER))]))
+            .expect("the binding refuses nothing");
+        let at = slot(door.symbols(), f, "v");
+        let Some(crate::scope::Holding::Type(typed)) = door.load().binder_type(door.types, f, at)
+        else {
+            panic!("`v` is typed, and no scheme");
+        };
+        let rendered = display_name(typed.upper, door.types, door.symbols()).to_string();
+        let load = (typed.is_exact(), rendered);
+        (load, ends(door, &under, f, "v"))
+    });
+    let restarted = opened(&format!("{PAIR}EXPR {}", body("Number")), |door| {
+        ends(door, door.load(), subject(door.root()), "v")
+    });
+    let (exact, view) = load;
+    assert!(exact, "the held view is exact at the load: {view}");
+    assert!(view.starts_with("(VIEW OF "), "{view}");
     assert_eq!(under, restarted);
 }
 
@@ -928,7 +1000,6 @@ fn a_call_the_text_selects_unfolds_over_names() {
 /// is a view at it: each binder's tree under `Elt := Number` is a fresh load's with `Number`
 /// written for `Elt`, and the call's member reads `Number` at load already.
 #[test]
-#[ignore = "the door reads no content tree under a binding: `Facts::content` is the load's record"]
 fn a_call_by_name_and_a_view_over_a_name_are_trees_a_binding_closes() {
     let body = |declared: &str, elt: &str| {
         format!(
@@ -953,10 +1024,18 @@ fn a_call_by_name_and_a_view_over_a_name_are_trees_a_binding_closes() {
         )
     }
     let (loaded, under) = opened(&body("FOR ALL #[Elt] #(SUBJECT x :Elt)", "Elt"), |door| {
-        let elt = unknown(door.symbols(), subject(door.root()), "Elt");
-        let under = (door.under(subject(door.root()), &[(elt, Bound::Type(KType::NUMBER))]))
-            .expect("refuses nothing");
-        (trees(door, door.load()), trees(door, &under))
+        let f = subject(door.root());
+        let staged = [(
+            unknown(door.symbols(), f, "Elt"),
+            Bound::Type(KType::NUMBER),
+        )];
+        let under = (door.under(f, &staged)).expect("refuses nothing");
+        let trees_under = (
+            identity_under(door, &staged, "a"),
+            identity_under(door, &staged, "v"),
+            ends(door, &under, f, "z"),
+        );
+        (trees(door, door.load()), trees_under)
     });
     let fresh = opened(&body("#(SUBJECT x :Number)", "Number"), |door| {
         trees(door, door.load())
@@ -970,7 +1049,6 @@ fn a_call_by_name_and_a_view_over_a_name_are_trees_a_binding_closes() {
 /// type value a fresh load reads: the module built over it is a fresh load's under
 /// `Elt := Number`.
 #[test]
-#[ignore = "the door reads no content tree under a binding: `Facts::content` is the load's record"]
 fn a_type_literal_over_a_name_is_the_type_value_a_binding_closes() {
     let body = |declared: &str, elt: &str| {
         format!(
@@ -980,9 +1058,9 @@ fn a_type_literal_over_a_name_is_the_type_value_a_binding_closes() {
     };
     let under = opened(&body("FOR ALL #[Elt] #(SUBJECT x :Elt)", "Elt"), |door| {
         let elt = unknown(door.symbols(), subject(door.root()), "Elt");
-        let under = (door.under(subject(door.root()), &[(elt, Bound::Type(KType::NUMBER))]))
-            .expect("refuses nothing");
-        identity(door, &under, "a")
+        let staged = [(elt, Bound::Type(KType::NUMBER))];
+        (door.under(subject(door.root()), &staged)).expect("refuses nothing");
+        identity_under(door, &staged, "a")
     });
     let fresh = opened(&body("#(SUBJECT x :Number)", "Number"), |door| {
         identity(door, door.load(), "a")
@@ -999,7 +1077,6 @@ fn a_type_literal_over_a_name_is_the_type_value_a_binding_closes() {
 /// which selects neither; under `Elt := Number` both unfold to the `Number` overload's module, as
 /// a fresh load with `x :Number` reads them.
 #[test]
-#[ignore = "the door reads no content tree under a binding: `Facts::content` is the load's record"]
 fn two_writes_of_a_call_an_answer_selects_are_one_tree() {
     let body = |declared: &str| {
         format!(
@@ -1017,18 +1094,27 @@ fn two_writes_of_a_call_an_answer_selects_are_one_tree() {
     ) -> (Option<Identity>, Option<Identity>) {
         (identity(door, facts, "a"), identity(door, facts, "b"))
     }
+    fn pair_under<'d>(
+        door: &Door<'d, '_>,
+        staged: &[(Unknown, Bound<'d>)],
+    ) -> (Option<Identity>, Option<Identity>) {
+        (door.under(subject(door.root()), staged)).expect("refuses nothing");
+        (
+            identity_under(door, staged, "a"),
+            identity_under(door, staged, "b"),
+        )
+    }
     let (load, either, number, z) = opened(&body("FOR ALL #[Elt] #(SUBJECT x :Elt)"), |door| {
         let f = subject(door.root());
         let elt = unknown(door.symbols(), f, "Elt");
-        let either = Bound::Type(door.declared("Either"));
-        let either = (door.under(f, &[(elt, either)])).expect("refuses nothing");
-        let number =
-            (door.under(f, &[(elt, Bound::Type(KType::NUMBER))])).expect("refuses nothing");
+        let either = [(elt, Bound::Type(door.declared("Either")))];
+        let number = [(elt, Bound::Type(KType::NUMBER))];
+        let under = (door.under(f, &number)).expect("refuses nothing");
         (
             pair(door, door.load()),
-            pair(door, &either),
-            pair(door, &number),
-            ends(door, &number, f, "z"),
+            pair_under(door, &either),
+            pair_under(door, &number),
+            ends(door, &under, f, "z"),
         )
     });
     let (fresh, fresh_z) = opened(&body("#(SUBJECT x :Number)"), |door| {
@@ -1213,7 +1299,7 @@ fn a_meet_with_a_paths_variable_is_a_derived_name_a_binding_closes() {
 /// `inner`'s content off its slot value: `activation`'s
 /// `a_type_member_of_a_body_s_module_is_checked_at_run_as_a_fresh_load_checks_it` runs it.
 #[test]
-#[ignore = "the door reads no content tree under a binding: `inner`'s is its slot value's"]
+#[ignore = "a member read through a body that captures is a tree no binder names until view-members-traced ships"]
 fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
     let source = format!(
         "{WRAPS}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Any = #(\n  \
@@ -1316,4 +1402,56 @@ fn two_binders_holding_one_call_are_read_as_a_fresh_load_reads_them() {
         });
         assert_eq!(under, restarted, "under `Elt := {elt}`");
     }
+}
+
+/// A module a frame binds by a digest the load never indexed is retyped under a header as a body
+/// is: an annotated `LET` over a `:Module` parameter bound to one closes at the header's retype of
+/// the digest, not at the digest alone.
+#[test]
+fn a_run_module_s_digest_is_retyped_under_a_header() {
+    let source = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                  MODULE strs = ((LET zero = \"a\"))\n\
+                  LET held :Counter = strs\n\
+                  EXPR #(SUBJECT g :Module) -> Any = #(\n  (LET h :Counter = g)\n  (h)\n)\n";
+    let (under, expected) = opened(source, |door| {
+        let Bound::Module { carried: own, .. } = door.module("strs") else {
+            unreachable!("a module binds a module")
+        };
+        let Bound::Module {
+            carried: pinned, ..
+        } = door.module("held")
+        else {
+            unreachable!("a module binds a module")
+        };
+        assert_ne!(own, pinned, "`held` is `strs` retyped");
+        let digest = crate::values::digest::DigestHasher::new(crate::values::digest::Tag::Builtin)
+            .count(usize::MAX)
+            .finished();
+        assert!(
+            door.load().tree_of(digest).is_none(),
+            "the load never saw it"
+        );
+        let bare = resident(
+            door.bump,
+            Bare {
+                signature: Some(own),
+                sealing: None,
+            },
+        );
+        let bound = resident(door.bump, Tree::Digest(digest, Some(bare)));
+        let f = subject(door.root());
+        let staged = [(
+            unknown(door.symbols(), f, "g"),
+            Bound::Module {
+                carried: own,
+                tree: bound,
+            },
+        )];
+        let under = door.content_under(f, slot(door.symbols(), f, "h"), &staged);
+        (
+            under.map(|tree| tree.identity()),
+            Tree::retyped_closed(pinned, bound).identity(),
+        )
+    });
+    assert_eq!(under, Some(expected));
 }

@@ -14,18 +14,18 @@
 use std::cell::Cell;
 
 use crate::elaborate::judge::{self, Derives, Marks};
-use crate::knot::module::view::Exposure;
+use crate::knot::module::view::{Exposure, Operand};
 use crate::memory::{BumpAllocator, bump_table, resident};
 use crate::scope::{
-    Bare, Binder, BinderAt, Bound, Closed, Identity, Leaf, LoadFacts, NameAddress, OpenKind, Root,
+    Binder, BinderAt, Bound, Closed, Identity, Leaf, LoadFacts, NameAddress, OpenKind, Root,
     Segment, ShapeError, Site, Slot, StaticCallable, StaticType, Tree, Unknown, rebound,
 };
 use crate::type_lattice::{DeclaredType, KType, Parametric, PathClass};
-use crate::values::{Chain, ContentDigest};
+use crate::values::Chain;
 
 use super::classes::{ClassFacts, ClassOf};
 use super::trees::{Apply, Fit, Substitution, TreeFacts};
-use super::{Content, GraphFacts, Naming, Writes};
+use super::{Content, GraphFacts, Writes};
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
 
@@ -49,33 +49,34 @@ impl<'g> Modules<'_, 'g> {
         judge::static_of(types, typed.signature?).filter(|held| *held != KType::NEVER)
     }
 
-    /// The bare signature and sealing of the module whose knot member's digest is `content`, read
-    /// off the tree the load holds for it at `site`, as a frame records them beside its digest.
-    pub(super) fn bare<'x>(
+    /// The module the passed tree `tree`, written at `site`, is with `writes` written in by tree
+    /// application, where the binding closes it: the type it carries, beside its bare member's
+    /// digest and, where the load knows them, its bare signature and sealing, as a frame records
+    /// them beside its digest. `None` where the tree stays open.
+    pub(super) fn passed<'x>(
         &self,
         types: &'x Chain<'_, '_, '_, 'x>,
         scratch: BumpAllocator<'x>,
-        naming: Naming<'_>,
-        content: ContentDigest,
+        writes: &Writes<'_, '_, 'g>,
+        tree: Tree<'x>,
         site: Site,
-    ) -> Option<Bare<'x>>
+    ) -> Option<Operand<'x>>
     where
         'g: 'x,
     {
-        let tree = *self.load.tree_of(content)?;
-        let writes = Writes {
-            written: &[],
-            named: &[],
-            modules: Some(*self),
-            naming,
-        };
         let mut facts = Applying {
-            writes: &writes,
+            writes,
             modules: *self,
             types,
             scratch,
         };
-        facts.apply().operand_of(tree, site).ok()?.bare
+        let mut done = bump_table(scratch);
+        let mut apply = facts.apply();
+        let applied =
+            (apply.substituted(tree, Substitution::Binding(self.segment), site, &mut done))
+                .ok()
+                .filter(Tree::closed)?;
+        apply.operand_of(applied, site).ok()
     }
 
     /// The site a fresh load reads the content tree of the path root `root` from: an inline root's
@@ -369,4 +370,69 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
     }
 
     fn file_viewed(&mut self, _: Identity, _: Option<Exposure<'x, 'x>>) {}
+}
+
+/// The suite's oracle for a tree under a binding: the load's tree, read in the body this
+/// substitution reads, with the binding `writes` gives written in by tree application, as a fresh
+/// load with the binding declared reads it. No run reads a tree so; a frame reads the load's.
+#[cfg(test)]
+impl<'w, 'g> Modules<'w, 'g> {
+    /// The content tree of the binder at `slot`, read from the site the walk records it at.
+    pub(super) fn content_under<'x, 'tier: 'x>(
+        self,
+        writes: &Writes<'w, '_, 'g>,
+        types: &'x Chain<'tier, '_, '_, 'x>,
+        scratch: BumpAllocator<'x>,
+        slot: Slot,
+    ) -> Option<Tree<'x>>
+    where
+        'g: 'x,
+    {
+        let tree = (self.load).content(self.load.shapes().shape_at(self.segment), slot)?;
+        let site = self.root_site(Root::Binder(Binder {
+            body: self.segment,
+            at: BinderAt::Slot(slot),
+        }))?;
+        self.applied(writes, types, scratch, tree, site)
+    }
+
+    /// The tree of the view the `:|` at `site` builds.
+    pub(super) fn view_tree_under<'x, 'tier: 'x>(
+        self,
+        writes: &Writes<'w, '_, 'g>,
+        types: &'x Chain<'tier, '_, '_, 'x>,
+        scratch: BumpAllocator<'x>,
+        site: Site,
+    ) -> Option<Tree<'x>>
+    where
+        'g: 'x,
+    {
+        let shape = self.load.shapes().shape_at(self.segment);
+        let tree = *self.load.view_tree(shape, site)?;
+        self.applied(writes, types, scratch, tree, site)
+    }
+
+    /// `tree`, read from `site`, with the binding substituted.
+    fn applied<'x, 'tier: 'x>(
+        self,
+        writes: &Writes<'w, '_, 'g>,
+        types: &'x Chain<'tier, '_, '_, 'x>,
+        scratch: BumpAllocator<'x>,
+        tree: Tree<'x>,
+        site: Site,
+    ) -> Option<Tree<'x>>
+    where
+        'g: 'x,
+    {
+        let mut facts = Applying {
+            writes,
+            modules: self,
+            types,
+            scratch,
+        };
+        let mut done = bump_table(scratch);
+        (facts.apply())
+            .substituted(tree, Substitution::Binding(self.segment), site, &mut done)
+            .ok()
+    }
 }

@@ -255,3 +255,5 @@ changes what a reader sees and which overload runs.
   `TYPE OF` naming a value's type.
 - [A check over a `FOR ALL` name holds at every binding](../roadmap/types/checks-at-every-binding.md)
   — a check a binding decides, refused at load.
+- [`Any` is opaque](../roadmap/types/opaque-any.md) — bare `Any` refused on a
+  binder and a return, and a value at `Any` held and handed on.

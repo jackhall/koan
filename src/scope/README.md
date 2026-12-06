@@ -722,12 +722,11 @@ holds, each table sorted by its key:
   candidate selected, by its node's site, or a call by name whose head is a
   knot member, by its head's site: the callee's segment, whether the call is
   by name, where the call is written, and, per slot, what the site passes
-  there. That is load content — a `FOR ALL` name's closed point or a closed
-  type value, or, where a module argument's static type is exact and its
-  content tree closed, its knot member's digest (a retype's bare module, a
-  view itself), beside the type it carries in, the member's type and its parameter's closed declared
-  type, from which the load computes the type a frame binds it at — or a slot
-  of the site's own body passed on bare;
+  there. A type is load content — a `FOR ALL` name's closed point or a
+  closed type value — or a type name of the site's own body passed on bare.
+  A module is the content tree its callee's parameter binds: the argument's
+  tree retyped to the parameter's closed declared type, over load content or
+  one leaf on a binder of the site's lexical chain or a call's holder;
   and each minting site;
 - what an inline body folds into its owner's closing: its exits, its minting
   sites and a `MODULE` or `GROUP` body's exact signature.

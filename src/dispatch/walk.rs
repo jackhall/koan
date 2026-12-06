@@ -415,12 +415,13 @@ struct Read<'p, 'o> {
 }
 
 /// How the walk enters an inline body's parameters: as a `USING … SCOPE` body, each surfaced name
-/// the member read of an operand of this static type, or as a `MATCH` arm, whose `it` lies within
-/// this interval — each beside the unit that fixed it. A plain body binds no parameter.
+/// the member read of an operand of this static type, written at this site of the encloser, or as
+/// a `MATCH` arm, whose `it` lies within this interval — each beside the unit that fixed it. A
+/// plain body binds no parameter.
 #[derive(Clone, Copy)]
 enum Entering {
     Plain,
-    Surfaced(Interval, Tag),
+    Surfaced(Interval, Tag, Site),
     Arm(Interval, Tag),
 }
 
@@ -1346,7 +1347,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let site = self.site(level, &operand.value);
         match self.part_held(level, site) {
-            Some((typed, tag)) => Entering::Surfaced(typed, tag),
+            Some((typed, tag)) => Entering::Surfaced(typed, tag, site),
             None => Entering::Plain,
         }
     }
@@ -1957,7 +1958,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             true => entering,
             false => Entering::Plain,
         };
-        if let Entering::Surfaced(_, tag) | Entering::Arm(_, tag) = entered {
+        if let Entering::Surfaced(_, tag, _) | Entering::Arm(_, tag) = entered {
             self.gather(tag);
         }
         // A block's surfaced key is a registration bound at its entry.
@@ -2933,7 +2934,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 points,
                 route,
                 retyped: (asking.retyped).map(|ty| ask(Question::Closed { ty })),
-                passes: None,
                 wanted: collect(lay, asking.wanted.iter().copied()),
             });
         }
@@ -3044,8 +3044,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let lay = self.lay;
         let site = self.node_site(level, node);
-        let mut selection = built.laid(lay);
-        // What each candidate's call passes, laid only where a binding may select it.
+        let selection = built.laid(lay);
+        // What each candidate's call passes, laid on its arm, only where a binding may select it.
         let listed = (self.chain[level].shape.candidate_lists().get(site))
             .map(|(_, list)| list.candidates)
             .expect("a keyworded use's candidate list is recorded at its node");
@@ -3062,15 +3062,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 slots: collect(lay, slots.iter().copied()),
             }));
         }
-        selection.candidates = lay.fill(passes.len(), |at| crate::scope::Selectable {
-            passes: passes[at],
-            ..selection.candidates[at]
-        });
         let candidates = selection.candidates.len();
         let arms = lay.fill(1 + candidates + built.refusals.len(), |at| {
             match at.checked_sub(1) {
                 None => Payload::Selection(selection.layout),
-                Some(at) if at < candidates => Payload::Candidate(&selection.candidates[at]),
+                Some(at) if at < candidates => Payload::Candidate {
+                    candidate: &selection.candidates[at],
+                    passes: passes[at],
+                },
                 Some(at) => Payload::Refusal(resident(lay, built.refusals[at - candidates])),
             }
         });
@@ -3287,7 +3286,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if let (Entering::Arm(it, _), BinderSymbol::Value(_)) = (entering, shape.slot_name(slot)) {
             return Bound::Type(it);
         }
-        if let (Entering::Surfaced(surfacing, _), BinderSymbol::Value(_)) =
+        if let (Entering::Surfaced(surfacing, ..), BinderSymbol::Value(_)) =
             (entering, shape.slot_name(slot))
             && shape.position_of(slot) == Position::PARAMETER
         {
@@ -4777,9 +4776,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `typed`, the static type of a call, ascription, `EVAL` or member read at `site` of the shape
     /// at `level` the evaluator reads as `form`, held whole by the binder `named` where one holds
     /// it, where its tree is a view or a header: exactly the view's signature over a closed tree
-    /// and the header's carried type over a closed header, and at most the view's application
-    /// otherwise. Any other call, ascription or `EVAL` the run retypes by its fit that a binder
-    /// holds whole is pinned at the paths through that binder
+    /// and the header's carried type over a closed header. A view a binder holds, at a closed
+    /// application or one written over names, or a `:|` writes in place at a closed application,
+    /// is otherwise the view rule over its shown application, and at most the application where
+    /// the rule does not type it; a `:|` in place at an application over names is as written.
+    /// Any other call, ascription or `EVAL` the run retypes by its fit that a binder holds whole
+    /// is pinned at the paths through that binder
     /// ([`bound_at_its_paths`](Self::bound_at_its_paths)). Any other part's, or one that can never
     /// be a module's, as it is.
     fn viewed_whole(
@@ -4817,14 +4819,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
             return self.bound_at_its_paths(level, named, typed);
         };
-        // A view at an application written over names is pinned at its paths, as its binding is.
-        let Some(application) = judge::static_of(types, application) else {
-            return self.bound_at_its_paths(level, named, typed);
-        };
-        if let Some(built) =
-            (self.applying().view_of(tree, written.site())?).and_then(|viewed| viewed.built)
+        // A closed application's view the load builds is exactly its signature.
+        let closed_application = judge::static_of(types, application);
+        if closed_application.is_some()
+            && let Some(built) =
+                (self.applying().view_of(tree, written.site())?).and_then(|viewed| viewed.built)
         {
             return Ok(Interval::point(built.view.into()));
+        }
+        // A `:|` in place at an application over names is typed as written.
+        if closed_application.is_none() && named.is_none() {
+            return Ok(typed);
         }
         // A view a binder holds, or a `:|` writes in place, is the view rule over its shown
         // application, at every binding.
@@ -4843,14 +4848,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if let Some(root) = root
             && let Some(shown) = self.shown_application(level, root, tree, application)?
         {
-            let operands = [
-                DeclaredType::Type(shown),
-                DeclaredType::Type(application.into()),
-            ];
+            let operands = [DeclaredType::Type(shown), DeclaredType::Type(application)];
             if let Ok(Some(view)) = judge::ruled_one(self, types, scratch, Rule::View, &operands) {
                 return Ok(Interval::point(view));
             }
         }
+        // A held view the rule does not type is at most its application, pinned at its paths.
+        let Some(application) = closed_application else {
+            return self.bound_at_its_paths(level, named, typed);
+        };
         // A `:|` the rule does not type is read off its operand's tree, by the names it reads
         // through.
         if matches!(form, Form::Ascribe(..)) {
@@ -4868,23 +4874,26 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         )
     }
 
-    /// The application a view at `application` of the tree `tree`, held by `root` in the shape at
-    /// `level` — a binder, or the `:|` writing it in place — shows: `application` where it pins
-    /// every head parameter, else pinned at the path through the root for each it leaves
-    /// unpinned, a class over the view's own tree. `None` where a path is out of reach.
+    /// The application a view at `application` (closed, or written over names) of the tree
+    /// `tree`, held by `root` in the shape at `level` — a binder, or the `:|` writing it in
+    /// place — shows: `application` where it is closed and pins every head parameter, else pinned
+    /// at the path through the root for each it leaves unpinned, a class over the view's own
+    /// tree. `None` where a path is out of reach.
     fn shown_application(
         &mut self,
         level: usize,
         root: Root,
         tree: Tree<'o>,
-        application: KType,
+        application: Parametric,
     ) -> Result<Option<Parametric>, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
-        if crate::scope::shown_view(types, scratch, application).is_some() {
-            return Ok(Some(application.into()));
+        if judge::static_of(types, application)
+            .is_some_and(|closed| crate::scope::shown_view(types, scratch, closed).is_some())
+        {
+            return Ok(Some(application));
         }
         let view = matches!(root, Root::Inline { .. }).then_some(tree);
-        let pinned = self.pinned(level, root, &[], application.into(), view)?;
+        let pinned = self.pinned(level, root, &[], application, view)?;
         Ok(pinned.map(|(signature, pins)| types.signature_apply(scratch, signature, &pins)))
     }
 
@@ -5615,8 +5624,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.record_picks(level, self.node_site(level, node), picks);
         }
         let tag = self.innermost();
+        let site = self.site(level, &operand.value);
         Ok(self
-            .block(level, body, Entering::Surfaced(typed, tag))?
+            .block(level, body, Entering::Surfaced(typed, tag, site))?
             .unwrap_or_else(unknown))
     }
 

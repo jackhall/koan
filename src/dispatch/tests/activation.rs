@@ -620,9 +620,9 @@ fn a_view_a_binder_holds_over_a_module_bound_in_an_activation_is_refused_where_i
 
 #[test]
 fn a_refusal_at_each_of_two_sites_a_binding_refuses_names_its_own_site() {
-    // `TELL` takes a number or a string. `g` hands `show` modules the load cannot see, so each
-    // run's binding decides `TELL m.held` and `TELL k.held`: one holding a list refuses its
-    // site's selection, and the fault names that site.
+    // `TELL` takes a number or a string. `g` hands `show` the modules its `Any` parameters hold,
+    // so each binding decides `TELL m.held` and `TELL k.held`: one holding a list refuses its
+    // site's selection, and the load's refusal names that site.
     let source = "SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
                   MODULE ints = ((LET held = 1))\n\
                   MODULE lists = ((LET held = [1]))\n\
@@ -639,12 +639,12 @@ fn a_refusal_at_each_of_two_sites_a_binding_refuses_names_its_own_site() {
     assert_eq!(ran("g {a = ints, b = ints}"), "num\nnum");
     let first = ran("g {a = lists, b = ints}");
     assert!(
-        first.starts_with("error: <test>:8:9: no overload of `TELL _` admits"),
+        first.starts_with("load: <test>:8:9: no overload of `TELL _` admits"),
         "{first}"
     );
     let second = ran("g {a = ints, b = lists}");
     assert!(
-        second.starts_with("error: <test>:10:3: no overload of `TELL _` admits"),
+        second.starts_with("load: <test>:10:3: no overload of `TELL _` admits"),
         "{second}"
     );
 }

@@ -82,7 +82,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         if shape.position_of(slot) != Position::PARAMETER {
             return None;
         }
-        let super::Entering::Surfaced(surfacing, tag) =
+        let super::Entering::Surfaced(surfacing, tag, _) =
             self.entering_of(level.checked_sub(1)?, shape)
         else {
             return None;

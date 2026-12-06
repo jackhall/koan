@@ -1083,6 +1083,27 @@ impl<'graph> BodyShape<'graph> {
         }
     }
 
+    /// The node written at `site`: a statement, or an expression nested in one. A node shares its
+    /// site with its first part, which [`located`](Self::located) reads there, so this searches
+    /// the statement holding `site` for it. `None` where no node sits at `site`.
+    pub fn node_at(&self, site: Site) -> Option<&'graph KExpression<'graph>> {
+        let statement = self.body.get(self.sites.statement_of(site))?;
+        let at = |node: &KExpression<'_>| self.sites.find_node(node) == Some(site);
+        if at(statement) {
+            return Some(statement);
+        }
+        let mut found = None;
+        each_part(statement, |part| {
+            if let ExpressionPart::Expression(node) = part
+                && found.is_none()
+                && at(node)
+            {
+                found = Some(*node);
+            }
+        });
+        found
+    }
+
     /// The site of the node the part at `site` holds, where the part is an expression: where a
     /// part held in place has its calls.
     pub fn held_node(&self, site: Site) -> Option<Site> {

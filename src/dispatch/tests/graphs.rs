@@ -336,7 +336,7 @@ PRINT (CHECK ints)";
 }
 
 /// What `source`'s load refuses with, rendered; `loaded` where it loads.
-fn refused(source: &str) -> String {
+pub(super) fn refused(source: &str) -> String {
     match CellSubstrate::load::<Koan>(source, "<test>", 8, BuildBudget::default(), output()) {
         Ok(_) => "loaded".to_string(),
         Err(LoadError::Shape { rendered }) => rendered,
@@ -556,8 +556,8 @@ thread_local! {
 /// What running a program showed: what it printed, each instance a bind site held as it ran, in
 /// order, how many times the run's instances ran the answer function, and each keyworded call a
 /// frame dispatched, by its source, with whether it found its selection in its facts.
-struct Answered {
-    printed: String,
+pub(super) struct Answered {
+    pub(super) printed: String,
     held: Vec<(bindgraph::NodeId, Vec<u64>)>,
     runs: u64,
     dispatched: Vec<(String, bool)>,
@@ -566,7 +566,7 @@ struct Answered {
 impl Answered {
     /// Whether every call written `call`, outer parentheses aside, was found selected, at least one ran, and the run's
     /// instances ran no answer: so the load answered its selection.
-    fn selected_at_the_load(&self, call: &str) -> bool {
+    pub(super) fn selected_at_the_load(&self, call: &str) -> bool {
         // A body of one statement reports its statement within the body's parentheses.
         let unwrapped = |text: &str| {
             let inner = text
@@ -581,7 +581,7 @@ impl Answered {
 }
 
 /// Load and run `source`, as [`Answered`] shows it.
-fn answered(source: &str) -> Answered {
+pub(super) fn answered(source: &str) -> Answered {
     use crate::program::INSTANCED;
     super::WRITTEN.with(|written| written.borrow_mut().clear());
     HELD.with(|held| held.borrow_mut().clear());

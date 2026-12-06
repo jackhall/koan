@@ -196,6 +196,7 @@ what the load cannot see:
 | a name bound by `LET m = e` or `MODULE m = …` | the tree of what it is bound to |
 | a record `{inner = e}`, or a construction `(Next.More e)` | a **building** node: the record or variant over the trees of its parts |
 | a member chain, `e.inner` | through a body, the tree of the member's binding; through a building node, the tree of the field's part |
+| a value name `USING e SCOPE (…)` surfaces | the member it names, read as a member chain through the tree of `e` |
 | `it` in an arm of `MATCH s …` | an **arm** node over the tree of `s`: the payload of the arm's variant under `UNDER`, `s` at the arm's guard under `WITH` |
 | a call, `(MAKESET ints)` | the tree the function builds, [unfolded](#a-call-unfolds) |
 | a parameter `p`, or a member chain through one, `p.inner` | a **leaf**, keyed on the binder and the chain |
@@ -318,3 +319,5 @@ equal content give two types; koan keys it on content, so they give one.
 
 - [Effects](../roadmap/features/effects.md) — effect rows, composite effects, and
   a module bound from an action as a leaf.
+- [`Any` is opaque](../roadmap/types/opaque-any.md) — a functor declaring its
+  result's signature in place of `-> Module`.

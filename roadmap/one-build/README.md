@@ -22,10 +22,7 @@ Every judgement about a bound name is a question with finitely many answers
 graph the build and the run cells execute.
 
 Over the foundation: [an exhaustive check](exhaustive-check.md) also starts
-from every entry under an opt-in flag, keeping only refusals;
-[a view and a content tree under a binding](views-and-trees-under-a-binding.md)
-lays the ground a traced module stands on; a module passed through
-[an alias, a capture, a retype or a member read](aliases-and-captures-traced.md),
+from every entry under an opt-in flag, keeping only refusals; a module passed through
 [a view](views-traced.md),
 [a member of a view or of a body that captures](view-members-traced.md),
 [a nominal value](nominal-values-traced.md) or
@@ -59,11 +56,12 @@ hand.
 - [What the agent tier keeps](agent-tier-keeps.md)
 - [A callee read by a member path or a call's result](callees-read-by-path.md)
 - [An exhaustive check](exhaustive-check.md)
+- [A module passed through a nominal value](nominal-values-traced.md)
 - [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
 - [A refused program stays loaded](refused-programs-stay-loaded.md)
 - [The run reads site answers](run-reads-site-answers.md)
 - [A small union split where it is bound](small-unions-split.md)
-- [A view and a content tree under a binding](views-and-trees-under-a-binding.md)
+- [A module passed through a view](views-traced.md)
 
 ## Open choices
 

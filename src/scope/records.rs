@@ -194,61 +194,26 @@ pub struct Traced<'a> {
     pub call: SourceRef,
     /// Whether the call is by name, kept at its head's site.
     pub by_name: bool,
-    /// What the site passes at each callee slot it passes load content or a slot of its own body
-    /// at, sorted by slot.
-    pub fixed: &'a [(Slot, Fixed)],
     /// What the site passes at each callee slot it passes anything at, written over names, sorted
-    /// by slot: each `FOR ALL` name at its point. The binding graph's call mapping.
-    pub passes: &'a [(Slot, Passing)],
+    /// by slot: each `FOR ALL` name at its point, and each module by its content tree. The binding
+    /// graph's call mapping.
+    pub passes: &'a [(Slot, Passing<'a>)],
 }
 
-/// Load content at one of a callee's slots: what a binding binds it to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Content {
-    /// A `FOR ALL` name's closed point, or a closed type value: its handle in the root.
-    Type(KType),
-    /// A module whose content tree is closed. `content` is its knot member's digest, which
-    /// indexes its tree: a retype's bare member, a view itself. `at` is the type the argument
-    /// carries into the call, `own` the member's type and `declared` the parameter's closed
-    /// declared type.
-    Module {
-        content: ContentDigest,
-        at: KType,
-        own: KType,
-        declared: KType,
-    },
-}
-
-impl Content {
-    /// Hand `each` every type this names.
-    pub fn each_type(&self, each: &mut dyn FnMut(KType)) {
-        match *self {
-            Content::Type(kt) => each(kt),
-            Content::Module {
-                at, own, declared, ..
-            } => {
-                each(at);
-                each(own);
-                each(declared);
-            }
-        }
-    }
-}
-
-/// What a call site passes at one of its callee's slots.
+/// A type a call site passes at one of its callee's slots.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fixed {
-    /// Load content.
-    Content(Content),
-    /// The caller's own slot, passed on bare.
+    /// A closed type: a `FOR ALL` name's closed point, or a closed type value.
+    Type(KType),
+    /// A type name of the caller's own — a `FOR ALL` name or a `:Type` parameter — passed on bare.
     Passed(Slot),
 }
 
 impl Fixed {
     /// Hand `each` every type this names.
     pub fn each_type(&self, each: &mut dyn FnMut(KType)) {
-        if let Fixed::Content(content) = self {
-            content.each_type(each);
+        if let Fixed::Type(ty) = self {
+            each(*ty);
         }
     }
 }
@@ -2804,7 +2769,7 @@ fn runs(
 /// The candidate at `at` of a selection `question`.
 fn selectable<'a>(question: &SiteQuestion<'a>, at: u16) -> &'a Selectable<'a> {
     match question.arms[1 + usize::from(at)] {
-        Payload::Candidate(candidate) => candidate,
+        Payload::Candidate { candidate, .. } => candidate,
         _ => unreachable!("a selection question's arms past its layout are its candidates"),
     }
 }

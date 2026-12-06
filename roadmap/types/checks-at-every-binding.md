@@ -32,9 +32,9 @@ same call is refused at its own site. Three more bodies load the same way:
 - `EXPR FOR ALL #{Elt: :{size :Number}} #(FRESH x :Elt) -> Elt = #({size = 1})`
   passes only where `Elt` is exactly `:{size :Number}`, which no bound says: a
   bound caps a name from above alone.
-- `EXPR FOR ALL #{Elt: :{size :Number}} #(REFRESH x :Elt FROM y :Any) -> Elt = #(y)`
-  leaves the check to the value `y` carries, as the same body with no
-  `FOR ALL` does, and fails as the program runs.
+- `EXPR FOR ALL #{Elt: :{size :Number}, Src: Any} #(REFRESH x :Elt FROM y :Src) -> Elt = #(y)`
+  passes only where `Src` lies under `Elt`, a relation between two names that
+  no bound says.
 
 The load cannot yet tell such a body from one that holds at every binding. A
 parameter declared at a `FOR ALL` name, a list built from it and a `MATCH`
@@ -65,7 +65,7 @@ them property laws whose generated programs hold checks a binding decides.
   `:{size :Number}`. Under that bound it loads.
 - `BAD`, `FRESH` and `REFRESH` above are refused at load, and so is
   `f {x = 1}` over a parameter `f :(FN :{x :Elt} -> Elt)`.
-- An ascription is a check like any other: `y :! Elt` over `y :Any` is
+- An ascription is a check like any other: `y :! Elt` over `y :Src` is
   refused at load.
 - Applying a value typed by a `FOR ALL` name, `(x 0)` or `x {a = 1}` over
   `x :Elt`, loads only where `Elt`'s bound is a list, a dict or a function
@@ -75,7 +75,7 @@ them property laws whose generated programs hold checks a binding decides.
   loads. So does
 
   ```koan
-  EXPR FOR ALL #{Elt: :{size :Number}} #(REFRESH x :Elt FROM y :Any) -> Elt = #(
+  EXPR FOR ALL #{Elt: :{size :Number}, Src: Any} #(REFRESH x :Elt FROM y :Src) -> Elt = #(
     MATCH y WITH #{Elt: (it), _: (x)})
   PRINT (REFRESH {size = 5} FROM {size = 6})
   PRINT (REFRESH {size = 5} FROM 7)
@@ -94,20 +94,19 @@ them property laws whose generated programs hold checks a binding decides.
   `EXPR FOR ALL #{Elt: :{size :Any}} #(DESCRIBE x :Elt) -> Str = #(SHOW (x.size))`,
   with `SHOW` at `Number` and at `Str`, the declaration loads, and a binding
   that leaves `SHOW` no candidate is refused where it is bound.
-- A check over a name declared `Any`, over a module binder, or over a
-  `:Type` parameter is decided where that name is bound:
-  `EXPR #(PLAIN y :Any) -> :{size :Number} = #(y)` loads, and so does
+- A check over a module binder or over a `:Type` parameter is decided where
+  that name is bound. This loads:
 
   ```koan
-  EXPR #(CAST y :Any TO Ty :Type) -> Any = #(
+  EXPR #(CAST y :(Number | Str) TO Ty :Type) -> :(Number | Str) = #(
     LET v :Ty = y
     v)
   ```
 - The graph lays no check question that only a `FOR ALL` name's binding
   decides: a test over the programs above counts none.
 - The property laws' generated programs hold every check that reads a
-  `FOR ALL` name by construction, and still draw checks a name declared `Any`
-  decides.
+  `FOR ALL` name by construction, and still draw checks a module binder or a
+  `:Type` parameter decides.
 
 **Directions.**
 
@@ -116,9 +115,9 @@ them property laws whose generated programs hold checks a binding decides.
   that holds at every binding only arm by arm is refused here, and loads under
   [a check settled arm by arm](checks-by-arm.md).
 - *A check a value decides — decided.* Refused where it reads a `FOR ALL`
-  name, though the same body with no `FOR ALL` loads and leaves the check to
-  the value. The body tests the value with a `MATCH … WITH` guard naming the
-  type.
+  name, though a body over a union, with no `FOR ALL`, loads and leaves the
+  check to the value. The body tests the value with a `MATCH … WITH` guard
+  naming the type.
 - *An ascription — decided.* No exemption as the written request for a check.
 - *Selection — decided.* Left to each binding. A load-time coverage check is
   [unplanned work](README.md#unplanned-work).
@@ -144,6 +143,8 @@ them property laws whose generated programs hold checks a binding decides.
 
 - [What a `FOR ALL` group states of its names](group-constraints.md) — the
   constraints a refusal here asks for.
+- [`Any` is opaque](opaque-any.md) — no name declared `Any` is left for a
+  check to be decided by.
 - [A solve reports what it could not establish](solve-reports-what-it-could-not-establish.md)
   — a solve's solution written over names, which a check through it reads.
 
