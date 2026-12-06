@@ -32,7 +32,7 @@ The story across [the build](../src/build/README.md), which types the text,
 | **`OpenCaller`** | a mark on a `BindingNode` whose callers the text cannot list: a callable that escapes, one offered to code an `EVAL` runs, a callee reached through a value |
 | **`BoundInstance`** | a `BindingNode` with its names given content, holding a `SiteAnswer` for each `SiteQuestion` the node owns |
 | **rigid** | the type of an answered name no answer types: a rigid variable named by the name, bounded by its declared type, standing for whatever the run binds |
-| **knot** | answers that wait on each other around a recursion; every name in one is its own rigid, unless the knot is a tail loop typed by the arms that end it |
+| **knot** | answers that wait on each other around a recursion; every name in one is its own rigid |
 
 The graph is two things kept apart. **Nodes, questions and edges are a
 function of the text**: which `BindingNode` owns a `SiteQuestion` never
@@ -43,11 +43,12 @@ answer.
 ## One program
 
 ```text
+SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(SHOW n :Number) -> Str = #("number")
 EXPR #(SHOW s :Str) -> Str = #("string")
-EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Any) -> Str = #(
+EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Expression) -> Str = #(
   LET first = (SHOW x)
-  LET built = (EVAL code -> Module)
+  LET built = (EVAL code -> Boxed)
   SHOW (built.sample)
 )
 PRINT (REPORT 5 #(MODULE made = (LET sample = "hi")))
@@ -57,10 +58,11 @@ PRINT (REPORT 5 #(MODULE made = (LET sample = "hi")))
   carries a `PassesName` edge giving `Elem` the content `Number`.
 - `SHOW x` waits on `Elem`, so `REPORT`'s entry owns it. The build makes that
   instance under `Elem := Number` before anything runs.
-- `built` receives its type from the `EVAL`, as the program runs. So
-  `LET built = …` is a bind site, and it owns `SHOW (built.sample)`. The run
-  cell that reaches it finds or makes its instance, and every module whose
-  `sample` is a `Str` shares that instance.
+- `built` receives its module from the `EVAL` as the program runs, and
+  `Boxed` leaves the type of its `sample` open. So `LET built = …` is a bind
+  site, and it owns `SHOW (built.sample)`. The run cell that reaches it finds
+  or makes its instance, and every module whose `sample` is a `Str` shares
+  that instance.
 - `first` is a `Str` by `SHOW`'s declaration, so `LET first = …` is no bind
   site.
 
@@ -123,8 +125,7 @@ one aspect of what a name is bound to:
 - the solution of a `FOR ALL` name;
 - the type a type value denotes;
 - the type a module carries, and a module's content;
-- which member of its declared union a named value carries;
-- the type a value declared `Any` carries.
+- which member of its declared union a named value carries.
 
 A judgement relating two bound names, such as whether one fits the other, is
 one `NameQuestion` reading both.
@@ -161,7 +162,7 @@ behind two types.
 the encloser:
 
 ```text
-EXPR #(INNER y :Any) -> Str = #("outer")
+EXPR #(INNER y :Number) -> Str = #("outer")
 EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Str = #(
   EXPR FOR ALL #{Tee: Elt} #(INNER y :Tee) -> Str = #("inner")
   INNER 5
@@ -188,9 +189,10 @@ bound.
 **A scheme a binding changes carries its recipe.** A value member declared
 at a scheme, read off a module whose signature the load cannot see, is typed
 alike: its type is a derived name, the member read off the type the module
-binder carries, which closes to the scheme where the binder is bound. Holding either value needs no instance:
-`LET f = built.identity` holds the generic value, and a call of it solves at
-the call. A scheme inside a type is a lattice node, whose bounds are closed
+binder carries, which closes to the scheme where the binder is bound. Holding
+either value needs no instance: over a parameter `m :Module`,
+`LET f = m.identity` holds the generic value, and a call of it solves at the
+call. A scheme inside a type is a lattice node, whose bounds are closed
 types, so no recipe stands beside it: a `FOR ALL` bound inside a type, a
 `SIG`'s `VAL` scheme or a `SIG`'s own group, that names an encloser's name is
 refused at the load.
@@ -202,33 +204,14 @@ instance by one test as it binds. A body is split while its combinations,
 across all of its bind sites, number at most twelve; past that the members are told apart as the program
 runs.
 
-**`Any` declares no bound.** A name declared `Any` is bound to the type its
-value carries, and a `NameQuestion` reads that type as it reads any other
-content. A `PassesName` edge gives the name that type wherever the caller's
-text has it: the argument's static type, written over the caller's names,
-which the name takes where a binding makes it exact. A type value or a module
-passes no such edge, since its frame binds no carried type. Under
-
-```text
-EXPR #(SHOW n :Number) -> Str = #("number")
-EXPR #(SHOW s :Str) -> Str = #("string")
-EXPR #(TELL x :Any) -> Str = #(SHOW x)
-EXPR #(RUN code :Any) -> Str = #(TELL (EVAL code -> Any))
-PRINT (TELL 5)
-```
-
-`TELL 5` gives `x` the content `Number`, so the build answers `SHOW x` for
-that call. `RUN` passes `TELL` an `EVAL`'s result, whose type arrives as the
-program runs, so the run cell that binds `x` there finds or makes the
-instance. No declaration says that the run decides: a question is answered
-wherever its content arrives.
-
-The build tracks what a name declared `Any` carries, and the text may use a
-type only where it declares one. So an instance site whose solve reads such a
-name is refused and asks for a `FOR ALL` name
-([where a solve is decided](#where-a-solve-is-decided)), and a recursion that
-grows one is refused and asks for a declared recursive type
-([refusal](#refusal)).
+**A name bound to an erasing type is opaque.** A `FOR ALL` name an opaque
+argument solves is bound to the erased type itself, and a slot declared at it
+is opaque in the callee's instance
+([quantified types](quantified-types.md#a-for-all-name-bound-to-an-erasing-type)).
+The instance asks no question of its own for it: an opaque value's static
+type is exactly its erased type, so the `NameQuestion`s the body's stored
+questions already ask answer it through the doors the load uses, and refuse
+where an opaque value is refused.
 
 Stepping a statement at build time to keep its value is a separate
 abstraction over this one
@@ -245,7 +228,9 @@ it is decided in one of three places:
   contributions read, the solve is laid with the graph and is no question.
   The solution is the mapping on the call's `PassesName` edge, and a frame
   writes its own content in. `KEEP [y]` over `y :Item` solves `Elem` to
-  `LIST OF Item`.
+  `LIST OF Item`. An opaque argument contributes its erased type, exact, so
+  `KEEP box.p` over `box :{p :Any}` solves `Elem` to `Any` whatever `box.p`
+  holds.
 - **At the bind site that owns it.** Where no type the lattice builds spells
   the solution over those names, the solve is stored whole, owned by the bind
   site where the last name it reads is bound. That is a solve which reads a
@@ -256,8 +241,8 @@ it is decided in one of three places:
   answered name typed by the solve as its term. An instance of that bind site
   answers the question, and a frame applies the term: the closed solve, run
   with its content written in.
-- **At the call.** An argument nothing names, whose static type is at most
-  `Any`, contributes the type its value carries, so only the call can solve.
+- **At the call.** An argument nothing names, whose static type is unknown,
+  contributes the type its value carries, so only the call can solve.
   A call by name solves its callee's group once, in the callee's frame.
 
 So no solve is refused, or left to the call, for want of a spelling. One
@@ -274,7 +259,7 @@ EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(FN :{x :Number} -> E
 )
 MODULE lib = (
   LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))
-  EXPR FOR ALL #{Outer: :(FN :{x :Number} -> Number)} #(WRAP g :Outer) -> Any = #(
+  EXPR FOR ALL #{Outer: :(FN :{x :Number} -> Number)} #(WRAP g :Outer) -> Number = #(
     APPLY pick TO g
   )
 )
@@ -283,9 +268,7 @@ MODULE lib = (
 `g` at `y` solves `Elt` from `Outer`'s return type, which no lattice type
 spells over `Outer`. `WRAP`'s entry owns that solve, and with it the instance
 of `pick` wanted at `FN :{x :Elt} -> Elt`: a call binding `Outer` to
-`FN :{x :Number} -> Never` makes `pick` at `Elt = Never`. With `g` declared
-`Any` instead, the text names no type for the instance of `pick`, so the
-build refuses the site and asks for a `FOR ALL` name on `WRAP`.
+`FN :{x :Number} -> Never` makes `pick` at `Elt = Never`.
 
 ## Edges
 
@@ -318,22 +301,24 @@ refusal that holds for every `Item` is found there.
 A module argument passes as the **content tree** its callee's parameter binds
 ([the load and the run](modules.md#the-load-and-the-run)): the argument's tree,
 read through a `LET` alias, a capture, a member read and a name a
-`USING … SCOPE` surfaces, retyped to the parameter's closed declared type. Its
-one leaf, if any, is a binder of a body on the call's lexical chain, or the
-holder of a call the load does not unfold. The edge applies the tree under the
-caller's binding, so the callee's carried and content names are what a frame
-of the run binds, digest for digest. Where the binding does not close the
-tree, as over a parameter declared `:Any` or a holder, whose binding gives a
-carried type alone, a leaf read through no member passes that type, retyped as
-the run retypes it, to the callee's carried name, and its content name stays
-open. Under
+`USING … SCOPE` surfaces, retyped to the parameter's closed declared type. A
+slot declared at a `FOR ALL` name is such a parameter wherever the call's
+binding binds the name to a module's type, which closes its declared type, so
+a module passes through it as through a slot declared at a signature. The
+tree's one leaf, if any, is a binder of a body on the call's lexical chain, or
+the holder of a call the load does not unfold. The edge applies the tree under
+the caller's binding, so the callee's carried and content names are what a
+frame of the run binds, digest for digest. Where the binding does not close
+the tree, as over a holder, whose binding gives a carried type alone, a leaf
+read through no member passes that type, retyped as the run retypes it, to
+the callee's carried name, and its content name stays open. Under
 
 ```text
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE strs = ((LET zero = "a"))
 EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Any = #(NEEDS m.zero)
-EXPR #(VIA g :Counter) -> Any = #(
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
+EXPR #(VIA g :Counter) -> Number = #(
   (LET h = g)
   (USE h)
 )
@@ -341,23 +326,20 @@ PRINT (VIA strs)
 ```
 
 `VIA`'s call gives `USE`'s names `strs` retyped to `Counter`, and `USE`'s
-instance refuses the load.
+instance refuses the load. Declared
+`EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number` over the same body, `VIA strs`
+binds `Elt` to the type `strs` carries, under which `g` is a module binder,
+and `USE`'s instance refuses the load alike.
 
 **`AnswersName`** is how a type reaches an answered name. A caller reads its
 callee's result through the name its statement binds, and never through the
 callee's instance:
 
 - **The type a call returns** is the callee's declared return type with the
-  call's mapping written in: `-> Elem` under `Elem := Number` is `Number`.
+  call's mapping written in: `-> Elem` under `Elem := Number` is `Number`, and
+  `-> Ty` over a `:Type` parameter is the type the argument denotes.
 - **The module a functor returns** is its last statement read as a
   description with the parameters left open, the call's arguments written in.
-- **A result that waits on a question inside the callee**, such as a last
-  statement selecting between two functors by `Elem`, is an answered name of
-  the callee, typed on that question's arms. An `AnswersName` edge through the
-  call gives the caller's holder its **arrival** when the callee's instance is
-  made, and an onward call instances the holder under it. Results chain this
-  way across calls, one edge per call, a result bound at a callee's holder
-  among them.
 - **The type a `MATCH` on a value gives** is the union of its arms' types. An
   `AnswersName` edge on the `MATCH`'s site, with no question, gives an
   answered name that union, written over the names the arms' types are.
@@ -366,28 +348,12 @@ The text fixes the first two, so the caller's `LET` is no name. A callee the
 text cannot name leaves the holder to the run. A result that waits on the run,
 or on itself around a recursion, is a **rigid**: a type the run binds,
 bounded by what its declaration says. A rigid arrives at no holder, and
-neither does a union of several modules: the run binds the holder. In a knot, where answers wait on each
-other around a recursion, every name is its own rigid, unless every step of
-the knot is a result taken through a call or one arm of a `MATCH`. Such a tail
-loop carries one type through every level, and every name in it is the union
-of the arms that end it. Under
-
-```text
-EXPR #(BOX n :Number) -> Module = #(MODULE made = (LET sample = 1))
-EXPR #(BOX s :Str) -> Module = #(MODULE made = (LET sample = "hi"))
-EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> Module = #(
-  MATCH n WITH #{0: (BOX x), Number: (SPIN x (n - 1))}
-)
-PRINT ((SPIN 5 3).sample)
-```
-
-`SPIN`'s result is `BOX x`'s module at every level, so `sample` is `Number`
-at the build. A tail loop with no arm that ends it keeps its rigids
-([the crate's knots](../bindgraph/README.md#instances)). Such a loop never
-returns, so nothing that reads its result ever runs. The same edge carries
-an earlier answer of one body to a later question of it: an arm that decides
-a type binds the name later questions read, and no question reads another's
-answer. Only a type crosses the edge, never a value.
+neither does a union of several modules: the run binds the holder. In a knot,
+where answers wait on each other around a recursion, every name is its own
+rigid ([the crate's knots](../bindgraph/README.md#instances)). The same edge
+carries an earlier answer of one body to a later question of it: an arm that
+decides a type binds the name later questions read, and no question reads
+another's answer. Only a type crosses the edge, never a value.
 
 **`AnswerBranch`** records that an answer changes which questions exist
 after it: which callee a call keeps, and so which body's bind sites follow;
@@ -496,17 +462,17 @@ value whose type no caller's text fixes — is answered as the program runs.
 and `AnswersName` edges the mappings compose. A result returns only to the
 call that asked for it, so a callee called from two places joins no two
 callers. Where the composition gives a
-`FOR ALL` name, or a name declared `Any`, a type built over itself, each turn
-binds the name one level deeper, and the walk has no last `BoundInstance`:
+`FOR ALL` name a type built over itself, each turn binds the name one level
+deeper, and the walk has no last `BoundInstance`:
 
 ```text
-EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Any = #(DEEPEN [y])
+EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Number = #(DEEPEN [y])
 ```
 
 The walk need not be a simple cycle. Under
 
 ```text
-EXPR FOR ALL #[Left Right] #(MIX a :Left b :Right) -> Any = #(
+EXPR FOR ALL #[Left Right] #(MIX a :Left b :Right) -> Number = #(
   LET swapped = (MIX b a)
   MIX a [a]
 )

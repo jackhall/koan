@@ -290,7 +290,12 @@ fails exactly where it fails.
 
 **The law.** A static type is an **interval** holding every type a run can
 carry there, and may hold lexical and path variables, each standing for
-whatever a run binds. Every rule over static types maps both ends. *Always*
+whatever a run binds. A value the program erased, read at a type `Value` lies
+under, or built over one, is the one exception: its interval is the point at
+the type the program holds it at, and the run judges it there alone, whatever
+it carries beneath
+([erasing types](../../../design/gradual-typing.md#erasing-types-and-opaque-values)).
+Every rule over static types maps both ends. *Always*
 means every call within the arguments' intervals is admitted, at every binding
 of every lexical and path variable; *never* means none is. Anything else is *maybe*, and the call
 decides.
@@ -335,7 +340,7 @@ static ones and bind each lexical variable as a run does; and
 `a_type_read_below_its_variables_fits_itself_read_above`, which reads one type,
 a nested binder included, at both ends of its variables as the judge does. Debug builds check
 it on every run: a finished value's carried type lies within its node's static
-type, and a call the load decided runs what selection over the full candidate
+type, under its upper end alone where that type holds an erasing type, and a call the load decided runs what selection over the full candidate
 list would.
 
 ## Bypasses

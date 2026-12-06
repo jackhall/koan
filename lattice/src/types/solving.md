@@ -216,7 +216,7 @@ own, as [dispatch](../../../src/dispatch/README.md#static-types) types an argume
 - the **lower end** is the meet of the upper contributions and the bound, where
   the declared types name the variable at no covariant position, and `Never`
   elsewhere;
-- where every argument whose position names a variable is **exact** — its lower
+- where every argument at a slot typed at a variable is **exact** — its lower
   end is its upper — and the solve over them is reproducible, the arguments a
   solve can meet are those very types, so each variable's interval is its least
   instance: solved to a point, which the caller asserts by passing `exact`. The
@@ -241,7 +241,7 @@ shape's identity, fed to its digest and rendered in `_`'s place, so
 treat two shapes of unequal rankings as unrelated.
 
 The classes order **admission**. [`admit_by_class`](ranking.rs) solves a
-quantified group one class at a time: the first class whose slots mention a
+quantified group one class at a time: the first class with a slot typed at a
 variable solves it, jointly over that class's slots and every position inside
 them, and each later class admits its arguments against the least instance of
 that pair. So
@@ -255,8 +255,8 @@ covariant position, below it at a contravariant one — rather than when the
 class's solve is read. So a union whose walk reaches a pinned variable takes a
 member the pin allows, and a later contribution cannot contradict an earlier
 class's solution through a member it happened to choose.
-[`solving_slots`](ranking.rs) names the slots a solve reads: each one naming a
-variable whose first class is its own. In written order `PAIR`'s `x` solves and
+[`solving_slots`](ranking.rs) names the slots a solve reads: each one typed at
+a variable whose first class is its own. In written order `PAIR`'s `x` solves and
 its `y` only admits, so dispatch hands the solve an argument's static type at
 `x` alone.
 
@@ -307,12 +307,12 @@ interval:
   argument's lower end read below its rigid variables (`lower_end_outside`, the
   one test a caller holding a need or a carried type reads too): every type a
   call carries lies above that end, so the slot admits none; or an **exact class** —
-  one every slot of which that names a variable of its own has an exact
-  argument, and names only earlier variables solved to a point, and whose
+  one in which every slot typed at a variable of its own has an exact
+  argument, and is typed at only earlier variables solved to a point, and whose
   static solve over those slots is reproducible — where that solve fails,
   since it is the call's own;
 - *always* — every class admits whatever a call carries within the arguments'
-  intervals: a slot naming no variable of its own class admits its argument's
+  intervals: a slot typed at no variable of its own class admits its argument's
   upper end with each earlier variable at its least instance; a slot that is a
   variable of its class alone, named by no other slot of the class, admits the
   argument's upper end under the variable's bound; and an exact class admits
@@ -321,3 +321,20 @@ interval:
 
 Every rule reads a relation that holds of a lexical variable for every type a
 run binds it to, so a verdict holds at every run.
+
+## A slot binding a variable
+
+A type value carries only its kind, so a slot typed at a variable never learns
+the type a type argument names, and no contribution reaches a variable from
+it. A slot **binds** a variable instead where the call solves the variable to
+the type its argument, a type value, names
+([the node vocabulary](vocabulary.md#the-node-vocabulary)). The caller hands
+that type in: the type a written type argument elaborates to at load, the type
+value's own at the call. The solve pins the variable to it ahead of every
+class, as an earlier class's solution is pinned, so `admit_by_class` and
+`judge_by_class` take the variables already solved as `class_step` does, a
+later contribution on the wrong side of the pin is refused where it arrives,
+and `solving_slots` names no slot for a bound variable. Under
+`EXPR #(CAST x :Ty TO Ty :Type) -> Ty`, whose `TO` slot binds `Ty` and whose
+`x` slot is typed at it, `CAST 1 TO Number` binds `Ty` to `Number`, and
+`CAST "s" TO Number` does not admit.

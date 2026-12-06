@@ -87,12 +87,18 @@ refuses as "this type expression is not supported", since
   head read is a hidden variable depends on its parameter's declared type:
   under `LET NumCounter = (Counter WITH {Carrier = Number})`,
   `EXPR #(FIXED elem :NumCounter) -> elem.Carrier = #(elem.zero)` reads the
-  pin `Number`. Settled when this item is planned over the binding graph.
+  pin `Number`. A head whose types read a `:Type` parameter of its own is
+  quantified, decided by its syntax, and read only at the head of a call
+  ([`Any` is opaque](opaque-any.md)). Settled when this item is planned over
+  the binding graph.
 
 ## Dependencies
 
 Pins over a callable's own variables, which a hidden variable's desugaring
-rests on, have shipped.
+rests on, have shipped. [`Any` is opaque](opaque-any.md) adds the first
+variable a head's read of its own parameter puts in the head's group, a
+variable a `:Type` parameter's slot binds, and this item's reads join that
+group.
 
 **Requires:** none.
 

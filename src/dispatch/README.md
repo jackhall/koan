@@ -157,13 +157,16 @@ overload's shape type are the [builtin image](../builtin_image.rs)'s, read from
 the constants it names, so laying the table interns no type.
 
 - `PRINT` over `Any` renders its operand, hands the text to the program's
-  `print` sink, and returns the string it printed.
+  `print` sink, and returns the string it printed. It holds an
+  [opaque](#erasing-types) operand, and shows what that operand holds.
 - `+ - * /` over `Number`, in IEEE arithmetic, and `< <= > >=` over `Number`,
   returning `Bool`.
 - `AND` over `Bool` and `NOT` over `Bool`. There is no builtin `OR` and no unary
   minus.
 - `==` over `Any`, structural; operands that cannot be compared are an
-  `Incomparable` fault. `!=` has no bucket: the shape rewrites `a != b` to `NOT (a == b)`.
+  `Incomparable` fault. It admits `Any` as `PRINT` does, but a comparison reads
+  its operands, so an opaque operand refuses the load. `!=` has no bucket: the
+  shape rewrites `a != b` to `NOT (a == b)`.
 - `|` and `&` over types, the infix pair and the unary list form an operator run
   of them is rewritten to, each returning a type value.
 - `LENGTH` over a list, a dict, a string or code, returning a `Number`: a
@@ -176,7 +179,8 @@ the constants it names, so laying the table interns no type.
   lies under the code it was built from.
 - `JOIN` over a list, returning a `Str`: its elements, each rendered as `PRINT`
   renders it, spliced into one string [view](../values/README.md#views), and
-  `JOIN … BY` over a list and a `Str`, the separator spliced between them.
+  `JOIN … BY` over a list and a `Str`, the separator spliced between them. A
+  list built over an opaque value holds it, so `JOIN` holds it as `PRINT` does.
 - The overloads of the [builtin expression shapes](../parse/README.md#the-builtin-shape-table-one-typed-entry-every-fact)
   whose slots dispatch evaluates, typed as their entries type them: `ATTR` over a
   record value or a tagged value over one, reading through every tagged layer at
@@ -308,8 +312,10 @@ gives every value expression and value binder a **static type**: an
 [interval](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind)
 within which every type the run carries there lies — its upper end `Any` where
 the load cannot bound it from above, its lower end `Never` where it cannot bound
-it from below. A static type is **exact** where its ends meet: the run carries
-that very type, each lexical variable in it bound as the run binds it. The walk reads each node through the evaluator's own reading of
+it from below — save where it holds an [opaque](#erasing-types) value at its
+erased type, the type the program holds that value at. A static type is
+**exact** where its ends meet: the run carries that very type, each lexical
+variable in it bound as the run binds it, save where it holds an opaque value. The walk reads each node through the evaluator's own reading of
 it, so the load types a node as it evaluates, and it builds on what
 [its type half](../elaborate/README.md#the-type-channel-at-load)
 fixed:
@@ -317,7 +323,10 @@ fixed:
 - a literal, a quote, a `FN` and a type expression the load knows are exact, at
   their own type, their code type, their function type, and the type of the type
   value they denote; a record literal has the ends its parts' ends build, and a
-  construction the ends its payload's build. A list or dict literal whose
+  construction the ends its payload's build. A list, dict or record literal
+  built over an opaque value is exactly its type with the erased type in that
+  value's place, so `[box.p]` over `box :{p :Any}` is exactly `LIST OF Any`,
+  whatever the run fills its cells to. Any other list or dict literal whose
   elements are each exactly a concrete type is exactly the type the run
   [fills](../values/README.md#the-type-memo-and-satisfies) its cells to. The
   fill is not monotone in its members, so otherwise neither end maps through it:
@@ -325,7 +334,8 @@ fixed:
   fill only narrows, and the lower end the plain union of their lower ends, each
   one that may hold a record type read as `Never`; a dict's keys are the union
   of its keys' ends either way. A [template](../parse/README.md#templates) with
-  no kept brace is exactly `Str`, whatever its rendered braces are, and one with
+  no kept brace is exactly `Str`, whatever its rendered braces hold, an opaque
+  value among them, and one with
   a kept brace the record type `{strings :(LIST OF Str), values :(LIST OF …)}`, its
   `values` list typed from the kept braces as a list literal's from its
   elements;
@@ -362,7 +372,15 @@ fixed:
   points, since the frame retypes its value to it, and at most it otherwise —
   or at most the join of every kept candidate's return: `Any` where one of them
   is a candidate the load cannot read, a spread, a hole or a registration of
-  unknown shape. A `USING … SCOPE` block's
+  unknown shape. A registration with a slot binding a variable, as
+  `EXPR #(TWICE body :Expression AS Ty :Type) -> Ty`'s `AS` slot binds `Ty`
+  ([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)),
+  solves that variable to the type its argument there denotes, a point, so
+  `TWICE #(1 + 2) AS Number` is exactly `Number`, and a call given an erasing
+  type is opaque. That argument is written as a type, a type name or a
+  sigiled type, or the use refuses the load as `ComputedType`: a type value a
+  call computes would leave the call's type, and everything that reads it, to
+  the run. A `USING … SCOPE` block's
   [surfaced head](../scope/README.md#names-that-arrive-at-run-time) is a
   registration whose return is at most the head's whatever the solve, since the
   module's own definition answers the call — save a lone closed head of the
@@ -407,7 +425,9 @@ fixed:
   exact by the same rule where the callee's static type is exact, a parameter
   of function type included, since its frame retypes the function to the
   parameter's type and a call through it retypes its value to the return it
-  shows, and at most that return otherwise. A construction whose head projects
+  shows, and at most that return otherwise. A return at an erasing type,
+  `:(FN :{x :Number} -> Any)`'s, makes the call exactly that type, opaque,
+  whatever the load knows of the callee. A construction whose head projects
   its variant off a union — `Maybe.Some`, or `Shape.Sized.Some` through
   `Sized`'s payload — lies between what it builds and that union, a family's
   applied at the arguments the construction over the payload's upper end
@@ -421,7 +441,9 @@ fixed:
   static type, read at each end: exactly that type where both ends name the field at one type
   the retype makes exact, since the run reads the field's value at it, and at
   most the upper end's otherwise — `Any` where the upper end names no such
-  field. A lexical variable's field is its projection there, at either end:
+  field. A field the upper end declares at an erasing type is read exactly at
+  that type, whatever the lower end names there, so `box.p` over
+  `box :{p :Any}` is opaque. A lexical variable's field is its projection there, at either end:
   `x.f` over `x :Elt`, `Elt` bounded by `:{f :Number}`, is at most
   `(FIELD f OF Elt)`, and exact under a binding whose retype makes the piece
   exact. The rule asks no judgement over the variable, so where the bound rules
@@ -468,7 +490,9 @@ fixed:
   the signature its module carries and retypes it to its declared type there,
   so over an operand exact at a signature type — that type itself, never a
   variable's bound — the read is exactly the declared type where the retype
-  makes it so; otherwise it is at most the member's declared type. A type
+  makes it so; otherwise it is at most the member's declared type. A `VAL`
+  member the upper end declares at an erasing type is read exactly at that
+  type, whether or not the operand is exact, so the read is opaque. A type
   member is its kind where its type is concrete, and the read is unknown where
   the upper end declares no such member. Where the member names a
   head parameter the application leaves unpinned and the operand is a name or a
@@ -489,14 +513,15 @@ fixed:
   upper end's types, `Any` where it names none, above, and the same over the
   lower end's below, so a call over an exact record value is exactly its
   projection. A lower end lacking a listed field makes the candidate *never*, so
-  `EXPR #(GET r :{a :Number}) -> Any = #(#[b] FROM r)` refuses the load. Over a
+  `EXPR #(GET r :{a :Number}) -> :{} = #(#[b] FROM r)` refuses the load. Over a
   list the load cannot read, `FROM` is at most `:{}`, and the run restamps its
   record value at the projection of the record value's carried type;
 - an `EVAL <code> -> <Type>` is its declared return as a registration's call
   is: exactly `<Type>` where the retype makes it so, since the run retypes its
   value to it, and at most `<Type>` otherwise. An operand whose static type is
   `Never` never arrives, and the `EVAL` is `Never`; a type the load leaves
-  unknown makes it at most `Any`. Where the load traces the code
+  unknown makes it at most `Any`. An erasing type or `Module` written as the
+  declared result refuses the load ([erasing types](#erasing-types)). Where the load traces the code
   to a written quote — its operand, or a name `LET` binds to one — it types the
   code's last statement as the code runs there, written over the names of the
   chain the code lies on, its encloser's, and checks that type against the
@@ -522,7 +547,8 @@ where its own retype makes it so), and `ECHO h` under
 written `:(m.Carrier)` are one type. A binder the binding binds is exactly the
 module it carries, so its paths pin nothing. A value retyped in place has no
 binder through which every walk reaches its path's class, so it stays at most
-the signature type, and `ECHO (g :! Counter)` over `g :Any` is refused at load.
+the signature type, and `ECHO (rr.c :! Counter)` over a parameter
+`rr :{c :Module}` is refused at load.
 A read through a record's field stays at most its type too, since the run
 reads a path through module members alone, and so does a value whose path's
 class is out of reach, as `o.inner` over `LET o = (g :! Outer)`, whose class is
@@ -533,7 +559,9 @@ a retyped module's member. A meet of applications stays at most itself.
 strictly under one. "Where the retype makes it so" is one predicate, read by the
 load's `retyped_to` and by the retype itself
 ([the type memo](../values/README.md#the-type-memo-and-satisfies)), so a type
-the load calls exact is the one the run stamps.
+the load calls exact is the one the run stamps — save an erasing type, to
+which a retype closes at load and re-stamps nothing at run
+([erasing types](#erasing-types)).
 
 Every refusal for a value that "can never satisfy" a type — a return, an
 ascription, an annotation, an `EVAL`'s code or operand, a view's operand, an
@@ -577,6 +605,15 @@ a `FN FOR ALL` literal — is an **instance site**, typed with the type it is
   only where the wanted type is that container's own;
 - a keyworded argument that is itself an instance site, at the slot of each
   candidate, typed per candidate.
+
+A callable with a slot binding a variable, as `TWICE`'s `AS` slot binds `Ty`
+([above](#static-types)), is never an instance site: no wanted type fixes the
+type an argument names. Read anywhere but the head of a call it refuses the
+load as `QuantifiedRead`, as [scope](../scope/README.md#resolution) refuses
+its name by syntax and the walk refuses a `FN` literal or a member read
+`m.twice`, and a program passes it in a `FN` that writes the type,
+`FN :{body :Expression} -> Number = #(TWICE body AS Number)`, or in a module
+typed by a signature that declares it.
 
 A member read `m.f` of a quantified member is an instance site too, where its
 operand is a name or a chain of member reads rooted at one, so the load sees
@@ -640,7 +677,7 @@ contributions, each class pinned to what the classes before it solved. Under
 variable too. Where a run
 [reproduces the solve](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind),
 the solution is written over the variable:
-in the body of `EXPR FOR ALL #[Outer] #(WRAP xs :(LIST OF Outer)) -> Any`,
+in the body of `EXPR FOR ALL #[Outer] #(WRAP xs :(LIST OF Outer)) -> :(LIST OF Outer)`,
 `APPLY pick TO xs` instantiates `pick` at `Elt = LIST OF Outer`, a solution
 naming a lexical variable as above, and so does one under
 `#{Outer: :(LIST OF Number)}` with `xs :Outer` and `y :(LIST OF Elt)`, at
@@ -653,10 +690,11 @@ by a bit, so a quantified type holds at most 63 of each
 ([where a solve is decided](../../design/binding-graph.md#where-a-solve-is-decided)):
 under `#{Outer: :(FN :{x :Number} -> Number)}` with `g :Outer` and
 `y :(FN :{x :Number} -> Elt)`, `APPLY pick TO g` instantiates `pick` at the
-return type each binding of `Outer` has. An argument at most `Any` among
-those that solve the slot's variables refuses the site: the text names no
-type for it there, and names one with a `FOR ALL`
-([what a bind site binds](../../design/binding-graph.md#what-a-bind-site-binds)).
+return type each binding of `Outer` has. An [opaque](#erasing-types)
+argument fixes each variable it solves at its erased type, as it contributes
+(below), so `APPLY pick TO box.p` over `box :{p :Any}` instantiates `pick` at
+`Elt = Any`. An argument whose static type is unknown, at most `Any`, among
+those that solve the slot's variables refuses the site: it fixes no point.
 So does an argument the slot's solve reads at its static type, from a later
 priority class, where that type is not one type: it fixes no point at any
 binding. A solving argument that is itself an instance site fixes nothing.
@@ -711,16 +749,22 @@ of the pair its arguments solve it to.
 **Contributions.** A call solves a quantified candidate's group from what the
 load knows of each argument, and from what the run carries only where the load
 knows nothing. At a slot that
-[solves](../../lattice/src/types/solving.md#priority-classes) — one naming a variable
-its own class is the first to name — an argument **contributes** the upper end
-of its static type, or its carried type where that upper end is `Any`, since
-`Any` constrains nothing; every other slot admits its argument's carried type,
-as an unquantified slot does. So under
-`EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str`, `PAIR a WITH b` over
-parameters `a :(Number | Str)` and `b :(Number | Str)` binds `Elt` to
-`Number | Str` whatever they hold, while `PAIR e WITH a`, `e` an `EVAL`
-declared `-> Any`, solves `Elt` from what `e` carries and admits `a` against
-it. A programmer moves an argument to the load's side with `:!`. A static type
+[solves](../../lattice/src/types/solving.md#priority-classes) — one typed at a variable
+its own class is the first to be typed at — an argument **contributes** the upper end
+of its static type, or its carried type where its static type is unknown,
+since an unknown static type constrains nothing. An
+[opaque](#erasing-types) argument contributes its erased type, exactly, so a
+`FOR ALL` name it solves is bound to that type at load and at run alike. Every
+other slot admits its argument's carried type, as an unquantified slot does.
+So under `EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str`,
+`PAIR a WITH b` over parameters `a :(Number | Str)` and `b :(Number | Str)`
+binds `Elt` to `Number | Str` whatever they hold, and `PAIR box.p WITH a` over
+`box :{p :Any}` binds it to `Any` whatever `box.p` carries, while
+`PAIR e WITH a`, `e` a value the load knows nothing of, solves `Elt`
+from what `e` carries and admits `a` against it. Under
+`EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)`, `KEEP box.p` is one
+instance of `KEEP` whatever `box.p` carries, and is itself opaque. A
+programmer moves an unknown argument to the load's side with `:!`. A static type
 that cannot fit its slot contributes all the same, so the solve fails at every
 run and the load refuses the use: under
 `EXPR FOR ALL #[Elt] #(FIRST xs :(LIST OF Elt)) -> Elt`, `FIRST m` over a
@@ -787,14 +831,16 @@ born under.
   slot `:Boxes`;
 - *maybe* — any other, and every candidate the load cannot read.
 
-A slot naming a variable an earlier
+A slot typed at a variable an earlier
 [class](../../lattice/src/types/solving.md#priority-classes) solved is read through that
 variable's interval: at its least instance for *always*, at its greatest for
 *never*. So under `EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str`,
 `PAIR 1 WITH 2` is *always*, and so is `PAIR a WITH b` over parameters
 `a :(Number | Str)` and `b :(Number | Str)`, since `a` contributes
-`Number | Str` and `b` lies under it, while `PAIR a WITH e`, `e` an `EVAL`
-declared `-> Any`, is *maybe*: `e` may carry a type `Elt` does not admit. An argument whose static type is `Never` never arrives,
+`Number | Str` and `b` lies under it, while `PAIR a WITH e`, `e` unknown as
+above, is *maybe*: `e` may carry a type `Elt` does not admit. `PAIR a WITH box.p`
+is *never*: `box.p` is exactly `Any`, which lies outside the `Number | Str` `a`
+solves `Elt` to, so the use refuses the load, naming `box.p`. An argument whose static type is `Never` never arrives,
 so its use drops and ranks nothing and its own static type is `Never`. A use
 left with no candidate refuses the load (`ShapeError::NoAdmittingCandidate`),
 one line for each candidate with a shape. A line names a lone argument beside
@@ -893,8 +939,10 @@ closed parameter and the return of a callable — it records what the retype
 re-stamps a value at (`values::Retype`): the declared type itself, the value's
 own type, or, for a union's members or a module's fit, the declared type the
 re-stamp computes against, since that target turns on the type the value
-carries. The run re-stamps by what the load recorded; debug builds check it
-against the computed target.
+carries. A retype to an erasing type records the value's own type: the load
+holds the value at the erasing type, and the run re-stamps nothing. The run
+re-stamps by what the load recorded; debug builds check it against the
+computed target.
 
 An annotated binder, `LET <name> <type> = <value>`, is held to its type the same
 way, refused `ShapeError::AnnotationNeverSatisfied` at its statement and settled
@@ -932,7 +980,13 @@ under `LET f = FN :{x :Number, y :Str} -> Str`, `f (g {})` over a parameter
 `x`. A field whose static type is `Never` never arrives, so the call is `Never`. A
 callee the load knows only at most, such as a parameter of function type, may
 bind a function admitting more or naming other parameters: its call is the
-call's to admit, at most its return.
+call's to admit, at most its return. A callee whose function type returns an
+erasing type makes the call [opaque](#erasing-types), whatever the load knows
+of it. A callable with a slot binding a variable, `TWICE` above,
+solves that variable from the field a record literal writes there, which is
+written as a type as a keyworded argument there is, so under
+`LET twice = FN EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = …`,
+`twice {body = #(1 + 2), Ty = Number}` is exactly `Number`.
 
 A quantified callee's group is solved as a keyworded use's is, each field
 contributing as an argument does, so `pair {x = a, y = b}` under
@@ -1006,11 +1060,100 @@ Inside a quote's code a refusal is kept in the code's closing record, and the
 `EVAL` running it reports it. Debug builds check the load's
 verdicts on every run: a finished value's carried type lies within its node's
 static type — under its upper end read above its variables, and over its lower
-end read below them, by the judge's own `lower_end_outside` — and each argument
+end read below them, by the judge's own `lower_end_outside`, save that a
+static type holding an opaque value states the type the program holds it at,
+and is read at its upper end alone — and each argument
 a call binds carries a type under its slot or parameter at the solution. Where
 the load and the run make one judgment they call one function, so no net holds
 two copies equal; the [narrowing law](#testing) holds a narrowed call to
 selection over the full list.
+
+### Erasing types
+
+An **erasing** type is one `Value` lies under: `Any`, `Value`, `Value | Type`
+and `Value | Code`. Written bare as a callable's slot type, its declared
+return, an `EVAL`'s declared result or a `LET`'s annotation — in an `EXPR`, a
+`FN` and a signature's keyworded head alike — it refuses the load, and so does
+`Module` as a declared return or an `EVAL`'s result. The refusal names what to
+write: a `FOR ALL` name for a slot, and for a return the static type the load
+gives the body, where one can be written. A functor declares the signature its
+module fits, pinned over its head's names: under
+`SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]`,
+`EXPR FOR ALL #[Elem] #(BOX x :Elem) -> (Boxed WITH {Sample = Elem})`. A
+callable generic over its result takes the type as a `:Type` parameter and
+returns it, as `TWICE` does ([above](#static-types)), and is read only at the
+head of a call. Inside a type an erasing type
+stays — a record type's field, a container's element, a function type's
+parameter or return, a `FOR ALL` bound and a signature's `VAL` member — and so
+do a `:Module` slot and a `-> Code` return.
+
+**Opaque values.** A retype to an erasing type closes to that type itself at
+load, so an expression is **opaque** where its static type is exactly an
+erasing type, its **erased type**: the point `[Any, Any]` for `Any`, never
+`[Never, Any]`. That point is the type the program holds the value at, not a
+bound on the type the value carries, which the run leaves as it is: a retype to
+an erasing type re-stamps nothing, and `PRINT` shows what an opaque value
+holds. A value the load knows nothing of is **unknown**, `[Never, Any]`, and is
+not opaque. An expression is opaque where it is
+
+- a read of a field, an element or a `VAL` member declared at an erasing type,
+  as `box.p` over `box :{p :Any}` is;
+- a call through a function type returning an erasing type, or a call whose
+  `-> Ty` return is given one;
+- a name bound to an opaque value; or,
+- in a callee's instance, a slot declared at a `FOR ALL` name the binding binds
+  to an erasing type.
+
+The walk's static type for a part carries a mark naming the read that made it
+opaque, `box.p` here, and each refusal below names that read.
+
+**Held, never read.** An opaque value is held: bound by a `LET`; built into a
+list, dict or record value, exactly its type with the erased type in the
+value's place, so `[box.p]` is exactly `LIST OF Any`; written into a template's
+brace or a list `JOIN` joins; printed; and passed or returned at a type that is
+erasing under the call's binding — an erasing type, or a `FOR ALL` name bound
+to one. Every other use refuses the load: a field or member read off it, an
+application of it, an `==` over it, a `MATCH … WITH` guard over it, a `:!` over
+it, and passing, annotating or returning it at any other type — a `FOR ALL`
+name an earlier priority class solved to a type that is not erasing, and a
+return whose name a binding narrows, among them. A use whose judgement the
+load would leave to the run is refused all the same where an opaque argument
+is involved. A module read out of an `Any` field is opaque as any value is, so
+narrowing it to a signature is refused.
+
+**How the load decides.** An opaque value asks no question of its own: it is
+exact at its erased type, so the doors the load already uses decide each use.
+A slot at `Number` is *never* over it, since its lower end `Any` lies
+outside `Number`: a keyworded use left with no candidate refuses as
+`ShapeError::NoAdmittingCandidate`, a call by name as
+`ShapeError::CallNeverSatisfied`, and a return, an annotation and a `:!` as
+`ShapeError::ReturnNeverSatisfied`, `ShapeError::AnnotationNeverSatisfied` and
+`ShapeError::AscriptionNeverSatisfied`. A slot that is a bare `FOR ALL` name is
+*always* over it, its name solved to exactly the erased type, so a selection
+keeps a generic candidate that admits it. Three uses those doors let through
+are refused outright, as a read of an opaque value naming the read: an `==`,
+which admits `Any` as `PRINT` does, a `MATCH … WITH` guard, and a use the load
+leaves to the run.
+
+**An instance under an erasing binding.** A callee's instance under a binding
+that binds a `FOR ALL` name to an erasing type re-decides its stored site
+questions with that binding written in, and refuses where they refuse, located
+in the body with the call beneath it. Under
+
+```text
+EXPR #(SHOW n :Number) -> Str = #("number")
+EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
+EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
+```
+
+`RELAY` is refused at load in `TELL`'s body: under `Elt = Any`, `SHOW x` admits
+neither `SHOW`. With `EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #("any")`
+beside them, selection keeps that `SHOW`, and `RELAY {p = 1}` returns `"any"`,
+as `SHOW box.p` written in `RELAY` does. The refusal reaches what the body
+builds over the slot: under `EXPR #(SUM xs :(LIST OF Number)) -> Number` and
+`EXPR FOR ALL #[Elt] #(TOTAL x :Elt) -> Number = #(SUM [x])`, `TOTAL box.p` is
+refused, since `[x]` is exactly `LIST OF Any` there.
 
 ### Paths
 
@@ -1246,7 +1389,9 @@ it admits every one — a value guard never does — and *maybe* otherwise. A
 coverage forces arms a narrow scrutinee never reaches; a *maybe* arm an
 *always* guarded one outranks is dropped where every guard is closed, and `_`
 beside an *always* guarded arm. No arm left refuses the load, and so do arms
-that all always admit with none ranking first. Where every arm left always
+that all always admit with none ranking first. A `MATCH … WITH` guard over an
+[opaque](#erasing-types) scrutinee refuses the load, naming the read that made
+it opaque, since a guard would narrow what the program erased. Where every arm left always
 admits, the one they rank first is recorded as the arm the run takes; a lone
 *maybe* arm is not, since the scrutinee may miss it. Where every guard is
 closed, the ranking is laid as an elimination table, which holds up to
@@ -1391,8 +1536,9 @@ worded by one formatter each, `selection_refused` and `view_refused` in
 fault alike, a selection's for the run's fault and the load's ambiguity, since
 the load names a no-overload miss candidate by candidate.
 The run meets only those whose static types are too wide to tell — an argument
-read out of a record field, say, whose static type is `Any`, or a type a run
-binds.
+whose static type the load leaves unknown, say, or a type a run binds. A use
+over an [opaque](#erasing-types) value is never one: what the load would leave
+to the run there, it refuses.
 
 ## Catching
 
@@ -1414,10 +1560,12 @@ names it, `` `EVAL` `` for an `EVAL` frame, the call as written, its
 `path:line:col`, and the frames the line counts. A kind's own fields map one
 to one:
 
-- a field naming what a value at the raise carries holds that value, at `Any`;
+- a field naming what a value at the raise carries holds that value, at `Any`,
+  so a read of it is [opaque](#erasing-types): a handler prints it, builds it
+  into a value or hands it on at a `FOR ALL` name, and reads nothing off it;
 - a type the program wrote or declared — an ascription, an annotation, a
-  return, a union clause — is a type value, at `Type`, or at `Any` where it
-  may be absent, `null` there;
+  return, a union clause — is a type value, at `Type`, or at `Type | Null`
+  where it may be absent, `null` there;
 - a name, a key or a node is a `Str`, worded as the message words it, and a
   count a `Number`;
 - a function type named without its function at hand, a return miss's callee,
@@ -1427,13 +1575,14 @@ to one:
   save a name every one of its kinds carries.
 
 Its variants are not parameterized, so a field whose type varies with the
-refusal, such as a rejected key, is `Any`. Beside `message` and `frames`:
+refusal, such as a rejected key, is `Any`. Every field declared `Any`, and each
+element of `arguments`, is read opaque. Beside `message` and `frames`:
 
 | Variant | Fields |
 |---|---|
 | `NoOverload` | `key :Str`, `arguments :(LIST OF Any)` |
 | `AmbiguousOverloads` | `key :Str`, `arguments :(LIST OF Any)`, `count :Number` |
-| `NoArm` | `scrutinee :Any`, `union :Any` |
+| `NoArm` | `scrutinee :Any`, `union :(Type \| Null)` |
 | `AmbiguousArms` | `scrutinee :Any`, `count :Number` |
 | `NoField` | `of :Any`, `field :Str` |
 | `NoMember` | `of :Any`, `member :Str` |
@@ -1638,8 +1787,8 @@ lexical bound, an instance's body reading
 its solution and calling its siblings, its equality, and one made in a frame and called where it lands, which is on the
 [Miri slate](../../observe/miri_slate.md);
 [contributions](tests/contributions.rs) — a call solved from its arguments'
-contributions: a declared argument's static type, an `EVAL`'s carried one at a
-slot that solves and at one that does not, a static type that cannot fit its
+contributions: a declared argument's static type, an unknown argument's
+carried one at a slot that solves and at one that does not, a static type that cannot fit its
 slot refused at load, a contribution over a lexical variable read in its body,
 through nested callables and through a block, a closure capturing a type only
 where a call in it contributes it, which is on the
@@ -1717,8 +1866,8 @@ beside what a fresh load with the binding declared reads;
 decides as the walk did at the load, as a fresh load with its binding declared
 does under it, and its asks only narrow as more of the binding is written in,
 save that a verdict on an ask reading a name bound to a type no value
-carries may go from *always* to *never*, since no call over such a value ever
-runs;
+carries, nor is held at, may go from *always* to *never*, since no call over
+such a value ever runs;
 [made](tests/made.rs) — each instance the load makes, from the root and
 through every call and onward call it follows, answering as the stored
 question decides; [framed](tests/framed.rs) — each instance a frame makes
@@ -1886,6 +2035,8 @@ tutorial snippet is checked against its shown output by
 
 ## Open work
 
+- [`Any` is opaque](../../roadmap/types/opaque-any.md) — erasing types refused
+  on binders and returns, `-> Ty`, and opaque values held and never read.
 - [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
   — a slot's or a return's type reading a type member of its head's own
   parameters, and `TYPE OF`.

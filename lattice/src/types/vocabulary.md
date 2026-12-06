@@ -46,8 +46,13 @@ subtree.
 - **`Scheme`** — a quantified callable's type, and the one **binder**: a
   quantifier group over a body, a `KFunction` or an `ExpressionShape` whose
   free `Quantified` positions read that group. The group is one reference into
-  the region, holding each variable's name and bound in group order; the names
-  are render-only. The body is the scheme's one child, and its node says whether
+  the region, holding each variable's name, its bound and, for a variable a
+  slot **binds**, that slot, in group order; the names are render-only. A slot
+  binds a variable where a call solves the variable to the type the slot's
+  argument, a type value, names, as a `:Type` parameter its head's types read
+  binds its own name ([solving](solving.md#a-slot-binding-a-variable)): a
+  shape's slot by its position, a function's parameter by its label. The
+  binding slots are identity, as the bounds are, and no relation reads them. The body is the scheme's one child, and its node says whether
   the scheme is a function or a shape. Only the two scheme doors,
   `function_scheme` and `shape_scheme`, mint one, and only over a non-empty
   group: for an empty one they answer the plain body. Every walk asks

@@ -19,11 +19,11 @@ digest of each value and type it captures.
 The code is the body as resolved, not its text. A keyworded use at a statement
 sees only the definitions written above it
 ([keyworded uses](../src/scope/README.md#keyworded-uses)): after
-`EXPR #(HELPER x :Any)`, `(HELPER 1)` calls that definition, and after a later
-`EXPR #(HELPER x :Number)` the same text calls the new one. So two bodies of one
-text at two places in a program may differ. A read of a top-level name
-contributes the binding it reads, and a keyworded use the candidates it resolves
-to: each is bound once per program, so it stands for its value, and the load
+`EXPR FOR ALL #[Elt] #(HELPER x :Elt)`, `(HELPER 1)` calls that definition,
+and after a later `EXPR #(HELPER x :Number)` the same text calls the new one.
+So two bodies of one text at two places in a program may differ. A read of a
+top-level name contributes the binding it reads, and a keyworded use the
+candidates it resolves to: each is bound once per program, so it stands for its value, and the load
 knows it without running anything.
 
 Values are immutable, so a value's digest is a fact about it. It is computed
@@ -159,6 +159,55 @@ run. A type member the module binds is read through the module itself:
 signature may leave out members, and a module fitting a narrower signature on
 the way would lose it.
 
+## Declaring a module's type
+
+A function that returns a module declares the signature the module fits.
+`Module` is refused as a callable's declared return and as an `EVAL`'s
+declared result, as an erasing type is
+([gradual typing](gradual-typing.md#erasing-types-and-opaque-values)), so a
+functor names its result's signature, pinned over its head's names where a
+caller reads a member's type. This loads and prints `5`:
+
+```koan
+SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
+EXPR FOR ALL #[Elem] #(BOX x :Elem) -> (Boxed WITH {Sample = Elem}) = #(
+  MODULE made OVER #[x] = ((LET sample = x))
+)
+LET n :Number = (BOX 5).sample
+PRINT n
+```
+
+A call's type is its function's declared return with the call's solution
+written in, `Boxed WITH {Sample = Number}` here, and the module it builds is
+read through the body ([a call unfolds](#a-call-unfolds)), so a type member
+read through the call is one type wherever it is written.
+
+A slot takes a module at a signature, at `Module` or at a `FOR ALL` name. A
+slot declared at a signature or at `Module` is a module binder, and a
+`:Module` slot takes any module, which the body narrows with `:!`. A slot
+declared at a `FOR ALL` name is a module binder where the call's binding binds
+the name to a module type, so a module passed through it is traced as one
+passed through a signature slot is. This refuses the load and prints nothing,
+since under the binding `VIA strs` gives, `USE` reads `strs.zero`, a `Str`,
+where `NEEDS` takes a `Number`:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE strs = ((LET zero = "a"))
+EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
+EXPR FOR ALL #[Elt] #(VIA o :Elt) -> Number = #(USE o)
+PRINT "start"
+PRINT (VIA strs)
+```
+
+A module read out of a field, an element or a `VAL` member declared `Any` is
+opaque: the load holds it at `Any`, and refuses narrowing it with `:!` or a
+`MATCH … WITH` guard, since the module so held would be a module binder no
+name reaches. A program that holds one of a closed set of types declares their
+union, and one that holds any of an open set declares a signature the modules
+fit.
+
 ## Applicative by content, generative by effect
 
 Koan has no switch between generative and applicative modules. A functor
@@ -231,9 +280,12 @@ content two ways.
 
 ### A call unfolds
 
-The load summarizes each function by the tree of the module its body returns,
-its parameters as leaves. At a call it substitutes the arguments' trees for
-those leaves and the call's solution for the function's type parameters, so
+A call is typed by the signature its function declares
+([declaring a module's type](#declaring-a-modules-type)), and its tree is what
+the body builds. The load summarizes each function by the tree of the module
+its body returns, its parameters as leaves. At a call it substitutes the
+arguments' trees for those leaves and the call's solution for the function's
+type parameters, so
 `(MAKESET ints)` is the tree `MAKESET` builds over `ints`. The load reads a
 functor through its body, not its signature alone, as the run identifies a
 module by its content. A tree's types may be written over the names a run
@@ -258,7 +310,7 @@ keys it on its binder and on what the call substitutes: the arguments' trees
 and the solution. Under
 
 ```koan
-EXPR #(BUILD elem :Ordered) -> Module = #(
+EXPR #(BUILD elem :Ordered) -> Counter = #(
   (LET start = elem.compare)
   (MODULE built OVER #[start] = (LET zero = start))
   (built :| Counter)
@@ -320,4 +372,4 @@ equal content give two types; koan keys it on content, so they give one.
 - [Effects](../roadmap/features/effects.md) — effect rows, composite effects, and
   a module bound from an action as a leaf.
 - [`Any` is opaque](../roadmap/types/opaque-any.md) — a functor declaring its
-  result's signature in place of `-> Module`.
+  result's signature, and a module passed through a `FOR ALL` slot traced.

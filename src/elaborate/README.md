@@ -215,7 +215,7 @@ type is its signature, below.
 
 In the head of an `EXPR` definition or a `FN`, and in a `:(EXPR …)` or
 `:(FN …)` type, a slot's or the return's type may read any parameter of that
-head; an operator's head reads none. Each read is a
+head; an operator's head reads none. Each read below is a
 **hidden variable** of the head's own `FOR ALL` group, which a call solves like
 any other, the priority classes saying which slot solves it:
 
@@ -244,6 +244,33 @@ smallest free integer suffix where the group already holds that name
 (`Carrier2`). A head with a hidden variable is quantified, so a `FN` reading its
 parameters is a quantified function, and a function type reading its own
 parameters inside another type is refused as `Quantified`.
+
+**A `:Type` parameter the head's types read.** A slot's or the return's type
+may name a `:Type` parameter of its own head:
+
+```koan
+EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(
+  EVAL body -> Ty
+  EVAL body -> Ty
+)
+```
+
+The parameter is then also a variable of the head's own `FOR ALL` group, of
+its own name and bounded by `Any`, and the parameter's slot **binds** it:
+the scheme records the slot against the variable, as part of its identity
+([the node vocabulary](../../lattice/src/types/vocabulary.md#the-node-vocabulary)),
+and a call solves the variable to the type its argument names, by keyword,
+by name or through a signature that declares the callable. So
+`TWICE #(1 + 2) AS Number` is a `Number` at load. In the body, `Ty` is the
+group's variable, a [lexical variable](#the-type-channel-at-load) as every
+`FOR ALL` name is, and a frame binds it once, to the type value the call
+passed. The head is quantified by its syntax, as a `FOR ALL` makes one, so the
+callable is read only at the head of a call
+([quantified types](../../design/quantified-types.md#a-for-all-lives-on-a-declaration)),
+and a function type naming its own `:Type` parameter is admitted only where
+`:(FN FOR ALL …)` is. This is how a callable generic over its result is
+spelled; a `FOR ALL` name only the return reads binds its bound
+([solving](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind)).
 
 ## A module's self-signature
 
@@ -548,7 +575,8 @@ type's instantiated at those variables, and a written result compares with the
 declared return like with like. Every `FOR ALL` name is such a variable, a name
 only the return reads included: under
 `EXPR FOR ALL #[Elt] #(KIND x :Elt) -> Type = #(Elt)` the body reads `Elt` as
-rigid, and each call binds it.
+rigid, and each call binds it. A `:Type` parameter the head's types read is
+one of these names ([a head reading its parameters](#a-head-reading-its-parameters)).
 
 **Paths.** A [path](#what-a-type-expression-is) is typed as a **path
 variable**: the variable of its class, a lattice variable of its own kind named
@@ -863,6 +891,8 @@ every fact through its `TypeContext`.
 - [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
   — [a head reading its parameters](#a-head-reading-its-parameters), `TYPE OF`,
   and the `ParameterChain`, `ParameterCycle` and `InexactOperand` refusals.
+- [`Any` is opaque](../../roadmap/types/opaque-any.md) — a `:Type`
+  parameter's slot binding a variable of its head's group.
 - [A parameterized union's variant takes only the parameters its payload names](../../roadmap/types/variant-parameters.md)
   — `Result.Error` a family over `Error` alone.
 - [Families as parameters](../../roadmap/features/families-as-parameters.md) —

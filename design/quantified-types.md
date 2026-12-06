@@ -29,10 +29,58 @@ Such a head is quantified under every rule below, so a `FN` reading its
 parameters is a quantified function, and a function type reading its own
 parameters inside another type is refused as `Quantified`.
 
+A head's read of its own `:Type` parameter is a variable of its group too,
+of the parameter's own name, and the parameter's slot **binds** it: a call
+solves it to the type that slot's argument names. A callable generic over its result
+takes the type as a `:Type` parameter and returns it:
+
+```koan
+EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(
+  EVAL body -> Ty
+  EVAL body -> Ty
+)
+LET n :Number = (TWICE #(1 + 2) AS Number)
+PRINT n
+```
+
+`LET n :Number` is settled at load, and `TWICE #(1 + 2) AS Str` faults at its
+`EVAL`. A call by name, `twice {body = #(1 + 2), Ty = Number}` under
+`LET twice = FN EXPR #(TWICE …) -> Ty = …`, and a call through a signature
+that declares `TWICE` are typed alike, since the scheme records, as part of
+its identity, the slot binding each such variable
+([the node vocabulary](../lattice/src/types/vocabulary.md#the-node-vocabulary)).
+
+No wanted type fixes the type an argument names, so such a callable is never
+an instance site. Read anywhere but the head of a call it refuses as
+`QuantifiedRead`, and a program passes it in a `FN` that writes the type,
+
+```koan
+LET t = (FN :{body :Expression} -> Number = #(TWICE body AS Number))
+```
+
+or in a module typed by a signature that declares it. Its type argument is
+written as a type, a type name or a sigiled type, as an `EVAL`'s declared
+result is, and anything else refuses as `ComputedType`, so no call's type
+waits on a type value the run computes. A computed type reaches `TWICE`
+through a `:Type` parameter of a callable whose return does not read it,
+here with a `SHOW` over `Number` and one over `Str`:
+
+```koan
+EXPR #(TOLD body :Expression AS Res :Type) -> Str = #(
+  LET r :Res = (TWICE body AS Res)
+  SHOW r
+)
+```
+
+A `FOR ALL` name only the return reads is not this spelling: no argument
+contributes to it, so a call binds it to its bound
+([solving](../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind)).
+
 | Refusal | What it refuses | Owner |
 |---|---|---|
-| `QuantifiedRead` | a name a keyworded form binds, or a quantified member `USING … SCOPE` surfaces, read anywhere but the head of a call; a module's quantified member read through `$` in a quote or as an `EVAL` offer | [scope](../src/scope/README.md#resolution) |
+| `QuantifiedRead` | a name a keyworded form binds, or a quantified member `USING … SCOPE` surfaces, read anywhere but the head of a call; a module's quantified member read through `$` in a quote or as an `EVAL` offer; a callable with a slot binding a variable, as `TWICE`'s `AS` slot binds `Ty`, read anywhere but the head of a call, which the load's walk refuses for a `FN` literal and a member read `m.twice` | [scope](../src/scope/README.md#resolution), and [dispatch](../src/dispatch/README.md#static-types) for the walk's |
 | `QuantifiedValue` | a body whose last statement binds a quantified function by a keyworded form, which would be the body's value | [scope](../src/scope/README.md#resolution) |
+| `ComputedType` | the argument of a slot binding a variable, written as anything but a type name or a sigiled type | [dispatch](../src/dispatch/README.md#static-types) |
 | `Quantified` | a type expression `:(FN FOR ALL …)` or `:(EXPR FOR ALL …)` anywhere but as the whole type of a signature's `VAL` member or a signature's keyworded head, one nested inside an admitted one included | [elaborator](../src/elaborate/README.md#what-a-type-expression-is) |
 | `MeetOverVariable` | `&` with an operand naming a `FOR ALL` variable or a head parameter | [elaborator](../src/elaborate/README.md#what-a-type-expression-is) |
 | `Bound` | a bound that names a type variable, or is `Never` | [elaborator](../src/elaborate/README.md#what-a-type-expression-is) |
@@ -77,7 +125,7 @@ A projection is the one spelling that keeps a record value whole and names a
 field's type:
 
 ```koan
-EXPR FOR ALL #{Elt: :{size :Any}} #(RESIZER x :Elt) -> Any = #(
+EXPR FOR ALL #{Elt: :{size :Any}} #(RESIZER x :Elt) -> :(FN :{n :(Elt.size)} -> Elt) = #(
   (FN :{n :(Elt.size)} -> Elt = #(x)))
 LET grow = (RESIZER {size = 5, width = 2})
 PRINT (grow {n = 6})
@@ -97,8 +145,8 @@ bound does not declare is refused at load
 field only where the value has one tests the value:
 
 ```koan
-EXPR FOR ALL #[Elt] #(SIZEOR x :Elt) -> Any = #(
-  MATCH x WITH #{:(:{size :Any}): (it.size), _: (0)})
+EXPR FOR ALL #[Elt] #(SIZEOR x :Elt) -> Number = #(
+  MATCH x WITH #{:(:{size :Number}): (it.size), _: (0)})
 PRINT (SIZEOR {size = 5, width = 2})
 PRINT (SIZEOR 7)
 ```
@@ -115,13 +163,59 @@ leaves unpinned. A surfaced name its module's static signature declares
 exactly — a manifest member, or a head parameter the signature's application
 pins — is that closed type. A type declared in a body over a `FOR ALL` name,
 `UNION Chain = #{Link: :{v :Elt}, …}`, is no run-bound name: its declaration
-licenses what it shows, each spelling checked at load against it. A value declared `Any` is the
-declared way to leave a read to the call
-([what a bind site binds](binding-graph.md#what-a-bind-site-binds)).
+licenses what it shows, each spelling checked at load against it.
 
 The rule is about what a spelling is. Whether a check over the name holds, and
 which candidate a use selects, are a binding's to answer
 ([the load and the run agree](gradual-typing.md#the-load-and-the-run-agree)).
+
+## A `FOR ALL` name bound to an erasing type
+
+An expression whose static type is exactly an erasing type, one `Value` lies
+under, is **opaque**: `box.p` over `box :{p :Any}` is one, a read of a field
+declared at `Any` ([static types](../src/dispatch/README.md#static-types)).
+The load holds it at that type whatever it carries, so as an argument it
+contributes that type, exact. A `FOR ALL` name it solves is bound to the
+erased type, at load and at run alike, never to the type the value carries.
+Under
+
+```koan
+EXPR #(SHOW n :Number) -> Str = #("number")
+EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
+EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)
+EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
+```
+
+`KEEP box.p` binds `Elt` to `Any` whether `box.p` holds a `Number` or a `Str`,
+so one instance of `KEEP` serves both.
+
+A slot declared at a name bound so is opaque in the callee's instance, and the
+instance refuses what an opaque value is refused, located in the body with the
+call beneath it. `RELAY` is refused at load in `TELL`'s body: under
+`Elt := Any`, neither `SHOW` admits `x`. With
+`EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #("any")` beside the two
+`SHOW`s, `RELAY {p = 1}` loads and returns `"any"`, as `SHOW box.p` written in
+`RELAY` does.
+
+A slot or a return spelled at a `FOR ALL` name holds an opaque value only
+where the call's binding makes the name erasing. Where an earlier class
+solves the name to a type that is not erasing, the slot reads the value, so
+this is refused at load, naming `box.p`:
+
+```koan
+EXPR FOR ALL #[Elt] #(INTO xs :(LIST OF Elt) PUT x :Elt) -> :(LIST OF Elt) = #(xs)
+EXPR #(RELAY box :{p :Any}) -> :(LIST OF Number) = #(INTO [1, 2] PUT box.p)
+```
+
+A return whose name a binding narrows reads its value too. Under
+
+```koan
+EXPR FOR ALL #[Elt] #(STASH box :{p :Any} BESIDE x :Elt) -> Elt = #(box.p)
+```
+
+`STASH {p = 1} BESIDE 2` binds `Elt` to `Number`, and is refused at load at
+`box.p`, with the call beneath it.
 
 ## Where a scheme is held
 
@@ -183,8 +277,7 @@ instance, so `:(FN :{x :Number} -> Any)` fixes `Elt` to `Number`. A
 quantified callee's other arguments solve its group first, a variable a class
 ranked before the slot's solves taken as the call solves it, and the slot is
 read through that solve. The candidates the text leaves a keyworded use must
-agree on each instance, each name declared `Any` read at its ends: a binding of
-an `Any` name does not choose a member argument's instance.
+agree on each instance.
 
 The instance is made where the solve that fixes it is decided
 ([where a solve is decided](binding-graph.md#where-a-solve-is-decided)):
@@ -198,10 +291,11 @@ The instance is made where the solve that fixes it is decided
   over it answers.
 
 A site nothing wants at a type, one wanted at a union or `Any`, one whose
-solving argument is itself an instance site, and one with an argument at most
-`Any` among those that solve its variables are refused at the load. The last
-asks for a `FOR ALL` name: the text may use a type only where it declares one
-([what a bind site binds](binding-graph.md#what-a-bind-site-binds)).
+solving argument is itself an instance site, and one with an argument the
+load knows nothing of among those that solve its variables are refused at the
+load. An opaque argument among those that solve the wanted type contributes
+its erased type, a closed type, so the load makes the instance
+([above](#a-for-all-name-bound-to-an-erasing-type)).
 [Dispatch](../src/dispatch/README.md#static-types) owns the rule and its
 refusals.
 
@@ -241,6 +335,13 @@ and one defining `BOX` only at `Number` does not: `Number` is not the rigid
 `Elt`. The asked side is the promise a reader of the slot relies on, and it
 must hold at every instance.
 
+A variable a slot binds is compared as any of a member's own variables is:
+the record of its binding slot is identity, and *fits* never reads it. So a
+module whose `TWICE` returns at a `FOR ALL` name no slot solves fits a
+signature declaring `(EXPR #(TWICE body :Expression AS Ty :Type) -> Ty)`, and
+a call through it faults at its return, which the run checks against the type
+the call was shown, as it does for a member returning at any such name.
+
 **Three choices keep *fits* transitive.**
 
 - For each asked keyworded member, one offered overload contributes to the
@@ -268,6 +369,8 @@ module's exact content.
 | One type per module, hidden or shown | a head parameter: `Stack WITH {Elt = Number}` pins it, `:\|` hides it behind a carrier |
 | A variable each use solves | a `FOR ALL` on the member, not the head; position says which, so a per-use variable takes no pin |
 | A polymorphic member called by name | a `VAL` member typed by a quantified function type, read only at the head of a call |
+| A callable generic over its result | a `:Type` parameter its return reads, `-> Ty` ([above](#a-for-all-lives-on-a-declaration)), never a `FOR ALL` name only the return reads |
+| A callable generic over its result, passed as a value | a `FN` that writes the type, or a module typed by a signature that declares the callable |
 
 ## Limits
 

@@ -278,7 +278,12 @@ misnames the call. An
 at, so its frame takes that solution and solves nothing. A **`:Type` parameter** —
 a type-channel parameter that is no `FOR ALL` name — is an argument like any
 other: the frame binds it to the type value the call passed, by keyword or by
-name. Either way a value parameter is an ascription: its argument is
+name. One the head's types read is a `FOR ALL` name too, which its slot
+[binds](../elaborate/README.md#a-head-reading-its-parameters): the call's
+solve pins it to the type that argument names before any slot is admitted, and
+the frame binds the name once, as a parameter. Such a callable is
+[read only at a call's head](../dispatch/README.md#static-types), so no
+instance carries a solution for it. Either way a value parameter is an ascription: its argument is
 [retyped](../values/README.md#the-type-memo-and-satisfies) to the declared
 type, the solution substituted, so the body dispatches on what the parameter
 declares rather than on the contents' further precision, and `SHOW [1]` under
@@ -664,9 +669,9 @@ fault's message is every line its `ShapeError` renders, led by its
 first:
 
 ```text
-error: :{y :Number} has no field z
-  in :(FN :{p :Any} -> Number) (walk {p = rest}) at <input>:2:41 ×999
-  in :(FN :{p :Any} -> Number) (walk {p = start}) at <input>:4:7
+error: Str does not satisfy its ascription Number
+  in :(FN :{p :(Number | Str)} -> Number) (walk {p = rest}) at <input>:2:41 ×999
+  in :(FN :{p :(Number | Str)} -> Number) (walk {p = start}) at <input>:4:7
 ```
 
 A line names the callee's type — `` `EVAL` `` for an `EVAL` frame — the call

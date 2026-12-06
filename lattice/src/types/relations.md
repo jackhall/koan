@@ -179,7 +179,8 @@ position by position; [`admits_function`](sig_relations.rs) is its twin for two
 function types, name by name — each parameter pair asking the candidate's
 parameter to lie under the declared one and the return pair the reverse, then
 one `solve`. A function and a shape never fit each other, a scheme over either
-included. The typed handles keep a scheme out of the order's doors, and the
+included. *Fits* reads no binding slot: a variable a slot binds is
+instantiated as any other is. The typed handles keep a scheme out of the order's doors, and the
 order itself puts one under no callable type but itself, which the equality
 guard answers, and under its family top, `Value`.
 
@@ -214,7 +215,8 @@ are one handle. A variable is numbered at its first occurrence in a walk that
 reads only what is ordered: a shape's slots in element order, a function's
 parameters in **symbol-sorted key order** — a parameter record's identity is
 order-blind, so the numbering must be too — then the return, a record type's
-fields and an application's arguments and pins by name. A union or a meet is a
+fields and an application's arguments and pins by name; a slot binding a
+variable is an occurrence of it there. A union or a meet is a
 set whose canonical order depends on the indices of the variables inside it,
 so the walk defers each one; a deferred set's members are then ordered by a
 key that reads no index, numbered variables at their numbers and every other
@@ -226,8 +228,11 @@ tie takes one. A variable no position names comes last, by bound. The body is
 substituted into that order, and the scheme interned over it. No variable is
 dropped, so a call solves each one: under
 `EXPR FOR ALL #[Elt] #(KIND x :Elt) -> Type = #(Elt)`, `KIND 1` binds `Elt` to
-`Number`. The names are render-only, and the digest feeds the group's arity and
-each variable's bound, so two alpha-variants are one handle. The door hands its
+`Number`. The names are render-only, and the digest feeds the group's arity,
+each variable's bound and the slot binding it, if one does, so
+two alpha-variants are one handle, while
+`EXPR #(CAST x :Number FROM Src :Type TO Dst :Type) -> Dst` and the same head
+returning `Src` are two. The door hands its
 caller back the declaration-index → group-index map alongside the handle, which
 is what a call needs to bind each type parameter to its solution. A rebuild
 that reaches inside a scheme numbers its group again the same way, so a rebuilt

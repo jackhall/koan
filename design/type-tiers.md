@@ -106,7 +106,10 @@ A value is **porous** where its static type's upper end is porous or
 exposing, and, where that type is exact and closed, where it is exposing: an
 exact closed site carries that very type, and the surface door hides what the
 type does not name, so a retyped record value shows no extra field to any
-reader but a knot's copy, which the exit walk closes too. An open capture, typed
+reader but a knot's copy, which the exit walk closes too. A site exact at a
+type holding an erasing type, an opaque value or one built over it, may carry
+another type ([gradual typing](gradual-typing.md#erasing-types-and-opaque-values)),
+but such a type is exposing, so the value is porous. An open capture, typed
 `[Never, Any]`, is porous by definition.
 
 Porosity promises only that a value at a non-porous site reaches no minted

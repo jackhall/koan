@@ -231,9 +231,11 @@ that binds it; and a path variable's hop at the statement that binds its
 root. A surfaced name binds at its `USING` statement, which surfaces it as
 the statement runs; a quote's code is the seam of its own holes,
 marks and `$` names. A module binder binds to the exact type it carries: for a
-parameter, the application of its declared signature the retype stamps, every
-head parameter pinned. A value's carried type is never an unknown: a static
-type that reads no unknown is final at the load, however wide.
+parameter declared at a signature, the application of its declared signature
+the retype stamps, every head parameter pinned. A parameter declared at a
+`FOR ALL` name is a module binder where the call binds the name to a module
+type, and binds to that type. A value's carried type is never an unknown: a
+static type that reads no unknown is final at the load, however wide.
 
 An unknown is named by its **lexical address**, the segment and the
 coordinate the shape binds it at, never by its lattice node, which every body
@@ -265,8 +267,8 @@ is read under any binding with no walk, and a mark on one is a mark on each
 name its term reads. Under
 
 ```koan
-EXPR FOR ALL #[Elt] #(AT xs :Elt) -> Any = #((xs 0))
-PRINT (AT [5, 6])
+EXPR FOR ALL #[Elt] #(AT xs :Elt) -> Str = #(PRINT (xs 0))
+AT [5, 6]
 ```
 
 the read asks which container `Elt` is bound to, and types the read as a
@@ -407,20 +409,23 @@ does the same over its own records when it is composed.
 - **Calls.** Each candidate of a use's selection question passes its callee
   what its laid mapping says, on the candidate's arm; a call the text
   selects passes it at the call's site. A module parameter's carried and
-  content names, declared at a signature or `Any`, are mapped by two terms
-  over the content tree the call passes
+  content names, declared at a signature or at a `FOR ALL` name the call binds
+  to a module type, are mapped by two terms over the content tree the call
+  passes
   ([edges](../../design/binding-graph.md#edges)), each mentioning its leaf's
   names bare; a bare leaf on a binder at the parameter's own declared type
   passes the binder's two names on, and a holder its carried name alone.
 - **Holders** ([`held`](lay/held.rs)). A `LET` binder whose right-hand side
   is a call, or an `EVAL` of a module's kind, is a **holder**: a bind site of
   its own, which owns the questions reading it. So is a part held in place,
-  the call or `EVAL` written inline. Where an answer through the call gives
-  its type, its **arrival** — a callee's result, an answered name typed
-  through each of the call's edges, or a closed term where the text selects a
-  callee whose result is closed — is what an **onward call** on the holder's
-  statement gives it, so the instance that follows the call makes the
-  holder's too. Where none does, the run binds the holder as the value lands.
+  the call or `EVAL` written inline. A call's type is its declaration's, the
+  call's mapping written in, so no question inside the callee types a holder,
+  and no result is taken through a callee's answers. Where the answer that
+  selects the call's callee gives the holder its type, one decided name per
+  candidate ([derived names](#derived-names)), that name is the holder's
+  **arrival**, which an **onward call** on the holder's statement gives it,
+  so the instance that follows the call makes the holder's too. Where none
+  does, the run binds the holder as the value lands.
 - A body's entry is **open to callers** outside the text where its name
   escapes, where it is a quote's code, and where an `EVAL` offers it to the
   code it runs. A quote's code is **staged**: what it asks is owned no
@@ -468,9 +473,9 @@ time.
   quote's code is elaborated eagerly and its refusal, or its overlap,
   recorded, then reported where an `EVAL` runs it. Laying the graph refuses a
   recursion whose calls compose into a type built over itself, naming the
-  `FOR ALL` name, or the name declared `Any`, it grows, and asking for a
-  declared recursive type. An instance the load makes that answers a question
-  with a refusal refuses the load: the refusal is worded under that
+  `FOR ALL` name it grows, and asking for a declared recursive type. An
+  instance the load makes that answers a question with a refusal refuses the
+  load: the refusal is worded under that
   instance's binding, then names the call that entered it on a line of its
   own, `in <call text> at <location>`, as a faulting call's frame line names
   its call.
@@ -596,9 +601,8 @@ its door and no more.
   — the view tree node in a call's mapping.
 - [A module passed through a member of a view or of a body that captures](../../roadmap/one-build/view-members-traced.md)
   — a member chain read past both.
-- [`Any` is opaque](../../roadmap/types/opaque-any.md) — no name kept for a
-  type a value declared `Any` carries, and a module traced through a
-  `FOR ALL` name.
+- [`Any` is opaque](../../roadmap/types/opaque-any.md) — a holder typed by
+  its call's declaration, and a module traced through a `FOR ALL` name.
 - [A module passed through a nominal value](../../roadmap/one-build/nominal-values-traced.md)
   — a record value, a variant and an arm's `it` in a call's mapping.
 - [A callee read by a member path or a call's result](../../roadmap/one-build/callees-read-by-path.md)

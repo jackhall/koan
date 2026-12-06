@@ -256,7 +256,11 @@ exact exactly where the run makes it so — save a signature type leaving a head
 parameter unpinned, which each run pins afresh at what its module fits, so the
 load calls it at most that type. So is a record type with a field `Null` lies
 strictly under: the load reads a retype to it as at least itself with each such
-field at `Null`, and at most itself.
+field at `Null`, and at most itself. The load calls a retype to an
+**erasing** type, one `Value` lies under, exact where the run does not: the
+run re-stamps nothing, while the load holds the value at exactly that type,
+the type the program holds it at rather than a bound on the type it carries
+([static types](../dispatch/README.md#static-types)).
 
 A plain value takes the target as its handle over the same shared runs, and a
 type value its kind beside the same named type. **A knot member takes a

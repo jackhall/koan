@@ -41,11 +41,18 @@ would memory safety.
 7. **One type, one handle.** Canonical shapes are part of identity.
 8. **The laws are the tests.**
 
+Terms: a slot whose type mentions a variable is **typed at** it
+(`x :Elt`, `xs :(LIST OF Elt)`); a slot whose argument is a type the call
+solves a variable to **binds** it (`AS Ty :Type` under `-> Ty`). Never say a
+slot "names" a variable.
+
 In dispatch:
 
 - **A value is matched by a type; a kind classifies only type values.** To
-  accept "any value of family X", use `Any` and check in the body; never add a
-  `KType` variant for a value-side match or route it through `OfKind`.
+  accept "any value of family X", declare a `FOR ALL` name and check in the
+  body. A bare `Any` slot is refused, and a value read at `Any` inside a type
+  (`:(LIST OF Any)`) is opaque: held, never checked. Never add a `KType`
+  variant for a value-side match or route it through `OfKind`.
 - **Trust the carried type.** Admission compares a container's carried element
   type with the slot and never walks its elements. A typed argument that does
   not satisfy a slot is a non-match that falls through to other overloads and

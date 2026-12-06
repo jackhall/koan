@@ -270,8 +270,10 @@ such a coordinate is therefore the sibling's value word.
 **Where a quantified function is read.** A name bound to a quantified
 function resolves by how it is bound, read off the syntax of its declaration:
 
-- a **call-only** name — one a `LET … = FN EXPR FOR ALL …` binds, or a
-  quantified `VAL` member a `USING … SCOPE` surfaces — resolves only as the
+- a **call-only** name — one a `LET … = FN EXPR FOR ALL …` binds, one a
+  `LET … = FN EXPR …` binds whose head's types name a `:Type` parameter of
+  that head, or a quantified `VAL` member a `USING … SCOPE` surfaces —
+  resolves only as the
   head of a call by name, `(pick {x = 1})`, and is refused `QuantifiedRead`
   anywhere else;
 - a **member** — a `MODULE` or `GROUP` body's `LET pick = (FN FOR ALL …)` — resolves at
@@ -294,7 +296,8 @@ A quantified `FN` literal is written anywhere; outside a call's head, the
 load's walk instantiates it where it is written. A body whose value is read — a
 callable's, a block's, a quote's code — takes its last statement's, so that
 statement binds no call-only function: a `LET … = FN EXPR FOR ALL …` or a bare
-`EXPR FOR ALL …` definition there is refused `QuantifiedValue`. Inside a quote's
+`EXPR FOR ALL …` definition there, or either over a head whose types name a
+`:Type` parameter of that head, is refused `QuantifiedValue`. Inside a quote's
 code the refusal waits for the `EVAL` that runs it. A keyworded hole filled from a module and
 the candidates an `EVAL` offers are lists, not names, so either may hold a
 quantified registration; such a list is typed `List<Any>` without reading its
@@ -336,8 +339,9 @@ definition, a `MODULE` body and a `MATCH` or `TRY` arm are all eager contexts, a
 so are a callable's parameter and return types and each `FOR ALL` name's bound,
 which are mentions of the enclosing shape read where the callable is born —
 save a mention, in an `EXPR` or `FN` head's types, of one of that head's own
-parameters, which resolves to the parameter and introduces a hidden `FOR ALL`
-slot no name resolves to
+parameters, which resolves to the parameter: a `:Type` parameter so named is a
+`FOR ALL` name of that head under its own name, and any other read introduces
+a hidden `FOR ALL` slot no name resolves to
 ([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)). A
 parenthesized group of one
 part is transparent: it is the part. So in
@@ -811,9 +815,12 @@ or capture its activation holds the name at; a `Frontier`, what a unit waits
 on — the unknowns it gathered itself beside a `Cut` read of each ended
 frontier it read whose cut keeps one of its unknowns, never laid flat and
 compared only by identity; a `UnitId`, a body's segment and a unit's index in
-it; a `Bound`, what a binding gives an unknown — a type, or a module's closed
-content tree beside the exact type it carries; a `Binding`, unknowns sorted
-beside their bounds; and the `Store` trait the walk runs over.
+it; a `Bound`, what a binding gives an unknown — a type, or, for a module
+binder, a module's closed content tree beside the exact type it carries; a
+`Binding`, unknowns sorted beside their bounds; and the `Store` trait the walk
+runs over. A parameter declared at a `FOR ALL` name is a module binder under a
+binding that binds the name to a module type, which `Question::Module` over
+the name asks.
 [`writes`](writes.rs) is the table the load's store keeps its writes in, one
 per unit, before it lays them as its base layer.
 
@@ -944,7 +951,7 @@ Inside a quote, a name or a keyworded use is in one of three states:
   once, `\(…)` lists the registrations at its key that its code holds where the
   use sees them beside its key offered where the code is built, as a hole lists
   them beside its key's hole: in
-  `#((EXPR #(GREET y :Any) -> Any = #(y)) (PRINT \(GREET 1)))` both the code's
+  `#((EXPR #(GREET y :Number) -> Number = #(y)) (PRINT \(GREET 1)))` both the code's
   `GREET` and the one the build offers are candidates, and the quote still needs
   `GREET _`. A mark keeps its `\` through every composition until something
   binds it.
@@ -1034,7 +1041,7 @@ the quote of `f (a + b) c`. A quote of splices alone is at statement level, so
 
 ```koan
 LET stmts = [#(LET x = 4) #(PRINT x)]
-EVAL #($..stmts) -> Any
+EVAL #($..stmts) -> Str
 ```
 
 prints `4`. Lowering makes a layout line that is one splice atom the splice
@@ -1050,7 +1057,7 @@ parts; and `LENGTH code` counts its parts. A hole names no binding, so a
 fragment taken away from the binder that filled it holds a hole again:
 `#((LET x = 4) (PRINT x)) 1` is `PRINT x` with `x` a hole. A fragment keeps its
 `$` bindings wherever it goes, even where a read cuts a quote away from the
-builtin that read it as written. With `LET q = #(FN :{a :Number} -> Any = #(PRINT $x))`,
+builtin that read it as written. With `LET q = #(FN :{a :Number} -> Str = #(PRINT $x))`,
 `q 5` is `#(#(PRINT $x))`: the inner quote is now a quote value, but its `$x`
 still reads `q`'s binding of `x`. Such a mark is **pinned**: it belongs to the
 code's root past every quote around it, and prints as written.
@@ -1073,7 +1080,7 @@ is refused, and the inner quote is bound outside the splicing node instead:
 `#((LET y = 2) (LET p = #(PRINT $y)) (f $..args p))`. A quote value inside a
 spliced element is the element's own, so its `$` names bind where it is born.
 When the splice makes it a builtin's body instead, as
-`#(FN :{a :Number} -> Any = $..qs)` does with `qs` bound to
+`#(FN :{a :Number} -> Str = $..qs)` does with `qs` bound to
 `[#(#(PRINT $x))]`, that quote is never born, so nothing binds its `$x`, and an
 `EVAL` of the code reports `x` unbound.
 
@@ -1176,9 +1183,9 @@ callable's body, and alone, by `EVAL` or `BUILD`.
 
 ```koan
 EXPR #(GREET who :Str) -> Str = #(PRINT who)
-EXPR #(TWICE body :Expression) -> Any = #(
-  EVAL body -> Any
-  EVAL body -> Any
+EXPR #(TWICE body :Expression) -> Str = #(
+  EVAL body -> Str
+  EVAL body -> Str
 )
 TWICE #($(GREET "bob"))
 ```
@@ -1486,7 +1493,10 @@ of which always admits and none of which ranks first, naming the same; and a
 **return never satisfied**, a callable body whose static type meets its declared
 return at `Never` — beside the refusals of its
 [instance sites](../dispatch/README.md#static-types), an annotated binder, an
-ascription or a call by name that can never be satisfied, a member read of a
+ascription or a call by name that can never be satisfied, a slot, a return,
+an `EVAL`'s result or an annotation declared at a bare erasing type, a return
+or an `EVAL`'s result declared `Module`, a use of an opaque value other than
+holding it, naming the read that made it opaque, a member read of a
 signature lacking the member (**no member**) or of a quantified member over an
 unpinned head parameter (**unpinned member**), a type capture a module's `OVER`
 list leaves out, and the load walk's other checks; **no admitting arm**, a

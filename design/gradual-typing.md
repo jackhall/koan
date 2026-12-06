@@ -82,12 +82,10 @@ expression a **static type**: an *interval* of types within which
 whatever a run carries there must lie. A literal is exact — its two ends meet.
 A parameter declared `:(Number | Str)` is at most that. An expression nothing
 ascribes is at most `Any`. A generic call is solved over its arguments'
-intervals to an interval per variable, and its return is read through them. A
-parameter declared `Any` is the name of the type its value carries
-([`Any` declares no bound](binding-graph.md#what-a-bind-site-binds)), and a
-solve reads it, and a name a question decides over it such as a `MATCH` arm's
-type, at its own ends: `Never` up to the join of its closed arms, else `Any`,
-never at the point `Any`.
+intervals to an interval per variable, and its return is read through them.
+An **opaque** value, one read at a type that erases what it holds, is the one
+exception: the load holds it at exactly that type, whatever it carries
+([erasing types](#erasing-types-and-opaque-values)).
 
 Each candidate of each keyworded call then gets a verdict:
 
@@ -114,8 +112,8 @@ A quantified function written anywhere but the head of a call or a `MODULE` or
 wanted at there — an annotation, an ascription, a declared return, a slot — or
 refused where nothing fixes that type. The load makes the instance where the
 text fixes the type, and a binding where the type names what a run binds. A
-site whose solve would read the type an argument carries is refused, and asks
-for a `FOR ALL` name
+site whose solve would read the type an argument carries is refused, and an
+opaque argument solves it to its erased type
 ([quantified types](quantified-types.md#where-a-quantified-function-is-instantiated)).
 
 ### Where a call runs
@@ -127,8 +125,9 @@ reads its arguments' carried types and does whatever the load left:
 1. it **admits** each remaining candidate, solving a quantified candidate's
    group ([the unifier](../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind))
    from what the load knows of each argument — the upper end of its static
-   type, at a slot that solves — and from the carried type only where the load
-   knows nothing ([contributions](../src/dispatch/README.md#static-types));
+   type, at a slot that solves, an opaque argument's erased type among them —
+   and from the carried type only where the load knows nothing
+   ([contributions](../src/dispatch/README.md#static-types));
 2. it **ranks** the admitting candidates
    ([selection](../src/dispatch/README.md#selection));
 3. it **binds** each variable to its least instance, a concrete type, and
@@ -148,9 +147,11 @@ each field the record value's own type lacks or has at exactly `Null`:
 applications the module fits, pinned at what *fits* solves for each head
 parameter left open; each run pins afresh, so the load calls such a retype
 exact only where it computes the pins itself. A union keeps each variant's own
-type, and `Any` re-stamps nothing, nor do `Module` and `Code`, which every
-module and every quote satisfies. A knot member — a function, a module, a
-quote's code, a data node — takes the type as a header beside it, as a record
+type, and `Any` and `Value` re-stamp nothing, nor do `Module` and `Code`, which
+every module and every quote satisfies; the load closes a retype to an erasing
+type at that type itself, the value opaque
+([below](#erasing-types-and-opaque-values)). A knot member — a function, a
+module, a quote's code, a data node — takes the type as a header beside it, as a record
 value carries its own
 ([the type memo](../src/values/README.md#the-type-memo-and-satisfies)), and a
 member a cyclic component ties under an annotation is born at it, so a fellow
@@ -158,6 +159,126 @@ reaching it through the knot sees the declared type too. A callee seen at a
 type other than the one its body declares is called at the type it shows: its
 arguments are admitted and retyped there before it binds them, and its result
 is retyped to the return it shows.
+
+## Erasing types and opaque values
+
+A type `Value` lies under — `Any`, `Value`, `Value | Type`, `Value | Code` —
+**erases** what a value seen at it holds. It names no type the load can trace,
+so the load types no binder by it and reads no value through it.
+
+**On a binder or a return, an erasing type is refused.** Written bare as a
+callable's slot type, its declared return, an `EVAL`'s declared result or a
+`LET`'s annotation, in an `EXPR`, a `FN` and a signature's keyworded head
+alike, it refuses the load, and the refusal names what to write: a `FOR ALL`
+name for a slot, which each call solves, and for a return
+the static type the load gives the body, where one can be written. An `EVAL`
+declares its result as a return does: code states no result, since it exists
+at every stage of construction, so the `EVAL` that runs it checks and stamps
+the result. `Module` is refused as a declared return and an `EVAL`'s result
+too, and a functor declares a signature
+([modules](modules.md#declaring-a-modules-type)); a `:Module` slot and a
+`-> Code` return load. Inside a type an erasing type stays — a record type's
+field, a container's element, a function type's parameter or return, a
+`FOR ALL` bound and a signature's `VAL` member — since a program may never
+need what it hides.
+
+A callable generic over its result takes the type as a `:Type` parameter and
+returns it:
+
+```koan
+EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(
+  EVAL body -> Ty
+  EVAL body -> Ty
+)
+LET n :Number = (TWICE #(1 + 2) AS Number)
+PRINT n
+```
+
+prints `3`, its `LET` settled at load. `Ty` is a variable of `TWICE`'s own
+group, which its slot binds: every call solves it to the type that slot's
+argument names, keyworded, by name, or through a signature that declares `TWICE`
+([a head reading its parameters](../src/elaborate/README.md#a-head-reading-its-parameters)).
+`TWICE #(1 + 2) AS Str` faults at its `EVAL`. Two rules keep every call's
+type one the load reasons about. Such a callable is read only at the head of
+a call, so a program passes it in a `FN` that writes the type,
+`FN :{body :Expression} -> Number = #(TWICE body AS Number)`, or in a module
+typed by a signature that declares it. And its type argument is written as a
+type, as an `EVAL`'s declared result is, so no call's type waits on a type
+value the run computes. A `FOR ALL` name only the return reads is not this
+spelling: no argument solves it.
+
+**A value read at an erasing type is opaque.** An expression is opaque where
+its static type is exactly an erasing type: a read of a field, an element or a
+`VAL` member declared at one, a call's result through a function type
+returning one, a call whose `-> Ty` return is given one, a name bound to one,
+and, in a callee's instance, a slot declared at a `FOR ALL` name bound to
+one. The load holds an opaque value at the point of its erased type —
+`[Any, Any]` at `Any`, never `[Never, Any]` — whatever it carries. Its static
+type is the type the program holds it at, not a bound on the type it carries.
+A value the load knows nothing of is another thing: it is unknown,
+`[Never, Any]`, and the call decides it.
+
+**An opaque value is held, never read.** It is held where a `LET` binds it, a
+container or a record value is built over it, it is written into a template
+or a `JOIN`, it is printed, and a call passes or returns it at a type that
+erases under the call's binding: an erasing type, or a `FOR ALL` name bound to
+one. A container or a record value built over it is exactly its type with the
+erased type in the value's place, so `[box.p]` is exactly `LIST OF Any`. Every
+other use reads it, and refuses the load, naming the read that made the value
+opaque: a field or member read off it, an application of it, a comparison, a
+`MATCH … WITH` guard or a `:!` over it, and passing, annotating or returning
+it at any other type, among them a `FOR ALL` name an earlier priority class
+solved to a type that does not erase, and a return whose name a binding
+narrows. A use whose judgement the load would leave to the run is refused all
+the same. Under
+
+```koan
+EXPR #(GRAB box :{p :Any}) -> Number = #(box.p.z)
+```
+
+`GRAB` refuses the load, naming `box.p`. Declared `box :{p :{z :Number}}`, it
+loads, and the call `GRAB {p = {x = 1}}` refuses the load. A value built over
+an opaque one hands on no more than it does, so this refuses the load, since
+`[box.p]` is exactly `LIST OF Any`:
+
+```koan
+EXPR #(DOUBLE xs :(LIST OF Number)) -> :(LIST OF Number) = #(xs)
+EXPR #(LAUNDER box :{p :Any}) -> :(LIST OF Number) = #(DOUBLE [box.p])
+PRINT (LAUNDER {p = 1})
+```
+
+Since an opaque value is exact, the verdicts the load already reaches decide
+its uses: its lower end lies outside every slot that does not erase, so such a
+slot is *never*, and a slot that is a bare `FOR ALL` name is *always*, solved
+to exactly the erased type. A callee's instance under that binding holds the
+slot opaque and refuses what an opaque value is refused, in its body with the
+call beneath it, and a selection keeps a generic candidate that admits the
+value. A rule of its own refuses only where exactly `Any` is admitted: a
+comparison, a `MATCH … WITH` guard, a `:!`, and a use the load would leave to
+the run.
+Under
+
+```koan
+EXPR #(SHOW n :Number) -> Str = #("number")
+EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
+EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
+```
+
+`RELAY` refuses the load in `TELL`'s body: `TELL box.p` binds `Elt` to `Any`,
+and no `SHOW` takes `x` there. With
+`EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #("any")` beside the two,
+`RELAY {p = 1}` loads and returns `"any"`.
+
+**The run is unchanged.** A value keeps the type it carries, and a retype to
+an erasing type re-stamps nothing. An opaque argument contributes its erased
+type at a call as at the load, so a `FOR ALL` name it solves is bound to the
+erased type at both: under `EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt`,
+`KEEP box.p` is one instance whether `box.p` holds a `Number` or a `Str`.
+Printing an opaque value shows what it holds: `PRINT box.p` over `{p = 1}`
+prints `1`. A field of an `Error` payload that holds the offending value, such
+as `Returned`'s `value` and `NoArm`'s `scrutinee`, is declared `Any`, so a
+handler prints it and reads nothing off it.
 
 ## The load and the run agree
 
@@ -170,6 +291,11 @@ argument's static type does ([where a call runs](#where-a-call-runs)).
 
 - A static type is an interval, and every rule maps both ends. Reading only an
   upper end claims a value is exactly what it is at most.
+- An opaque value is exact at its erased type whatever it carries, so the run,
+  which leaves the carried type as it is, reproduces each verdict over it: an
+  opaque argument contributes its erased type at a call, a call runs the
+  winner the load selected, and a use the load would leave to the run is
+  refused at load.
 - A lexical variable stands for whatever a run binds, so a relation over one
   must hold for every binding. The load compares a rigid type only along the
   lexical chain it was typed in, and from outside reads it through its
@@ -198,7 +324,8 @@ judgment — which survivor a call runs, whether a retype makes a type exact,
 whether an argument's lower end lies outside a slot, whether an ascription is a
 view — both call one function, so the two cannot drift and no check holds two
 copies equal. Debug builds check the rule itself on every run: a finished
-value's carried type lies within its node's static type, at both ends, and each
+value's carried type lies within its node's static type, at both ends, a node's
+whose static type holds an erasing type under its upper end alone, and each
 argument a call binds carries a type under its slot at the solution. A property
 law holds a narrowed call to selection over the full candidate list
 ([testing](../src/dispatch/README.md#testing)).
@@ -218,7 +345,9 @@ law holds a narrowed call to selection over the full candidate list
 Koan differs from the gradual-typing sources in one respect that the rest of
 the design follows from: `Any` is the lattice's top and a value always carries
 a concrete type, so the run checks by the order and *fits*, never by a
-consistency relation or a cast inserted at load.
+consistency relation or a cast inserted at load. Nor is an opaque value the
+sources' dynamic type `?`, which may be used at any type: the load holds it at
+`Any` and refuses every read of it.
 
 It also does not aim at the *gradual guarantee* (Siek, Vitousek, Cimini and
 Boyland, *Refined criteria for gradual typing*, 2015), under which removing an
@@ -234,7 +363,7 @@ changes what a reader sees and which overload runs.
 | The laws and what breaks without them | [type lattice: laws](../lattice/src/types/laws.md) |
 | The solve, intervals, priority classes, verdicts | [type lattice: solving](../lattice/src/types/solving.md) |
 | A written type read into a handle; closed, rigid, unknown | [elaborator](../src/elaborate/README.md) |
-| Static types, static selection, instance sites, the return, ascription and annotation checks | [dispatch: static types](../src/dispatch/README.md#static-types) |
+| Static types, static selection, instance sites, the return, ascription and annotation checks, erasing types refused on a binder or a return, opaque values | [dispatch: static types](../src/dispatch/README.md#static-types) |
 | Admission and ranking at a call | [dispatch: selection](../src/dispatch/README.md#selection) |
 | A value's carried type, `satisfies`, retyping | [values: the type memo](../src/values/README.md#the-type-memo-and-satisfies) |
 | Binding arguments and holding the return contract | [program: the body runner](../src/program/README.md#the-body-runner) |

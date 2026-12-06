@@ -191,7 +191,7 @@ scratch first.
   that held it holds an edge to it. Its body is the one the shape keys at its
   form's body site (`Site::of_body`), and it is staged as a function member is,
   its captures of fellows minted by the same plan. So
-  `LET a = [(FN :{} -> Any = (a))]` ties two nodes: `a`, a list whose cell is an
+  `LET a = [(FN :{} -> :(LIST OF Any) = #(a))]` ties two nodes: `a`, a list whose cell is an
   edge to the function, whose capture is an edge back to `a`.
 - **A quote whose `$` name reads a fellow member is a code node of the knot**:
   the member's own node at its root, else an anonymous node reached by an edge,
