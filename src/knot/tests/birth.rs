@@ -256,7 +256,7 @@ fn registrations_that_call_each_other_are_one_knot() {
 #[test]
 fn a_unary_operator_registers_under_both_its_keys() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("UNARY OP #(~) OVER Number -> Any = #(operands)");
+        let lines = fixture.parse("UNARY OP #(~) OVER Number -> :(LIST OF Number) = #(operands)");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let activation = fixture.run(context.writer(), types, &lines, &[]);
@@ -339,7 +339,7 @@ fn capture_read<'graph, 'cell>(
 #[test]
 fn mutual_recursion_is_one_knot_whose_edges_read_as_siblings() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET f = (FN :{} -> Any = #(g))\nLET g = (FN :{} -> Any = #(f))");
+        let lines = fixture.parse("LET f = (FN :{} -> :(FN :{} -> Any) = #(g))\nLET g = (FN :{} -> :(FN :{} -> Any) = #(f))");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let writer = context.writer();
@@ -375,7 +375,7 @@ fn mutual_recursion_is_one_knot_whose_edges_read_as_siblings() {
 #[test]
 fn a_self_recursive_function_edges_itself() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET loop = (FN :{} -> Any = #(loop))");
+        let lines = fixture.parse("LET loop = (FN :{} -> :(FN :{} -> Any) = #(loop))");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let writer = context.writer();
@@ -395,7 +395,7 @@ fn a_self_recursive_function_edges_itself() {
 fn a_nested_capture_of_an_enclosing_edge_reads_the_sibling_value() {
     with_fixture(|fixture| {
         let lines = fixture
-            .parse("LET f = (FN :{} -> Any = #(\n    LET h = (FN :{} -> Any = #(f))\n    h))");
+            .parse("LET f = (FN :{} -> :(FN :{} -> Any) = #(\n    LET h = (FN :{} -> :(FN :{} -> Any) = #(f))\n    h))");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let writer = context.writer();
@@ -504,7 +504,8 @@ fn a_tagged_ring_of_two_members_is_one_knot() {
 #[test]
 fn a_container_and_the_function_that_captures_it_share_a_knot() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET a = [f]\nLET f = (FN :{} -> Any = #(a))");
+        let lines =
+            fixture.parse("LET a = [f]\nLET f = (FN :{} -> :(LIST OF :(FN :{} -> Any)) = #(a))");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let writer = context.writer();
@@ -538,7 +539,7 @@ fn a_container_and_the_function_that_captures_it_share_a_knot() {
 fn a_nested_constructor_on_a_sibling_path_is_an_anonymous_node() {
     with_fixture(|fixture| {
         let lines =
-            fixture.parse("LET a = {inner = [f] plain = [1 2]}\nLET f = (FN :{} -> Any = #(a))");
+            fixture.parse("LET a = {inner = [f] plain = [1 2]}\nLET f = (FN :{} -> :{inner :(LIST OF :(FN :{} -> Any)) plain :(LIST OF Number)} = #(a))");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let activation = fixture.run(context.writer(), types, &lines, &[]);
@@ -634,8 +635,8 @@ fn a_nested_construction_is_built_through_the_checked_door() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
             "NEWTYPE Distance = Number\n\
-             LET a = [(Distance 3) f]\nLET f = (FN :{} -> Any = #(a))\n\
-             LET b = [(Distance \"x\") g]\nLET g = (FN :{} -> Any = #(b))",
+             LET a = [(Distance 3) f]\nLET f = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Distance)) = #(a))\n\
+             LET b = [(Distance \"x\") g]\nLET g = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Distance)) = #(b))",
         );
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
@@ -664,7 +665,8 @@ fn a_nested_construction_is_built_through_the_checked_door() {
 fn an_eager_part_refuses_by_site_and_ties_when_supplied() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
-            "LET g = (FN :{x :Number} -> Any = #(x))\nLET a = [(g 1) f]\nLET f = (FN :{} -> Any = #(a))",
+            "LET g = (FN :{x :Number} -> Number = #(x))\nLET a = [(g 1) f]\n\
+             LET f = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Number)) = #(a))",
         );
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
@@ -706,8 +708,9 @@ fn an_eager_part_refuses_by_site_and_ties_when_supplied() {
 fn every_eager_part_is_asked_for_in_one_attempt() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
-            "LET g = (FN :{x :Number} -> Any = #(x))\n\
-             LET a = [(g 1) {(g 2): f} (g 4)]\nLET f = (FN :{} -> Any = #(a))",
+            "LET g = (FN :{x :Number} -> Number = #(x))\n\
+             LET a = [(g 1) {(g 2): f} (g 4)]\n\
+             LET f = (FN :{} -> :(LIST OF :((MAP Number -> :(FN :{} -> Any)) | Number)) = #(a))",
         );
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
@@ -748,7 +751,7 @@ fn every_eager_part_is_asked_for_in_one_attempt() {
 #[test]
 fn a_dict_key_that_is_no_scalar_refuses() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET k = [1]\nLET a = {(k): f}\nLET f = (FN :{} -> Any = #(a))");
+        let lines = fixture.parse("LET k = [1]\nLET a = {(k): f}\nLET f = (FN :{} -> :(MAP :(LIST OF Number) -> :(FN :{} -> Any)) = #(a))");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let writer = context.writer();

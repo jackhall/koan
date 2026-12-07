@@ -136,6 +136,26 @@ pub fn variants<'tier>(
     }
 }
 
+/// Whether `variant` is a family's variant applied to arguments, `:(Some {Elem = Number})`.
+pub fn applied_variant(types: &Chain<'_, '_, '_, '_>, variant: impl Into<Parametric>) -> bool {
+    matches!(
+        types.node(variant.into()),
+        TypeNode::ConstructorApply { .. }
+    )
+}
+
+/// Whether `union`'s members are all a family's variants with nothing applied: a bare family
+/// clause, `UNDER Option` of `UNION (Elem -> Option)`.
+pub fn bare_family(types: &Chain<'_, '_, '_, '_>, union: impl Into<Parametric>) -> bool {
+    variants(types, union).is_some_and(|mut members| {
+        members.all(|member| {
+            !applied_variant(types, member)
+                && matches!(types.member_schema(member),
+                    Some(NodeSchema::TypeConstructor { param_names, .. }) if !param_names.is_empty())
+        })
+    })
+}
+
 /// The member of `union` that `label` names, or `None` where none does or `union` is no union.
 pub fn variant_named(
     types: &Chain<'_, '_, '_, '_>,
@@ -356,6 +376,45 @@ pub fn signature_value(
     }
 }
 
+/// The lower end of a read of the value member `name` through a module under the closed
+/// `signature`: what a retype to [`signature_value`]'s type re-stamps at, but `Never` where some
+/// module declares the member at a scheme or over a head parameter it leaves unpinned, a read the
+/// run judges by value, so the `Any` standing for it erases nothing. `None` where it declares no
+/// such member.
+pub fn signature_value_below(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    signature: KType,
+    name: ValueSymbol,
+) -> Option<KType> {
+    let read = signature_value(types, scratch, signature, name)?;
+    if value_unread(types, scratch, signature, name) {
+        return Some(KType::NEVER);
+    }
+    types.concrete(crate::values::retyped_to(types, scratch, read.into()).lower)
+}
+
+/// Whether some module under the closed `signature` declares its value member `name` at a scheme
+/// or over a head parameter it leaves unpinned, as [`signature_value`] reads it.
+fn value_unread(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    signature: KType,
+    name: ValueSymbol,
+) -> bool {
+    match types.node(signature) {
+        TypeNode::Union { members } => {
+            (members.iter()).any(|each| value_unread(types, scratch, each, name))
+        }
+        TypeNode::SignatureMeet { members } => (members.iter())
+            .any(|each| matches!(declared_value(types, scratch, each, name), Declared::Unread)),
+        _ => matches!(
+            declared_value(types, scratch, signature, name),
+            Declared::Unread
+        ),
+    }
+}
+
 /// What every module under the closed `signature` declares its value member `name` at, a scheme
 /// included: a signature's or an application's under its pins, read whole, where it closes; any
 /// other head's as [`signature_value`] reads it. `None` where it declares no such member.
@@ -470,16 +529,23 @@ pub fn signature_lacks(types: &Chain<'_, '_, '_, '_>, ty: Parametric, name: Bind
     offered_declares(types, ty, &declares) == Some(false)
 }
 
-/// [`judge_by_class`] of `shape` over `arguments`, judged *never* also where some argument's lower
+/// [`judge_by_class`] of `shaped` over `arguments`, each variable its pins name fixed first, judged
+/// *never* also where some argument's lower
 /// end lies outside its closed slot by the names a signature declares ([`signature_outside`]),
 /// which no binding changes. Every load-time verdict over arguments reads it.
 pub fn judge_signed<'x>(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
-    shape: DeclaredType<Parametric>,
+    shaped: crate::scope::Shaped<'_>,
     arguments: &[Interval],
 ) -> Judged<'x> {
-    let judged = judge_by_class(types, scratch, shape, arguments);
+    let shape = shaped.ty;
+    let arity = match shape {
+        DeclaredType::Scheme(scheme) => scheme.group(types).bounds.len(),
+        DeclaredType::Type(_) => 0,
+    };
+    let pins = shaped.pins.in_group(scratch, arity);
+    let judged = judge_by_class(types, scratch, shape, pins, arguments);
     let mut slots = BumpVec::new_in(scratch);
     match shape {
         DeclaredType::Type(shape) => slots.extend(shape_slots(shape, types)),

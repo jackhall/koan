@@ -39,7 +39,7 @@ use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     Collector, DeclaredType, Interval, Judged, KType, Parametric, PathClass, Scheme, Side,
     Solution, SolveRecord, Step, TypeNode, Variable, Variance, Verdict, admits_with,
-    instance_under, join, read_through, select_by_class,
+    instance_under, read_through, select_by_class,
 };
 use crate::values::Chain;
 
@@ -212,7 +212,7 @@ pub fn verdict<'x, U>(
     shape: Shaped<'_>,
     arguments: &[Interval],
 ) -> Judged<'x> {
-    let judged = crate::scope::judge_signed(types, scratch, shape.ty, arguments);
+    let judged = crate::scope::judge_signed(types, scratch, shape, arguments);
     judged_verdict(marks, types, scratch, (shape, arguments), judged)
 }
 
@@ -222,7 +222,7 @@ pub fn verdict<'x, U>(
 pub fn judged<'x>(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
-    shape: DeclaredType<Parametric>,
+    shape: Shaped<'_>,
     arguments: &[Interval],
 ) -> Judged<'x> {
     crate::scope::judge_signed(types, scratch, shape, arguments)
@@ -1061,96 +1061,6 @@ pub fn is_carried(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametr
         if marks.term(term).is_some_and(|term| term.carries_a_module()))
 }
 
-/// `typed` as a solve reads it where every binder declared `Any` it names
-/// ([`DerivedTerm::Carried`] under `Any`) were declared at no name: each such name written in at
-/// its ends, `Never` into the lower end and `Any` into the upper, and each derived name over one
-/// handed again. A name a question decides over one is read at its own ends, since the question
-/// decides otherwise at each type between them. Declared `Any` is a spelling, so a solve over
-/// such a name is what it is over `Any`. Bookkeeping on the names, so it never marks.
-pub fn any_names_at_their_ends<U>(
-    marks: &dyn Derives<Unwalked = U>,
-    types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
-    typed: Interval,
-) -> Interval {
-    let at = |ty: Parametric, end: KType| {
-        let binds = AnyAt {
-            marks,
-            scratch,
-            end,
-        };
-        match crate::scope::rebound(types, scratch, DeclaredType::Type(ty), &binds) {
-            crate::scope::Closed::Type(DeclaredType::Type(closed)) => closed.into(),
-            crate::scope::Closed::Partial(DeclaredType::Type(partial)) => partial,
-            _ => ty,
-        }
-    };
-    Interval {
-        lower: at(typed.lower, KType::NEVER),
-        upper: at(typed.upper, KType::ANY),
-    }
-}
-
-/// A binding writing `end` in for each name of a binder declared `Any`, and the same end of each
-/// name a question decides over one, and nothing else: the walk's names and their terms
-/// otherwise.
-struct AnyAt<'m, 'x, U> {
-    marks: &'m dyn Derives<Unwalked = U>,
-    scratch: BumpAllocator<'x>,
-    end: KType,
-}
-
-impl<U> crate::scope::Binds for AnyAt<'_, '_, U> {
-    fn level(&self, _: &Chain<'_, '_, '_, '_>, _: usize) -> Option<KType> {
-        None
-    }
-
-    fn term(&self, id: DerivedId) -> Option<DerivedTerm<'_>> {
-        self.marks.term(id)
-    }
-
-    fn name(
-        &self,
-        _: &Chain<'_, '_, '_, '_>,
-        _: BumpAllocator<'_>,
-        term: DerivedTerm<'_>,
-    ) -> Option<Parametric> {
-        self.marks.derive(term).ok()
-    }
-
-    fn written(&self, types: &Chain<'_, '_, '_, '_>, variable: Variable) -> Option<Parametric> {
-        let Variable::Derived { term, .. } = variable else {
-            return None;
-        };
-        match self.marks.term(term)? {
-            DerivedTerm::Carried { bound, .. } if bound == Parametric::from(KType::ANY) => {
-                Some(self.end.into())
-            }
-            // The decided name's lower end is `Never`, and its upper the join of its arms where
-            // each is closed, else `Any`: no type between the name's ends picks one arm.
-            decided @ DerivedTerm::Decided { .. } => {
-                let (written, changed) = decided.substituted(types, self.scratch, self);
-                if !changed {
-                    return None;
-                }
-                let DerivedTerm::Decided { arms, .. } = written else {
-                    unreachable!("a decided term stays decided")
-                };
-                let upper = || {
-                    (arms.iter()).try_fold(KType::NEVER, |joined, arm| {
-                        Some(join(types, self.scratch, joined, types.concrete(*arm)?))
-                    })
-                };
-                Some(match self.end == KType::NEVER {
-                    true => KType::NEVER.into(),
-                    false => upper().unwrap_or(KType::ANY).into(),
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
 /// Whether `ty` is a view's name ([`Rule::View`]): at every binding a signature pinning every head
 /// parameter. Bookkeeping on the name, so it never marks.
 pub fn is_view(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
@@ -1448,6 +1358,70 @@ pub fn retyped<U>(
     Interval {
         lower,
         upper: declared,
+    }
+}
+
+/// The lower end of a module member read at `declared`, exact at a signature: [`retyped`]'s, but
+/// where `declared` is a read through a module a binding decides ([`Rule::SignatureValue`]'s
+/// output, or the name decided on whether the module declares the member at a type) what a
+/// binding gives [`Rule::SignatureValueBelow`] over it, decided alike: `Never` where the module
+/// declares the member at a scheme, read by value, or declares none, so the `Any` standing for
+/// either erases nothing.
+pub fn member_lower<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    declared: Parametric,
+) -> Parametric {
+    unseen_lower(marks, types, scratch, declared)
+        .unwrap_or_else(|| retyped(marks, types, scratch, declared).lower)
+}
+
+/// [`member_lower`] where `declared` is a read through a module a binding decides; `None` for any
+/// other type.
+fn unseen_lower<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    declared: Parametric,
+) -> Option<Parametric> {
+    let never = Parametric::from(KType::NEVER);
+    let TypeNode::Derived { term, .. } = types.node(declared) else {
+        return None;
+    };
+    match marks.term(term)? {
+        DerivedTerm::Output {
+            rule: Rule::SignatureValue(name),
+            operands: [carried @ DeclaredType::Type(_)],
+            ..
+        } => {
+            let operands = [*carried];
+            let rule = Rule::SignatureValueBelow(name);
+            let below = ruled_one(marks, types, scratch, rule, &operands);
+            Some(below.ok().flatten().unwrap_or(never))
+        }
+        DerivedTerm::Decided {
+            decision:
+                Decider::Answer(
+                    question @ Question::Defined {
+                        rule: Rule::SignatureValue(_),
+                        ..
+                    },
+                ),
+            arms: [_, output],
+        } => {
+            let below = unseen_lower(marks, types, scratch, *output)
+                .unwrap_or_else(|| retyped(marks, types, scratch, *output).lower);
+            let question = question.laid(scratch);
+            Some(decided(
+                marks,
+                types,
+                scratch,
+                (question, &[never, below]),
+                never,
+            ))
+        }
+        _ => None,
     }
 }
 

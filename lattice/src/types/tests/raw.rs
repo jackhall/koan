@@ -153,11 +153,27 @@ pub(super) mod ranking {
         declared: Handle,
         arguments: &[Handle],
     ) -> Option<&'s [Handle]> {
+        admit_by_class_pinned(types, scratch, declared, &[], arguments)
+    }
+
+    /// [`admit_by_class`] with each variable `pinned` names fixed first, in group order.
+    pub(in crate::types::tests) fn admit_by_class_pinned<'ty, 's>(
+        types: &TypeChain<'ty, impl Habitat<'ty>>,
+        scratch: BumpAllocator<'s>,
+        declared: Handle,
+        pinned: &[Option<Handle>],
+        arguments: &[Handle],
+    ) -> Option<&'s [Handle]> {
         let arguments = enter_all(types, arguments);
+        let pinned: Vec<_> = pinned
+            .iter()
+            .map(|pin| pin.map(|pin| types.enter(pin)))
+            .collect();
         let solution = crate::types::ranking::admit_by_class(
             types,
             scratch,
             types.enter(declared),
+            &pinned,
             &arguments,
         )?;
         Some(scratch.alloc_slice_fill_iter(solution.iter().map(|solved| solved.handle())))
@@ -176,7 +192,13 @@ pub(super) mod ranking {
                 upper: types.enter(argument.upper),
             })
             .collect();
-        crate::types::ranking::judge_by_class(types, scratch, types.enter(declared), &arguments)
+        crate::types::ranking::judge_by_class(
+            types,
+            scratch,
+            types.enter(declared),
+            &[],
+            &arguments,
+        )
     }
 
     pub(in crate::types::tests) fn solving_slots<'ty, 's>(

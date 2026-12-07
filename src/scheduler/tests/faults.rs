@@ -116,7 +116,7 @@ fn keep_token<'graph>(
     mut step: Step<'_, 'graph, '_, '_, '_, '_, Native>,
 ) -> Action<'graph, Native> {
     let results: Vec<_> = step.results().collect();
-    let [Ok(Received::Fault(Inner::Below { kept, .. }))] = results[..] else {
+    let [Ok(Received::Fault(Inner::Below(kept)))] = results[..] else {
         return step.failed(StepError::Unredeemable);
     };
     KEPT.set(Some(kept));
@@ -131,7 +131,7 @@ fn handle(kept: KeptCell) -> CellHandle {
 /// What a kept link holds: whether it owes a line, and the kept cell below or the fault inside.
 fn inside(link: &KLink<'_, '_>) -> (bool, Option<KeptCell>) {
     let below = match link.inner {
-        Inner::Below { kept, .. } => Some(kept),
+        Inner::Below(kept) => Some(kept),
         _ => None,
     };
     (link.line.is_some(), below)
@@ -272,69 +272,4 @@ fn a_kept_hop_keeps_its_loop_cell_until_it_is_released() {
     assert!(!graph.is_empty(), "the kept hop holds its loop cell");
     graph.release_kept(kept).expect("the hop releases");
     assert!(graph.is_empty(), "and the loop cell goes with it");
-}
-
-thread_local! {
-    /// Whether the step entered beside the kept cell read its fault, and its named type resolved
-    /// in the step's own chain once adopted.
-    static READ_BESIDE: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
-/// Ask for the faulting child, and park to read its kept cell beside a step of its own.
-fn ask_to_read_beside<'graph>(
-    mut step: Step<'_, 'graph, '_, '_, '_, '_, Native>,
-) -> Action<'graph, Native> {
-    let asked = step.spawn(fresh(raise, Use::Keeps, KValue::Null));
-    step.park(asked, enter_beside, KValue::Null, None)
-}
-
-/// End by asking to be entered again beside the kept cell the child's fault names.
-fn enter_beside<'graph>(
-    mut step: Step<'_, 'graph, '_, '_, '_, '_, Native>,
-) -> Action<'graph, Native> {
-    let Some(Ok(Received::Fault(Inner::Below { kept, .. }))) = step.results().next() else {
-        return step.failed(StepError::Unredeemable);
-    };
-    KEPT.set(Some(kept));
-    step.read_beside(kept, read_beside, KValue::Null, None)
-}
-
-/// Read the kept cell's fault beside this step, adopting the type it names into this step's chain.
-fn read_beside<'graph>(step: Step<'_, 'graph, '_, '_, '_, '_, Native>) -> Action<'graph, Native> {
-    let types = step.types();
-    let read = step.beside(|beside| {
-        let Inner::Fault(Fault::NotASignature { ascribed }) = beside.link().inner else {
-            return false;
-        };
-        beside.adopt_into(&types, *ascribed);
-        matches!(types.node(*ascribed), TypeNode::List { .. })
-    });
-    READ_BESIDE.set(read);
-    step.done()
-}
-
-#[test]
-fn a_kept_cell_read_beside_is_released_after_the_step() {
-    let types = Bump::new();
-    let mut graph = graph(&types);
-    let root = graph.root().expect("a fresh slab admits a root");
-    Scheduler::over(&mut graph)
-        .run(
-            work(ask_to_read_beside, KValue::Null),
-            root,
-            crate::scheduler::Placement::Fresh,
-        )
-        .expect("the root work ends");
-    assert_eq!(
-        READ_BESIDE.take(),
-        Some(true),
-        "the step read the fault beside it and adopted what it names"
-    );
-    let kept = KEPT.take().expect("the consumer was handed the kept cell");
-    assert!(
-        !graph.is_live(handle(kept)),
-        "the drain released the kept cell after the step"
-    );
-    graph.release_root(root).expect("the root releases");
-    assert!(graph.is_empty());
 }

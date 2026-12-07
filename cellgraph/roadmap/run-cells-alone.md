@@ -29,10 +29,10 @@ takes a counted lend of its parent's scratch that no chain reads
 
 - *A tenant's own scratch — decided.* Not needed: a tenant borrows nothing,
   so nothing is counted on its host's scratch and no lend outlives a release.
-- *Reading a kept cell — decided.* `peek` and `enter_beside` stay: koan
-  reads a kept cell's header between steps to print an uncaught fault, and in a
-  catcher's step to build an `Error`
-  ([kept cells](../../src/scheduler/README.md#faults)).
+- *Reading a kept cell — decided.* `peek` stays: koan reads a kept cell's
+  header between steps to print an uncaught fault
+  ([kept cells](../../src/scheduler/README.md#faults)). No door reads a kept
+  cell inside a step, since koan catches no fault as code runs.
 - *The header projection — decided.* `Projects`/`Projected` stay: koan's
   [region header](../../src/scope/header.rs) holds a half's decision memo
   beside its type branch, and `values` reads the branch through the projection.

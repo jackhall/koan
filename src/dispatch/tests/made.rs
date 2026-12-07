@@ -203,24 +203,26 @@ PRINT (WRAP 5)";
     let report = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
-EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Any) -> Str = #(
+SIG Holds = #[(VAL sample :Str)]
+EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Expression) -> Str = #(
   LET first = (SHOW x)
-  LET built = (EVAL code -> Module)
+  LET built = (EVAL code -> Holds)
   SHOW (built.sample)
 )
 PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))";
     let holders = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
-EXPR #(BOX n :Number) -> Module = #(MODULE made = (LET sample = 1))
-EXPR #(BOX s :Str) -> Module = #(MODULE made = (LET sample = \"hi\"))
-EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> Module = #(
+SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
+EXPR #(BOX n :Number) -> (Boxed WITH {Sample = Number}) = #(MODULE made = (LET sample = 1))
+EXPR #(BOX s :Str) -> (Boxed WITH {Sample = Str}) = #(MODULE made = (LET sample = \"hi\"))
+EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> (Boxed WITH {Sample = Elem}) = #(
   MATCH n WITH #{0: (BOX x), Number: (SPIN x (n - 1))}
 )
-EXPR #(PICK x :Any) -> Module = #(
+EXPR FOR ALL #[Pick] #(PICK x :Pick) -> (Boxed WITH {Sample = Pick}) = #(
   BOX x
 )
-EXPR #(MID z :Any) -> Module = #(
+EXPR FOR ALL #[Mid] #(MID z :Mid) -> (Boxed WITH {Sample = Mid}) = #(
   LET first = (PICK z)
   BOX (first.sample)
 )

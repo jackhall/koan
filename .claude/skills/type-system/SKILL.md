@@ -36,8 +36,8 @@ would memory safety.
 3. **`join` and `meet` are exact**, and the four lattice laws hold by handle.
 4. ***Fits* is a preorder containing the order. Nothing is built from it.**
 5. **A solve collects, then solves.** No answer depends on slot order.
-6. **A load-time verdict holds at every run.** Static types are intervals;
-   every rule maps both ends.
+6. **A load-time verdict holds at every binding.** Static types are intervals;
+   every rule maps both ends; a run's binding lies within the load's ends.
 7. **One type, one handle.** Canonical shapes are part of identity.
 8. **The laws are the tests.**
 

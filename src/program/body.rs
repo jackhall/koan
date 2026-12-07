@@ -81,7 +81,7 @@ use crate::scheduler::{
 };
 use crate::scope::Encloser;
 use crate::scope::{Address, AtRun, Bare, Bound, Lands, Sealing, Tree, UnitIndex, Unknown};
-use crate::scope::{Binding, CodeRefused};
+use crate::scope::{Binding, CaptureSlot, CodeRefused, EntryRefusal, Shapes};
 use crate::scope::{BodyShape, Component, Position, ShapeKind, Site, Slot, Unit, UnitWork};
 use crate::scope::{CaptureSource, ClosureBindings, Code, CodeSyntax, ComposedRoot, Facts};
 use crate::scope::{CoercionRefused, Fault, Inner, Line, Trace, Untieable};
@@ -459,19 +459,16 @@ fn ran<'graph, 'here, 'scratch>(
             // Composed code is checked here, under its composition: the refusal it reached, then
             // each name it reads, once the types its facts name resolve in this frame's chain.
             if let Some(error) = refused {
-                let inner = laid(&step, Fault::Refused { error });
+                let inner = entry(&step, EntryRefusal::shaped(error));
                 return faulted(step, types, line, inner);
             }
             if facts.composition().is_some() {
                 let member = code.as_code().expect("an `EVAL` is handed a quote's code");
                 let node = member.code().expect("a code member holds code");
-                let unbound = match unbound(member, node.shape(&step.door().0), offered, types) {
-                    Ok(None) => None,
-                    Ok(Some(name)) => Some(CodeRefused::Unbound(name)),
-                    Err(refused) => Some(refused),
-                };
-                if let Some(refused) = unbound {
-                    let inner = laid(&step, Fault::Unrunnable(refused));
+                let door = step.door().0;
+                let shape = node.shape(&door);
+                if let Some(refused) = unbound(member, (door.shapes(), shape), offered, types) {
+                    let inner = entry(&step, EntryRefusal::code(refused));
                     return faulted(step, types, line, inner);
                 }
             }
@@ -481,7 +478,7 @@ fn ran<'graph, 'here, 'scratch>(
             let activation = match at_entry(&step, types, activation) {
                 Ok(activation) => activation,
                 Err(error) => {
-                    let inner = laid_refusal(&step, error);
+                    let inner = entry(&step, EntryRefusal::shaped(error));
                     return faulted(step, types, line, inner);
                 }
             };
@@ -495,7 +492,7 @@ fn ran<'graph, 'here, 'scratch>(
             // the frame before any statement runs.
             let (code, facts) = step.door();
             if let Some(error) = facts.overlap(types, code.shape(activation.segment())) {
-                let inner = laid(&step, Fault::Refused { error });
+                let inner = entry(&step, EntryRefusal::shaped(error));
                 return faulted(step, types, line, inner);
             }
             Runner {
@@ -619,6 +616,31 @@ fn laid<'graph, 'here>(
     Inner::Fault(resident(writer, fault.relaid(writer)))
 }
 
+/// The refusal an `EVAL`'s frame made of its code at its entry, laid in the cell's region as what
+/// the `EVAL` receives: [`Inner::Entry`], which an `EXCEPT` takes.
+fn entry<'graph, 'here>(
+    step: &Taking<'_, 'graph, '_, 'here, '_, '_>,
+    refusal: EntryRefusal<'_, KValue<'graph, 'here>>,
+) -> KInner<'graph, 'here> {
+    let writer = step.writer();
+    let EntryRefusal {
+        fault,
+        kind,
+        at,
+        nth,
+    } = refusal;
+    let fault = fault.relaid(writer);
+    Inner::Entry(resident(
+        writer,
+        EntryRefusal {
+            fault,
+            kind,
+            at,
+            nth,
+        },
+    ))
+}
+
 /// A refusal a binding event's walk reached, laid in the cell's region already, as its fault.
 fn laid_refusal<'graph, 'here>(
     step: &Taking<'_, 'graph, '_, 'here, '_, '_>,
@@ -735,7 +757,7 @@ pub fn eval<'step: 'x, 'x, 'graph, 'here>(
     offered: KValue<'graph, 'here>,
     (returns, call): (KType, SourceRef),
     use_: Use,
-) -> Result<Request<'graph, 'here, KBundle>, Fault<'x, KValue<'graph, 'here>>> {
+) -> Result<Request<'graph, 'here, KBundle>, &'x EntryRefusal<'x, KValue<'graph, 'here>>> {
     let node = code.code().expect("an `EVAL` is handed a quote's code");
     // Composed code's shape lies in its composition, where its frame checks it.
     if let Some(CodeSyntax::Written { segment, .. }) = node.flat() {
@@ -750,12 +772,10 @@ pub fn eval<'step: 'x, 'x, 'graph, 'here>(
             }
         };
         if let Some(error) = facts.typing_refusal(types, scratch, shape, &mut captured) {
-            return Err(Fault::Refused { error });
+            return Err(scratch.alloc(EntryRefusal::shaped(error)));
         }
-        match unbound(code, shape, offered, types) {
-            Ok(None) => {}
-            Ok(Some(name)) => return Err(Fault::Unrunnable(CodeRefused::Unbound(name))),
-            Err(refused) => return Err(Fault::Unrunnable(refused)),
+        if let Some(refused) = unbound(code, (door.shapes(), shape), offered, types) {
+            return Err(scratch.alloc(EntryRefusal::code(refused)));
         }
     }
     Ok(Request {
@@ -780,20 +800,27 @@ pub fn eval<'step: 'x, 'x, 'graph, 'here>(
     })
 }
 
-/// The first name `code`, of code shape `shape`, reads that nothing binds — a hole no `USING`
-/// filled, a key some use selects from alone, a `\` name `offered` lacks, a `$` name composed code
-/// carries no binding of — or `None`; refused where a quantified function is bound at its entry
-/// and read anywhere but a call's head.
+/// The refusal of the first name `code`, of code shape `shape` among `shapes`, reads that nothing
+/// binds — a hole no `USING` filled, a key some use selects from alone, a `\` name `offered`
+/// lacks, a `$` name composed code carries no binding of — or of a quantified function bound at
+/// its entry and read anywhere but a call's head, each located where the code first reads it;
+/// `None` where it reads none.
 fn unbound(
     code: Knotted<'_, '_>,
-    shape: &BodyShape<'_>,
+    (shapes, shape): (&Shapes<'_>, &BodyShape<'_>),
     offered: KValue<'_, '_>,
     types: &Chain<'_, '_, '_, '_>,
-) -> Result<Option<BinderSymbol>, CodeRefused> {
+) -> Option<CodeRefused> {
     let node = code.code().expect("an `EVAL` is handed a quote's code");
     let scratch = Bump::new();
     let offers = |name: BinderSymbol| offered.field(name.symbol(), types, &scratch).is_some();
-    for capture in shape.captures() {
+    // A capture the shape records is read in it; its first statement stands in past that.
+    let read = |at: usize| {
+        shapes
+            .first_read(shape.segment(), CaptureSlot(at as u32))
+            .unwrap_or_else(|| shape.body()[0].source)
+    };
+    for (at, capture) in shape.captures().iter().enumerate() {
         let bound = match capture.source {
             CaptureSource::Read(_) | CaptureSource::Member { .. } => true,
             // A filled hole is a filled mark, no hole: a key a use selects from alone is unbound.
@@ -808,17 +835,22 @@ fn unbound(
                     // A quantified function is read only at a call's head, as the load refuses
                     // a written `$` name read anywhere else.
                     Some(binding) if !head && quantified(binding.link.resolve(code)) => {
-                        return Err(CodeRefused::QuantifiedRead(capture.name));
+                        let (name, at) = (capture.name, read(at));
+                        return Some(CodeRefused::QuantifiedRead { name, at });
                     }
                     found => found.is_some(),
                 }
             }
         };
         if !bound {
-            return Ok(Some(capture.name));
+            return Some(CodeRefused::Unbound {
+                name: capture.name,
+                hole: matches!(capture.source, CaptureSource::Hole),
+                at: read(at),
+            });
         }
     }
-    Ok(None)
+    None
 }
 
 /// Whether `value` is a quantified function not made an instance: read only at a call's head.
@@ -1143,7 +1175,7 @@ fn frame<'graph, 'here>(
             shape,
             &facts,
             member,
-            untraced_closure(writer, types, function, shape)?,
+            untraced_closure(writer, types, function, (code.shapes(), shape))?,
             program.builtins(),
         ),
     };
@@ -1213,17 +1245,24 @@ fn frame<'graph, 'here>(
             // hand one variable another's solution. Only a keyworded call's arguments carry one, so
             // a call by name's that names one does not name its parameters.
             BinderSymbol::Type(name) => {
-                if kind == CallKind::Keyworded && carried(name).is_some() {
-                    parameters += 1;
-                }
                 let index = function
                     .quantifier_index(name)
                     .expect("a name no group declares is a `:Type` parameter");
-                let solved = solution
-                    .as_ref()
-                    .and_then(|solution| solution.get(index).copied())
-                    .expect("a quantified callee's group is solved");
-                Value::Type(TypeValue::new(writer, solved, types))
+                // A variable a slot binds is that slot's parameter too: its argument is bound as
+                // it is passed, and names the type the group pinned it to.
+                if view.group.binding_of(index).is_some() {
+                    parameters += 1;
+                    argument(name.symbol())?.value()
+                } else {
+                    if kind == CallKind::Keyworded && carried(name).is_some() {
+                        parameters += 1;
+                    }
+                    let solved = solution
+                        .as_ref()
+                        .and_then(|solution| solution.get(index).copied())
+                        .expect("a quantified callee's group is solved");
+                    Value::Type(TypeValue::new(writer, solved, types))
+                }
             }
             BinderSymbol::Registration(_) | BinderSymbol::Key(_) => {
                 unreachable!("a parameter is a written name")
@@ -1339,6 +1378,23 @@ pub(super) fn admitted<'x, 'tier: 'x>(
     #[cfg(test)]
     ADMITTED_BY_NAME.with(|admitted| admitted.set(admitted.get() + 1));
     let mut collector = Collector::<KType>::new(types, scratch, view.group.bounds);
+    // A variable a parameter binds is pinned, before any parameter is admitted, to the type that
+    // parameter's argument names.
+    if view.group.binding.iter().any(Option::is_some) {
+        let mut sorted = BumpVec::with_capacity_in(params.len(), scratch);
+        sorted.extend(params.keys());
+        sorted.sort_by_key(|name| name.symbol());
+        for (variable, slot) in view.group.binding.iter().enumerate() {
+            let Some(name) = slot.and_then(|slot| sorted.get(usize::from(slot))) else {
+                continue;
+            };
+            let named = arguments
+                .field(name.symbol(), types, scratch)
+                .and_then(|argument| argument.value().as_type())
+                .ok_or(Miss::Unfit)?;
+            collector.pin(types, variable, view.group.bounds[variable], named.handle());
+        }
+    }
     // The load laid the parameters of the callee it saw out in symbol order, and records
     // contributions only where its argument names no field but those: a record as long as both
     // that list and this callee's parameters, naming each (read below), names the same ones. Any
@@ -1494,8 +1550,8 @@ fn crossed_out<'graph, 'here>(
     Ok(value)
 }
 
-/// The closure of a frame of `function`, whose untraced body's code runs as `shape`, its
-/// composition's root: the code's closure run ([`code_closure`]) over what the scope the function
+/// The closure of a frame of `function`, whose untraced body's code runs as `shape` among
+/// `shapes`, its composition's root: the code's closure run ([`code_closure`]) over what the scope the function
 /// was born in offers it. The fault the frame ends with where a name the code reads is bound
 /// nowhere — a hole, a `\` name the offer lacks — or where a quantified function is read anywhere
 /// but a call's head.
@@ -1503,18 +1559,13 @@ fn untraced_closure<'graph, 'here>(
     writer: Writer<'here, '_>,
     types: &Chain<'_, 'here, '_, '_>,
     function: &crate::knot::Function<'graph, 'here, Knotted<'graph, 'here>>,
-    shape: &BodyShape<'_>,
+    (shapes, shape): (&Shapes<'_>, &BodyShape<'_>),
 ) -> Result<&'here ClosureBindings<'here, Knotted<'graph, 'here>>, KFault<'graph, 'here>> {
     let &[Link::Value(code), Link::Value(offered)] = function.closure().links() else {
         unreachable!("an untraced body's closure is its code and what it is offered")
     };
     let member = code.as_code().expect("an untraced body's code is code");
-    let refused = match unbound(member, shape, offered, types) {
-        Ok(None) => None,
-        Ok(Some(name)) => Some(CodeRefused::Unbound(name)),
-        Err(refused) => Some(refused),
-    };
-    if let Some(refused) = refused {
+    if let Some(refused) = unbound(member, (shapes, shape), offered, types) {
         return Err(Fault::Unrunnable(refused));
     }
     let bump = Bump::new();
@@ -1709,7 +1760,7 @@ fn frame_binding<'graph, 'here>(
             if staged.iter().any(|(each, _)| *each == unknown) {
                 continue;
             }
-            // A module, or a value declared `Any` whose name is the type it carries, is bound
+            // A module, or a holder whose name is the type it carries, is bound
             // where a unit's frontier holds it, as the layers bind one: a parameter its entry
             // waits on, a seam whose content the load holds as a leaf alone, or a module capture.
             // Elsewhere its types are written where the load wrote them.
@@ -1852,6 +1903,33 @@ fn next_held(at: &KReading<'_, '_, '_>, unit: u32) -> Option<Site> {
     Some(next)
 }
 
+/// Whether the parameter `unknown` is typed at a bare `FOR ALL` name its frame binds to a type
+/// no module carries: then its carried and content names are absent, neither bound nor open, as
+/// the load's call edge passes none there.
+fn module_names_absent<'graph, 'here>(
+    step: &Taking<'_, 'graph, '_, 'here, '_, '_>,
+    types: &Chain<'_, 'here, '_, '_>,
+    view: &KActivationView<'graph, 'here>,
+    unknown: Unknown,
+) -> bool {
+    let Address::Slot(slot) = unknown.at else {
+        return false;
+    };
+    let (code, facts) = step.door();
+    let shape = code.shape(unknown.segment);
+    if shape.position_of(slot) != Position::PARAMETER {
+        return false;
+    }
+    let Some(Err(name)) = facts.parameter_declared(types, shape, slot) else {
+        return false;
+    };
+    let frame = std::iter::successors(Some(view), |view| view.enclosing())
+        .find(|view| view.segment() == unknown.segment);
+    (frame.and_then(|frame| frame.bound(name)))
+        .and_then(|value| value.as_type())
+        .is_some_and(|named| named.handle().kind_of(types) != crate::type_lattice::KKind::Signature)
+}
+
 /// [`instanced`] at the site `site` of the graph.
 fn instanced_at<'graph, 'here>(
     step: &Taking<'_, 'graph, '_, 'here, '_, '_>,
@@ -1870,6 +1948,7 @@ fn instanced_at<'graph, 'here>(
     let scratch = Bump::new();
     let mut bound = BumpVec::new_in(&scratch);
     let mut read = BumpVec::new_in(&scratch);
+    let mut absent = BumpVec::new_in(&scratch);
     let binding = frame_binding(step, types, view);
     // The names of its body's bind sites up to it, and of its enclosers' bodies.
     let earlier = (laid.graph.nodes().iter()).filter(|held| {
@@ -1881,9 +1960,16 @@ fn instanced_at<'graph, 'here>(
             .any(|encloser| encloser == body)
     });
     for name in earlier.flat_map(|held| held.names().iter().copied()) {
-        let crate::scope::NameAddress::Site(unknown) = laid.facts.name(name).address else {
+        let named = laid.facts.name(name);
+        let crate::scope::NameAddress::Site(unknown) = named.address else {
             continue;
         };
+        if named.kind != crate::build::lay::NameKind::Type
+            && module_names_absent(step, types, &view, unknown)
+        {
+            absent.push(name);
+            continue;
+        }
         // A name the frame's binding binds is bound as it binds it.
         if let Some(at) = binding.bound(unknown) {
             bound.push((name, at));
@@ -1945,8 +2031,11 @@ fn instanced_at<'graph, 'here>(
     };
     // A binding that leaves a name the node reads open answers less than the frame knows: the
     // node holds no instance, and its readers read the load's records.
-    let open = (laid.graph.relevant(node).iter())
-        .any(|name| !laid.graph.is_answered(*name) && !bound.iter().any(|(each, _)| each == name));
+    let open = (laid.graph.relevant(node).iter()).any(|name| {
+        !laid.graph.is_answered(*name)
+            && !bound.iter().any(|(each, _)| each == name)
+            && !absent.contains(name)
+    });
     if open || view.handles().is_empty() || laid.graph.node(node).handle_width() == 0 {
         return Ok(Some(binding));
     }

@@ -87,6 +87,49 @@ impl<'x> Rebounds<'x> {
     }
 }
 
+/// The variables of a scheme's group a call pins before any class, each beside its position in
+/// that group: a variable a slot binds, at the type the slot's argument names there, written over
+/// names. A binding writes its content in as it does a question's every type. Empty where the
+/// scheme's slots bind no variable, or outside a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Pins<'x>(pub &'x [(u8, Parametric)]);
+
+impl<'x> Pins<'x> {
+    pub const NONE: Pins<'static> = Pins(&[]);
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// These pins laid again through `lay`.
+    pub fn laid<'to>(&self, lay: impl Lays<'to>) -> Pins<'to> {
+        match self.0 {
+            [] => Pins(&[]),
+            pins => Pins(collect(lay, pins.iter().copied())),
+        }
+    }
+
+    /// The pins in group order over a group of `arity` variables, as the lattice's solve doors
+    /// take them: empty where there is none.
+    pub fn in_group<'to>(
+        &self,
+        scratch: BumpAllocator<'to>,
+        arity: usize,
+    ) -> &'to [Option<Parametric>] {
+        if self.0.is_empty() {
+            return &[];
+        }
+        let mut pins = BumpVec::with_capacity_in(arity, scratch);
+        pins.resize(arity, None);
+        for (at, pin) in self.0 {
+            if let Some(each) = pins.get_mut(usize::from(*at)) {
+                *each = Some(*pin);
+            }
+        }
+        pins.leak()
+    }
+}
+
 /// A value's static type where a binder or a call's head holds it: a type's interval, or a
 /// quantified callable's scheme beside the bounds its group writes over names ([`Rebounds`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +183,8 @@ impl<'x> Holding<'x> {
 pub struct Shaped<'x> {
     pub ty: DeclaredType<Parametric>,
     pub rebounds: Rebounds<'x>,
+    /// What a call pins `ty`'s group to: each variable a slot binds, at the type its argument names.
+    pub pins: Pins<'x>,
 }
 
 impl<'x> From<DeclaredType<Parametric>> for Shaped<'x> {
@@ -147,6 +192,7 @@ impl<'x> From<DeclaredType<Parametric>> for Shaped<'x> {
         Shaped {
             ty,
             rebounds: Rebounds(&[]),
+            pins: Pins(&[]),
         }
     }
 }
@@ -164,6 +210,9 @@ impl<'x> Shaped<'x> {
         for (_, bound) in self.rebounds.0 {
             each((*bound).into());
         }
+        for (_, pin) in self.pins.0 {
+            each((*pin).into());
+        }
     }
 
     /// This operand laid again through `lay`.
@@ -171,6 +220,7 @@ impl<'x> Shaped<'x> {
         Shaped {
             ty: self.ty,
             rebounds: self.rebounds.laid(lay),
+            pins: self.pins.laid(lay),
         }
     }
 
@@ -180,17 +230,21 @@ impl<'x> Shaped<'x> {
         lay: impl Lays<'to>,
         declared: &mut dyn FnMut(DeclaredType<Parametric>) -> DeclaredType<Parametric>,
     ) -> Shaped<'to> {
-        let bounds = self.rebounds.0;
+        let (bounds, pins) = (self.rebounds.0, self.pins.0);
         let ty = declared(self.ty);
         let mut each = |(at, bound): (u8, Parametric)| match declared(bound.into()) {
             DeclaredType::Type(bound) => (at, bound),
-            DeclaredType::Scheme(_) => unreachable!("a bound is a type"),
+            DeclaredType::Scheme(_) => unreachable!("a bound or a pin is a type"),
         };
         Shaped {
             ty,
             rebounds: match bounds {
                 [] => Rebounds(&[]),
                 _ => Rebounds(lay.fill(bounds.len(), |at| each(bounds[at]))),
+            },
+            pins: match pins {
+                [] => Pins(&[]),
+                _ => Pins(lay.fill(pins.len(), |at| each(pins[at]))),
             },
         }
     }
@@ -209,7 +263,11 @@ impl<'x> Shaped<'x> {
             }
         }
         match rebuilt_scheme(types, scratch, self.ty, &closed) {
-            Some(ty) => ty.into(),
+            Some(ty) => Shaped {
+                ty,
+                rebounds: Rebounds::NONE,
+                pins: self.pins,
+            },
             None => self,
         }
     }
@@ -241,7 +299,7 @@ pub fn rebuilt_scheme(
         TypeNode::KFunction { params, ret } => {
             let mut fields = BumpVec::new_in(scratch);
             fields.extend(params.iter());
-            types.function_scheme(scratch, group.names, &fresh, &fields, ret)
+            types.function_scheme(scratch, group.names, &fresh, group.binding, &fields, ret)
         }
         TypeNode::ExpressionShape {
             elements,
@@ -252,7 +310,15 @@ pub fn rebuilt_scheme(
             written.extend(elements.iter());
             let mut ranks = BumpVec::new_in(scratch);
             ranks.extend(classes.iter());
-            types.shape_scheme(scratch, group.names, &fresh, &written, &ranks, ret)
+            types.shape_scheme(
+                scratch,
+                group.names,
+                &fresh,
+                group.binding,
+                &written,
+                &ranks,
+                ret,
+            )
         }
         _ => return None,
     };
@@ -353,6 +419,36 @@ pub struct Unresolved {
     pub index: u32,
 }
 
+/// Where a type that erases what it holds, or `Module`, was written on a binder or a return, which
+/// no load traces: each refusal names what to write instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErasingBinder {
+    /// A callable's slot: a `FOR ALL` name, which each call solves.
+    Slot,
+    /// A callable's declared return: the type the body returns.
+    Return,
+    /// An `EVAL`'s declared result: the type the code returns.
+    Eval,
+    /// A `LET`'s annotation: the type, or none.
+    Annotation,
+}
+
+/// A use of an opaque value the load refuses where no other refusal holds, since the use admits
+/// what an erasing type holds ([`ShapeError::OpaqueUse`](super::ShapeError::OpaqueUse)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpaqueUse {
+    /// Applied, as a function, a container or a string is.
+    Applied,
+    /// Compared with `==`.
+    Compared,
+    /// A `MATCH … WITH`'s scrutinee, whose guards compare it.
+    Guarded,
+    /// Retyped by `:!`.
+    Ascribed,
+    /// Passed to a call whose solve the load leaves to the run.
+    LeftToCall,
+}
+
 /// Why a type expression did not elaborate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Elaboration {
@@ -418,6 +514,16 @@ pub enum Elaboration {
     /// A type at `site` reads `path`, which the walk has not resolved yet: its cue to resolve it
     /// and type again, never reported.
     Unresolved { site: Site, path: Unresolved },
+    /// A signature's or callable's `binder` at `site` declared at `written`, a closed type that
+    /// erases what it holds; refused as [`ShapeError::Erasing`](super::ShapeError::Erasing).
+    Erasing {
+        written: KType,
+        binder: ErasingBinder,
+        site: Site,
+    },
+    /// A signature's keyworded head at `site` declaring `-> Module`; refused as
+    /// [`ShapeError::ModuleReturn`](super::ShapeError::ModuleReturn).
+    ModuleReturn { site: Site },
 }
 
 impl Elaboration {
@@ -438,6 +544,8 @@ impl Elaboration {
             | Elaboration::BoundOverRunBound { site }
             | Elaboration::OpenAtRun { site }
             | Elaboration::Unresolved { site, .. }
+            | Elaboration::Erasing { site, .. }
+            | Elaboration::ModuleReturn { site }
             | Elaboration::Unbound { site, .. } => *site,
         }
     }
@@ -608,8 +716,55 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
                 "`{}` names no binding visible here",
                 self.symbols.display(*name)
             ),
+            Elaboration::Erasing {
+                written, binder, ..
+            } => {
+                let written = display_name(*written, self.types, self.symbols).to_string();
+                write_erasing(f, &written, *binder, None)
+            }
+            Elaboration::ModuleReturn { .. } => write_module_return(f, ErasingBinder::Return),
         }
     }
+}
+
+/// The refusal of a binder or return declared at `written`, a type that erases what it holds: what
+/// to write instead, a return's `hint` among it — the type the load gives its body.
+pub(super) fn write_erasing(
+    f: &mut fmt::Formatter<'_>,
+    written: &str,
+    binder: ErasingBinder,
+    hint: Option<&str>,
+) -> fmt::Result {
+    let (what, write) = match binder {
+        ErasingBinder::Slot => ("slot", "declare a `FOR ALL` name for this slot"),
+        ErasingBinder::Return => ("return", "declare the type the body returns"),
+        ErasingBinder::Eval => ("`EVAL` result", "declare the type the code returns"),
+        ErasingBinder::Annotation => ("annotation", "declare the type, or drop the annotation"),
+    };
+    write!(
+        f,
+        "{written} erases what it holds, so no {what} is declared at it; {write}"
+    )?;
+    match hint {
+        Some(hint) => write!(f, ", `-> {hint}`"),
+        None => Ok(()),
+    }
+}
+
+/// The refusal of a return or an `EVAL` result declared `Module`, which names no module's type.
+pub(super) fn write_module_return(
+    f: &mut fmt::Formatter<'_>,
+    binder: ErasingBinder,
+) -> fmt::Result {
+    let what = match binder {
+        ErasingBinder::Eval => "an `EVAL`'s result",
+        _ => "a return",
+    };
+    write!(
+        f,
+        "{what} declared `Module` names no module's type; declare a signature, pinned over the \
+         names its members read"
+    )
 }
 
 /// A rigid variable of a load-time type, and where the run reads its value.
@@ -781,6 +936,13 @@ pub enum Static<'graph, C, R = C> {
 
 /// What the load fixed for a type: concrete where closed, parametric over the run's variables.
 pub type StaticType<'graph> = Static<'graph, KType, Parametric>;
+
+/// What an argument contributes to its slot's solve, as the load fixed it: its upper end where it
+/// is closed; over names, the argument's static type whole, which a binding closes to its upper
+/// end, or to `Unknown` where that is `Any` and the ends are not one type, since only an opaque
+/// argument, held at exactly `Any`, contributes `Any`; `Unknown` where the call reads the type the
+/// argument carries.
+pub type Contribution<'graph> = Static<'graph, KType, Interval>;
 
 /// What one variable of a selected candidate's group solves to at every run of its call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1107,7 +1269,7 @@ pub struct UseStatics<'graph> {
     pub narrowing: Narrowing<'graph>,
     /// Per argument, the static type its solving slot is solved from — `Unknown` where the call
     /// reads the carried type. Empty for a use every argument of which does.
-    pub contributions: &'graph [StaticType<'graph>],
+    pub contributions: &'graph [Contribution<'graph>],
     /// Where the text does not select one candidate, what an answer selects among, which the
     /// use's content tree is keyed on ([`Called`](super::Called)).
     pub undecided: Option<&'graph Selection<'graph>>,

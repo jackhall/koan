@@ -18,7 +18,9 @@ use proptest::strategy::ValueTree;
 
 use super::RawSchemes;
 use super::raw::RawRegistry;
-use super::raw::ranking::{Verdict, admit_by_class, judge_by_class, solving_slots};
+use super::raw::ranking::{
+    Verdict, admit_by_class, admit_by_class_pinned, judge_by_class, solving_slots,
+};
 use super::raw::shape::{keys_equal, shape_classes, shape_of};
 use super::raw::sig_relations::{admits_shape, shape_specificity, sig_fits};
 use super::raw::signatures::{applications, applications_under, is_signature_type};
@@ -1155,6 +1157,7 @@ proptest! {
                 scratch,
                 view.group.names,
                 view.group.bounds,
+                view.group.binding,
                 &elements,
                 classes.copied_into(scratch),
                 ret,
@@ -1198,7 +1201,14 @@ proptest! {
         if let TypeNode::KFunction { params, ret } = view.body {
             let params: Vec<_> = params.iter().collect();
             let again =
-                types.function_scheme(scratch, view.group.names, view.group.bounds, &params, ret);
+                types.function_scheme(
+                scratch,
+                view.group.names,
+                view.group.bounds,
+                view.group.binding,
+                &params,
+                ret,
+            );
             prop_assert_eq!(again.handle, a);
         }
     }
@@ -1225,7 +1235,14 @@ proptest! {
         let again = match view.body {
             TypeNode::KFunction { params, ret } => {
                 let params: Vec<_> = params.iter().collect();
-                types.function_scheme(scratch, &renamed, view.group.bounds, &params, ret)
+                types.function_scheme(
+                    scratch,
+                    &renamed,
+                    view.group.bounds,
+                    view.group.binding,
+                    &params,
+                    ret,
+                )
             }
             TypeNode::ExpressionShape {
                 elements,
@@ -1237,6 +1254,7 @@ proptest! {
                     scratch,
                     &renamed,
                     view.group.bounds,
+                    view.group.binding,
                     &elements,
                     classes.copied_into(scratch),
                     ret,
@@ -1245,6 +1263,69 @@ proptest! {
             _ => unreachable!("a scheme's body is a function type or a shape"),
         };
         prop_assert_eq!(again.handle, a);
+    }
+
+    /// One type, one handle, read the other way: a scheme's binding slots are identity, so the
+    /// same group and body re-minted with its slots binding no variable — or, where none does,
+    /// its first variable — is another handle, and so is one that moves a bound variable to
+    /// another slot no other variable is bound at.
+    #[test]
+    fn another_binding_slot_is_another_handle(a in prop_oneof![shape(), function()]) {
+        if a.as_scheme().is_none() {
+            return Ok(());
+        }
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let view = a.view(&types);
+        let slots = match view.body {
+            TypeNode::KFunction { params, .. } => params.len(),
+            TypeNode::ExpressionShape { elements, .. } => elements
+                .iter()
+                .filter(|element| matches!(element, DispatchTokenElement::Slot(_)))
+                .count(),
+            _ => unreachable!("a scheme's body is a function type or a shape"),
+        };
+        if slots == 0 {
+            return Ok(());
+        }
+        let mint = |binding: &[Option<u16>]| match view.body {
+            TypeNode::KFunction { params, ret } => {
+                let params: Vec<_> = params.iter().collect();
+                types.function_scheme(scratch, view.group.names, view.group.bounds, binding, &params, ret)
+            }
+            TypeNode::ExpressionShape { elements, classes, ret } => {
+                let elements: Vec<_> = elements.iter().collect();
+                types.shape_scheme(
+                    scratch,
+                    view.group.names,
+                    view.group.bounds,
+                    binding,
+                    &elements,
+                    classes.copied_into(scratch),
+                    ret,
+                )
+            }
+            _ => unreachable!("a scheme's body is a function type or a shape"),
+        };
+        let mut other = vec![None; view.group.binding.len()];
+        if view.group.binding.iter().all(Option::is_none) {
+            other[0] = Some(0);
+        }
+        prop_assert_ne!(mint(&other).handle, a);
+        let mut moved = view.group.binding.to_vec();
+        let Some(variable) = moved.iter().position(Option::is_some) else {
+            return Ok(());
+        };
+        let free = (0..slots).find(|slot| {
+            !view.group.binding.contains(&Some(u16::try_from(*slot).expect("few slots")))
+        });
+        if let Some(free) = free {
+            moved[variable] = Some(u16::try_from(free).expect("few slots"));
+        }
+        if free.is_some() {
+            prop_assert_ne!(mint(&moved).handle, a);
+        }
     }
 
     /// The same law where the group's variables meet only inside unions, so no ordered position
@@ -1882,6 +1963,22 @@ fn step_pinned<'s, 'run: 's>(
     crate::types::ranking::class_step(types, scratch, &bounds, &pinned, &pairs, exact)
 }
 
+/// What a call pins `shape`'s group to before any class, in group order: each variable a slot
+/// binds at its bound, a type the call could name there.
+fn binding_pins<'ty>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    shape: Handle,
+) -> Vec<Option<Handle>> {
+    let group = types.split(shape).0;
+    (0..group.bounds.len())
+        .map(|variable| {
+            group
+                .binding_of(variable)
+                .map(|_| group.bounds[variable].raw())
+        })
+        .collect()
+}
+
 /// [`step_jointly`]'s solution, where it solves.
 fn solve_jointly<'s, 'run: 's>(
     types: &TypeChain<'run, impl Habitat<'run>>,
@@ -2038,6 +2135,70 @@ proptest! {
         }
     }
 
+    /// A seeded solve is the class steps taken in turn: with each variable a slot binds pinned
+    /// first, admitting class by class solves as one [`class_step`] per class does, each step
+    /// pinned to what the binding slots and the earlier classes fixed.
+    #[test]
+    fn a_seeded_admission_is_its_class_steps(
+        (a, b) in admitted_pair(),
+        draw in admitted_draw(),
+    ) {
+        let (a, b) = (a.raw(), b.raw());
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let (_, carried) = static_and_carried(&types, scratch, a, b, &draw);
+        let run_shape = instance(&types, scratch, a, &draw);
+        let pins = binding_pins(&types, run_shape);
+        let admitted = admit_by_class_pinned(&types, scratch, run_shape, &pins, &carried);
+        let (group, body) = types.split(run_shape);
+        let TypeNode::ExpressionShape { classes, .. } = types.node(body) else {
+            return Ok(());
+        };
+        let slots: Vec<Handle> = shape_slots(run_shape, &types).collect();
+        let classes: Vec<u16> = classes.iter().collect();
+        let bounds: Vec<_> = group.bounds.iter().map(|bound| types.enter(bound.raw())).collect();
+        let arity = bounds.len();
+        let names = |slot: usize, variable: usize| {
+            types.references_quantifier(scratch, types.enter(slots[slot]), variable)
+        };
+        let first: Vec<Option<u16>> = (0..arity)
+            .map(|variable| {
+                (0..slots.len())
+                    .filter(|slot| names(*slot, variable))
+                    .map(|slot| classes[slot])
+                    .min()
+            })
+            .collect();
+        let mut fixed: Vec<Option<_>> = pins.iter().map(|pin| pin.map(|pin| types.enter(pin))).collect();
+        let count = classes.iter().map(|class| usize::from(*class) + 1).max().unwrap_or(0);
+        let mut stepped = Some(());
+        for class in 0..count {
+            let class = u16::try_from(class).expect("few classes");
+            let pairs: Vec<_> = (0..slots.len())
+                .filter(|slot| classes[*slot] == class)
+                .map(|slot| (types.enter(slots[slot]), types.enter(carried[slot])))
+                .collect();
+            let record = crate::types::ranking::class_step(&types, scratch, &bounds, &fixed, &pairs, false);
+            let Some(solved) = record.solved else {
+                stepped = None;
+                break;
+            };
+            for variable in 0..arity {
+                if fixed[variable].is_none() && first[variable] == Some(class) {
+                    fixed[variable] = Some(types.enter(solved.types[variable].raw()));
+                }
+            }
+        }
+        prop_assert_eq!(admitted.is_some(), stepped.is_some(), "the class steps and the seeded solve disagree on admission");
+        if let Some(admitted) = admitted {
+            for (variable, solved) in admitted.iter().enumerate() {
+                let stepped = fixed[variable].map_or(group.bounds[variable].raw(), |to| to.handle());
+                prop_assert_eq!(*solved, stepped, "a seeded solve fixed a variable unlike its class step");
+            }
+        }
+    }
+
     /// A solve reads only its solving slots: with other calls' arguments at the slots that solve
     /// nothing, wherever the shape admits them, the solution is the same. A slot the door misses
     /// would carry another call's argument into the solve.
@@ -2053,7 +2214,9 @@ proptest! {
         let scratch = &bump;
         let (_, carried) = static_and_carried(&types, scratch, a, b, &draw);
         let run_shape = instance(&types, scratch, a, &draw);
-        let solution = admit_by_class(&types, scratch, run_shape, &carried);
+        // A call pins each variable a slot binds before any class, as every caller does.
+        let pins = binding_pins(&types, run_shape);
+        let solution = admit_by_class_pinned(&types, scratch, run_shape, &pins, &carried);
         prop_assume!(solution.is_some());
         let solution = solution.expect("assumed");
         let solving = solving_slots(&types, scratch, run_shape);
@@ -2073,7 +2236,7 @@ proptest! {
                     .map(|only| swapped(&|slot| slot == only)),
             );
             for mixed in mixes {
-                if let Some(mixed) = admit_by_class(&types, scratch, run_shape, &mixed) {
+                if let Some(mixed) = admit_by_class_pinned(&types, scratch, run_shape, &pins, &mixed) {
                     prop_assert_eq!(mixed, solution, "a solve read a slot that solves nothing");
                 }
             }

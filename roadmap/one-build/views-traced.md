@@ -13,7 +13,7 @@ and a refusal the text decides faults at run
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE strs = ((LET zero = "a"))
 EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Any = #(NEEDS m.zero)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 PRINT "start"
 ```
 
@@ -21,7 +21,7 @@ this prints `start` and then faults, though `USE (strs :| Counter)` at the
 top level refuses the load:
 
 ```koan
-EXPR #(VIA g :Counter) -> Any = #(USE (g :| Counter))
+EXPR #(VIA g :Counter) -> Number = #(USE (g :| Counter))
 PRINT (VIA strs)
 ```
 
@@ -48,7 +48,7 @@ It faults alike with the view held by a `LET`, and over a view of a view.
   SIG Tagged FOR ALL #[Carrier Tag] = #[(VAL zero :Carrier)]
   MODULE ints = ((LET zero = 0))
 
-  EXPR #(SPIN g :Tagged n :Number) -> Any = #(
+  EXPR #(SPIN g :Tagged n :Number) -> Number = #(
     MATCH n WITH #{
       0: (0),
       Number: (SPIN (g :| (Tagged WITH {Tag = g.Carrier})) (n - 1))

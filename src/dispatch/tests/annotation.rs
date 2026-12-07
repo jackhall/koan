@@ -13,7 +13,7 @@ use crate::values::tests::reading;
 fn an_annotated_binder_holds_its_value_at_its_type() {
     assert_eq!(run("LET n :Number = 1\nPRINT n"), "1");
     let which = "EXPR #(WHICH x :(LIST OF Number)) -> Str = #(\"numbers\")\n\
-                 EXPR #(WHICH x :Any) -> Str = #(\"any\")\n\
+                 EXPR FOR ALL #[Elt] #(WHICH x :Elt) -> Str = #(\"any\")\n\
                  LET xs :(LIST OF Any) = [1]\n";
     assert_eq!(top(which, "xs"), ":(LIST OF Any)");
     assert_eq!(
@@ -54,8 +54,10 @@ fn an_annotation_the_value_s_lower_end_lies_outside_refuses_the_load() {
 #[test]
 fn an_annotation_the_value_misses_at_run_faults() {
     assert_eq!(
-        run("LET make = (FN :{} -> Any = #({v = \"s\"}))\n\
-             LET n :{v :Number} = (make {})\nPRINT \"bound\""),
+        run(
+            "LET r = ({v = {v = \"s\"}} :! :{v :(:{v :Number} | :{v :Str})})\n\
+             LET n :{v :Number} = r.v\nPRINT \"bound\""
+        ),
         "error: :{v :Str} does not satisfy its annotation :{v :Number}"
     );
 }
@@ -63,18 +65,21 @@ fn an_annotation_the_value_misses_at_run_faults() {
 #[test]
 fn an_annotated_function_recurses_through_its_own_name() {
     let source = "NEWTYPE Link = :{next :Any}\n\
-                  EXPR #(NEXT l :Link WITH f :Any) -> Str = #(f {l = (ATTR l next)})\n\
-                  EXPR #(NEXT l :Null WITH f :Any) -> Str = #(\"done\")\n\
-                  LET walk :(FN :{l :Any} -> Str) = (FN :{l :Any} -> Str = #(NEXT l WITH walk))\n\
+                  EXPR #(NEXT l :Link WITH f :(FN :{l :(Link | Null)} -> Str)) -> Str = \
+                  #(f {l = (ATTR l next)})\n\
+                  EXPR #(NEXT l :Null WITH f :(FN :{l :(Link | Null)} -> Str)) -> Str = \
+                  #(\"done\")\n\
+                  LET walk :(FN :{l :(Link | Null)} -> Str) = \
+                  (FN :{l :(Link | Null)} -> Str = #(NEXT l WITH walk))\n\
                   PRINT (walk {l = (Link {next = (Link {next = null})})})";
     assert_eq!(run(source), "done");
-    assert_eq!(top(source, "walk"), ":(FN :{l :Any} -> Str)");
+    assert_eq!(top(source, "walk"), ":(FN :{l :(Link | Null)} -> Str)");
 }
 
 #[test]
 fn a_using_over_an_annotated_binder_surfaces_its_annotation_s_names() {
     let source = "SIG Boxes = #[(EXPR FOR ALL #[Elt] #(BOX _ :Elt) -> :(LIST OF Elt))]\n\
-                  EXPR #(OPEN m :Any) -> Any = #(\n  \
+                  EXPR #(OPEN m :Module) -> :(LIST OF Number) = #(\n  \
                   LET held :Boxes = m\n  \
                   USING held SCOPE (LET a = (BOX 1))\n\
                   )";
@@ -94,7 +99,7 @@ fn an_annotated_data_member_of_a_cycle_is_born_at_its_annotation() {
     let cycle = |body: &str| {
         format!(
             "LET r :{{x :Number}} = {{x = 1, f = g}}\n\
-             LET g = (FN :{{}} -> Any = #({body}))\n\
+             LET g = (FN :{{}} -> :{{x :Number}} = #({body}))\n\
              LET out = (g {{}})\n\
              PRINT out"
         )
@@ -102,7 +107,7 @@ fn an_annotated_data_member_of_a_cycle_is_born_at_its_annotation() {
     assert_eq!(run(&cycle("r")), "{x = 1}");
     assert_eq!(
         run(&cycle("ATTR r f")),
-        "load: <test>:2:27: :{x :Number} has no field f",
+        "load: <test>:2:36: :{x :Number} has no field f",
         "a hidden field refuses the load inside a cycle as at the top level"
     );
 }
@@ -111,12 +116,12 @@ fn an_annotated_data_member_of_a_cycle_is_born_at_its_annotation() {
 /// as at the top level rather than the tie refusing.
 #[test]
 fn an_annotated_data_member_of_a_cycle_that_misses_still_faults() {
-    let source = "LET one = (FN :{} -> Any = #(1))\n\
-                  LET r :{x :Str} = {x = (one {}), f = g}\n\
-                  LET g = (FN :{} -> Any = #(r))\n\
+    let source = "LET z = ({v = 1} :! :{v :(Number | Str)})\n\
+                  LET r :{x :Str} = {x = z.v, f = g}\n\
+                  LET g = (FN :{} -> :{x :Str} = #(r))\n\
                   PRINT \"tied\"";
     assert_eq!(
         run(source),
-        "error: :{x :Number f :(FN :{} -> Any)} does not satisfy its annotation :{x :Str}"
+        "error: :{x :Number f :(FN :{} -> :{x :Str})} does not satisfy its annotation :{x :Str}"
     );
 }

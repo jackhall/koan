@@ -250,7 +250,7 @@ fn a_value_retyped_by_its_fit_is_pinned_at_its_paths() {
                   EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = \
                   #(elem.zero)\n\
                   MODULE ints = ((LET zero = 0))\n\
-                  LET outer = (FN :{h :Counter, b :{g :Any}} -> Any = #(\n  \
+                  LET outer = (FN :{h :Counter, b :{g :(Counter | Number)}} -> Number = #(\n  \
                   LET g = b.g\n  LET z = h.zero\n  LET k = (ECHO h)\n  \
                   LET a :Counter = g\n  LET az = a.zero\n  LET ak = (ECHO a)\n  \
                   LET m = (g :! Counter)\n  LET mz = m.zero\n  LET mk = (ECHO m)\n  \
@@ -292,8 +292,8 @@ fn a_value_retyped_by_its_fit_is_pinned_at_its_paths() {
 fn a_capture_keeps_its_type_along_the_chain() {
     loaded(
         "MODULE lib = (LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(\n  \
-         LET g = (FN :{} -> Any = #(\n    LET y = x\n    y\n  ))\n  \
-         MODULE inner OVER #[x] = (LET h = (FN FOR ALL #[Tee] :{t :Tee} -> Any = #(\n    LET z = x\n    z\n  )))\n  \
+         LET g = (FN :{} -> Elt = #(\n    LET y = x\n    y\n  ))\n  \
+         MODULE inner OVER #[x, Elt] = (LET h = (FN FOR ALL #[Tee] :{t :Tee} -> Elt = #(\n    LET z = x\n    z\n  )))\n  \
          x\n)))",
         |program| {
             let f = body(program, module_body(program, "lib"), "f");
@@ -330,11 +330,20 @@ pub(super) fn typed_parts(program: &Program<'_>, shape: &BodyShape<'_>) -> Vec<I
 
 #[test]
 fn a_cyclic_binding_and_a_quote_s_hole_are_typed() {
-    loaded("LET f = (FN :{} -> Any = #(a))\nLET a = [f]", |program| {
-        let shape = program.shape();
-        assert_eq!(binder(program, shape, "f"), ":(FN :{} -> Any)");
-        assert_eq!(binder(program, shape, "a"), ":(LIST OF :(FN :{} -> Any))");
-    });
+    loaded(
+        "LET f = (FN :{} -> :(LIST OF :(FN :{} -> Any)) = #(a))\nLET a = [f]",
+        |program| {
+            let shape = program.shape();
+            assert_eq!(
+                binder(program, shape, "f"),
+                ":(FN :{} -> :(LIST OF :(FN :{} -> Any)))"
+            );
+            assert_eq!(
+                binder(program, shape, "a"),
+                ":(LIST OF :(FN :{} -> :(LIST OF :(FN :{} -> Any))))"
+            );
+        },
+    );
     loaded("LET q = #(PRINT y)", |program| {
         let (_, code) = program.shape().nested_shapes()[0];
         let parts = typed_parts(program, code);
@@ -363,7 +372,9 @@ fn a_use_several_candidates_may_admit_joins_their_returns() {
     let source = format!("{AREAS}LET a = (AREA (EITHER))");
     assert_eq!(narrowing(&source, "a"), "kept maybe maybe");
     assert_eq!(top(&source, "a"), ":(Number | Str)");
-    let source = format!("{AREAS}LET r = ({{v = 1}} :! :{{v :Any}})\nLET a = (AREA r.v)");
+    let source = format!(
+        "{AREAS}LET r = ({{v = (Circle {{r = 1}})}} :! :{{v :(Circle | Square)}})\nLET a = (AREA r.v)"
+    );
     assert_eq!(narrowing(&source, "a"), "kept maybe maybe");
     assert_eq!(top(&source, "a"), ":(Number | Str)");
 }
@@ -387,19 +398,19 @@ fn a_use_no_candidate_can_admit_refuses_the_load() {
          satisfy Number"
     );
     assert_eq!(
-        run("EXPR #(NEVER CALLED) -> Any = #(\n  PRINT (\"a\" + 1)\n)"),
+        run("EXPR #(NEVER CALLED) -> Str = #(\n  PRINT (\"a\" + 1)\n)"),
         "load: <test>:2:9: no overload of `_ + _` admits these arguments:\n  Str, which can never \
          satisfy Number",
         "inside a body no call reaches"
     );
     assert_eq!(
-        run("EXPR FOR ALL #{Elt: Str} #(PLUS x :Elt) -> Any = #(x + 1)"),
-        "load: <test>:1:51: no overload of `_ + _` admits these arguments:\n  Elt, which can never \
+        run("EXPR FOR ALL #{Elt: Str} #(PLUS x :Elt) -> Number = #(x + 1)"),
+        "load: <test>:1:54: no overload of `_ + _` admits these arguments:\n  Elt, which can never \
          satisfy Number",
         "a rigid variable is judged through its bound"
     );
     assert_eq!(
-        run("EXPR FOR ALL #[Elt] #(PLUS x :Elt) -> Any = #(x + 1)\nPRINT (PLUS 1)"),
+        run("EXPR FOR ALL #[Elt] #(PLUS x :Elt) -> Number = #(x + 1)\nPRINT (PLUS 1)"),
         "2"
     );
 }
@@ -407,7 +418,7 @@ fn a_use_no_candidate_can_admit_refuses_the_load() {
 #[test]
 fn a_refusal_in_a_quote_s_code_is_reported_by_its_eval() {
     assert_eq!(
-        run("LET q = #(PRINT $(\"a\" + 1))\nPRINT \"loaded\"\nEVAL q -> Any"),
+        run("LET q = #(PRINT $(\"a\" + 1))\nPRINT \"loaded\"\nEVAL q -> Str"),
         "loaded\nerror: <test>:1:18: no overload of `_ + _` admits these arguments:\n  Str, which \
          can never satisfy Number"
     );
@@ -420,7 +431,7 @@ const DIE: &str = "EXPR #(DIE) -> Never = #(DIE)\n";
 fn an_argument_that_never_arrives_narrows_nothing() {
     assert_eq!(
         run(&format!(
-            "{DIE}EXPR #(USE) -> Any = #((DIE) + 1)\nPRINT \"loaded\""
+            "{DIE}EXPR #(USE) -> Number = #((DIE) + 1)\nPRINT \"loaded\""
         )),
         "loaded"
     );
@@ -435,7 +446,9 @@ fn a_body_that_can_never_meet_its_return_refuses_the_load() {
     );
     assert_eq!(run("EXPR #(OK) -> (Number | Str) = #(1)\nPRINT (OK)"), "1");
     assert_eq!(
-        run("LET r = ({v = 1} :! :{v :Any})\nEXPR #(LATE) -> Str = #(r.v)\nPRINT \"loaded\""),
+        run(
+            "LET r = ({v = 1} :! :{v :(Number | Str)})\nEXPR #(LATE) -> Str = #(r.v)\nPRINT \"loaded\""
+        ),
         "loaded"
     );
     assert_eq!(
@@ -457,13 +470,13 @@ fn a_body_that_can_never_meet_its_return_refuses_the_load() {
         "a body that never arrives is not checked"
     );
     assert_eq!(
-        run("LET r = ({v = 1} :! :{v :Any})\nEXPR #(DIE) -> Never = #(r.v)"),
-        "load: <test>:2:25: this body returns Any, which can never satisfy its declared return \
+        run("LET r = ({v = 1} :! :{v :(Number | Str)})\nEXPR #(DIE) -> Never = #(r.v)"),
+        "load: <test>:2:25: this body returns :(Number | Str), which can never satisfy its declared return \
          Never",
         "a declared `Never` is met only by a body that never arrives"
     );
     assert_eq!(
-        run("LET q = #((EXPR #(BAD) -> Str = #(1)) (PRINT 2))\nPRINT \"loaded\"\nEVAL q -> Any"),
+        run("LET q = #((EXPR #(BAD) -> Str = #(1)) (PRINT 2))\nPRINT \"loaded\"\nEVAL q -> Str"),
         "loaded\nerror: <test>:1:34: this body returns Number, which can never satisfy its \
          declared return Str"
     );
@@ -495,9 +508,9 @@ fn an_eval_whose_code_can_never_meet_its_return_refuses_the_load() {
 fn a_quantified_candidate_is_selected_when_it_always_admits() {
     let only = "EXPR FOR ALL #[Elt] #(ONLY x :Elt) -> Elt = #(x)\nLET o = (ONLY 1)";
     assert_eq!(narrowing(only, "o"), "selected");
-    let source = "EXPR #(EITHER) -> Any = #(1)\n\
+    let source = "EXPR #(EITHER) -> :(Number | Str) = #(1)\n\
                   EXPR FOR ALL #[Elt] #(BOTH x :Elt AND y :Elt) -> Str = #(\"both\")\n\
-                  LET b = (BOTH (EITHER) AND \"s\")";
+                  LET b = (BOTH \"s\" AND (EITHER))";
     assert_eq!(narrowing(source, "b"), "full", "its `y` may miss the solve");
 }
 
@@ -542,7 +555,7 @@ pub(super) fn using_block<R>(
 fn a_surfaced_quantified_head_returns_exactly_its_solved_return() {
     let boxes = "SIG Boxes = #[(EXPR FOR ALL #[Elt] #(BOX _ :Elt) -> :(LIST OF Elt))]\n";
     let source = format!(
-        "{boxes}EXPR #(OPEN m :Boxes) -> Any = #(USING (m :! Boxes) SCOPE (\
+        "{boxes}EXPR #(OPEN m :Boxes) -> :(LIST OF Str) = #(USING (m :! Boxes) SCOPE (\
          (LET a = (BOX 1)) (LET b = (BOX \"s\"))))"
     );
     using_block(&source, |program, block| {
@@ -564,12 +577,18 @@ fn a_surfaced_quantified_head_returns_exactly_its_solved_return() {
 #[test]
 fn a_surfaced_head_reads_the_ascription_s_pins() {
     let stack = "SIG Stack FOR ALL #{Elt: Any} = #[(EXPR #(PUSH _ :Elt) -> :(LIST OF Elt))]\n";
-    let using = |ascribed: &str, body: &str| {
-        format!("{stack}EXPR #(OPEN s :Stack) -> Any = #(USING (s :! {ascribed}) SCOPE ({body}))")
+    let using = |ascribed: &str, returns: &str, body: &str| {
+        format!(
+            "{stack}EXPR #(OPEN s :Stack) -> {returns} = #(USING (s :! {ascribed}) SCOPE ({body}))"
+        )
     };
     // Pinned, the head is closed: every overload the header offers is retyped to it, so its
     // return is exact and a use it never admits is refused.
-    let pinned = using("(Stack WITH {Elt = Number})", "LET a = (PUSH 1)");
+    let pinned = using(
+        "(Stack WITH {Elt = Number})",
+        ":(LIST OF Number)",
+        "LET a = (PUSH 1)",
+    );
     using_block(&pinned, |program, block| {
         let typed = interval(program, block, "a");
         assert_eq!(typed.lower, typed.upper, "a closed head's return is exact");
@@ -583,14 +602,14 @@ fn a_surfaced_head_reads_the_ascription_s_pins() {
             ":(LIST OF Number)"
         );
     });
-    let refused = run(&using("(Stack WITH {Elt = Number})", "PUSH \"s\""));
+    let refused = run(&using("(Stack WITH {Elt = Number})", "Null", "PUSH \"s\""));
     assert!(
         refused.contains(
             "no overload of `PUSH _` admits this argument:\n  Str, which can never satisfy Number"
         ),
         "{refused}"
     );
-    let open = using("Stack", "LET a = (PUSH 1)");
+    let open = using("Stack", "Number", "(LET a = (PUSH 1)) (0)");
     using_block(&open, |program, block| {
         let typed = interval(program, block, "a");
         assert_eq!(
@@ -612,7 +631,7 @@ fn a_surfaced_operator_head_is_typed_at_load() {
     let using = |body: &str| {
         format!(
             "SIG Mix = #[(OP #(<>) OVER Number)]\n\
-             EXPR #(OPEN m :Mix) -> Any = #(USING (m :! Mix) SCOPE ({body}))"
+             EXPR #(OPEN m :Mix) -> Number = #(USING (m :! Mix) SCOPE ({body}))"
         )
     };
     using_block(&using("LET a = (1 <> 2)"), |program, block| {
@@ -630,11 +649,11 @@ fn a_surfaced_operator_head_is_typed_at_load() {
 #[test]
 fn a_surfaced_head_s_ranking_must_agree_with_its_key_s_others() {
     let source = "SIG Moves = #[(EXPR #(MOVE 2 :Number TO 1 :Number) -> Number)]\n\
-                  EXPR #(OPEN m :Moves) -> Any = #(USING (m :! Moves) SCOPE (\
+                  EXPR #(OPEN m :Moves) -> Null = #(USING (m :! Moves) SCOPE (\
                   (EXPR #(MOVE a :Str TO b :Str) -> Number = #(1))))";
     assert_eq!(
         run(source),
-        "load: <test>:2:59: `MOVE _ TO _` is ranked two ways here"
+        "load: <test>:2:60: `MOVE _ TO _` is ranked two ways here"
     );
 }
 
@@ -719,7 +738,7 @@ fn an_annotated_fellow_is_read_at_its_annotation() {
 
 #[test]
 fn a_fellow_s_callable_body_reads_the_fellow_s_own_type() {
-    let source = "LET a = {next = b, v = 1}\nLET b = {next = a, f = (FN :{} -> Any = #(a))}";
+    let source = "LET a = {next = b, v = 1}\nLET b = {next = a, f = (FN :{} -> :{next :Any v :Number} = #(a))}";
     loaded(source, |program| {
         let (_, f) = (program.shape().nested_shapes().iter())
             .find(|(_, nested)| nested.kind() == ShapeKind::Callable)
@@ -889,7 +908,7 @@ fn a_container_literal_is_typed_by_its_cells_filled_types() {
 
 /// A lexical variable bounded by `{f :Number}`: a body with `x.f` and `#[f] FROM x` over
 /// `x :Elt`, each read into a binder of its own.
-const FIELD_READS: &str = "EXPR FOR ALL #{Elt: :{f :Number, g :Str}} #(GET x :Elt) -> Any = #(\n  \
+const FIELD_READS: &str = "EXPR FOR ALL #{Elt: :{f :Number, g :Str}} #(GET x :Elt) -> Number = #(\n  \
                            LET y = x.f\n  LET z = x.f\n  LET p = (#[f] FROM x)\n  y\n)";
 
 /// A field of a value typed by a lexical variable whose bound guarantees it is at most the
@@ -927,4 +946,28 @@ fn a_field_of_a_lexical_variable_is_checked_at_its_bound_and_read_at_its_binding
         ),
         "1"
     );
+}
+
+#[test]
+fn a_bare_family_arms_it_is_exact_only_over_an_exact_scrutinee() {
+    let exact = "\
+UNION (Elem -> Option) = #{Some: Elem, None: Null}
+LET o = (Option.Some 2)
+LET v = (MATCH o UNDER Option WITH #{
+  Some: (it)
+  None: (0)
+})";
+    let ends_of = |source: &str| {
+        loaded(source, |program| {
+            ends(program, interval(program, program.shape(), "v"))
+        })
+    };
+    assert_eq!(ends_of(exact), "Number");
+    let read = "\
+LET xs = [1, 2]
+LET v = (MATCH (xs 0) UNDER Result WITH #{
+  Ok: (it)
+  Error: (0)
+})";
+    assert_eq!(ends_of(read), "[Never, Number]");
 }

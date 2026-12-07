@@ -106,7 +106,7 @@ fn an_annotation_at_the_union_is_settled_at_load() {
 
 #[test]
 fn a_generic_call_binds_its_name_to_the_union_reached() {
-    let what = "EXPR FOR ALL #[Un] #(WHAT x :Un) -> Any = #(PRINT Un)";
+    let what = "EXPR FOR ALL #[Un] #(WHAT x :Un) -> Str = #(PRINT Un)";
     for (call, expected) in [
         ("WHAT (Maybe.Some 3)", ":(None | Some)"),
         (

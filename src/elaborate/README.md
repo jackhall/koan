@@ -427,10 +427,10 @@ image's handles and runs neither.
 [`builtin_result`](builtin.rs) seals the builtin `Result` through the window
 `UNION (Ok Error -> Result) = #{Ok: Ok, Error: Error}` seals through, so the
 builtin and a declared `Result` are one handle.
-[`builtin_error`](builtin.rs) seals the builtin `Error` alike, through the
-window a `UNION Error = #{…}` listing one variant per fault kind, each over its
-record type ([catching](../dispatch/README.md#catching)), seals through, so the
-builtin and that declared twin are one handle.
+[`builtin_fault`](builtin.rs) seals the builtin `Fault` alike, through the
+window `NEWTYPE Fault = :{message :Str, kind :Str, file :Str, span :{…}}`
+seals through ([catching](../dispatch/README.md#catching)), so the builtin and
+that declared twin are one handle.
 
 What a construction through a family carries is the construction rule's
 ([values](../values/README.md#what-a-value-is)).
@@ -891,8 +891,6 @@ every fact through its `TypeContext`.
 - [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
   — [a head reading its parameters](#a-head-reading-its-parameters), `TYPE OF`,
   and the `ParameterChain`, `ParameterCycle` and `InexactOperand` refusals.
-- [`Any` is opaque](../../roadmap/types/opaque-any.md) — a `:Type`
-  parameter's slot binding a variable of its head's group.
 - [A parameterized union's variant takes only the parameters its payload names](../../roadmap/types/variant-parameters.md)
   — `Result.Error` a family over `Error` alone.
 - [Families as parameters](../../roadmap/features/families-as-parameters.md) —

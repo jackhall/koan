@@ -253,6 +253,7 @@ fn tail_of<'graph>(shape: &BodyShape<'graph>, node: &'graph KExpression<'graph>)
                 | BuiltinShapeId::AscribeTransparent
                 | BuiltinShapeId::AscribeOpaque
                 | BuiltinShapeId::Eval
+                | BuiltinShapeId::EvalExcept
                 | BuiltinShapeId::UsingScope
                 | BuiltinShapeId::BucketDeclaration
         )

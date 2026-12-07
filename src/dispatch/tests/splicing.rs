@@ -16,16 +16,16 @@ use super::{WRITTEN, output, run};
 #[test]
 fn a_spliced_block_runs_its_statements() {
     assert_eq!(
-        run("LET stmts = [#(LET x = 4), #(PRINT x)]\nEVAL #($..stmts) -> Any"),
+        run("LET stmts = [#(LET x = 4), #(PRINT x)]\nEVAL #($..stmts) -> Str"),
         "4"
     );
 }
 
 #[test]
 fn two_quotes_binding_one_name_keep_their_bindings() {
-    let source = "LET mk = (FN :{i :Number} -> Any = #(#(PRINT $i)))\n\
+    let source = "LET mk = (FN :{i :Number} -> Code = #(#(PRINT $i)))\n\
                   LET both = [(mk {i = 1}), (mk {i = 2})]\n\
-                  LET q = #($..both)\nPRINT q\nEVAL q -> Any";
+                  LET q = #($..both)\nPRINT q\nEVAL q -> Str";
     assert_eq!(run(source), "(PRINT $i) (PRINT $i)\n1\n2");
 }
 
@@ -39,13 +39,14 @@ fn a_quote_spliced_alone_is_its_written_text() {
 #[test]
 fn a_splice_reads_its_list_where_the_quote_is_born() {
     let source = "LET xs = [#(PRINT 1)]\nLET q = #($..xs)\n\
-                  LET f = (FN :{xs :Any} -> Any = #(EVAL q -> Any))\nf {xs = [#(PRINT 2)]}";
+                  LET f = (FN FOR ALL #[Elt] :{xs :Elt} -> Str = #(EVAL q -> Str))\nf {xs = [#(PRINT 2)]}";
     assert_eq!(run(source), "1");
 }
 
 #[test]
 fn a_dollar_spread_spreads_when_the_code_runs() {
-    let source = "LET xs = [1 2]\nLET q = #([0 ..$xs])\nPRINT q\nPRINT (EVAL q -> Any)";
+    let source =
+        "LET xs = [1 2]\nLET q = #([0 ..$xs])\nPRINT q\nPRINT (EVAL q -> (LIST OF Number))";
     assert_eq!(run(source), "[0 ..$xs]\n[0, 1, 2]");
 }
 
@@ -61,24 +62,24 @@ fn a_part_level_splice_groups_each_element_of_more_than_one_part() {
 fn a_block_splices_the_same_statements_on_one_line_or_several() {
     let source = "LET stmts = [#(PRINT 2)]\nLET one = #((PRINT 1) $..stmts (PRINT 3))\n\
                   LET many = #(\n  PRINT 1\n  $..stmts\n  PRINT 3\n)\n\
-                  PRINT one\nPRINT (one == many)\nEVAL many -> Any";
+                  PRINT one\nPRINT (one == many)\nEVAL many -> Str";
     assert_eq!(run(source), "(PRINT 1) (PRINT 2) (PRINT 3)\ntrue\n1\n2\n3");
 }
 
 #[test]
 fn an_empty_splice_adds_no_statement() {
-    let source = "LET none = []\nLET t = #((PRINT 1) $..none)\nPRINT t\nEVAL t -> Any";
+    let source = "LET none = []\nLET t = #((PRINT 1) $..none)\nPRINT t\nEVAL t -> Str";
     assert_eq!(run(source), "PRINT 1\n1");
 }
 
 #[test]
 fn a_loop_composing_code_from_composed_code_runs_each_hop() {
-    let source = "LET step = (FN :{acc :Any, i :Number} -> Any = \
+    let source = "LET step = (FN FOR ALL #[Elt] :{acc :Elt, i :Number} -> Code = \
                   #((LET more = [#(PRINT $i)]) (#($..acc $..more))))\n\
                   LET a = #((PRINT 0))\nLET b = (step {acc = [a], i = 1})\n\
-                  LET c = (step {acc = [b], i = 2})\nEVAL c -> Any\n\
-                  LET nest = #((LET ys = [#(PRINT 9)]) (EVAL #($..ys) -> Any))\n\
-                  LET nests = [nest]\nEVAL #($..nests) -> Any";
+                  LET c = (step {acc = [b], i = 2})\nEVAL c -> Str\n\
+                  LET nest = #((LET ys = [#(PRINT 9)]) (EVAL #($..ys) -> Str))\n\
+                  LET nests = [nest]\nEVAL #($..nests) -> Str";
     assert_eq!(run(source), "0\n1\n2\n9");
 }
 
@@ -86,8 +87,8 @@ fn a_loop_composing_code_from_composed_code_runs_each_hop() {
 /// keeps its binding when the splice makes that part a builtin's body.
 #[test]
 fn a_splice_making_a_quote_part_a_builtins_body_binds_where_written() {
-    let source = "LET y = 5\nLET head = [#(FN), #(:{a :Number}), #(->), #(Any), #(=)]\n\
-                  LET q = #($..head #(PRINT ($y + a)))\nLET f = (EVAL q -> Any)\nf {a = 1}";
+    let source = "LET y = 5\nLET head = [#(FN), #(:{a :Number}), #(->), #(Str), #(=)]\n\
+                  LET q = #($..head #(PRINT ($y + a)))\nLET f = (EVAL q -> (FN :{a :Number} -> Str))\nf {a = 1}";
     assert_eq!(run(source), "6");
 }
 
@@ -96,10 +97,10 @@ fn a_splice_making_a_quote_part_a_builtins_body_binds_where_written() {
 #[test]
 fn an_elements_inner_quote_made_a_builtins_body_is_unbound() {
     let source = "LET x = 7\nLET qs = [#(#(PRINT $x))]\n\
-                  LET g = #(FN :{a :Number} -> Any = $..qs)\nPRINT g\nEVAL g -> Any";
+                  LET g = #(FN :{a :Number} -> Str = $..qs)\nPRINT g\nEVAL g -> Str";
     assert_eq!(
         run(source),
-        "FN :{a Number} -> Any = #(PRINT $x)\nerror: unbound name 'x'\n  in `EVAL` (EVAL g -> Any) at <test>:5:1"
+        "FN :{a Number} -> Str = #(PRINT $x)\nerror: unbound name 'x'\n  in `EVAL` (EVAL g -> Str) at <test>:5:1"
     );
 }
 
@@ -155,18 +156,18 @@ fn a_splice_naming_a_fellow_member_is_refused() {
 
 #[test]
 fn a_splice_of_no_list_or_of_no_code_faults() {
-    // `x` reads a field typed `Any`, which no binding closes: the run splices what it holds.
+    // `x` reads a field typed at a union with a list of code in it: the run splices what it holds.
     for splice in ["$..x", "[($..x)]"] {
         let splicer = format!(
-            "LET f = (FN :{{b :{{x :Any}}}} -> Any = #((LET x = b.x) (#(PRINT {splice}))))\n"
+            "LET f = (FN :{{b :{{x :(Number | (LIST OF Number) | (LIST OF Code))}}}} -> Code = #((LET x = b.x) (#(PRINT {splice}))))\n"
         );
         assert_eq!(
             run(&format!("{splicer}PRINT (f {{b = {{x = 5}}}})")),
-            "error: `$..` splices a list of code, and Number is none\n  in :(FN :{b :{x :Any}} -> Any) (f {b = {x = 5}}) at <test>:2:7"
+            "error: `$..` splices a list of code, and Number is none\n  in :(FN :{b :{x :((LIST OF Code) | (LIST OF Number) | Number)}} -> Code) (f {b = {x = 5}}) at <test>:2:7"
         );
         assert_eq!(
             run(&format!("{splicer}PRINT (f {{b = {{x = [1]}}}})")),
-            "error: a spliced element is no code: Number\n  in :(FN :{b :{x :Any}} -> Any) (f {b = {x = [1]}}) at \
+            "error: a spliced element is no code: Number\n  in :(FN :{b :{x :((LIST OF Code) | (LIST OF Number) | Number)}} -> Code) (f {b = {x = [1]}}) at \
              <test>:2:7"
         );
     }
@@ -175,11 +176,11 @@ fn a_splice_of_no_list_or_of_no_code_faults() {
 #[test]
 fn composed_code_is_typed_by_the_walk_before_it_runs() {
     let source = "LET regs = [#(OP #(+) OVER Number = #(0)), #(1 + 2)]\n\
-                  PRINT \"loaded\"\nEVAL #($..regs) -> Any";
+                  PRINT \"loaded\"\nEVAL #($..regs) -> Number";
     assert_eq!(
         run(source),
         "loaded\nerror: <test>:1:14: this overload of `_ + _` takes operands the builtin \
-         :(EXPR #(_ :Number + _ :Number) -> Number) already takes\n  in `EVAL` (EVAL #($..regs) -> Any) at <test>:3:1"
+         :(EXPR #(_ :Number + _ :Number) -> Number) already takes\n  in `EVAL` (EVAL #($..regs) -> Number) at <test>:3:1"
     );
 }
 
@@ -250,9 +251,9 @@ fn a_loop_appending_a_statement_per_hop_lays_n_log_n_bytes() {
     let grown = |hops| {
         let (printed, bytes) = written(&program(
             hops,
-            "EXPR #(GROW acc :Any FROM link :Link) -> Any = #((LET accs = [acc]) \
+            "EXPR #(GROW acc :Code FROM link :Link) -> Code = #((LET accs = [acc]) \
              (LET more = [#(PRINT 1)]) (GROW #($..accs $..more) FROM (ATTR link next)))\n\
-             EXPR #(GROW acc :Any FROM end :Null) -> Any = #(acc)\n\
+             EXPR #(GROW acc :Code FROM end :Null) -> Code = #(acc)\n\
              PRINT (LENGTH (GROW #((PRINT 0) (PRINT 0)) FROM chain))",
         ));
         assert_eq!(printed, (hops + 2).to_string());
@@ -271,12 +272,12 @@ fn a_loop_appending_a_statement_per_hop_lays_n_log_n_bytes() {
 #[test]
 fn a_needing_parameter_admits_spliced_code_only_once_built() {
     let source = "LET stmts = [#(LET x = 4), #(PRINT (x + \\y))]\nLET s = #($..stmts)\n\
-                  LET take = (FN :{c :(Block NEEDING #[y])} -> Any = #((LET y = 2) (EVAL c -> Any)))\n\
+                  LET take = (FN :{c :(Block NEEDING #[y])} -> Str = #((LET y = 2) (EVAL c -> Str)))\n\
                   take {c = (BUILD s)}\ntake {c = s}";
     assert_eq!(
         run(source),
-        "6\nerror: :(FN :{c ::(Block NEEDING #[y])} -> Any) cannot be called with \
-         :{c ::(UNBUILT Block)}\n  in :(FN :{c ::(Block NEEDING #[y])} -> Any) (take {c = s}) at <test>:5:1"
+        "6\nerror: :(FN :{c ::(Block NEEDING #[y])} -> Str) cannot be called with \
+         :{c ::(UNBUILT Block)}\n  in :(FN :{c ::(Block NEEDING #[y])} -> Str) (take {c = s}) at <test>:5:1"
     );
 }
 
@@ -291,20 +292,20 @@ fn build_of_built_code_is_itself() {
 #[test]
 fn build_never_refuses() {
     let source = "LET bad = [#(LET x = 1), #(LET x = 2)]\nLET b = (BUILD #($..bad))\n\
-                  PRINT \"built\"\nEVAL b -> Any";
+                  PRINT \"built\"\nEVAL b -> Str";
     assert_eq!(
         run(source),
-        "built\nerror: <test>:1:27: `x` is bound twice; first at <test>:1:13\n  in `EVAL` (EVAL b -> Any) at <test>:4:1"
+        "built\nerror: <test>:1:27: `x` is bound twice; first at <test>:1:13\n  in `EVAL` (EVAL b -> Str) at <test>:4:1"
     );
 }
 
 /// An `EVAL` offers the `\` names its operand's type needs, and unbuilt code needs none.
 #[test]
 fn an_eval_of_unbuilt_code_offers_no_backslash_name() {
-    let source = "LET w = 5\nLET xs = [#(PRINT \\w)]\nEVAL #($..xs) -> Any";
+    let source = "LET w = 5\nLET xs = [#(PRINT \\w)]\nEVAL #($..xs) -> Str";
     assert_eq!(
         run(source),
-        "error: unbound name 'w'\n  in `EVAL` (EVAL #($..xs) -> Any) at <test>:3:1"
+        "error: unbound name 'w'\n  in `EVAL` (EVAL #($..xs) -> Str) at <test>:3:1"
     );
 }
 
@@ -312,18 +313,18 @@ fn an_eval_of_unbuilt_code_offers_no_backslash_name() {
 /// composed beside it rebinds it.
 #[test]
 fn a_filled_hole_keeps_its_fill_when_spliced() {
-    let source = "LET fs = [(#(PRINT x) USING {x = 1})]\nEVAL #((LET x = 2) $..fs) -> Any";
+    let source = "LET fs = [(#(PRINT x) USING {x = 1})]\nEVAL #((LET x = 2) $..fs) -> Str";
     assert_eq!(run(source), "1");
 }
 
 #[test]
 fn a_filled_hole_is_never_rebound() {
     assert_eq!(
-        run("EVAL ((#(PRINT x) USING {x = 1}) USING {x = 2}) -> Any"),
+        run("EVAL ((#(PRINT x) USING {x = 1}) USING {x = 2}) -> Str"),
         "1"
     );
     assert_eq!(
-        run("EVAL ((#(PRINT (x + y)) USING {x = 1}) USING {y = 2}) -> Any"),
+        run("EVAL ((#(PRINT (x + y)) USING {x = 1}) USING {y = 2}) -> Str"),
         "3",
         "holes are filled in stages"
     );
@@ -334,8 +335,8 @@ fn a_filled_hole_is_never_rebound() {
 #[test]
 fn a_hole_read_in_a_nested_body_is_filled_there() {
     let source = "LET h = #(FN :{a :Number} -> Number = #(a + x))\n\
-                  LET k = (EVAL (h USING {x = 100}) -> Any)\nPRINT (k {a = 1})\n\
-                  LET n = #(#(PRINT $x))\nLET m = (EVAL (n USING {x = 7}) -> Any)\nEVAL m -> Any";
+                  LET k = (EVAL (h USING {x = 100}) -> (FN :{a :Number} -> Number))\nPRINT (k {a = 1})\n\
+                  LET n = #(#(PRINT $x))\nLET m = (EVAL (n USING {x = 7}) -> Code)\nEVAL m -> Str";
     assert_eq!(run(source), "101\n7");
 }
 
@@ -351,7 +352,7 @@ fn a_filled_mark_prints_bare_and_compares_by_its_fill() {
 #[test]
 fn using_returns_built_code() {
     let source = "LET stmts = [#(LET x = 4), #(PRINT (x + \\y))]\nLET s = #($..stmts)\n\
-                  LET take = (FN :{c :(Block NEEDING #[y])} -> Any = #((LET y = 2) (EVAL c -> Any)))\n\
+                  LET take = (FN :{c :(Block NEEDING #[y])} -> Str = #((LET y = 2) (EVAL c -> Str)))\n\
                   take {c = (s USING {z = 1})}";
     assert_eq!(run(source), "6");
 }
@@ -363,7 +364,7 @@ fn a_filled_use_keeps_a_block_a_block() {
     let source = "MODULE greet = ((EXPR #(GREET x :Str) -> Str = #(\"hi\")) \
                   (EXPR #(WAVE x :Str) -> Str = #(\"bye\")))\n\
                   LET b = (#((PRINT (GREET \"a\")) (PRINT (WAVE \"b\"))) USING greet)\n\
-                  LET blocks = (FN :{c :Block} -> Any = #(EVAL c -> Any))\n\
+                  LET blocks = (FN :{c :Block} -> Str = #(EVAL c -> Str))\n\
                   PRINT (LENGTH b)\nblocks {c = b}";
     assert_eq!(run(source), "2\nhi\nbye");
 }
@@ -372,21 +373,22 @@ fn a_filled_use_keeps_a_block_a_block() {
 /// a key hole fills the run.
 #[test]
 fn using_fills_an_operator_run_as_a_whole() {
-    assert_eq!(run("EVAL (#(PRINT (x + x + 1)) USING {x = 2}) -> Any"), "5");
+    assert_eq!(run("EVAL (#(PRINT (x + x + 1)) USING {x = 2}) -> Str"), "5");
     let joined = "MODULE m = (OP #(+) OVER Str = #(\"joined\"))\n\
                   LET filled = (#(PRINT (\"a\" + \"b\" + \"c\")) USING m)\n\
-                  PRINT filled\nEVAL filled -> Any";
+                  PRINT filled\nEVAL filled -> Str";
     assert_eq!(run(joined), "PRINT (\"a\" + \"b\" + \"c\")\njoined");
 }
 
 /// A chain of keyworded uses `GREET (GREET (… "a"))` nesting `n` deep, its key filled at each.
 fn greeted(n: usize) -> String {
-    let mut source =
-        String::from("MODULE m = (EXPR #(GREET x :Any) -> Str = #(\"hi\"))\nLET l0 = [#(\"a\")]\n");
+    let mut source = String::from(
+        "MODULE m = (EXPR FOR ALL #[Elt] #(GREET x :Elt) -> Str = #(\"hi\"))\nLET l0 = [#(\"a\")]\n",
+    );
     for i in 1..=n {
         source += &format!("LET a{i} = #(GREET $..l{})\nLET l{i} = [a{i}]\n", i - 1);
     }
-    source + &format!("PRINT (EVAL (a{n} USING m) -> Any)")
+    source + &format!("PRINT (EVAL (a{n} USING m) -> Str)")
 }
 
 #[test]

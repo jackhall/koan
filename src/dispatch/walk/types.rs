@@ -98,7 +98,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     }
 
     /// What the type half's rules are handed.
-    fn tools(
+    pub(super) fn tools(
         &self,
     ) -> Tools<'_, 'p, 'graph, 'tier, 'pair, 'reg, 'x, crate::knot::Knotted<'graph, 'graph>> {
         Tools {

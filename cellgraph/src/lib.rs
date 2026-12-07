@@ -37,10 +37,9 @@ pub use dormant::Dormant;
 #[cfg(any(test, feature = "counters"))]
 pub use graph::SPLICES;
 pub use graph::{
-    CellGraph, Config, CreateError, CreateLentError, CrossedOperand, DeliverError,
-    EnterBesideError, EnterError, Operand, PeekError, Prices, Receipt, ReceiptError, RedeemError,
-    RegisterError, ReleaseAbsorption, ReleaseError, ReleaseTenantError, ReleaseTreeError,
-    StepContext, Verdict,
+    CellGraph, Config, CreateError, CreateLentError, CrossedOperand, DeliverError, EnterError,
+    Operand, PeekError, Prices, Receipt, ReceiptError, RedeemError, RegisterError,
+    ReleaseAbsorption, ReleaseError, ReleaseTenantError, ReleaseTreeError, StepContext, Verdict,
 };
 pub use handle::{CellHandle, SlabHandle, Stale, TenantHandle, TreeHandle};
 pub use header::{HabitatHeader, Header, HomeHeader, NoHeader, Projected, ProjectionAt, Projects};

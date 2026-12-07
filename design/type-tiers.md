@@ -24,7 +24,7 @@ where each rests it.
 | builtin image | the binary | — | the lattice's fixed handles and the builtin types, below the frozen load and probed after it; no verdicts |
 | frozen load | the load | the program's end | every type the load builds, shared by every agent |
 | agent tier | the agent's birth | its death | the verdicts a run reaches over load or agent types; no type a run builds ([what the agent tier keeps](../roadmap/one-build/agent-tier-keeps.md)) |
-| region branch | the region's birth | its death | a porous body's run-built types, what a caching body's exits carry, and what a catcher copies in |
+| region branch | the region's birth | its death | a porous body's run-built types and what a caching body's exits carry |
 | scratch branch | the habitat's reset | its next reset | a step's scratch types, and every other type a caching body builds |
 
 A handle's identity is its content's digest, so it names one type in every
@@ -106,9 +106,8 @@ A value is **porous** where its static type's upper end is porous or
 exposing, and, where that type is exact and closed, where it is exposing: an
 exact closed site carries that very type, and the surface door hides what the
 type does not name, so a retyped record value shows no extra field to any
-reader but a knot's copy, which the exit walk closes too. A site exact at a
-type holding an erasing type, an opaque value or one built over it, may carry
-another type ([gradual typing](gradual-typing.md#erasing-types-and-opaque-values)),
+reader but a knot's copy, which the exit walk closes too. A site exact at an
+erasing type, an opaque value, may carry another type ([gradual typing](gradual-typing.md#erasing-types-and-opaque-values)),
 but such a type is exposing, so the value is porous. An open capture, typed
 `[Never, Any]`, is porous by definition.
 
@@ -170,7 +169,7 @@ nothing.
 A porous body interns into the branch of the habitat its writer lays into —
 its region, or its host's for a `Shares` tenant — through the header door
 beside the writer, so interning into another habitat's branch does not
-compile. A caching body interns every type it builds outside a catcher into
+compile. A caching body interns every type it builds into
 its scratch tier: the frame's own scratch, held for the frame's life and
 dropped with it, so each hop of a loop recycles it; an `EVAL` or a `USING`
 frame, a tenant, writes its host's. Where a mint site's
@@ -184,13 +183,10 @@ operand the load cannot type exactly, a re-view past the tree's
 application does not fix each parameter at what the module realizes, and what
 the coercion derives from a member's value, such as an empty list's type.
 
-A catcher is the exception. A `TRY` or `CATCH` builds its `Error` on the
-region's chain, since its frame records persist across the steps its walk
-takes, and a value it copies in beside a kept cell
-([the catcher](../src/dispatch/README.md#catching)) adopts its types into the
-region's branch, not the scratch tier, in a caching body too. The region still
-holds flat across a caching loop's passes, a `Fresh` loop's and a `Shares`
-loop's alike.
+An `EVAL … EXCEPT` builds its `Fault` value
+([catching](../src/dispatch/README.md#catching)) in its own frame's habitat,
+and never in a caching body: every `EVAL` is a porous exit
+(§ Two classes of body).
 
 A caching body runs every step on one chain over the frozen load, the agent
 tier, the region its writer lays into and the scratch it writes — its own

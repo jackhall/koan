@@ -598,6 +598,138 @@ pub(crate) fn code_slice<'graph: 'cell, 'cell>(
     )
 }
 
+/// Where a refusal lies in a code value, as a code read addresses it: the parts `[from, to)` of
+/// the node reached by reading part `path[0]` of the root, then part `path[1]` of that, and so on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeSpan<'a> {
+    pub path: &'a [u32],
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Where the text `at` lies in `member`'s flat code, the `nth` match counted from zero in written
+/// order, depth first: a part written at `at`, a run of a node's parts spanning `at` (an operator
+/// run the load rebuilt), or the part holding it where a read does not descend that part — a
+/// literal, a quote, a type expression or a marked use. A group part is searched within, one index
+/// deeper. Where nothing matches, the whole root. A code value spliced at two places holds equal
+/// spans, so `nth` names which copy.
+pub(crate) fn code_span<'a>(
+    member: Knotted<'_, '_>,
+    at: crate::parse::SourceRef,
+    nth: u8,
+    scratch: BumpAllocator<'a>,
+) -> CodeSpan<'a> {
+    let node = member.code().expect("a code member holds code");
+    let Syntax::Flat { syntax, .. } = node.syntax else {
+        unreachable!("a refusal's code is flat")
+    };
+    let root = syntax.body();
+    let mut path = BumpVec::new_in(scratch);
+    let mut left = nth;
+    match spanned_in(root, at, &mut path, &mut left) {
+        Some((from, to)) => CodeSpan {
+            path: path.leak(),
+            from,
+            to,
+        },
+        None => CodeSpan {
+            path: &[],
+            from: 0,
+            to: root.parts.len(),
+        },
+    }
+}
+
+/// [`code_span`] within `node`, reached by `path`: the first match past `left` others, its range
+/// in the node `path` then names.
+fn spanned_in(
+    node: &KExpression<'_>,
+    at: crate::parse::SourceRef,
+    path: &mut BumpVec<'_, u32>,
+    left: &mut u8,
+) -> Option<(usize, usize)> {
+    let file = node.source.file;
+    let starts = |index: usize| node.parts[index].span.map(|span| span.start);
+    let ends = |index: usize| node.parts[index].span.map(|span| span.end);
+    // A match past `left` others is the one; an earlier one counts down.
+    let found = |left: &mut u8, range: (usize, usize)| match *left {
+        0 => Some(range),
+        _ => {
+            *left -= 1;
+            None
+        }
+    };
+    if file != at.file {
+        return None;
+    }
+    for index in 0..node.parts.len() {
+        let part = &node.parts[index];
+        if part.span == Some(at.span) {
+            if let Some(range) = found(left, (index, index + 1)) {
+                return Some(range);
+            }
+            continue;
+        }
+        // A run of parts the load rebuilt as one node.
+        if starts(index) == Some(at.span.start)
+            && let Some(last) =
+                (index + 1..node.parts.len()).find(|j| ends(*j) == Some(at.span.end))
+            && let Some(range) = found(left, (index, last + 1))
+        {
+            return Some(range);
+        }
+        match &part.value {
+            ExpressionPart::Expression(inner) => {
+                path.push(index as u32);
+                if let Some(range) = spanned_in(inner, at, path, left) {
+                    return Some(range);
+                }
+                path.pop();
+            }
+            other if holds(other, at) => {
+                if let Some(range) = found(left, (index, index + 1)) {
+                    return Some(range);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `part` holds a part or node written at `at`, at any depth.
+fn holds(part: &ExpressionPart<'_>, at: crate::parse::SourceRef) -> bool {
+    let within = |node: &KExpression<'_>| {
+        node.source == at
+            || (node.parts.iter()).any(|inner| {
+                (inner.span == Some(at.span) && node.source.file == at.file)
+                    || holds(&inner.value, at)
+            })
+    };
+    match part {
+        ExpressionPart::Expression(node)
+        | ExpressionPart::SigiledTypeExpr(node)
+        | ExpressionPart::RecordType(node)
+        | ExpressionPart::QuotedExpression(node)
+        | ExpressionPart::MarkedUse(_, node)
+        | ExpressionPart::FilledUse(_, _, node) => within(node),
+        ExpressionPart::ListLiteral(items) => items.iter().any(|item| holds(item.part(), at)),
+        ExpressionPart::Template(template) => {
+            (template.slots.iter()).any(|slot| holds(slot.part(), at))
+        }
+        ExpressionPart::DictLiteral(pairs) => {
+            (pairs.iter()).any(|(key, value)| holds(key, at) || holds(value, at))
+        }
+        ExpressionPart::RecordLiteral(fields) => fields.iter().any(|(_, value)| holds(value, at)),
+        ExpressionPart::Keyword(_)
+        | ExpressionPart::Identifier(_)
+        | ExpressionPart::Type(_)
+        | ExpressionPart::MarkedName(..)
+        | ExpressionPart::Splice(_)
+        | ExpressionPart::Literal(_) => false,
+    }
+}
+
 /// `member`'s code laid flat in `writer`'s region where it is a view, at the view's type: what an
 /// `EVAL` or a `USING` runs. Flat code is itself.
 pub(crate) fn flattened<'graph: 'cell, 'cell>(

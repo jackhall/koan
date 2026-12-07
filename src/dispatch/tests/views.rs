@@ -290,7 +290,7 @@ fn a_chain_of_open_views_reads_each_once() {
         format!(
             "SIG Counter FOR ALL #[Carrier] = \
              #[(VAL zero :Carrier) (VAL succ :(FN :{{x :Carrier}} -> Carrier))]\n\
-             LET f = (FN :{{m :Counter}} -> Any = #({body} (v{n}.zero)))\n"
+             LET f = (FN :{{m :Counter}} -> Counter = #({body} (LET z = (v{n}.zero)) (v{n})))\n"
         )
     };
     assert_linear("view reads", |n| load_counts(&program(n)).view_reads);

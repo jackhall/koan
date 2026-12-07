@@ -385,13 +385,29 @@ fn write_function<'run>(
     symbols: &SymbolInterner,
     binder: &[TypeSymbol],
 ) -> std::fmt::Result {
+    // A variable a parameter binds is written as that parameter's label.
+    let mut sorted: Vec<BinderSymbol> = params.iter().map(|(name, _)| name).collect();
+    sorted.sort_by_key(|name| name.symbol());
+    let mut renamed = group.names.to_vec();
+    for (variable, name) in renamed.iter_mut().enumerate() {
+        if let Some(BinderSymbol::Type(label)) = group
+            .binding_of(variable)
+            .and_then(|slot| sorted.get(usize::from(slot)))
+        {
+            *name = *label;
+        }
+    }
+    let group = Group {
+        names: &renamed,
+        ..group
+    };
     let inner = if group.names.is_empty() {
         binder
     } else {
         group.names
     };
     f.write_str(":(FN ")?;
-    write_quantifier_group(f, group.names, group.bounds, types, symbols)?;
+    write_quantifier_group(f, group, types, symbols)?;
     f.write_str(":{")?;
     write_param_record(f, params, types, symbols, inner)?;
     f.write_str("} -> ")?;
@@ -475,8 +491,17 @@ fn write_shape_surface<'run>(
     } else {
         quantifiers
     };
-    write_quantifier_group(f, quantifiers, shape.bounds, types, symbols)?;
-    write_shape_head(f, shape.elements, shape.classes, types, symbols, inner)?;
+    let group = shape.group();
+    write_quantifier_group(f, group, types, symbols)?;
+    write_shape_head(
+        f,
+        shape.elements,
+        shape.classes,
+        group,
+        types,
+        symbols,
+        inner,
+    )?;
     f.write_str(" -> ")?;
     write_name_in(shape.ret, f, types, symbols, inner)
 }
@@ -484,22 +509,27 @@ fn write_shape_surface<'run>(
 /// `FOR ALL #[<names>] ` — the quantifier group a scheme's surface opens with, or nothing at all
 /// when it quantifies over nothing. A group where some variable's bound is not `Any` is a dict of
 /// each name to its bound, `FOR ALL #{Elt: Number, Key: Any} `. The trailing space is the group's,
-/// so the head that follows spells the same either way.
+/// so the head that follows spells the same either way. A variable a slot binds is written at its
+/// slot, not here.
 fn write_quantifier_group<'ty>(
     f: &mut std::fmt::Formatter<'_>,
-    quantifiers: &[TypeSymbol],
-    bounds: &[KType],
+    group: Group<'_>,
     types: &TypeChain<'ty, impl Habitat<'ty>>,
     symbols: &SymbolInterner,
 ) -> std::fmt::Result {
-    if quantifiers.is_empty() {
+    let (quantifiers, bounds) = (group.names, group.bounds);
+    let listed = |index: &usize| group.binding_of(*index).is_none();
+    if !(0..quantifiers.len()).any(|index| listed(&index)) {
         return Ok(());
     }
     let bound_of = |index: usize| bounds.get(index).copied().unwrap_or(KType::ANY);
-    let bounded = (0..quantifiers.len()).any(|index| bound_of(index) != KType::ANY);
+    let bounded = (0..quantifiers.len())
+        .filter(listed)
+        .any(|index| bound_of(index) != KType::ANY);
     f.write_str(if bounded { "FOR ALL #{" } else { "FOR ALL #[" })?;
-    for (index, name) in quantifiers.iter().enumerate() {
-        if index > 0 {
+    for (written, index) in (0..quantifiers.len()).filter(listed).enumerate() {
+        let name = &quantifiers[index];
+        if written > 0 {
             f.write_str(if bounded { ", " } else { " " })?;
         }
         write!(f, "{}", display_symbol(name.symbol(), symbols))?;
@@ -519,6 +549,7 @@ fn write_shape_head<'run>(
     f: &mut std::fmt::Formatter<'_>,
     elements: Elements<'run, Linked<'run>>,
     classes: Classes<'_>,
+    group: Group<'_>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
     binder: &[TypeSymbol],
@@ -526,6 +557,7 @@ fn write_shape_head<'run>(
     f.write_str("#(")?;
     let ranked = !classes.is_written_order();
     let mut classes = classes.iter();
+    let mut slot = 0;
     for (index, element) in elements.iter().enumerate() {
         if index > 0 {
             f.write_str(" ")?;
@@ -536,8 +568,17 @@ fn write_shape_head<'run>(
             }
             DispatchTokenElement::Slot(kt) => {
                 let class = classes.next().expect("one class per slot");
+                let bound = group.bound_by(slot);
+                slot += 1;
                 if ranked {
                     write!(f, "{} ", u32::from(class) + 1)?;
+                } else if let Some(variable) = bound {
+                    // A slot binding a variable is written under the variable's name.
+                    write!(
+                        f,
+                        "{} ",
+                        display_symbol(group.names[variable].symbol(), symbols)
+                    )?;
                 } else {
                     f.write_str("_ ")?;
                 }

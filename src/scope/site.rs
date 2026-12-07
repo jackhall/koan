@@ -22,7 +22,7 @@
 //! keep the walk's own record.
 
 use crate::memory::{BumpAllocator, Lays, collect};
-use crate::type_lattice::{DeclaredType, Interval, KKind, KType, Parametric, Verdict};
+use crate::type_lattice::{DeclaredType, KKind, KType, Parametric, Verdict};
 use crate::values::Chain;
 use crate::values::digest::DigestHasher;
 
@@ -33,7 +33,7 @@ use super::rigid::rigid_answer;
 use super::runs::{GuardKind, Run};
 use super::shape::{Segment, ShapeError, Site, Slot};
 use super::tree::Tree;
-use super::typed::{CandidateRoute, StaticInstance, StaticType};
+use super::typed::{CandidateRoute, Contribution, StaticInstance};
 
 /// A rule decided at `site` of `segment`'s body, beside its asks and the payload of each outcome.
 #[derive(Clone, Copy, Debug)]
@@ -76,10 +76,6 @@ impl Payload<'_> {
                     match passing {
                         Passing::Fixed(fixed) => fixed.each_type(&mut |kt: KType| each(kt.into())),
                         Passing::Type(ty) => each((*ty).into()),
-                        Passing::Carried(typed) => {
-                            each(typed.lower.into());
-                            each(typed.upper.into());
-                        }
                         Passing::Module(tree) => super::record_types::tree_types(tree, each),
                         Passing::Point(_) => {}
                     }
@@ -206,7 +202,7 @@ pub enum SiteRule {
     Eval,
     /// A splice or a spread.
     Splice,
-    /// Which arms of a `MATCH` or `TRY` run.
+    /// Which arms of a `MATCH` run.
     ArmsRun,
     /// What an arm's `it` is re-stamped at.
     ArmRestamp,
@@ -318,7 +314,7 @@ pub enum Payload<'a> {
     /// A type the outcome hands back.
     Type(DeclaredType<Parametric>),
     /// What each argument of a use contributes to its solves, by position, as the walk records it.
-    Contributions(&'a [StaticType<'a>]),
+    Contributions(&'a [Contribution<'a>]),
     /// A call by name's route from the tail of its frame's body, by where its asks sit
     /// ([`SiteRule::TailRoute`]): its one arm.
     Routing(Routing),
@@ -329,29 +325,39 @@ pub enum Payload<'a> {
     Checks(&'a [InstanceCheck]),
     /// A refusal template: its types over names, worded with the binding written in.
     Refusal(&'a ShapeError<'a>),
-    /// A `MATCH`'s or `TRY`'s arms question's layout ([`SiteRule::ArmsRun`]): its first arm.
+    /// A `MATCH`'s arms question's layout ([`SiteRule::ArmsRun`]): its first arm.
     Arms(ArmsLayout),
-    /// An arm of a `MATCH` or `TRY`, by where its asks sit.
+    /// An arm of a `MATCH`, by where its asks sit.
     Guard(GuardAsks),
 }
 
-/// The layout of a `MATCH`'s or `TRY`'s arms question ([`SiteRule::ArmsRun`]) over `count` arms.
+/// The layout of a `MATCH`'s arms question ([`SiteRule::ArmsRun`]) over `count` arms.
 /// Its asks run, in order: whether the scrutinee's upper end is `Never`, `arriving` of them, from
 /// 0; each arm's, as its [`GuardAsks`] places them; and from `ranks`, whether the type of each of
 /// the `ranked` arms that rank by their type lies under each other's ([`ArmsLayout::under`]).
 ///
+/// Under `MATCH … WITH`, `opaque` places the ask whether the scrutinee's lower end is an erasing
+/// type, an opaque value's, after the arriving asks.
+///
 /// Its arms are the layout, each arm's [`GuardAsks`] by its order from 1, then the refusals of a
 /// binding that refuses the `MATCH`: `NoAdmittingArm`, then `AmbiguousArms` at each count of arms
-/// ranked alike ([`ArmsLayout::ambiguous`]).
+/// ranked alike ([`ArmsLayout::ambiguous`]), then, with an `opaque` ask, the refusal of guards
+/// over an opaque scrutinee ([`ArmsLayout::opaque_refusal`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ArmsLayout {
     pub count: u16,
     pub arriving: u16,
+    pub opaque: Option<u16>,
     pub ranks: u16,
     pub ranked: u16,
 }
 
 impl ArmsLayout {
+    /// The arm of the refusal of guards over an opaque scrutinee.
+    pub fn opaque_refusal(&self) -> u16 {
+        2 * self.count + 3
+    }
+
     /// The arm of the refusal of a `MATCH` no arm is left to.
     pub fn no_admitting(&self) -> u16 {
         self.count + 1
@@ -369,7 +375,7 @@ impl ArmsLayout {
     }
 }
 
-/// One arm of a `MATCH` or `TRY` as its arms question reads it: its guard's kind and where its
+/// One arm of a `MATCH` as its arms question reads it: its guard's kind and where its
 /// asks sit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct GuardAsks {
@@ -386,7 +392,9 @@ pub struct GuardAsks {
 
 /// The layout of a keyworded use's selection question ([`SiteRule::Selection`]). Its asks run, in
 /// order: whether each argument the load cannot read closed is `Never`, from 0, `arriving` of them;
-/// whether each argument a solve reads is `Any`, `open` of them; each candidate's, as its
+/// for each of the `open` arguments a solve reads, whether its upper end is `Any`, then whether
+/// its ends are one type, so that it is unknown where the first holds and the second does not;
+/// each candidate's, as its
 /// [`Selectable`] places them; from `agrees`, whether each member argument is declared at a type
 /// and whether each pair of candidates wants it at one type ([`Selecting::plain`],
 /// [`Selecting::agree`]); and from `ranks`, whether each ranked candidate strictly outranks each
@@ -424,6 +432,10 @@ pub struct Selecting {
     pub members: u16,
     pub agrees: u16,
     pub split: Option<u16>,
+    /// Where an argument is or may be opaque, the arm of the refusal of a use an answer leaves to
+    /// the call, which would judge it by what it carries, beside whether one is opaque already;
+    /// else an open argument the answer makes opaque refuses.
+    pub opaque: Option<(u16, bool)>,
 }
 
 impl Selecting {
@@ -480,10 +492,6 @@ pub struct Selectable<'a> {
     /// The ask its verdict is; `None` for a candidate whose shape the load cannot read, which is
     /// *maybe*.
     pub verdict: Option<u16>,
-    /// Where the use has a member argument ([`Selecting::split`]) and an argument reads a name
-    /// declared `Any`, the ask of its verdict with each such name read at its ends, as the text
-    /// declares it: the candidates a binding leaves a member argument's instance to.
-    pub ended: Option<u16>,
     /// What each instance argument's slot asks of it, in the order the walk asks: no drops it.
     pub checks: &'a [InstanceCheck],
     /// Its builtin's needs, each slot's: one an argument's lower end lies outside drops it.
@@ -525,12 +533,10 @@ pub enum Passing<'a> {
     Point(u16),
     /// A type value written over names.
     Type(Parametric),
-    /// The static type of an argument at a parameter declared `Any`, written over names: the type
-    /// its value carries under a binding that makes it exact.
-    Carried(Interval),
     /// A module, by the content tree its callee's parameter binds: the argument's tree retyped to
-    /// the parameter's closed declared type, over load content or one leaf on a binder of a body
-    /// on the call's lexical chain or a call's holder, which the walk follows.
+    /// the parameter's closed declared type, or as it is at a parameter typed at a bare `FOR ALL`
+    /// name, over load content or one leaf on a binder of a body on the call's lexical chain or a
+    /// call's holder, which the walk follows.
     Module(&'a Tree<'a>),
 }
 
@@ -739,10 +745,14 @@ pub fn decide(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
 /// nothing (the second arm); a layout that can never name a callee's parameters, or a verdict
 /// *never*, refuses it (the third, `CallNeverSatisfied`); a call by name's instance slot a binding
 /// leaves unfixed, or with no instance under it, refuses it in that slot's words (each
-/// [`InstanceCheck`] of its fourth arm); an upper end a solve reads that is `Any` leaves the
-/// selection or the solve to the call, where nothing refuses it; else the contributions as laid.
+/// [`InstanceCheck`] of its fourth arm); an argument a solve reads that is unknown — its upper end
+/// `Any`, asked, and then its ends not one type, asked next — leaves the selection or the solve to
+/// the call, where nothing refuses it; else the contributions as laid.
 fn contributed(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
     let never = DeclaredType::Type(Parametric::from(KType::NEVER));
+    let any = DeclaredType::Type(Parametric::from(KType::ANY));
+    // Whether the ask before was an upper end `Any` that holds, awaiting its exactness ask.
+    let mut upper_any = None;
     let checks = match question.arms.get(3) {
         Some(Payload::Checks(checks)) => *checks,
         _ => &[],
@@ -755,11 +765,18 @@ fn contributed(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
             }
             continue;
         }
-        match (posed.question, asks.ask(index)) {
+        let answer = asks.ask(index);
+        if let Some(upper_any) = upper_any.take() {
+            open |= upper_any && answer != Some(Answer::Bool(true));
+            continue;
+        }
+        match (posed.question, answer) {
             (Question::Same { b, .. }, Some(Answer::Bool(true))) if b == never => {
                 return SiteAnswer::Arm(1);
             }
-            (Question::Same { .. }, Some(Answer::Bool(true))) => open = true,
+            (Question::Same { b, .. }, answer) if b == any => {
+                upper_any = Some(answer == Some(Answer::Bool(true)));
+            }
             (Question::Defined { .. }, Some(Answer::Bool(false)))
             | (Question::Verdict { .. }, Some(Answer::Verdict(Verdict::Never))) => {
                 return SiteAnswer::Refused(2);
@@ -803,7 +820,8 @@ fn first_refusal(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer
 
 /// [`SiteRule::Hold`]'s and [`SiteRule::HoldRetype`]'s outcome, the asks read in the order the
 /// walk asks them: a value that never arrives settles and re-stamps nothing; one that can never
-/// satisfy the type refuses (the hold's one arm) and re-stamps nothing; an exact module is held at
+/// satisfy the type refuses (the hold's first arm) and re-stamps nothing, and so does an opaque
+/// one a `:!` asks of (its second); an exact module is held at
 /// what the run retypes it to, which no ask decides yet. Else the hold settles where its value's
 /// upper end fits the type, and re-stamps as its restamp ask answers: the arm by its index.
 fn held(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
@@ -824,6 +842,13 @@ fn held(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
                 return match retype {
                     true => SiteAnswer::Undecided,
                     false => SiteAnswer::Refused(0),
+                };
+            }
+            // A `:!` retypes no opaque value: a lower end at an erasing type is one's.
+            (Question::Under { .. }, Some(Answer::Bool(true))) => {
+                return match retype {
+                    true => SiteAnswer::Undecided,
+                    false => SiteAnswer::Refused(1),
                 };
             }
             (Question::Kind { .. }, answer) => {
@@ -946,7 +971,7 @@ fn arms_chosen(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
     }
 }
 
-/// The walk's own choice of which arms of a `MATCH` or `TRY` laid out by `layout` run: a
+/// The walk's own choice of which arms of a `MATCH` laid out by `layout` run: a
 /// scrutinee that is `Never` takes none. Else each arm's verdict: *never* where the scrutinee can
 /// never satisfy its guard, *always* where its upper end fits a guard that may always admit, or
 /// the guard is `_` under `WITH`, and *maybe* otherwise. An arm an *always* guarded one outranks
@@ -957,6 +982,9 @@ fn armed(layout: &ArmsLayout, guard: impl Fn(u16) -> GuardAsks, asks: &mut dyn A
     let yes = |asks: &mut dyn Asks, at: u16| asks.ask(at) == Some(Answer::Bool(true));
     if (0..layout.arriving).any(|at| yes(asks, at)) {
         return Chosen::Outcome(SiteAnswer::Verdict(Verdict::Never));
+    }
+    if layout.opaque.is_some_and(|at| yes(asks, at)) {
+        return Chosen::Outcome(SiteAnswer::Refused(layout.opaque_refusal()));
     }
     let count = layout.count;
     let (mut never, mut always) = (0u64, 0u64);
@@ -1062,11 +1090,14 @@ fn chosen<'c>(
     asks: &mut dyn Asks,
 ) -> Chosen {
     let yes = |asks: &mut dyn Asks, at: u16| asks.ask(at) == Some(Answer::Bool(true));
-    let (arriving, open) = (layout.arriving, layout.arriving + layout.open);
+    let arriving = layout.arriving;
     if (0..arriving).any(|at| yes(asks, at)) {
         return Chosen::Outcome(SiteAnswer::Verdict(Verdict::Never));
     }
-    let left = (arriving..open).any(|at| yes(asks, at));
+    let left = (0..layout.open).any(|at| {
+        let at = arriving + 2 * at;
+        yes(asks, at) && !yes(asks, at + 1)
+    });
     let (mut judged, mut always) = (0u64, 0u64);
     // The last instance argument's refusal a candidate was dropped over, and the first need that
     // dropped one, by its position on the list, as the walk words a use left with none.
@@ -1101,8 +1132,18 @@ fn chosen<'c>(
         return Chosen::Outcome(SiteAnswer::Refused(refusal));
     }
     // An argument a solve reads that is `Any` leaves the selection to the call, past the
-    // candidates whose instance slot it leaves unfixed.
+    // candidates whose instance slot it leaves unfixed; where an argument is opaque, the call would
+    // judge it by what it carries, so the use refuses.
     if left {
+        if let Some((arm, closed)) = layout.opaque {
+            let opened = (0..layout.open).any(|at| {
+                let at = arriving + 2 * at;
+                yes(asks, at) && yes(asks, at + 1)
+            });
+            if closed || opened {
+                return Chosen::Outcome(SiteAnswer::Refused(arm));
+            }
+        }
         return Chosen::Outcome(SiteAnswer::Undecided);
     }
     let outranks = |asks: &mut dyn Asks, class: u16, a: u32, b: u32| match (
@@ -1161,22 +1202,16 @@ fn chosen<'c>(
             _ => None,
         };
     }
-    // The candidates the text leaves a member argument to, each name declared `Any` read at its
-    // ends, which must agree on its instance.
+    // The candidates the text leaves a member argument to, which must agree on its instance.
     if let Some(split) = layout.split {
         let unsplit = Selecting {
             split: None,
             ..*layout
         };
-        let mut ended = Ended {
-            asks,
-            count,
-            candidate,
-        };
         if let Chosen::Kept {
             kept, chosen: None, ..
-        } = self::chosen(&unsplit, count, candidate, &mut ended)
-            && split_member(layout, count as u16, kept, &mut ended)
+        } = self::chosen(&unsplit, count, candidate, asks)
+            && split_member(layout, count as u16, kept, asks)
         {
             return Chosen::Outcome(SiteAnswer::Refused(split));
         }
@@ -1186,24 +1221,6 @@ fn chosen<'c>(
         always,
         ranked,
         chosen,
-    }
-}
-
-/// A selection's asks with each candidate's verdict asked with every name declared `Any` read at
-/// its ends ([`Selectable::ended`]).
-struct Ended<'q, F> {
-    asks: &'q mut dyn Asks,
-    count: u32,
-    candidate: F,
-}
-
-impl<'c, F: Fn(u32) -> &'c Selectable<'c>> Asks for Ended<'_, F> {
-    fn ask(&mut self, index: u16) -> Option<Answer> {
-        let ended = (0..self.count).find_map(|at| {
-            let each = (self.candidate)(at);
-            each.ended.filter(|_| each.verdict == Some(index))
-        });
-        self.asks.ask(ended.unwrap_or(index))
     }
 }
 
@@ -1418,6 +1435,7 @@ impl<'a> Selection<'a> {
             members,
             agrees,
             split,
+            opaque,
         } = self.layout;
         for count in [
             listed,
@@ -1438,7 +1456,9 @@ impl<'a> Selection<'a> {
             .count(optional(refused))
             .count(optional(dropped.map(|(position, _)| position)))
             .count(optional(dropped.and_then(|(_, lacks)| lacks)))
-            .count(optional(split));
+            .count(optional(split))
+            .count(optional(opaque.map(|(arm, _)| arm)))
+            .count(usize::from(opaque.is_some_and(|(_, closed)| closed)));
         hasher.count(self.candidates.len());
         for each in self.candidates {
             let bits = usize::from(each.one) | usize::from(each.builtin) << 1;
@@ -1448,7 +1468,6 @@ impl<'a> Selection<'a> {
                 .count(optional(each.retyped))
                 .count(optional(each.rank))
                 .count(optional(each.verdict))
-                .count(optional(each.ended))
                 .count(each.surfaced.map_or(0, |exact| 1 + usize::from(exact)));
             hasher.count(each.checks.len());
             for check in each.checks {
@@ -1493,7 +1512,7 @@ impl<'a> Selection<'a> {
     }
 }
 
-/// Which arms of a `MATCH` or `TRY` run, as a value: its asks, written over names, its layout and
+/// Which arms of a `MATCH` run, as a value: its asks, written over names, its layout and
 /// its arms, which the `MATCH`'s type keeps so a binding decides what each arm does
 /// ([`ArmChoice::runs`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1589,6 +1608,7 @@ impl<'a> ArmChoice<'a> {
         let ArmsLayout {
             count,
             arriving,
+            opaque,
             ranks,
             ranked,
         } = self.layout;
@@ -1596,6 +1616,7 @@ impl<'a> ArmChoice<'a> {
             hasher.count(usize::from(count));
         }
         let optional = |at: Option<u16>| at.map_or(0, |at| usize::from(at) + 1);
+        hasher.count(optional(opaque));
         for each in self.guards {
             hasher
                 .count(each.guard as usize)

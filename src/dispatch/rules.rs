@@ -192,6 +192,11 @@ fn returns<U>(
         (Native::Field, Some([name])) => {
             let value = given[0].typed;
             let upper = upper_field(marks, types, scratch, value.upper, *name);
+            // A field declared at a type that erases what it holds is read at exactly that type:
+            // the value is opaque, whatever it carries.
+            if declared_erasing(types, scratch, value.upper, *name) {
+                return Interval::point(upper);
+            }
             // A union field's value keeps its variant, so both ends must name the field alike.
             let alike = Question::Same {
                 a: lower_field(marks, types, scratch, value.lower, *name).into(),
@@ -228,6 +233,12 @@ pub(super) fn member_read<U>(
     operand: Interval,
     declared: Parametric,
 ) -> Interval {
+    // A member declared at a type that erases what it holds is read at exactly that type, opaque.
+    if judge::static_of(types, declared)
+        .is_some_and(|closed| crate::values::erasing(types, scratch, closed))
+    {
+        return Interval::point(declared);
+    }
     // A signature, an application of one or a meet of them is exactly a type of kind signature.
     let never = || Parametric::from(KType::NEVER);
     let exact = Question::Same {
@@ -248,7 +259,7 @@ pub(super) fn member_read<U>(
                 at_signature,
                 &mut |kind| match kind {
                     Answer::Kind(KKind::Signature) => {
-                        judge::retyped(marks, types, scratch, declared).lower
+                        judge::member_lower(marks, types, scratch, declared)
                     }
                     _ => never(),
                 },
@@ -373,6 +384,24 @@ fn needs<'x>(
                 taken: kind.is_some(),
             });
         }
+        // An opaque operand is compared nowhere: a lower end at an erasing type, which no value
+        // carries, is an opaque value's, and there `==` needs what no value is.
+        (Native::Equal, _) => {
+            for (slot, at) in given.iter().enumerate().take(needs.len()) {
+                let gate = Question::Under {
+                    a: Parametric::from(KType::ANY_VALUE),
+                    b: at.typed.lower,
+                };
+                let answered = judge::rigid(marks, types, scratch, &gate);
+                needs[slot].narrowed =
+                    (answered != Some(Answer::Bool(false))).then_some(Narrowed {
+                        gate,
+                        answer: Answer::Bool(true),
+                        need: KType::NEVER,
+                        taken: answered == Some(Answer::Bool(true)),
+                    });
+            }
+        }
         _ => {}
     }
     needs
@@ -435,6 +464,27 @@ fn upper_field<U>(
     (judge::ruled_one(marks, types, scratch, Rule::FieldAbove(name), &operand).ok())
         .flatten()
         .unwrap_or(KType::ANY.into())
+}
+
+/// Whether every record type `upper` may be — itself, or each member of a union of them — declares
+/// its field `name` at a closed type that erases what it holds, so a read of it is opaque. A record
+/// lacking the field leaves the read unknown, not opaque.
+fn declared_erasing(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    upper: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let erasing_field = |ty: Parametric| match judge::node_unless_variable(types, ty) {
+        Some(TypeNode::Record { fields }) => (fields.get(name.symbol()))
+            .and_then(|field| judge::static_of(types, field))
+            .is_some_and(|field| crate::values::erasing(types, scratch, field)),
+        _ => false,
+    };
+    match judge::node_unless_variable(types, upper) {
+        Some(TypeNode::Union { members }) => members.iter().all(erasing_field),
+        _ => erasing_field(upper),
+    }
 }
 
 /// A type under the field `name` of every value above the lower end `ktype`, through

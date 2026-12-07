@@ -69,14 +69,14 @@ pub(crate) struct SurfaceKeywords {
     pub(crate) val: StaticName<KeywordSymbol>,
     pub(crate) match_: StaticName<KeywordSymbol>,
     pub(crate) with: StaticName<KeywordSymbol>,
-    pub(crate) try_: StaticName<KeywordSymbol>,
-    pub(crate) catch: StaticName<KeywordSymbol>,
     pub(crate) using: StaticName<KeywordSymbol>,
     pub(crate) scope: StaticName<KeywordSymbol>,
     pub(crate) close: StaticName<KeywordSymbol>,
     pub(crate) from: StaticName<KeywordSymbol>,
     /// The head that runs code.
     pub(crate) eval: StaticName<KeywordSymbol>,
+    /// What precedes the block an `EVAL` runs where its entry refuses its code.
+    pub(crate) except: StaticName<KeywordSymbol>,
     /// The head of the parse of `<record>.<field>`.
     pub(crate) attr: StaticName<KeywordSymbol>,
     /// The opaque ascription operator `:|`.
@@ -117,13 +117,12 @@ pub(crate) static KEYWORDS: SurfaceKeywords = SurfaceKeywords {
     val: crate::static_name!(KeywordSymbol, "VAL"),
     match_: crate::static_name!(KeywordSymbol, "MATCH"),
     with: crate::static_name!(KeywordSymbol, "WITH"),
-    try_: crate::static_name!(KeywordSymbol, "TRY"),
-    catch: crate::static_name!(KeywordSymbol, "CATCH"),
     using: crate::static_name!(KeywordSymbol, "USING"),
     scope: crate::static_name!(KeywordSymbol, "SCOPE"),
     close: crate::static_name!(KeywordSymbol, "CLOSE"),
     from: crate::static_name!(KeywordSymbol, "FROM"),
     eval: crate::static_name!(KeywordSymbol, "EVAL"),
+    except: crate::static_name!(KeywordSymbol, "EXCEPT"),
     attr: crate::static_name!(KeywordSymbol, "ATTR"),
     opaque: crate::static_name!(KeywordSymbol, ":|"),
     transparent: crate::static_name!(KeywordSymbol, ":!"),
@@ -396,8 +395,6 @@ pub enum BuiltinShapeId {
     GroupHeadPairwiseFoldRight,
     Match,
     MatchUnder,
-    Try,
-    Catch,
     UsingScope,
     AscribeOpaque,
     AscribeTransparent,
@@ -406,6 +403,7 @@ pub enum BuiltinShapeId {
     Projection,
     Attribute,
     Eval,
+    EvalExcept,
     UsingCode,
 }
 
@@ -1534,27 +1532,6 @@ const BUILTIN_SHAPE_SPEC: &[BuiltinShape] = &[
         binder: None,
         reserved: false,
     },
-    // TRY <body> WITH <branches> — the body is a block with no parameters, never in tail position.
-    BuiltinShape {
-        id: BuiltinShapeId::Try,
-        elements: &[
-            Kw(&KEYWORDS.try_),
-            slot(Body(BodyKind::Caught), &[BLOCK]),
-            Kw(&KEYWORDS.with),
-            slot(Branches(Heads::Labels), &[DICT_NAME_BLOCK]),
-        ],
-        returns: &[ANY],
-        binder: None,
-        reserved: false,
-    },
-    // CATCH <body> — the body is a block, as a `TRY`'s is.
-    BuiltinShape {
-        id: BuiltinShapeId::Catch,
-        elements: &[Kw(&KEYWORDS.catch), slot(Body(BodyKind::Caught), &[BLOCK])],
-        returns: &[ANY],
-        binder: None,
-        reserved: false,
-    },
     // USING <module> SCOPE <body> — the body is a block whose parameters are the names the
     // operand surfaces, read where the shape is built.
     BuiltinShape {
@@ -1651,6 +1628,29 @@ const BUILTIN_SHAPE_SPEC: &[BuiltinShape] = &[
             slot(Argument, &[ANY_CODE]),
             Kw(&KEYWORDS.arrow),
             slot(Te, &[ANY_TYPE]),
+        ],
+        returns: &[ANY],
+        binder: Some(BinderFacts {
+            names: &[],
+            bucket: None,
+            surface: BinderSurface::Other,
+            name_slot: None,
+            type_slots: &[3],
+        }),
+        reserved: false,
+    },
+    // EVAL <code> -> <return type> EXCEPT #(<block>) — an `EVAL` whose entry's refusal of its code,
+    // made before any of it runs, runs the block instead, its `it` the refusal as a `Fault`. The
+    // block runs conditionally, so it is a written quote, and it is never in tail position.
+    BuiltinShape {
+        id: BuiltinShapeId::EvalExcept,
+        elements: &[
+            Kw(&KEYWORDS.eval),
+            slot(Argument, &[ANY_CODE]),
+            Kw(&KEYWORDS.arrow),
+            slot(Te, &[ANY_TYPE]),
+            Kw(&KEYWORDS.except),
+            slot(Body(BodyKind::Excepted), &[BLOCK]),
         ],
         returns: &[ANY],
         binder: Some(BinderFacts {

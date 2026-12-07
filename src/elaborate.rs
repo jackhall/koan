@@ -11,7 +11,7 @@
 //! mutually recursive declarations in one window. In tests alone, `builtin_shape_types` interns a
 //! builtin bucket's own overloads — the `static` slot types of a
 //! [`BUILTIN_SHAPES`](crate::parse::BUILTIN_SHAPES) entry — as one handle apiece, and
-//! `builtin_result` and `builtin_error` seal the builtin nominals: the recipe the builtin image is
+//! `builtin_result` and `builtin_fault` seal the builtin `Result` and `Fault`: the recipe the builtin image is
 //! generated from, which every load rests on.
 //! [`self_signature`] reads a module's own signature off the activation its body ran in.
 //!
@@ -55,9 +55,11 @@ mod variants;
 mod tests;
 
 pub use crate::scope::{applied_union, declared_field, declared_variant, tag_union};
-pub use crate::scope::{closed_variant, variant_label, variant_named, variants};
+pub use crate::scope::{
+    applied_variant, bare_family, closed_variant, variant_label, variant_named, variants,
+};
 #[cfg(test)]
-pub use builtin::{builtin_error, builtin_result, builtin_shape_types};
+pub use builtin::{builtin_fault, builtin_result, builtin_shape_types};
 pub use declaration::declares_nominal;
 pub use members::{
     SignatureMember, applied_member, member_count, schema_member, schema_of, signature_member,
@@ -68,7 +70,7 @@ pub use paths::{declared_through, path_binding};
 pub use reads::{Reads, TypeAt};
 pub use unit::{
     Reader, Repeats, Signatures, Stop, Tools, TypeContext, callable, declarations, expression,
-    guards, own_levels, registration,
+    guards, named, own_levels, registration,
 };
 pub use variants::{arm_guards, arm_shapes, arms_under};
 

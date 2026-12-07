@@ -21,7 +21,7 @@ use crate::parse::{SlotLabel, needed_entry, needing, quantifier_entries};
 use crate::scope::{
     Coordinate, Elaboration, PathSpelling, Rule, Site, Slot, SpelledRoot, Spelling, Target, WIDEST,
     Width, applied, declared_member, declared_variant, head_params, pair_label, path_spelling,
-    unbuilt, variant_named,
+    read_type_parameters, unbuilt, variant_named,
 };
 use crate::symbols::{BinderSymbol, KeywordSymbol, StaticName, TypeSymbol};
 use crate::type_lattice::{
@@ -101,6 +101,9 @@ pub(super) struct Groups<'q> {
 pub(super) struct QuantifierGroup<'x> {
     pub(super) names: BumpVec<'x, TypeSymbol>,
     pub(super) bounds: BumpVec<'x, KType>,
+    /// Each name's binding slot: the slot of a type parameter the signature's own types read
+    /// ([`read_type_parameters`]), `None` for a `FOR ALL` name.
+    pub(super) binding: BumpVec<'x, Option<u16>>,
     pub(super) related: BumpVec<'x, (TypeSymbol, Parametric)>,
 }
 
@@ -110,8 +113,59 @@ impl<'x> QuantifierGroup<'x> {
         QuantifierGroup {
             names: BumpVec::new_in(scratch),
             bounds: BumpVec::new_in(scratch),
+            binding: BumpVec::new_in(scratch),
             related: BumpVec::new_in(scratch),
         }
+    }
+
+    /// The group with each type parameter `signature`'s own types or `ret` read added as a
+    /// variable bounded by `Any`, which the parameter's slot binds: a shape's slot by its position,
+    /// or — for a `function`'s record schema — the parameter's index in symbol-sorted key order. A
+    /// name the `FOR ALL` group already declares stays the group's.
+    pub(super) fn reading(
+        mut self,
+        signature: &ExpressionPart<'_>,
+        ret: &ExpressionPart<'_>,
+        function: bool,
+        scratch: BumpAllocator<'_>,
+    ) -> Self {
+        let read = read_type_parameters(signature, ret, scratch);
+        if read.is_empty() {
+            return self;
+        }
+        let sorted = function.then(|| {
+            let mut names = BumpVec::new_in(scratch);
+            if let Some(run) = crate::scope::signature_run(signature) {
+                let mut index = 0;
+                while index < run.parts.len() {
+                    match pair_label(run, index) {
+                        Some(label) => {
+                            names.extend(label.name());
+                            index += 2;
+                        }
+                        None => index += 1,
+                    }
+                }
+            }
+            names.sort_by_key(|name: &BinderSymbol| name.symbol());
+            names
+        });
+        for (slot, name) in read.iter().copied() {
+            if self.names.contains(&name) {
+                continue;
+            }
+            let slot = match &sorted {
+                Some(sorted) => sorted
+                    .iter()
+                    .position(|declared| *declared == BinderSymbol::Type(name))
+                    .map_or(slot, |at| u16::try_from(at).expect("few parameters")),
+                None => slot,
+            };
+            self.names.push(name);
+            self.bounds.push(KType::ANY);
+            self.binding.push(Some(slot));
+        }
+        self
     }
 }
 
@@ -530,23 +584,53 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         if let Some(form) = node.cache().builtin_shape() {
             let part = |index: usize| &parts[index].value;
             return match form.id {
+                // A type parameter the signature's own types read is a variable of its group, so
+                // a type reading one is quantified as a `FOR ALL` makes it.
                 BuiltinShapeId::LambdaType => {
-                    let group = QuantifierGroup::empty(self.scratch);
+                    let group = QuantifierGroup::empty(self.scratch).reading(
+                        part(1),
+                        part(3),
+                        true,
+                        self.scratch,
+                    );
+                    if !binder && !group.names.is_empty() {
+                        return Err(quantified);
+                    }
                     Ok(self.function(&group, part(1), part(3), groups)?.handle)
                 }
                 BuiltinShapeId::QuantifiedLambdaType if !binder => Err(quantified),
                 BuiltinShapeId::QuantifiedExpressionHead if !binder => Err(quantified),
                 BuiltinShapeId::QuantifiedLambdaType => {
-                    let group = self.group(part(3), groups, false)?;
+                    let group = (self.group(part(3), groups, false)?).reading(
+                        part(4),
+                        part(6),
+                        true,
+                        self.scratch,
+                    );
                     Ok(self.function(&group, part(4), part(6), groups)?.handle)
                 }
                 BuiltinShapeId::ExpressionHead => {
-                    let group = QuantifierGroup::empty(self.scratch);
-                    self.shape(&group, part(1), part(3), groups)
+                    let group = QuantifierGroup::empty(self.scratch).reading(
+                        part(1),
+                        part(3),
+                        false,
+                        self.scratch,
+                    );
+                    if !binder && !group.names.is_empty() {
+                        return Err(quantified);
+                    }
+                    let shape = self.shape(&group, part(1), part(3), groups)?;
+                    self.keyworded_head(binder, part(1), part(3), shape)
                 }
                 BuiltinShapeId::QuantifiedExpressionHead => {
-                    let group = self.group(part(3), groups, false)?;
-                    self.shape(&group, part(4), part(6), groups)
+                    let group = (self.group(part(3), groups, false)?).reading(
+                        part(4),
+                        part(6),
+                        false,
+                        self.scratch,
+                    );
+                    let shape = self.shape(&group, part(4), part(6), groups)?;
+                    self.keyworded_head(binder, part(4), part(6), shape)
                 }
                 BuiltinShapeId::Attribute => {
                     if let Some(member) = self.module_member(site, node) {
@@ -757,6 +841,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                 site: self.reader.shape().site(entry.written),
             })?;
             group.names.push(name);
+            group.binding.push(None);
             written.push(entry.bound);
         }
         let unbounded = Groups {
@@ -918,9 +1003,81 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
             self.untied(site, (&group.names, &group.bounds), params)?;
         }
         let ret = self.part(ret, groups)?;
-        Ok(self
-            .types
-            .function_scheme(self.scratch, &group.names, &group.bounds, &params, ret))
+        Ok(self.types.function_scheme(
+            self.scratch,
+            &group.names,
+            &group.bounds,
+            &group.binding,
+            &params,
+            ret,
+        ))
+    }
+
+    /// `shape`, a signature's keyworded head (`binder`, the whole type of a member) over the quoted
+    /// `head` and return `ret`, refused where a slot or the return is declared bare at a closed
+    /// type that erases what it holds, or the return at `Module`: no body gives a return's hint.
+    /// Any other expression shape is a type inside a type, which keeps one.
+    fn keyworded_head(
+        &self,
+        binder: bool,
+        head: &ExpressionPart<'graph>,
+        ret: &ExpressionPart<'graph>,
+        shape: DeclaredType<Parametric>,
+    ) -> Result<DeclaredType<Parametric>, Elaboration> {
+        if !binder {
+            return Ok(shape);
+        }
+        let (types, scratch) = (self.types, self.scratch);
+        let TypeNode::ExpressionShape {
+            elements,
+            ret: returned,
+            ..
+        } = shape.view(types).body
+        else {
+            return Ok(shape);
+        };
+        let erasing = |ty: Parametric| {
+            super::judge::static_of(types, ty)
+                .filter(|closed| crate::values::erasing(types, scratch, *closed))
+        };
+        let ExpressionPart::QuotedExpression(run) = head else {
+            return Ok(shape);
+        };
+        let mut slots = elements.iter().filter_map(|element| match element {
+            DispatchTokenElement::Slot(slot) => Some(slot),
+            DispatchTokenElement::Keyword(_) => None,
+        });
+        let mut refused = None;
+        walk_head(run, (), |element| {
+            if let HeadElement::Slot(_, part) = element
+                && let Some(slot) = slots.next()
+                && let Some(written) = erasing(slot)
+                && refused.is_none()
+            {
+                refused = Some(Elaboration::Erasing {
+                    written,
+                    binder: crate::scope::ErasingBinder::Slot,
+                    site: self.reader.shape().site(part),
+                });
+            }
+            Ok(())
+        })
+        .ok();
+        if let Some(refused) = refused {
+            return Err(refused);
+        }
+        let site = self.reader.shape().site(ret);
+        if let Some(written) = erasing(returned) {
+            return Err(Elaboration::Erasing {
+                written,
+                binder: crate::scope::ErasingBinder::Return,
+                site,
+            });
+        }
+        if super::judge::static_of(types, returned) == Some(KType::EMPTY_SIGNATURE) {
+            return Err(Elaboration::ModuleReturn { site });
+        }
+        Ok(shape)
     }
 
     /// The **function** type an `EXPR` definition's head declares, bare or combined: the head's
@@ -964,9 +1121,14 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
             self.untied(site, (&group.names, &group.bounds), params)?;
         }
         let ret = self.part(ret, groups)?;
-        Ok(self
-            .types
-            .function_scheme(self.scratch, &group.names, &group.bounds, &params, ret))
+        Ok(self.types.function_scheme(
+            self.scratch,
+            &group.names,
+            &group.bounds,
+            &group.binding,
+            &params,
+            ret,
+        ))
     }
 
     /// `EXPR [FOR ALL <names>] <head> -> <return>`: the head's keywords and typed slots, under a
@@ -1020,6 +1182,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                 self.scratch,
                 &group.names,
                 &group.bounds,
+                &group.binding,
                 &elements,
                 classes,
                 ret,

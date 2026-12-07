@@ -4,17 +4,16 @@
 use std::fmt::Write;
 
 use crate::dispatch::{Koan, overload_types};
-use crate::elaborate::{builtin_error, builtin_result, builtin_shape_types, closed_variant};
+use crate::elaborate::{builtin_fault, builtin_result, builtin_shape_types};
 use crate::memory::Bump;
 use crate::parse::{BUILTIN_SHAPES, ShapeElement};
 use crate::program::{CellSubstrate, Output};
-use crate::scope::FaultKind;
-use crate::symbols::{SymbolInterner, TypeSymbol};
+use crate::symbols::SymbolInterner;
 use crate::type_lattice::image::{check, check_texts, compare_or_update, emit, static_name};
 use crate::type_lattice::{Halves, KType, RootBuilder, SEED};
 use crate::values::{BuildBudget, Half, Types};
 
-use super::{ERROR, ERROR_VARIANTS, IMAGE, OVERLOAD_TYPES, RESULT, SHAPE_TYPES, SYMBOLS};
+use super::{FAULT, IMAGE, OVERLOAD_TYPES, RESULT, SHAPE_TYPES, SYMBOLS};
 
 /// The command that regenerates the image, which its header names.
 const REGENERATE: &str = "UPDATE_IMAGE=1 cargo test -p koan --lib the_builtin_image_is_fresh";
@@ -29,22 +28,14 @@ const PATH: &str = concat!(
 const LATTICE: &str = "crate::type_lattice::image";
 
 /// The image as the recipes build it over the seed, through a chain the load's shape: `Result`,
-/// `Error` and its variants, every native overload's shape type, then every dispatched builtin
-/// shape's.
+/// `Fault`, every native overload's shape type, then every dispatched builtin shape's.
 fn generated() -> String {
     let (bump, scratch) = (Bump::new(), Bump::new());
     let builder = RootBuilder::over(&bump, &SEED);
     let types = &Types::building(Halves::alone(Half::load(builder)));
     let symbols = SymbolInterner::new();
     let result = builtin_result(types, &symbols, &scratch);
-    let error = builtin_error(types, &symbols, &scratch);
-    let variants: Vec<KType> = FaultKind::ALL
-        .iter()
-        .map(|kind| {
-            let label = TypeSymbol::declared(kind.name(), &symbols).expect("a kind names a type");
-            closed_variant(types, error, label.symbol()).expect("a kind's variant")
-        })
-        .collect();
+    let fault = builtin_fault(types, &symbols, &scratch);
     let overloads = overload_types(types, &symbols, &scratch);
     let shapes: Vec<&[KType]> = BUILTIN_SHAPES
         .iter()
@@ -62,18 +53,12 @@ fn generated() -> String {
         })
         .collect();
     let mut out = emit(builder.freeze(), &symbols, LATTICE, REGENERATE);
-    out.push_str(&constants(result, error, &variants, overloads, &shapes));
+    out.push_str(&constants(result, fault, overloads, &shapes));
     out
 }
 
 /// The constants the load reads, each a handle of the image's own node.
-fn constants(
-    result: KType,
-    error: KType,
-    variants: &[KType],
-    overloads: &[KType],
-    shapes: &[&[KType]],
-) -> String {
+fn constants(result: KType, fault: KType, overloads: &[KType], shapes: &[&[KType]]) -> String {
     let handle = |kt: KType| {
         let name = static_name(kt.digest());
         assert!(name.starts_with("N_"), "{name} is no node of the image");
@@ -85,13 +70,7 @@ fn constants(
     };
     let mut out = String::new();
     writeln!(out, "\npub const RESULT: KType = {};", handle(result)).expect("a String takes it");
-    writeln!(out, "pub const ERROR: KType = {};", handle(error)).expect("a String takes it");
-    writeln!(
-        out,
-        "pub const ERROR_VARIANTS: &[KType] = {};",
-        list(variants)
-    )
-    .expect("a String takes it");
+    writeln!(out, "pub const FAULT: KType = {};", handle(fault)).expect("a String takes it");
     writeln!(
         out,
         "pub const OVERLOAD_TYPES: &[KType] = {};",
@@ -119,13 +98,7 @@ fn the_builtin_image_reads_back_as_written() {
         LATTICE,
         REGENERATE,
     );
-    written.push_str(&constants(
-        RESULT,
-        ERROR,
-        ERROR_VARIANTS,
-        OVERLOAD_TYPES,
-        SHAPE_TYPES,
-    ));
+    written.push_str(&constants(RESULT, FAULT, OVERLOAD_TYPES, SHAPE_TYPES));
     compare_or_update(PATH, &written, REGENERATE);
 }
 

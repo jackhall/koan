@@ -93,12 +93,12 @@ every `FOR ALL` type parameter — or `left` and `right` for a binary `OP` and
 `operands` for a unary one, all at position `0`. A `MODULE` or `GROUP` body is
 a *module* shape: it captures, since its activation outlives the frame that
 births it, but it is not a deferring boundary, because its statements run when
-the statement holding it runs. A `MATCH` or `TRY` arm, a `USING … SCOPE` body,
-a `TRY` or `CATCH` body, and the block a [pairwise rewrite](#operator-groups)
+the statement holding it runs. A `MATCH` arm, a `USING … SCOPE` body, an
+`EVAL`'s `EXCEPT` block, and the block a [pairwise rewrite](#operator-groups)
 synthesizes to hoist a shared operand, is a *block* shape: an arm's one
 parameter is `it`, a `USING` body's are
-the names its operand surfaces (below), a `TRY` or `CATCH` body has none, a
-synthesized block's are the anonymous slots its hoists bind, its statements count
+the names its operand surfaces (below), an `EXCEPT` block's is `it`, the
+refusal's `Fault`, a synthesized block's are the anonymous slots its hoists bind, its statements count
 from `1`, its activation is laid down in the same frame as the enclosing one,
 and instead of captures it holds a pointer to the enclosing activation. A name
 declared in the block shadows the enclosing one from the next statement on and
@@ -121,11 +121,11 @@ meets a `FN` no binder names finds its body shape.
 **Code is read where it is written.** Before the builder walks a builtin node's
 parts it checks each part the node's roles read as written
 ([the builtin shape table](../parse/README.md#the-builtin-shape-table-one-typed-entry-every-fact)):
-an `EXPR` head is a quote, and a callable's body a quote or a part evaluated
-to code; an arm set, a union's variants, a `FOR ALL` group and a `SIG` body are
+an `EXPR` head and an `EXCEPT` block are quotes, and a callable's body a quote
+or a part evaluated to code; an arm set, a union's variants, a `FOR ALL` group and a `SIG` body are
 a list or dict of quotes; a
-binder name, an in-place body — a `MODULE`, `GROUP`, `USING … SCOPE`, `TRY` or
-`CATCH` body — and a type expression are bare; and each admits one of its
+binder name, an in-place body — a `MODULE`, `GROUP` or `USING … SCOPE` body —
+and a type expression are bare; and each admits one of its
 slot's code types. A type expression's slot type is the value it denotes, so
 only its spelling is checked. One static check does it, against the table's own types through
 [`admits_part`](../values/admission.rs) over the program's registry — the one
@@ -142,8 +142,8 @@ quotes, and each arm is a block shape binding `it`. A `MATCH … WITH` guard is 
 type — a type name, a `:(…)` or a `:{…}`, whose names are mentions of the shape
 holding the `MATCH`, typed where the program loads
 ([load-time types](#load-time-types)) — or a lone scalar literal, so its arm
-set is typed `Dict(TypeCode | Literal, Block)`; a `MATCH … UNDER` or `TRY`
-guard is a label, typed `Dict(Name, Block)`, and names no binder. A key that
+set is typed `Dict(TypeCode | Literal, Block)`; a `MATCH … UNDER` guard is a
+label, typed `Dict(Name, Block)`, and names no binder. A key that
 is a nested quote, or a marked name as a label, is `NotAGuard`. A `UNION`
 declaring one variant is refused where it is declared, `LoneVariant`: it would
 be the same type as its variant, which a single `NEWTYPE` declares. A
@@ -152,14 +152,13 @@ list's quotes, each walked by its own builtin shape's roles.
 
 **An arm knows it is one.** An arm's block shape carries an `Arm`
 (`BodyShape::arm`): its `Guard` as written — a type quote or a scalar literal
-under `MATCH … WITH`, a label under `MATCH … UNDER` or `TRY`, or `Default` for
+under `MATCH … WITH`, a label under `MATCH … UNDER`, or `Default` for
 the `_` arm — and whether the arm's last statement is in tail position. It is
-exactly where the `MATCH` or `TRY` is: at the root of a body's last statement,
+exactly where the `MATCH` is: at the root of a body's last statement,
 binding nothing, in a tail body. A callable's body is a tail body and an arm's
 is when its own tail is; the program, a module, a `USING` body and a
-synthesized block are not, and neither is a `TRY` or `CATCH` body
-(`BodyKind::Caught`), whose fault goes to the `TRY` or `CATCH` rather than to
-the enclosing frame: a tail call in it would hop out past its catcher. A label, a value guard or `_` written twice in one
+synthesized block are not, and neither is an `EXCEPT` block
+(`BodyKind::Excepted`), which carries no `Arm`. A label, a value guard or `_` written twice in one
 arm set is refused as `RepeatedGuard` where the builder reads the set, a value
 guard compared by value, so `1` and `1.0` are one; a type written twice is
 refused where the walk types it, by handle
@@ -335,7 +334,7 @@ attribute form and stays eager. A callable body is opaque — nothing inside it 
 since none of it runs until the callable is called. Any other mention is
 **eager**: the value is needed at the point it is read. A call, a keyword
 shape's slot, an operator's operand, a dict key, a type expression outside a
-definition, a `MODULE` body and a `MATCH` or `TRY` arm are all eager contexts, and
+definition, a `MODULE` body and a `MATCH` arm are all eager contexts, and
 so are a callable's parameter and return types and each `FOR ALL` name's bound,
 which are mentions of the enclosing shape read where the callable is born —
 save a mention, in an `EXPR` or `FN` head's types, of one of that head's own
@@ -1462,7 +1461,7 @@ program only for a `$` name nothing binds where the quote is written:
 - a **lone variant** — a `UNION` declaring one variant, whose message points at
   `NEWTYPE`;
 - a **malformed** form — a quote where bare syntax is read (`LET #(x) = 1`,
-  `MODULE m = #(…)`, `CATCH #(x)`), a body that is not the shape its form
+  `MODULE m = #(…)`, `EVAL #(1) -> Number EXCEPT #(0)`), a body that is not the shape its form
   declares, or a `UNION` or `NEWTYPE` name slot that is neither a bare name nor
   a family head — one or more type names, `->`, then the name it declares
   (`NEWTYPE (Key Val Pair)`);
@@ -1534,8 +1533,8 @@ part — else the nearest spanned part or node around it, so an error about a
 list's item points at the list. A node-level error — an unsupported or
 malformed form, a group claim — points at the node. A rebind points at the
 second binding and names the first. A parameter is bound where the node
-declaring it is written: the `FN`, `EXPR` or `OP`, the `MATCH` or `TRY` whose
-arm binds `it`, the `USING` that surfaces it. An eager cycle is found at the
+declaring it is written: the `FN`, `EXPR` or `OP`, the `MATCH` whose arm or
+the `EVAL … EXCEPT` whose block binds `it`, the `USING` that surfaces it. An eager cycle is found at the
 statement of the member declared first. The walk records a part by its address, so a part's location is
 found by searching its statement, on the error path only
 ([build/locate.rs](shape/build/locate.rs)): a shape that builds locates nothing.
@@ -1576,19 +1575,21 @@ so are `Link` and `Inner`; [`KFault`](../knot.rs) names it over koan's.
 table lists, and a `Refused` fault as its `ShapeError` renders, every line.
 A `Fault` is [`Named`](record_types.rs): `each_named` visits every type it
 names, and `values` every value it holds, which a caching body's exit adopts
-(`Exit::named`). Each kind is a `FaultKind`, a tag naming no field, whose name
-is the kind's variant of the builtin `Error`
+(`Exit::named`). No fault becomes a koan value: a refusal an `EVAL`'s entry
+makes under `EXCEPT` is worded into a `Fault` value where the `EVAL`
+receives it, and is raised no further
 ([catching](../dispatch/README.md#catching)).
 
 A fault's way out is a chain of **links**, each laid in a region it passed
 through. A `Link` holds a `Line` — the callee's type, none for an `EVAL`
 frame, the call's extent, and the chain's hop table of `Hop`s, a callee, a call
 and a count each — where its cell owes one, and an `Inner`: the fault itself,
-a link of the same region, or the brand-free `KeptCell` of the kept cell below,
-whose region header holds the next link, beside the fault's `FaultKind`. A cell
-that ends with a fault hands its consumer an `Inner`
-([the scheduler](../scheduler/README.md#faults)), and `Inner::kind` reads the
-kind off it without reading a kept cell: what a `TRY` selects by.
+a link of the same region, the brand-free `KeptCell` of the kept cell below,
+whose region header holds the next link, or an `EVAL` frame's **entry
+refusal** (`EntryRefusal`): the fault its entry made of its code, classified by
+its `kind` and located, laid only there, so it is the outermost link an `EVAL`
+receives exactly where its own frame refused. A cell that ends with a fault hands
+its consumer an `Inner` ([the scheduler](../scheduler/README.md#faults)).
 
 ## Memory
 

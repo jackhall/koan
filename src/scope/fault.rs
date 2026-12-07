@@ -6,7 +6,7 @@
 //! type it holds; `knot`'s `KFault` names koan's. [`Fault::display`] words every kind through the
 //! interner and a chain, as [`ShapeError::display`] words the load's refusals; [`Named`] visits
 //! every type a fault names, and [`Fault::values`] every value it holds, which a caching body's
-//! exit adopts. Each kind is a [`FaultKind`], the name of its variant of the builtin `Error`. A [`Trace`] words an uncaught fault's diagnostic, its
+//! exit adopts. A [`Trace`] words an uncaught fault's diagnostic, its
 //! message and the trace lines its links owe. The kinds live here, beside `ShapeError`, because a
 //! kept cell's outermost link lies in its [region header](super::header), which is this module's.
 //! See [README.md § Faults](README.md#faults).
@@ -24,9 +24,7 @@ use crate::values::{
 
 use super::record_types::{Each, Named};
 use super::relay::relaid_error;
-use super::shape::{
-    ShapeError, ViewRefused, arm_refused, selection_refused, spelled, view_refused,
-};
+use super::shape::{ShapeError, ViewRefused, arm_refused, selection_refused, view_refused};
 use super::typed::Elaboration;
 
 /// A refusal a running program meets: one of a closed set of kinds, each over structured fields
@@ -185,96 +183,6 @@ pub enum Fault<'cell, V = Value<'cell>> {
     Refused {
         error: &'cell ShapeError<'cell>,
     },
-}
-
-/// One kind's fields as its variant of the builtin `Error` declares them, beside the `message` and
-/// `frames` every variant has.
-macro_rules! kinds {
-    ($($kind:ident: [$($field:literal: $declared:ident),*];)*) => {
-        /// A [`Fault`]'s kind, naming no field: what a `TRY` selects an arm by, and whose name is
-        /// the kind's variant of the builtin `Error`
-        /// ([catching](../dispatch/README.md#catching)).
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum FaultKind {
-            $($kind,)*
-        }
-
-        impl FaultKind {
-            /// Every kind, in [`Fault`]'s order.
-            pub const ALL: [FaultKind; 33] = [$(FaultKind::$kind,)*];
-
-            /// The kind's name: its `Error` variant's label.
-            pub const fn name(self) -> &'static str {
-                match self {
-                    $(FaultKind::$kind => stringify!($kind),)*
-                }
-            }
-
-            /// The kind's own fields, by label and declared type, without `message` and `frames`.
-            pub fn fields(self) -> &'static [(&'static str, Field)] {
-                match self {
-                    $(FaultKind::$kind => &[$(($field, Field::$declared)),*],)*
-                }
-            }
-        }
-
-        impl<V> Fault<'_, V> {
-            /// This fault's kind.
-            pub fn kind(&self) -> FaultKind {
-                match self {
-                    $(Fault::$kind { .. } => FaultKind::$kind,)*
-                }
-            }
-        }
-    };
-}
-
-kinds! {
-    NoOverload: ["key": Str, "arguments": ListOfAny];
-    AmbiguousOverloads: ["key": Str, "arguments": ListOfAny, "count": Number];
-    NoArm: ["scrutinee": Any, "union": Any];
-    AmbiguousArms: ["scrutinee": Any, "count": Number];
-    NoField: ["of": Any, "field": Str];
-    NoMember: ["of": Any, "member": Str];
-    Incomparable: ["left": Any, "right": Any];
-    NotAModule: ["value": Any];
-    NotASignature: ["ascribed": Type];
-    ViewReveals: ["ascribed": Type, "member": Str];
-    Coercion: ["name": Str];
-    QuantifiedMember: ["name": Str];
-    BarrierInstance: ["name": Str];
-    Unascribable: ["value": Any, "ascribed": Type];
-    NotCode: ["value": Any];
-    Uncomposed: [];
-    Unfilled: [];
-    NotAKey: ["key": Any];
-    NotAList: ["value": Any];
-    Unreadable: ["head": Any, "argument": Any];
-    Unevaluable: ["node": Str];
-    NotCallable: ["callee": Any];
-    Misnamed: ["callee": Any, "arguments": Any];
-    Unfit: ["callee": Any, "arguments": Any];
-    Unsolved: ["callee": Any, "arguments": Any];
-    Returned: ["callee": Str, "value": Any, "returns": Type];
-    Annotated: ["value": Any, "annotation": Type];
-    CrossedOut: [];
-    Unrunnable: ["name": Str];
-    Untied: [];
-    Unconstructible: [];
-    Unelaborated: [];
-    Refused: [];
-}
-
-/// The declared type of one field of an `Error` variant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field {
-    Any,
-    Str,
-    Number,
-    /// A type value.
-    Type,
-    /// `LIST OF Any`.
-    ListOfAny,
 }
 
 impl<'cell, V: Copy> Fault<'cell, V> {
@@ -440,129 +348,6 @@ impl<'cell, V: Copy> Fault<'cell, V> {
             | Fault::Unevaluable { .. }
             | Fault::CrossedOut(_)
             | Fault::Unrunnable(_)
-            | Fault::Untied(_)
-            | Fault::Unconstructible(_)
-            | Fault::Unelaborated(_)
-            | Fault::Refused { .. } => {}
-        }
-    }
-}
-
-/// One field of a fault's variant of the builtin `Error`, beside its label: what a catcher builds
-/// the field from ([catching](../dispatch/README.md#catching)).
-pub enum ErrorField<'a, V> {
-    /// A value the raise held.
-    Value(V),
-    /// The values the raise held, as a list.
-    Values(&'a [V]),
-    /// A name, a key, a node or a callee, worded as the message words it.
-    Text(&'a dyn fmt::Display),
-    Number(usize),
-    /// A type value, or `null` where there is none.
-    Type(Option<KType>),
-}
-
-impl<'cell, V: Copy> Fault<'cell, V> {
-    /// Each of the fault's own fields, in [`FaultKind::fields`] order, its text worded through
-    /// `symbols` and `types`.
-    pub fn each_field(
-        &self,
-        symbols: &SymbolInterner,
-        types: &Chain<'_, '_, '_, '_>,
-        each: &mut dyn FnMut(&'static str, ErrorField<'_, V>),
-    ) {
-        use ErrorField::{Number, Text, Type, Value, Values};
-        match *self {
-            Fault::NoOverload { key, arguments, .. } => {
-                each("key", Text(&spelled(key, symbols)));
-                each("arguments", Values(arguments));
-            }
-            Fault::AmbiguousOverloads {
-                key,
-                arguments,
-                count,
-                ..
-            } => {
-                each("key", Text(&spelled(key, symbols)));
-                each("arguments", Values(arguments));
-                each("count", Number(count));
-            }
-            Fault::NoArm { scrutinee, union } => {
-                each("scrutinee", Value(scrutinee));
-                each("union", Type(union));
-            }
-            Fault::AmbiguousArms { scrutinee, count } => {
-                each("scrutinee", Value(scrutinee));
-                each("count", Number(count));
-            }
-            Fault::NoField { of, field } => {
-                each("of", Value(of));
-                each("field", Text(&symbols.display(field)));
-            }
-            Fault::NoMember { of, member } => {
-                each("of", Value(of));
-                each("member", Text(&symbols.display(member)));
-            }
-            Fault::Incomparable { left, right } => {
-                each("left", Value(left));
-                each("right", Value(right));
-            }
-            Fault::NotAModule { value } | Fault::NotCode { value } | Fault::NotAList { value } => {
-                each("value", Value(value))
-            }
-            Fault::NotASignature { ascribed } => each("ascribed", Type(Some(ascribed))),
-            Fault::ViewReveals { ascribed, member } => {
-                each("ascribed", Type(Some(ascribed)));
-                each("member", Text(&symbols.display(member)));
-            }
-            Fault::Coercion { name, .. }
-            | Fault::QuantifiedMember { name }
-            | Fault::BarrierInstance { name } => each("name", Text(&symbols.display(name))),
-            Fault::Unascribable { value, ascribed } => {
-                each("value", Value(value));
-                each("ascribed", Type(Some(ascribed)));
-            }
-            Fault::NotAKey { key } => each("key", Value(key)),
-            Fault::Unreadable { head, argument } => {
-                each("head", Value(head));
-                each("argument", Value(argument));
-            }
-            Fault::Unevaluable { node } => each("node", Text(&node.summary(symbols))),
-            Fault::NotCallable { callee } => each("callee", Value(callee)),
-            Fault::Misnamed {
-                callee, arguments, ..
-            }
-            | Fault::Unfit {
-                callee, arguments, ..
-            }
-            | Fault::Unsolved {
-                callee, arguments, ..
-            } => {
-                each("callee", Value(callee));
-                each("arguments", Value(arguments));
-            }
-            Fault::Returned {
-                callee,
-                value,
-                returns,
-            } => {
-                match callee {
-                    Some(callee) => each("callee", Text(&display_name(callee, types, symbols))),
-                    None => each("callee", Text(&"`EVAL`")),
-                }
-                each("value", Value(value));
-                each("returns", Type(Some(returns)));
-            }
-            Fault::Annotated { value, annotation } => {
-                each("value", Value(value));
-                each("annotation", Type(Some(annotation)));
-            }
-            Fault::Unrunnable(CodeRefused::Unbound(name) | CodeRefused::QuantifiedRead(name)) => {
-                each("name", Text(&symbols.display(name.symbol())))
-            }
-            Fault::Uncomposed(_)
-            | Fault::Unfilled(_)
-            | Fault::CrossedOut(_)
             | Fault::Untied(_)
             | Fault::Unconstructible(_)
             | Fault::Unelaborated(_)
@@ -878,27 +663,23 @@ pub enum Inner<'cell, V = Value<'cell>> {
     Fault(&'cell Fault<'cell, V>),
     /// A link laid in this same write home: a tenant's, which shares it.
     Link(&'cell Link<'cell, V>),
-    /// A kept cell below, whose region header holds the next link, beside the fault's kind.
-    Below { kept: KeptCell, kind: FaultKind },
+    /// A kept cell below, whose region header holds the next link.
+    Below(KeptCell),
+    /// The refusal an `EVAL`'s frame made of its code at its entry, before any of it ran,
+    /// classified for the `EXCEPT` that may take it: laid only there, so it is the outermost link
+    /// an `EVAL` receives exactly when its own frame refused.
+    Entry(&'cell EntryRefusal<'cell, V>),
 }
 
 impl<'cell, V> Inner<'cell, V> {
-    /// The fault's kind, read without reading a kept cell.
-    pub fn kind(&self) -> FaultKind {
-        match self {
-            Inner::Fault(fault) => fault.kind(),
-            Inner::Link(link) => link.inner.kind(),
-            Inner::Below { kind, .. } => *kind,
-        }
-    }
-
     /// Walk the links laid in this write home, handing `each` every line outermost first, to
     /// where they end: the fault, or the kept cell below.
     pub fn walked(self, mut each: impl FnMut(&'cell Line<'cell>)) -> Bottom<'cell, V> {
         let mut link = match self {
             Inner::Link(link) => link,
-            Inner::Below { kept, .. } => return Bottom::Below(kept),
+            Inner::Below(kept) => return Bottom::Below(kept),
             Inner::Fault(fault) => return Bottom::Fault(fault),
+            Inner::Entry(refusal) => return Bottom::Fault(&refusal.fault),
         };
         loop {
             if let Some(line) = &link.line {
@@ -906,8 +687,9 @@ impl<'cell, V> Inner<'cell, V> {
             }
             link = match &link.inner {
                 Inner::Link(next) => next,
-                Inner::Below { kept, .. } => return Bottom::Below(*kept),
+                Inner::Below(kept) => return Bottom::Below(*kept),
                 Inner::Fault(fault) => return Bottom::Fault(fault),
+                Inner::Entry(refusal) => return Bottom::Fault(&refusal.fault),
             };
         }
     }
@@ -947,8 +729,9 @@ impl<X: Knotted> Named for Link<'_, Value<'_, X>> {
         }
         match self.inner {
             Inner::Fault(fault) => fault.each_named(each),
+            Inner::Entry(refusal) => refusal.fault.each_named(each),
             Inner::Link(link) => link.each_named(each),
-            Inner::Below { .. } => {}
+            Inner::Below(_) => {}
         }
     }
 }
@@ -1288,16 +1071,109 @@ impl fmt::Display for UsingRefusal<'_> {
     }
 }
 
+/// What kind of check an `EVAL`'s entry refused its code by: what an `EXCEPT`'s block reads as its
+/// `Fault`'s `kind` ([catching](../dispatch/README.md#catching)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A name the code reads that nothing binds.
+    Unbound,
+    /// A keyworded hole no `USING` filled, which a use selects from alone.
+    Unfilled,
+    /// A registration overlapping a builtin's operands.
+    Overlap,
+    /// Any other refusal of the code's shape.
+    Shape,
+}
+
+impl EntryKind {
+    /// The kind's name, as `kind` reads it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            EntryKind::Unbound => "Unbound",
+            EntryKind::Unfilled => "Unfilled",
+            EntryKind::Overlap => "Overlap",
+            EntryKind::Shape => "Shape",
+        }
+    }
+}
+
+/// A refusal an `EVAL`'s entry made of its code, before any of it ran, beside what `EXCEPT` reads
+/// of it: its kind, where in the program's text it lies, and which of equal places that is — `1`
+/// where a refusal names an earlier place equal to its own, a code value spliced twice.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryRefusal<'cell, V = Value<'cell>> {
+    pub fault: Fault<'cell, V>,
+    pub kind: EntryKind,
+    pub at: SourceRef,
+    pub nth: u8,
+}
+
+impl<'cell, V> EntryRefusal<'cell, V> {
+    /// The code shape's refusal `error`, classified by its variant.
+    pub fn shaped(error: &'cell ShapeError<'cell>) -> Self {
+        let (kind, at) = located(error);
+        let nth = match *error {
+            ShapeError::Rebind { first, second, .. } if first == second => 1,
+            ShapeError::RepeatedGuard { first, at, .. } if first == at => 1,
+            _ => 0,
+        };
+        EntryRefusal {
+            fault: Fault::Refused { error },
+            kind,
+            at,
+            nth,
+        }
+    }
+
+    /// The refusal of a name the code reads, classified: a keyworded hole no `USING` filled is
+    /// `Unfilled`, any other unbound name `Unbound`, and a quantified read `Shape`.
+    pub fn code(refused: CodeRefused) -> Self {
+        let (kind, at) = match refused {
+            CodeRefused::Unbound {
+                name: BinderSymbol::Key(_),
+                hole: true,
+                at,
+            } => (EntryKind::Unfilled, at),
+            CodeRefused::Unbound { at, .. } => (EntryKind::Unbound, at),
+            CodeRefused::QuantifiedRead { at, .. } => (EntryKind::Shape, at),
+        };
+        EntryRefusal {
+            fault: Fault::Unrunnable(refused),
+            kind,
+            at,
+            nth: 0,
+        }
+    }
+}
+
+/// The kind of the shape refusal `error` and where it lies: a refusal under a call is the refusal
+/// beneath's kind, located at the call, which the code wrote; one of a use of an opaque value is
+/// its refusal's.
+fn located(error: &ShapeError<'_>) -> (EntryKind, SourceRef) {
+    match error {
+        ShapeError::Overlaps { at, .. } => (EntryKind::Overlap, *at),
+        ShapeError::Unbound { at, .. } => (EntryKind::Unbound, *at),
+        ShapeError::UnderCall { call, refusal } => (located(refusal).0, *call),
+        ShapeError::Opaque { refusal, .. } => located(refusal),
+        _ => (EntryKind::Shape, error.at()),
+    }
+}
+
 /// Why an `EVAL` refused to run its code, or an untraced body its frame, beside the refusal its
 /// shape kept, which is a [`Fault::Refused`].
 #[derive(Clone, Copy, Debug)]
 pub enum CodeRefused {
-    /// A hole no `USING` filled — a name, or a key some use selects from alone — or a `\` name the
-    /// `EVAL` does not offer: the first in the shape's capture order.
-    Unbound(BinderSymbol),
+    /// A hole no `USING` filled — a name, or a key some use selects from alone, where `hole` — or
+    /// a `\` name the `EVAL` does not offer: the first in the shape's capture order, beside where
+    /// the code first reads it.
+    Unbound {
+        name: BinderSymbol,
+        hole: bool,
+        at: SourceRef,
+    },
     /// A `$` name at the entry of code built alone, bound to a quantified function and read
-    /// somewhere other than a call's head.
-    QuantifiedRead(BinderSymbol),
+    /// somewhere other than a call's head, beside where the code first reads it.
+    QuantifiedRead { name: BinderSymbol, at: SourceRef },
 }
 
 impl CodeRefused {
@@ -1319,13 +1195,16 @@ pub struct CodeRefusedDisplay<'x> {
 impl fmt::Display for CodeRefusedDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.refused {
-            CodeRefused::Unbound(BinderSymbol::Key(key)) => {
+            CodeRefused::Unbound {
+                name: BinderSymbol::Key(key),
+                ..
+            } => {
                 write!(f, "unbound key ({})", self.symbols.display(key.symbol()))
             }
-            CodeRefused::Unbound(name) => {
+            CodeRefused::Unbound { name, .. } => {
                 write!(f, "unbound name '{}'", self.symbols.display(name.symbol()))
             }
-            CodeRefused::QuantifiedRead(name) => write!(
+            CodeRefused::QuantifiedRead { name, .. } => write!(
                 f,
                 "`{}` is quantified, so it is read only at the head of a call; wrap it in an \
                  unquantified `FN` to pass it",

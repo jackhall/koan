@@ -29,7 +29,7 @@ use super::application::{
 };
 use super::heads::{
     applied, closed_variant, constructed_upper, declared_member, head_params, pinned, shown_view,
-    signature_lacks, signature_value, tag_union, variants,
+    signature_lacks, signature_value, signature_value_below, tag_union, variants,
 };
 use super::typed::rebuilt_scheme;
 
@@ -119,8 +119,9 @@ pub enum Rule {
     /// A type under the field `name` of every value above operand 0, its lower end: a record's
     /// field type, `Never` where it names no such field. One output.
     FieldUnder(BinderSymbol),
-    /// Operand 0 itself where a value of it names fields — a record or a signature — so a field
-    /// read narrows its need to a record holding the label. One output; no answer otherwise.
+    /// Operand 0 itself where a value of it names fields — a record or a signature — or where it
+    /// is an erasing type, an opaque value's lower end, so a field read narrows its need to a
+    /// record holding the label. One output; no answer otherwise.
     Fielded,
     /// Operand 0 itself where it is a record naming no field `name`, or a signature declaring no
     /// member `name` ([`signature_lacks`]): what a field or member read whose need drops its
@@ -130,6 +131,11 @@ pub enum Rule {
     /// ([`signature_value`]): a read through a type a binding decides. One output, `Any` where it
     /// declares the member at a scheme; no answer where it declares no such member.
     SignatureValue(ValueSymbol),
+    /// The lower end of a read of the value member `name` through a module under the signature
+    /// operand 0 ([`signature_value_below`]): what a retype to [`SignatureValue`](Self::SignatureValue)'s
+    /// output re-stamps at, `Never` where it declares the member at a scheme, read by value. One
+    /// output; no answer where it declares no such member.
+    SignatureValueBelow(ValueSymbol),
     /// `(head argument)` over a head written over names, operands its ends `[lower, upper]`, the
     /// argument's, then the `Result` family: a read where a binding gives a container
     /// ([`read_closed`]), a call by name where it gives a function ([`call_closed`]), else
@@ -184,6 +190,7 @@ impl Rule {
             | Rule::Fielded
             | Rule::Lacks(_)
             | Rule::SignatureValue(_)
+            | Rule::SignatureValueBelow(_)
             | Rule::MemberInstance { .. }
             | Rule::Wanted
             | Rule::View
@@ -246,7 +253,7 @@ impl Rule {
                     DeclaredType::Type(shape) => DeclaredType::Type(Parametric::from(*shape)),
                     DeclaredType::Scheme(scheme) => DeclaredType::Scheme(*scheme),
                 };
-                let judged = judge_by_class(types, scratch, shape, &arguments);
+                let judged = judge_by_class(types, scratch, shape, &[], &arguments);
                 let mut outputs = BumpVec::new_in(scratch);
                 match (judged.solve.intervals(), shape) {
                     (Some(intervals), _) => {
@@ -352,6 +359,9 @@ impl Rule {
             (Rule::SignatureValue(name), [DeclaredType::Type(signature)]) => {
                 signature_value(types, scratch, *signature, name)?
             }
+            (Rule::SignatureValueBelow(name), [DeclaredType::Type(signature)]) => {
+                signature_value_below(types, scratch, *signature, name)?
+            }
             (Rule::Lacks(name), [DeclaredType::Type(ty)]) => match types.node(*ty) {
                 TypeNode::Record { fields } if fields.get(name.symbol()).is_none() => *ty,
                 _ if signature_lacks(types, (*ty).into(), name) => *ty,
@@ -362,6 +372,9 @@ impl Rule {
                 | TypeNode::Signature { .. }
                 | TypeNode::SignatureApply { .. }
                 | TypeNode::SignatureMeet { .. } => *ty,
+                // No value carries an erasing type: a lower end at one is an opaque value's, which
+                // a read needs to name the field as a record would, and so never does.
+                _ if crate::values::erasing(types, scratch, *ty) => *ty,
                 _ => return None,
             },
             (
@@ -382,6 +395,10 @@ impl Rule {
                     lower: *lower,
                     upper: *upper,
                 };
+                // An opaque head is applied nowhere: the read refuses, as the load refuses it.
+                if crate::values::held_opaque(types, scratch, head.into()) {
+                    return None;
+                }
                 let applied = applied_closed(types, scratch, *result, head, payload)?;
                 return Some(scratch.alloc_slice_copy(&[applied.lower, applied.upper]));
             }
@@ -556,7 +573,10 @@ impl Rule {
             }
             // Every binding's module lies under the operand's bound, so declares the member at most
             // where the bound does; `Any` where the bound declares none.
-            (Rule::SignatureValue(name), [DeclaredType::Type(ty)]) => {
+            (
+                Rule::SignatureValue(name) | Rule::SignatureValueBelow(name),
+                [DeclaredType::Type(ty)],
+            ) => {
                 let bound = bound_above(types, scratch, *ty);
                 let read = signature_value(types, scratch, bound, *name);
                 (KType::NEVER, read.unwrap_or(KType::ANY))
@@ -680,6 +700,11 @@ impl Rule {
             }
             (Rule::SignatureValue(name), [signature]) => {
                 write!(f, "(VALUE {} OF ", symbols.display(name.symbol()))?;
+                shown(f, *signature)?;
+                f.write_str(")")
+            }
+            (Rule::SignatureValueBelow(name), [signature]) => {
+                write!(f, "(VALUE {} BELOW ", symbols.display(name.symbol()))?;
                 shown(f, *signature)?;
                 f.write_str(")")
             }

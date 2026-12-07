@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0279d6e4f04cc82f37d0c1e89bd09810e7493df37b2b6a15aaf14cf3a1f06f40 # shrinks to case = Resumable { key: false, list: false, item: false, module: false, maker: false, picks: false, outer: false, module_at: Counter, local: false, pair: None, both: false, statements: [Call(X)], bound: Bound { elt: None, key: None, item: None, module: None, local: None, outer: None, held: None, built: None } }

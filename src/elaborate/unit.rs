@@ -28,7 +28,7 @@ use std::cell::Cell;
 
 use crate::memory::{BumpAllocator, BumpVec, Lays, collect};
 use crate::parse::quoted_body;
-use crate::parse::{KExpression, Role};
+use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
     Address, AsWritten, BodyShape, Builtins, Callable, CaptureSlot, CaptureSource, Component,
     Coordinate, Elaboration, FunctionGroupMap, ParameterBinding, PathName, Question, Registered,
@@ -531,6 +531,18 @@ pub enum Stop<'o> {
 fn refused<'o>(error: Elaboration, at: SourceRef) -> Stop<'o> {
     match error {
         Elaboration::Unresolved { path, .. } => Stop::Unresolved(path),
+        Elaboration::Erasing {
+            written, binder, ..
+        } => Stop::Refused(ShapeError::Erasing {
+            written,
+            binder,
+            hint: None,
+            at,
+        }),
+        Elaboration::ModuleReturn { .. } => Stop::Refused(ShapeError::ModuleReturn {
+            binder: crate::scope::ErasingBinder::Return,
+            at,
+        }),
         error => Stop::Refused(ShapeError::Type { error, at }),
     }
 }
@@ -631,6 +643,24 @@ where
             ))
         }
     }
+}
+
+/// The type `part`, an argument written as a type — a type name, a sigiled type or a record type —
+/// names where it is read in `shape`: closed, or a lexical variable standing for what a run binds
+/// there, as a run-bound type parameter does. `None` where the load cannot know it. Nothing is
+/// recorded or marked: a call's pin is the load's alone.
+pub fn named<'graph, 'o, C, X>(
+    context: &C,
+    tools: Tools<'_, '_, '_, '_, '_, '_, '_, X>,
+    shape: &'graph BodyShape<'graph>,
+    part: &'graph ExpressionPart<'graph>,
+) -> Option<Parametric>
+where
+    C: TypeContext<'graph, 'o> + ?Sized,
+    X: Knotted,
+{
+    let reader = Reader::new(context, tools, shape);
+    type_expression(part, &reader, tools.types, tools.scratch).ok()
 }
 
 /// Refuse the first `MATCH … WITH` guard among `shape`'s `expressions`, in program order, that
@@ -1011,6 +1041,7 @@ fn ranked(
             scratch,
             view.group.names,
             view.group.bounds,
+            view.group.binding,
             &written,
             classes,
             ret,
@@ -1058,8 +1089,9 @@ where
 
 /// The callable `body`'s own group as its body reads it, read off its type `typed`, by group
 /// order: the group's variable `i` is the lexical variable of the name it is, at that name's
-/// shape level; each bound over an encloser's names at its upper end. Empty where the callable writes no `FOR ALL` group or the load did not
-/// type it.
+/// shape level — a `FOR ALL` name's, or the type parameter whose slot binds it — each bound over
+/// an encloser's names at its upper end. Empty where the callable's group is empty or the load did
+/// not type it.
 pub fn own_levels<'graph, 'o, C, X>(
     context: &C,
     tools: Tools<'_, '_, '_, '_, '_, '_, '_, X>,
@@ -1077,10 +1109,6 @@ where
         Static::Rigid { value, .. } => (value.quantifier_map, value.ktype),
         Static::Unknown => return &[],
     };
-    let form = body.form().expect("a callable body sits in its form");
-    if !writes_for_all(form) {
-        return &[];
-    }
     let bounds = match ktype {
         DeclaredType::Scheme(scheme) => scheme.group(types).bounds,
         // An empty group binds nothing.
@@ -1099,7 +1127,7 @@ where
         let name = name.expect("each variable of the group is a name the declaration wrote");
         let (slot, _) = body
             .slot(BinderSymbol::Type(name))
-            .expect("a `FOR ALL` name has its slot");
+            .expect("a group's name has its slot");
         let address = Address::Slot(slot);
         let level = (context.shapes().level(body.segment(), address))
             .expect("a `FOR ALL` name has its level");
@@ -1177,13 +1205,4 @@ fn located(
     source_of(shape, statement, error.site())
         .or_else(|| source_of(shape, statement, site))
         .unwrap_or(statement.source)
-}
-
-/// Whether a callable's declaration writes a `FOR ALL` group — whose names its body reads as
-/// lexical variables of its own.
-fn writes_for_all(declaration: &KExpression<'_>) -> bool {
-    declaration
-        .cache()
-        .builtin_shape()
-        .is_some_and(|shape| shape.roles().any(|role| role == Role::Quantifiers))
 }

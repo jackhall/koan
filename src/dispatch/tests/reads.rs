@@ -107,9 +107,13 @@ fn a_record_naming_neither_bound_is_refused_where_the_load_can_tell_and_faults_o
         "load: <test>:1:7: :(LIST OF Number) can never be read by :{from :Str}"
     );
     assert_eq!(
-        run("LET f = (FN :{b :{v :Any}} -> Any = #([1 2] b.v))\nPRINT (f {b = {v = {x = 1}}})"),
+        run("LET f = (FN :{b :{v :(:{x :Number} | Number)}} -> \
+             (Result {Ok = :((LIST OF Number) | Number), Error = Number}) = #([1 2] b.v))\nPRINT (f {b = {v = {x = 1}}})"),
         "error: :(LIST OF Number) is read by a `Number` or by a slice record naming `from` or \
-         `to` as `Number`s, not by :{x :Number}\n  in :(FN :{b :{v :Any}} -> Any) (f {b = {v = {x = 1}}}) at <test>:2:7"
+         `to` as `Number`s, not by :{x :Number}\n  in :(FN :{b :{v :(:{x :Number} | Number)}} -> \
+         :((Error {Ok = :((LIST OF Number) | Number), Error = Number}) | \
+         (Ok {Ok = :((LIST OF Number) | Number), Error = Number}))) \
+         (f {b = {v = {x = 1}}}) at <test>:2:7"
     );
 }
 
@@ -117,24 +121,27 @@ fn a_record_naming_neither_bound_is_refused_where_the_load_can_tell_and_faults_o
 fn a_dict_applied_to_a_key_looks_it_up() {
     let source = "LET d = {\"a\": 1, \"b\": 2}\n\
                   PRINT (d \"b\")\nPRINT (d \"z\")\n\
-                  LET f = (FN :{b :{k :Any}} -> Any = #(d b.k))\n\
+                  LET f = (FN :{b :{k :(Number | Str | (LIST OF Number))}} -> \
+                  (Result {Ok = Number, Error = :(Number | Str | (LIST OF Number))}) = \
+                  #(d b.k))\n\
                   PRINT (f {b = {k = 7}})\nPRINT (f {b = {k = \"a\"}})\nPRINT (f {b = {k = [1]}})";
     let expected = [
         ok("Number", "2"),
         error("Str", "z"),
-        error("Number", "7"),
-        ok("Number", "1"),
-        "error: :(LIST OF Number) cannot be a dict key\n  in :(FN :{b :{k :Any}} -> Any) \
+        ":(Error {Ok = Number, Error = :((LIST OF Number) | Number | Str)})(7)".to_string(),
+        ":(Ok {Ok = Number, Error = :((LIST OF Number) | Number | Str)})(1)".to_string(),
+        "error: :(LIST OF Number) cannot be a dict key\n  in :(FN :{b :{k :((LIST OF Number) | \
+         Number | Str)}} -> :((Error {Ok = Number, Error = :((LIST OF Number) | Number | Str)}) | \
+         (Ok {Ok = Number, Error = :((LIST OF Number) | Number | Str)}))) \
          (f {b = {k = [1]}}) at <test>:7:7"
             .to_string(),
     ];
     assert_eq!(run(source), expected.join("\n"));
-    // A key declared `Any` is the name of the type it carries, which a call the text fixes passes
-    // it: the load reads the dict as a fresh load reads it, and refuses a key outside its key type.
+    // A slot declared `Any` is refused at load: it erases what it holds.
     assert_eq!(
-        run("LET d = {\"a\": 1}\nLET f = (FN :{k :Any} -> Any = #(d k))\nPRINT (f {k = 7})"),
-        "load: <test>:2:33: :(MAP Str -> Number) can never be read by Number\n  \
-         in (f {k = 7}) at <test>:3:7"
+        run("LET d = {\"a\": 1}\nLET f = (FN :{k :Any} -> Number = #(1))\nPRINT (f {k = 7})"),
+        "load: <test>:2:18: Any erases what it holds, so no slot is declared at it; declare a \
+         `FOR ALL` name for this slot"
     );
     assert_eq!(
         run("PRINT ({\"a\": 1} 5)"),
@@ -185,8 +192,8 @@ fn the_load_types_a_read_from_both_ends_of_its_head() {
         format!(":({})", result("Number", "Str"))
     );
     assert_eq!(
-        read("LET f = (FN :{k :Any} -> Any = #(d k))\nLET r = (d (f {k = \"k\"}))"),
-        format!(":({})", result("Number", "Any"))
+        read("LET f = (FN :{k :Str} -> Str = #(k))\nLET r = (d (f {k = \"k\"}))"),
+        format!(":({})", result("Number", "Str"))
     );
 }
 
@@ -280,12 +287,13 @@ fn the_load_types_a_read_of_code_as_code() {
 /// compares as it did.
 #[test]
 fn a_read_of_code_crosses_its_frame_flat() {
-    let source = "LET k = 2\nLET f = (FN :{} -> Any = #((LET q = #((PRINT 1) (PRINT $k))) (q {from = 1})))\n\
+    let source = "LET k = 2\nLET f = (FN :{} -> (Result {Ok = Code, Error = Number}) = \
+                  #((LET q = #((PRINT 1) (PRINT $k))) (q {from = 1})))\n\
                   LET r = (f {})\nPRINT r\nPRINT (r == (f {}))";
     assert_eq!(
         run(source),
         [
-            ok(":(UNBUILT Expression)", "(PRINT $k)"),
+            ":(Ok {Ok = Code, Error = Number})((PRINT $k))".to_string(),
             "true".to_string()
         ]
         .join("\n")
@@ -308,7 +316,7 @@ fn result(error: &str, ok: &str) -> String {
     format!(":((Error {{Error = {error}, Ok = {ok}}}) | (Ok {{Error = {error}, Ok = {ok}}}))")
 }
 
-/// `body`, the body of `EXPR FOR ALL #{<bound>} #(AT xs :<variable>) -> Any`, each of its binders
+/// `body`, the body of `EXPR FOR ALL #{<bound>} #(AT xs :<variable>) -> Number`, each of its binders
 /// rendered by `inspect`.
 fn over_variable<R>(
     bound: &str,
@@ -316,7 +324,7 @@ fn over_variable<R>(
     inspect: impl FnOnce(&dyn Fn(&str) -> String) -> R,
 ) -> R {
     let source = format!(
-        "EXPR FOR ALL #{{{bound}}} #(AT xs :{}) -> Any = #(\n  {body}\n  1\n)",
+        "EXPR FOR ALL #{{{bound}}} #(AT xs :{}) -> Number = #(\n  {body}\n  1\n)",
         bound.split(':').next().expect("a variable")
     );
     loaded(&source, |program| {
@@ -334,16 +342,17 @@ fn a_head_typed_by_a_list_bounded_variable_reads_its_element() {
     });
     let refusal = |argument: &str| {
         run(&format!(
-            "EXPR FOR ALL #{{Ll: :(LIST OF Number)}} #(AT xs :Ll) -> Any = #((xs {argument}))"
+            "EXPR FOR ALL #{{Ll: :(LIST OF Number)}} #(AT xs :Ll) -> \
+             (Result {{Ok = Number, Error = Number}}) = #((xs {argument}))"
         ))
     };
     assert_eq!(
         refusal("\"a\""),
-        "load: <test>:1:63: :(LIST OF Number) can never be read by Str"
+        "load: <test>:1:98: :(LIST OF Number) can never be read by Str"
     );
     assert_eq!(
         refusal("{x = 1}"),
-        "load: <test>:1:63: :(LIST OF Number) can never be read by :{x :Number}"
+        "load: <test>:1:98: :(LIST OF Number) can never be read by :{x :Number}"
     );
     // Over a closed list the refusal reads alike.
     assert_eq!(
@@ -351,11 +360,10 @@ fn a_head_typed_by_a_list_bounded_variable_reads_its_element() {
         "load: <test>:2:7: :(LIST OF Number) can never be read by Str"
     );
     assert_eq!(
-        run(
-            "EXPR FOR ALL #{Ll: :(LIST OF Number)} #(AT xs :Ll) -> Any = #((xs 0))\n\
-             PRINT (AT [5, 6])"
-        ),
-        ok("Number", "5")
+        run("EXPR FOR ALL #{Ll: :(LIST OF Number)} #(AT xs :Ll) -> \
+             (Result {Ok = Number, Error = Number}) = #((xs 0))\n\
+             PRINT (AT [5, 6])"),
+        ":(Ok {Ok = Number, Error = Number})(5)"
     );
 }
 
@@ -375,15 +383,15 @@ fn a_head_typed_by_a_dict_bounded_variable_reads_its_value() {
         );
     });
     assert_eq!(
-        run("EXPR FOR ALL #{Dd: :(MAP Str -> Number)} #(AT d :Dd) -> Any = #((d 1))"),
-        "load: <test>:1:65: :(MAP Str -> Number) can never be read by Number"
+        run("EXPR FOR ALL #{Dd: :(MAP Str -> Number)} #(AT d :Dd) -> \
+             (Result {Ok = Number, Error = Str}) = #((d 1))"),
+        "load: <test>:1:97: :(MAP Str -> Number) can never be read by Number"
     );
     assert_eq!(
-        run(
-            "EXPR FOR ALL #{Dd: :(MAP Str -> Number)} #(AT d :Dd) -> Any = #((d \"k\"))\n\
-             PRINT (AT {\"k\": 3})"
-        ),
-        ok("Number", "3")
+        run("EXPR FOR ALL #{Dd: :(MAP Str -> Number)} #(AT d :Dd) -> \
+             (Result {Ok = Number, Error = Str}) = #((d \"k\"))\n\
+             PRINT (AT {\"k\": 3})"),
+        ":(Ok {Ok = Number, Error = Str})(3)"
     );
 }
 
@@ -413,7 +421,7 @@ fn a_head_no_bound_makes_a_container_routes_by_name_at_run() {
     });
     assert!(
         run(
-            "EXPR FOR ALL #{Rec: :{x :Number}} #(RR r :Rec) -> Any = #((r 0))\n\
+            "EXPR FOR ALL #{Rec: :{x :Number}} #(RR r :Rec) -> Number = #((r 0))\n\
              PRINT (RR {x = 1})"
         )
         .starts_with("error: :{x :Number} is not callable")
@@ -422,17 +430,76 @@ fn a_head_no_bound_makes_a_container_routes_by_name_at_run() {
                    MODULE ints = ((LET zero = 0))\n";
     assert!(
         run(&format!(
-            "{counter}EXPR FOR ALL #{{Mod: Counter}} #(MM m :Mod) -> Any = #((m 0))\n\
+            "{counter}EXPR FOR ALL #{{Mod: Counter}} #(MM m :Mod) -> Number = #((m 0))\n\
              PRINT (MM (ints :| Counter))"
         ))
         .starts_with("error: SIG (Carrier: Carrier, zero: Carrier) is not callable")
     );
     let lists = "SIG Lists FOR ALL #{Xs: :(LIST OF Number)} = #[(VAL xs :Xs)]\n";
     loaded(
-        &format!("{lists}EXPR #(LL l :Lists) -> Any = #(\n  LET y = ((l.xs) \"a\")\n  y\n)"),
+        &format!(
+            "{lists}EXPR #(LL l :Lists) -> Number = #(\n  LET y = ((l.xs) \"a\")\n  1\n)
+"
+        ),
         |program| {
             let ll = super::generic::expressed(program, program.shape(), "LL");
             assert_eq!(binder(program, ll, "y"), "Any");
         },
+    );
+}
+
+#[test]
+fn fault_is_a_nominal_over_its_record() {
+    let program = "\
+EXPR #(KIND fault :Fault) -> Str = #(fault.kind)
+LET f = (Fault {message = \"m\", kind = \"Shape\", file = \"f\", span = {path = [0], from = 0, to = 1}})
+PRINT f.kind
+PRINT (KIND f)
+PRINT f.span.path";
+    assert_eq!(run(program), "Shape\nShape\n[0]");
+}
+
+#[test]
+fn a_record_is_no_fault_without_construction() {
+    let program = "\
+EXPR #(KIND fault :Fault) -> Str = #(fault.kind)
+PRINT (KIND {message = \"m\", kind = \"Shape\", file = \"f\", span = {path = [0], from = 0, to = 1}})";
+    assert_eq!(
+        run(program),
+        "load: <test>:2:7: no overload of `KIND _` admits this argument:\n  \
+         :{message :Str kind :Str file :Str span :{path :(LIST OF Number) from :Number to :Number}}, \
+         which can never satisfy Fault"
+    );
+}
+
+#[test]
+fn code_read_by_a_path_reads_each_index_then_slices() {
+    let program = "\
+LET code = #((PRINT \"inside\") (PRINT (4 + missing)))
+PRINT (MATCH (code {path = [1, 1], from = 2, to = 3}) UNDER Result WITH #{
+  Ok: (it)
+  Error: (#(none))
+})
+PRINT (code {path = [5], from = 0, to = 1})
+PRINT (code {path = [-1], from = 0, to = 1})";
+    assert_eq!(
+        run(program),
+        "missing\n:(Error {Error = Number, Ok = Never})(5)\n:(Error {Error = Number, Ok = Never})(-1)"
+    );
+}
+
+#[test]
+fn a_path_that_is_no_list_of_numbers_refuses_the_load() {
+    assert_eq!(
+        run("LET code = #(a)\nPRINT (code {path = \"x\", from = 0, to = 1})"),
+        "load: <test>:2:7: Identifier can never be read by :{path :Str from :Number to :Number}"
+    );
+}
+
+#[test]
+fn a_path_beside_a_list_is_ignored() {
+    assert_eq!(
+        run("PRINT ([1, 2, 3] {path = [9], from = 0, to = 1})"),
+        run("PRINT ([1, 2, 3] {from = 0, to = 1})")
     );
 }

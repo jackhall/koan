@@ -31,15 +31,15 @@ fn member_reads_through_one_path_share_a_type() {
     let view = "LET v = (ints :| Counter)\nLET s = (SAME v.zero AND (v.succ {x = v.zero}))\n";
     assert_eq!(same(view), "selected");
     assert_eq!(run(&format!("{COUNTER}{view}PRINT s")), "Carrier(0)");
-    let step = "LET step = (FN :{m :Counter} -> Any = \
-                #(LET s = (SAME m.zero AND (m.succ {x = m.zero}))))\n";
+    let step = "LET step = (FN :{m :Counter} -> Str = \
+                #((LET s = (SAME m.zero AND (m.succ {x = m.zero}))) (PRINT s)))\n";
     loaded(&format!("{COUNTER}{step}"), |program| {
         let step = body(program, program.shape(), "step");
         assert_eq!(let_narrowing(program, step, "s"), "selected");
     });
     assert_eq!(
         run(&format!(
-            "{COUNTER}{step}PRINT (step {{m = (ints :| Counter)}})\nPRINT (step {{m = ints}})"
+            "{COUNTER}{step}(step {{m = (ints :| Counter)}})\n(step {{m = ints}})"
         )),
         "Carrier(0)\n0"
     );
@@ -50,13 +50,13 @@ fn member_reads_through_one_path_share_a_type() {
 /// the module each call passes, so the selected candidate's points close at the run.
 #[test]
 fn a_path_through_a_module_parameter_closes_under_the_frames_binding() {
-    let step = "LET step = (FN :{m :Counter} -> Any = \
-                #(LET s = (SAME m.zero AND (m.succ {x = m.zero}))))\n";
+    let step = "LET step = (FN :{m :Counter} -> Str = \
+                #((LET s = (SAME m.zero AND (m.succ {x = m.zero}))) (PRINT s)))\n";
     crate::scope::REBOUND.with(|count| count.set(0));
     crate::scope::RIGID_AT_RUN.with(|count| count.set(0));
     assert_eq!(
         run(&format!(
-            "{COUNTER}{step}PRINT (step {{m = (ints :| Counter)}})\nPRINT (step {{m = ints}})"
+            "{COUNTER}{step}(step {{m = (ints :| Counter)}})\n(step {{m = ints}})"
         )),
         "Carrier(0)\n0"
     );
@@ -75,7 +75,7 @@ fn a_path_through_a_parameters_member_closes_under_the_frames_binding() {
                   MODULE ints = ((LET zero = 0))\n\
                   SIG Outer = #[(VAL inner :Counter)]\n\
                   MODULE outer = ((LET inner = ints))\n\
-                  EXPR #(INNER o :Outer) -> Any = #(ECHO o.inner)\n\
+                  EXPR #(INNER o :Outer) -> Number = #(ECHO o.inner)\n\
                   PRINT (INNER outer)";
     crate::scope::REBOUND.with(|count| count.set(0));
     crate::scope::RIGID_AT_RUN.with(|count| count.set(0));
@@ -148,7 +148,8 @@ fn two_paths_compare_by_their_content_trees() {
     loaded(
         &format!(
             "{COUNTER}LET v = (ints :| Counter)\n\
-             LET f = (FN :{{p :Counter}} -> Any = #(LET s = (SAME p.zero AND v.zero)))"
+             LET f = (FN :{{p :Counter}} -> Number = \
+             #((LET s = (SAME p.zero AND v.zero)) (0)))"
         ),
         |program| {
             let f = body(program, program.shape(), "f");
@@ -165,17 +166,17 @@ const ORDERED: &str = "SIG Ordered = #[(VAL compare :Number)]\n\
                        SIG Collection FOR ALL #[Set] = #[(VAL empty :Set)]\n\
                        SIG Zeroed FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
                        EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n\
-                       EXPR #(MAKESET elem :Ordered) -> Module = #(\n  \
+                       EXPR #(MAKESET elem :Ordered) -> Collection = #(\n  \
                        (MODULE built OVER #[elem] = (LET empty = [elem.compare]))\n  \
                        (built :| Collection))\n\
-                       EXPR #(CONSTANT elem :Ordered) -> Module = #(\n  \
+                       EXPR #(CONSTANT elem :Ordered) -> Collection = #(\n  \
                        (MODULE built = (LET empty = [0]))\n  \
                        (built :| Collection))\n\
-                       EXPR #(BUILD elem :Ordered) -> Module = #(\n  \
+                       EXPR #(BUILD elem :Ordered) -> Zeroed = #(\n  \
                        (LET start = elem.compare)\n  \
                        (MODULE built OVER #[start] = (LET zero = start))\n  \
                        (built :| Zeroed))\n\
-                       EXPR #(PICK elem :Ordered) -> Module = #(\n  \
+                       EXPR #(PICK elem :Ordered) -> Collection = #(\n  \
                        (MODULE built OVER #[elem] = (LET empty = elem))\n  \
                        (built :| Collection))\n";
 
@@ -212,7 +213,7 @@ fn a_path_through_a_call_is_the_carrier_the_run_computes() {
 /// own, `(built :| Collection)` on the body's one line, is the view, not its operand.
 #[test]
 fn a_functor_body_on_one_line_unfolds_to_its_view() {
-    let functor = "EXPR #(ONELINE elem :Ordered) -> Module = \
+    let functor = "EXPR #(ONELINE elem :Ordered) -> Collection = \
                    #((MODULE built OVER #[elem] = (LET empty = [elem.compare])) \
                    (built :| Collection))\n";
     assert_eq!(
@@ -243,7 +244,7 @@ fn a_leaf_a_call_binds_keys_its_path_on_the_arguments() {
 #[test]
 fn a_view_of_closures_that_call_each_other_has_its_carrier_at_load() {
     let source = "SIG Hh FOR ALL #[Carrier] = #[(VAL h :(FN :{n :Carrier} -> Carrier))]\n\
-                  EXPR #(PAIRED base :Number) -> Module = #(\n  \
+                  EXPR #(PAIRED base :Number) -> Hh = #(\n  \
                   (LET f = (FN :{n :Number} -> Number = #(g {n = n})))\n  \
                   (LET g = (FN :{n :Number} -> Number = #(f {n = base})))\n  \
                   MODULE m OVER #[f g] = (LET h = f))\n\
@@ -266,9 +267,9 @@ fn a_view_of_closures_that_call_each_other_has_its_carrier_at_load() {
 fn a_type_through_an_inline_call_over_a_leaf_refuses_the_load() {
     assert_eq!(
         run(&format!(
-            "{ORDERED}EXPR #(USE p :Ordered) -> Any = #(LET x :((PICK p).Set) = 1)"
+            "{ORDERED}EXPR #(USE p :Ordered) -> Number = #(LET x :((PICK p).Set) = 1)"
         )),
-        "load: <test>:20:43: this type reads a member of a module built by a call written in \
+        "load: <test>:20:46: this type reads a member of a module built by a call written in \
          place, and a call in a type is never made; bind the call with `LET` to name its type"
     );
 }
@@ -279,10 +280,10 @@ fn a_type_through_an_inline_call_over_a_leaf_refuses_the_load() {
 fn a_type_through_an_inline_call_after_an_unknown_refuses_the_load() {
     assert_eq!(
         run(&format!(
-            "{ORDERED}EXPR FOR ALL #[Elt] #(USE p :Ordered AND e :Elt) -> Any = \
+            "{ORDERED}EXPR FOR ALL #[Elt] #(USE p :Ordered AND e :Elt) -> Number = \
              #(LET t = :{{a :(Elt & Number) b :((PICK p).Set)}})"
         )),
-        "load: <test>:20:93: this type reads a member of a module built by a call written in \
+        "load: <test>:20:96: this type reads a member of a module built by a call written in \
          place, and a call in a type is never made; bind the call with `LET` to name its type"
     );
 }
@@ -336,7 +337,7 @@ fn a_quantified_member_through_a_module_is_instanced_where_the_load_names_its_pa
         format!("LET held = (LOOSE m)\n  {wanted} = held.apply"),
     ] {
         let via =
-            format!("EXPR #(VIA m :Mapper) -> Any = #(\n  {held}\n  go {{x = 1, y = 2}}\n)\n");
+            format!("EXPR #(VIA m :Mapper) -> Number = #(\n  {held}\n  go {{x = 1, y = 2}}\n)\n");
         assert_eq!(
             run(&format!("{MAPPER}{via}PRINT (VIA nums)")),
             "2",
@@ -357,7 +358,7 @@ fn a_quantified_member_through_a_module_is_instanced_where_the_load_names_its_pa
 /// question the call's module answers: `nums` takes a `Number` where `strs` cannot.
 #[test]
 fn a_quantified_member_over_a_parameter_s_path_is_instanced_where_the_module_binds() {
-    let direct = "EXPR #(DIRECT m :Mapper) -> Any = \
+    let direct = "EXPR #(DIRECT m :Mapper) -> :(FN :{x :Number, y :Number} -> Number) = \
                   #(LET go :(FN :{x :Number, y :Number} -> Number) = m.apply)\n";
     assert_eq!(
         run(&format!("{MAPPER}{direct}PRINT (DIRECT nums)")),
@@ -375,11 +376,12 @@ fn a_quantified_member_over_a_parameter_s_path_is_instanced_where_the_module_bin
 /// declaring that module does: `USEIT nums` pins `Carrier` where the code reads `$m`.
 #[test]
 fn a_quantified_member_through_a_spliced_module_parameter_is_instanced_under_the_call() {
-    let wanted = "LET go :(FN :{x :Number, y :Number} -> Number)";
+    let fun = ":(FN :{x :Number, y :Number} -> Number)";
+    let wanted = format!("LET go {fun}");
     assert_eq!(
         run(&format!(
-            "{MAPPER}EXPR #(USEIT m :Mapper) -> Any = \
-             #(EVAL #({wanted} = $m.apply) -> Any)\nPRINT (USEIT nums)"
+            "{MAPPER}EXPR #(USEIT m :Mapper) -> {fun} = \
+             #(EVAL #({wanted} = $m.apply) -> {fun})\nPRINT (USEIT nums)"
         )),
         ":(FN :{x :Number y :Number} -> Number)"
     );
@@ -388,7 +390,7 @@ fn a_quantified_member_through_a_spliced_module_parameter_is_instanced_under_the
 #[test]
 fn each_open_path_reads_back_its_tree() {
     let source = format!(
-        "{ORDERED}EXPR #(USE p :Ordered) -> Any = #(LET x :(p.Carrier) = 1)\n\
+        "{ORDERED}EXPR #(USE p :Ordered) -> Number = #(LET x :(p.Carrier) = 1)\n\
          LET one = (asc :| Ordered)\nLET a = (BUILD one)\nLET z = a.zero"
     );
     loaded(&source, |program| {
@@ -427,7 +429,12 @@ fn each_open_path_reads_back_its_tree() {
         // that site: `MAKESET`'s and `PICK`'s `Set`, and `BUILD`'s own `Carrier`.
         let mut rest: Vec<_> = trees
             .map(|(held, tree)| {
-                let Tree::View { source, .. } = tree else {
+                // A call is retyped to the signature its function declares, over the view.
+                let viewed = match tree {
+                    Tree::Retyped { source, .. } => *source,
+                    tree => tree,
+                };
+                let Tree::View { source, .. } = viewed else {
                     panic!("a view: {tree:?}");
                 };
                 assert!(!source.closed());
@@ -447,16 +454,16 @@ const FUNCTORS: &str = "SIG Counter FOR ALL #[Carrier] = \
                         #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]\n\
                         SIG Zeroed FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
                         EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n\
-                        EXPR #(WRAP p :Counter) -> Module = #(\n  \
+                        EXPR #(WRAP p :Counter) -> Counter = #(\n  \
                         (MODULE built OVER #[p] = ((LET zero = p.zero) (LET succ = p.succ)))\n  \
                         (built :| Counter))\n\
-                        EXPR #(BUILD p :Counter) -> Module = #(\n  \
+                        EXPR #(BUILD p :Counter) -> Zeroed = #(\n  \
                         (LET start = p.zero)\n  \
                         (MODULE built OVER #[start] = (LET zero = start))\n  \
                         (built :| Zeroed))\n\
-                        EXPR #(HOLD p :Counter) -> Module = #(p :| Counter)\n\
-                        LET step = (FN :{x :Any} -> Number = #(7))\n\
-                        EXPR #(LIFT f :(FN :{x :Number} -> Number)) -> Module = #(\n  \
+                        EXPR #(HOLD p :Counter) -> Counter = #(p :| Counter)\n\
+                        LET step = (FN :{x :(Number | Str)} -> Number = #(7))\n\
+                        EXPR #(LIFT f :(FN :{x :Number} -> Number)) -> Counter = #(\n  \
                         (MODULE built OVER #[f] = ((LET zero = 0) (LET succ = f)))\n  \
                         (built :| Counter))\n";
 
@@ -643,7 +650,7 @@ fn a_class_is_reachable_through_a_captured_holder_in_any_order() {
             "{COUNTER}LET outer = (FN :{{m :Counter}} -> Str = #(\n  \
              (LET v = (m :| Counter))\n  (LET w = (m :| Counter))\n  \
              (LET x0 :(v.Carrier) = v.zero)\n  {before}\n  \
-             (LET inner = (FN :{{k :Any}} -> Any = #((LET q = w) (LET z = x0) (z))))\n  \
+             (LET inner = (FN :{{k :Number}} -> (v.Carrier) = #((LET q = w) (LET z = x0) (z))))\n  \
              {after}\n  \"done\"))"
         )
     };
@@ -670,7 +677,7 @@ fn a_class_is_reachable_through_a_member_of_a_captured_module() {
         "{COUNTER}LET outer = (FN :{{m :Counter}} -> Str = #(\n  \
          (MODULE box OVER #[m] = (LET v = (m :| Counter)))\n  \
          (LET x0 :(box.v.Carrier) = box.v.zero)\n  \
-         (LET inner = (FN :{{k :Any}} -> Any = #((LET q = box) (LET z = x0) (z))))\n  \"done\"))"
+         (LET inner = (FN :{{k :Number}} -> (box.v.Carrier) = #((LET q = box) (LET z = x0) (z))))\n  \"done\"))"
     );
     let z = loaded(&source, |program| {
         let outer = body(program, program.shape(), "outer");
@@ -691,7 +698,7 @@ fn a_class_is_reachable_through_a_nested_member_chain() {
         "{COUNTER}LET outer = (FN :{{m :Counter}} -> Str = #(\n  \
          (MODULE outerbox OVER #[m] = (MODULE box OVER #[m] = (LET v = (m :| Counter))))\n  \
          (LET x0 :(outerbox.box.v.Carrier) = outerbox.box.v.zero)\n  \
-         (LET inner = (FN :{{k :Any}} -> Any = #((LET q = outerbox) (LET z = x0) (z))))\n  \
+         (LET inner = (FN :{{k :Number}} -> (outerbox.box.v.Carrier) = #((LET q = outerbox) (LET z = x0) (z))))\n  \
          \"done\"))"
     );
     let z = loaded(&source, |program| {
@@ -722,7 +729,7 @@ fn a_type_over_an_open_name_and_a_path_past_the_chain_is_left_for_its_eval() {
 fn a_path_inside_a_root_written_in_place_resolves_before_the_root() {
     let refused = |pin: &str| {
         run(&format!(
-            "{COUNTER}EXPR #(SUBJECT m :Module) -> Any = #(\n  \
+            "{COUNTER}EXPR #(SUBJECT m :Module) -> Type = #(\n  \
              LET Typed = :((ints :| (Counter WITH {{Carrier = {pin}}})).Carrier)\n  Typed\n)\n\
              PRINT \"loaded\""
         ))

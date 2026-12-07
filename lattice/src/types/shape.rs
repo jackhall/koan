@@ -139,6 +139,8 @@ pub(super) fn map_slots<'s, 'run, H: Copy>(
 pub(super) struct Shape<'run> {
     pub(super) quantifiers: &'run [TypeSymbol],
     pub(super) bounds: &'run [KType],
+    /// Each variable's binding slot, in group order ([`Group::binding`]).
+    pub(super) binding: &'run [Option<u16>],
     pub(super) elements: Elements<'run, Linked<'run>>,
     pub(super) classes: Classes<'run>,
     pub(super) ret: Linked<'run>,
@@ -163,6 +165,7 @@ impl<'run> Shape<'run> {
         Some(Shape {
             quantifiers: group.names,
             bounds: group.bounds,
+            binding: group.binding,
             elements,
             classes,
             ret,
@@ -191,6 +194,15 @@ impl<'run> Shape<'run> {
     /// The bound of the `index`-th variable of the shape's scheme group.
     pub(super) fn bound(self, index: usize) -> KType {
         self.bounds.get(index).copied().unwrap_or(KType::ANY)
+    }
+
+    /// The group this shape binds.
+    pub(super) fn group(self) -> Group<'run> {
+        Group {
+            names: self.quantifiers,
+            bounds: self.bounds,
+            binding: self.binding,
+        }
     }
 }
 

@@ -33,7 +33,6 @@
 //! See [dispatch/README.md](dispatch/README.md).
 
 mod builtins;
-mod caught;
 mod check;
 mod evaluate;
 // Reached by its tests alone until the load lays its binding graph through it.
@@ -56,7 +55,7 @@ use crate::build::lay::{GraphFacts, GraphKept, Instances};
 use crate::knot::{KBuiltins, KReading, KValue};
 use crate::memory::{BumpAllocator, Writer};
 use crate::parse::{ExpressionPart, KExpression};
-use crate::program::{Catching, Delivered, Evaluated, Evaluator, Language, Owed, Program, Within};
+use crate::program::{Delivered, Evaluated, Evaluator, Language, Owed, Program, Within};
 use crate::scheduler::{Held, Use};
 use crate::scope::{Code, LoadFacts, Segment, ShapeError, Shapes, Store};
 use crate::symbols::{BinderSymbol, SymbolInterner};
@@ -137,8 +136,8 @@ impl Language for Koan {
 /// the step's door, what it owes a frame it finishes, what it runs within, the
 /// node itself and the [`Use`] its value is placed by — beside the chain the step reads and
 /// interns types through, built at the step's entry and never parked, and how far the node got:
-/// its stage, the parts delivered to it so far, what a `TRY` or `CATCH` has copied of a fault, and
-/// what was last delivered, taken where it is read. The evaluator writes the first three back to
+/// its stage, the parts delivered to it so far, and what was last delivered, taken where it is
+/// read. The evaluator writes the first two back to
 /// the [`Node`](crate::program::Node) it was handed.
 struct Evaluation<'step, 'graph, 'here, 'tier, 'reg, 'door, 'scratch> {
     program: &'graph Program<'graph>,
@@ -151,7 +150,6 @@ struct Evaluation<'step, 'graph, 'here, 'tier, 'reg, 'door, 'scratch> {
     types: Chain<'tier, 'here, 'reg, 'door>,
     stage: Cell<u32>,
     received: Cell<&'scratch [Cell<Option<Held<'graph, 'here>>>]>,
-    caught: Cell<Option<Catching<'graph, 'here>>>,
     delivered: Cell<Option<Delivered<'graph, 'here>>>,
 }
 

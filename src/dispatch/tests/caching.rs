@@ -12,7 +12,7 @@ use crate::scope::{BodyShape, ShapeKind};
 use super::super::Koan;
 use super::classes::tutorial_snippets;
 use super::statics::loaded;
-use super::{WRITTEN, output};
+use super::{WRITTEN, output, run};
 use crate::values::BuildBudget;
 
 /// `SIG Counter`, whose head parameter an opaque view hides, `MODULE ints` and `MODULE words`,
@@ -252,7 +252,7 @@ fn member_via_call(length: usize) -> String {
 
 /// `WALK`, a loop handing the rest of the chain on through a call by name and a keyworded tail
 /// call.
-const BY_NAME_WALK: &str = "LET peek = (FN :{link :Any} -> Number = #(1))\n\
+const BY_NAME_WALK: &str = "LET peek = (FN FOR ALL #[Elt] :{link :Elt} -> Number = #(1))\n\
                             EXPR #(WALK m :Counter link :Link) -> Number = \
                             #((LET v = (m :| Counter)) (LET t = (peek {link = (ATTR link next)})) \
                             (WALK m (ATTR link next)))\n\
@@ -263,9 +263,9 @@ const BY_NAME_WALK: &str = "LET peek = (FN :{link :Any} -> Number = #(1))\n\
 fn received_list(length: usize) -> String {
     let items = vec!["1"; length].join(", ");
     format!(
-        "EXPR #(PASS m :Counter xs :Any link :Link) -> Str = \
+        "EXPR FOR ALL #[Elt] #(PASS m :Counter xs :Elt link :Link) -> Str = \
          #((LET v = (m :| Counter)) (PASS m xs (ATTR link next)))\n\
-         EXPR #(PASS m :Counter xs :Any end :Null) -> Str = #(\"done\")\n\
+         EXPR FOR ALL #[Elt] #(PASS m :Counter xs :Elt end :Null) -> Str = #(\"done\")\n\
          PRINT (PASS ints [{items}] chain)"
     )
 }
@@ -544,13 +544,14 @@ fn handoffs(program: &Program<'_>) -> usize {
 #[test]
 fn a_memo_holds_the_digest_of_the_value_its_slot_holds() {
     use crate::knot::module::view::CHECK_SLOT_MEMOS;
-    // `OUTER`'s `cfg :Any` is handed bare to `INNER`'s `cfg`, which binds it at a type of its own.
+    // `OUTER`'s `cfg`, a record with more fields, is handed bare to `INNER`'s `cfg`, which binds it at
+    // a type of its own.
     let restamped = "EXPR #(INNER cfg :{items :(LIST OF Number)}) -> Number = \
                      #((MODULE b OVER #[cfg] = (LET held = cfg)) (LET w = (b :| Holder)) (1))\n\
-                     EXPR #(OUTER cfg :Any) -> Number = \
+                     EXPR #(OUTER cfg :{items :(LIST OF Number) extra :Number}) -> Number = \
                      #((MODULE a OVER #[cfg] = (LET held = cfg)) (LET v = (a :| Holder)) \
                      (INNER cfg))\n\
-                     PRINT (OUTER {items = [1, 2]})";
+                     PRINT (OUTER {items = [1, 2], extra = 0})";
     let sources = [
         format!("{PAIR}PRINT (PAIR [1, 2])"),
         record_loop(2),
@@ -639,7 +640,7 @@ fn a_hops_digest_visits_hold_flat_or_pay_for_the_module_they_view() {
 
 #[test]
 fn a_module_surfaced_read_or_passed_on_digests_nothing() {
-    let source = "LET pass = (FN :{m :Any} -> Number = #(1))\n\
+    let source = "LET pass = (FN :{m :Module} -> Number = #(1))\n\
                   EXPR #(SURFACE link :Link) -> Number = \
                   #((MODULE m OVER #[link] = (LET held = link)) (LET h = m.held) \
                   (USING m SCOPE (LET x = held)) (LET t = (pass {m = m})) \
@@ -871,7 +872,7 @@ fn two_loops_a_frame_asks_for_in_turn_leave_what_the_larger_leaves() {
 fn a_value_retyped_in_a_caching_body_reads_after_the_reset() {
     let source = "EXPR #(MK m :Counter) -> :(Number | (LIST OF (LIST OF Number))) = \
                   #((LET v = (m :| Counter)) ([[1, 2]] :! :(Number | (LIST OF (LIST OF Number)))))\n\
-                  LET twice = (FN :{n :Number} -> Any = #((LET r = (MK ints)) (LET s = (MK ints)) (r)))\n\
+                  LET twice = (FN :{n :Number} -> :(Number | (LIST OF (LIST OF Number))) = #((LET r = (MK ints)) (LET s = (MK ints)) (r)))\n\
                   PRINT (twice {n = 0})";
     assert_eq!(caching(source), 1);
     assert_eq!(ran(1, source).printed, "[[1, 2]]");
@@ -879,15 +880,15 @@ fn a_value_retyped_in_a_caching_body_reads_after_the_reset() {
 
 #[test]
 fn a_closure_a_quote_and_a_member_leave_a_caching_body_and_run_after_the_reset() {
-    let source = "EXPR #(MKCLOSURE m :Counter) -> :(FN :{x :Any} -> Number) = \
-                  #((LET v = (m :| Counter)) (FN :{x :Any} -> Number = #((LET w = [v.zero]) (1))))\n\
+    let source = "EXPR #(MKCLOSURE m :Counter) -> :(FN :{x :Number} -> Number) = \
+                  #((LET v = (m :| Counter)) (FN :{x :Number} -> Number = #((LET w = [v.zero]) (1))))\n\
                   EXPR #(MKQUOTE m :Counter) -> :Code = \
                   #((LET v = (m :| Counter)) (#((LET w = [$v.zero]) (2))))\n\
-                  EXPR #(MKTIED m :Counter) -> :(FN :{x :Any} -> Number) = \
+                  EXPR #(MKTIED m :Counter) -> :(FN :{x :Number} -> Number) = \
                   #((LET v = (m :| Counter)) \
-                  (LET even = (FN :{x :Any} -> Number = #((LET w = [v.zero]) (odd {x = x})))) \
-                  (LET odd = (FN :{x :Any} -> Number = #(3))) (even))\n\
-                  LET run = (FN :{n :Number} -> Any = #(\
+                  (LET even = (FN :{x :Number} -> Number = #((LET w = [v.zero]) (odd {x = x})))) \
+                  (LET odd = (FN :{x :Number} -> Number = #(3))) (even))\n\
+                  LET run = (FN :{n :Number} -> :(LIST OF Number) = #(\
                   (LET f = (MKCLOSURE ints)) (LET q = (MKQUOTE ints)) (LET g = (MKTIED ints)) \
                   (LET again = (MKCLOSURE ints)) \
                   ([(f {x = 0}), (EVAL q -> Number), (g {x = 0})])))\n\
@@ -900,7 +901,7 @@ fn a_closure_a_quote_and_a_member_leave_a_caching_body_and_run_after_the_reset()
 fn a_held_frames_tail_call_adopts_what_it_hands_on() {
     // The last statement reads `k`, built over a view of a local, inside a block. It runs on the
     // frame's own chain, so its tail call adopts only the callee, its arguments and the contract.
-    let source = "EXPR #(SIZE x :Any) -> Number = #(1)\n\
+    let source = "EXPR FOR ALL #[Elt] #(SIZE x :Elt) -> Number = #(1)\n\
                   EXPR #(HAND m :Counter) -> Number = \
                   #((LET w = m) (LET v = (w :| Counter)) (LET k = [v.zero]) \
                   (SIZE (USING empty SCOPE ((LET z = k) (1)))))\n\
@@ -941,11 +942,11 @@ fn a_member_of_a_received_value_passed_on_adopts_a_hop_at_a_time() {
 
 #[test]
 fn a_barrier_called_caching_frame_keeps_its_blocks_value() {
-    let source = "SIG Maker = #[(VAL mk :(FN :{m :Counter} -> Any))]\n\
-                  MODULE makers = (LET mk = (FN :{m :Counter} -> Any = \
+    let source = "SIG Maker = #[(VAL mk :(FN :{m :Counter} -> :(LIST OF Number)))]\n\
+                  MODULE makers = (LET mk = (FN :{m :Counter} -> :(LIST OF Number) = \
                   #((LET v = (m :| Counter)) (USING empty SCOPE ([4])))))\n\
                   LET seen = (makers :| Maker)\n\
-                  LET twice = (FN :{n :Number} -> Any = \
+                  LET twice = (FN :{n :Number} -> :(LIST OF Number) = \
                   #((LET r = (seen.mk {m = ints})) (LET s = (seen.mk {m = ints})) (r)))\n\
                   PRINT (twice {n = 0})";
     assert_eq!(caching(source), 1);
@@ -1025,7 +1026,7 @@ fn laid_through_caching_chains() {
 /// `Elt`.
 const BOTH: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
                     EXPR #(PICK x :Str) -> Number = #(1)\n\
-                    EXPR FOR ALL #[Elt] #(BOTH a :Elt AND b :Elt) -> Any = #((LET p = (PICK a)) (p))\n";
+                    EXPR FOR ALL #[Elt] #(BOTH a :Elt AND b :Elt) -> (Str | Number) = #((LET p = (PICK a)) (p))\n";
 
 /// `CARRIER`, which views the module it is handed, and `one`, a module a `Holder` reads.
 const CARRIER: &str = "EXPR #(CARRIER m :Counter) -> Number = #((LET v = (m :| Counter)) (7))\n\
@@ -1041,17 +1042,17 @@ const OUTER: &str = "EXPR #(OUTER m :Counter) -> Number = #((LET w = (m :| Count
                      (g {k = one}))\n";
 
 /// `MAKER`, returning a callable that views the module it is handed.
-const MAKER: &str = "EXPR #(MAKER m :Counter) -> Any = #((LET v = (m :| Counter)) \
+const MAKER: &str = "EXPR #(MAKER m :Counter) -> :(FN :{k :Holder} -> Number) = #((LET v = (m :| Counter)) \
                      (FN :{k :Holder} -> Number = #((LET w = (k :| Holder)) (7))))\n";
 
 /// `NEST`, returning `g`, which views the module it is handed and returns a callable of its own.
-const NEST: &str = "EXPR #(NEST m :Counter) -> Any = #((LET v = (m :| Counter)) \
-                    (FN :{k :Holder} -> Any = #((LET w = (k :| Holder)) \
+const NEST: &str = "EXPR #(NEST m :Counter) -> :(FN :{k :Holder} -> :(FN :{n :Number} -> Number)) = #((LET v = (m :| Counter)) \
+                    (FN :{k :Holder} -> :(FN :{n :Number} -> Number) = #((LET w = (k :| Holder)) \
                     (FN :{n :Number} -> Number = #(n + 1)))))\n";
 
 /// `MAKE`, which views its module and returns a lambda calling `INNER`, which `MAKE` declares
 /// and which views the module it is handed.
-const MAKE: &str = "EXPR #(MAKE m :Counter) -> Any = #((LET w = (m :| Counter)) \
+const MAKE: &str = "EXPR #(MAKE m :Counter) -> :(FN :{} -> Number) = #((LET w = (m :| Counter)) \
                     (EXPR #(INNER k :Holder) -> Number = #((LET v = (k :| Holder)) (7))) \
                     (FN :{} -> Number = #(INNER one)))\n";
 
@@ -1063,14 +1064,14 @@ const PASS: &str = "EXPR #(PASS m :Counter) -> Number = #(CARRIER m)\n";
 const FRESH: &str = "SIG Ordered = #[(VAL compare :Number)]
 SIG Collection FOR ALL #[Set] = #[(VAL empty :Set)]
 MODULE up = (LET compare = 1)
-EXPR #(MAKESET elem :Ordered) -> Module = #(
+EXPR #(MAKESET elem :Ordered) -> Collection = #(
   (MODULE built OVER #[elem] = (LET empty = [elem.compare]))
   (built :| Collection)
 )
-EXPR #(FRESH elem :Ordered) -> Any = #(
+EXPR #(FRESH elem :Ordered) -> Collection = #(
   (LET made = (MAKESET elem))
   (LET kept :(made.Set) = made.empty)
-  kept
+  made
 )
 ";
 
@@ -1380,7 +1381,7 @@ fn a_call_over_a_list_costs_below_the_lists_length() {
     // The view of the module born over the list routes cold.
     let source = |list: &str, count: usize| {
         let mut source = format!(
-            "{PRELUDE}EXPR #(TAKE xs :Any) -> Number = \
+            "{PRELUDE}EXPR FOR ALL #[Elt] #(TAKE xs :Elt) -> Number = \
              #((MODULE h OVER #[xs] = (LET held = xs)) (LET seen = (h :| Holder)) (1))\n\
              LET l = [{list}]\n"
         );
@@ -1404,7 +1405,7 @@ fn a_call_over_a_list_costs_below_the_lists_length() {
 #[test]
 fn a_callees_callable_views_the_module_its_caller_passes() {
     // `SHARE` receives `m`, which `g`'s view waits on, from `OUTER`, which views it too.
-    let source = "EXPR #(SHARE m :Counter) -> Any = \
+    let source = "EXPR #(SHARE m :Counter) -> Number = \
                   #((LET g = (FN :{x :Number} -> Number = #((LET v = (m :| Counter)) (x)))) \
                   (g {x = 1}))\n\
                   EXPR #(OUTER m :Counter) -> Number = #((LET w = (m :| Counter)) (SHARE m) (2))\n\
@@ -1451,12 +1452,12 @@ fn a_str_loop_called_twice_finds_every_warm_type_laid() {
 }
 
 #[test]
-fn a_callable_born_in_a_viewing_frame_returning_any_runs() {
+fn a_callable_born_in_a_viewing_frame_runs() {
     let inner =
         "(LET g = (FN :{x :Number} -> Number = #((LET v = (m :| Counter)) (x)))) (g {x = 1})";
     for body in [inner.to_string(), format!("(USING empty SCOPE ({inner}))")] {
         let source = untraced(&format!(
-            "EXPR #(OUTER m :Counter) -> Any = #((LET w = (m :| Counter)) {body})\n\
+            "EXPR #(OUTER m :Counter) -> Number = #((LET w = (m :| Counter)) {body})\n\
              PRINT (OUTER ints)"
         ));
         let [(_, ref printed)] = runs(&source, 1, |_| {})[..] else {
@@ -1468,11 +1469,11 @@ fn a_callable_born_in_a_viewing_frame_returning_any_runs() {
 
 #[test]
 fn a_callee_admitting_any_births_a_callable_viewing_its_module() {
-    // `OUTER` views `m`; `SHARE`, whose `m :Any` admits anything, births `g`, which views it.
-    let source = "EXPR #(SHARE m :Any) -> Any = \
+    // `OUTER` views `m`; `SHARE`, whose `m :Elt` admits anything, births `g`, which views it.
+    let source = "EXPR FOR ALL #[Elt] #(SHARE m :Elt) -> Number = \
                   #((LET g = (FN :{x :Number} -> Number = #((LET v = (m :| Counter)) (x)))) \
                   (g {x = 1}))\n\
-                  EXPR #(OUTER m :Counter) -> Any = #((LET w = (m :| Counter)) (SHARE m) (2))\n\
+                  EXPR #(OUTER m :Counter) -> Number = #((LET w = (m :| Counter)) (SHARE m) (2))\n\
                   PRINT (OUTER ints)";
     let [(_, ref printed)] = runs(&untraced(source), 1, |_| {})[..] else {
         unreachable!()
@@ -1538,38 +1539,49 @@ fn a_loop_over_a_written_module_prints_as_over_an_evaluated_one() {
 }
 
 #[test]
-fn a_fresh_loop_catching_a_fault_over_new_content_each_hop_holds_flat() {
-    // Each hop catches a fault naming a module built over its link, read beside the kept cell
-    // `BOOM` ended in, so its record's type is new each hop. A field typed `Any` hides the record
-    // from the load, which would refuse the read at each call the text fixes.
-    let source = "EXPR #(BOOM p :Any) -> Any = \
-                  #((LET box = ({v = p} :! :{v :Any})) (box.v.field))\n\
-                  EXPR #(LOOP link :Link) -> Number = \
+fn a_loop_excepting_an_entry_refusal_each_hop_holds_flat() {
+    // Each hop's `EXCEPT` takes the refusal its composed code's entry makes, beside a view over a
+    // module made of its link. An `EVAL` makes its frame porous, so no hop caches; each builds its
+    // `Fault` in its own region, and the loop holds flat.
+    let source = "EXPR #(LOOP link :Link) -> Number = \
                   #((MODULE m OVER #[link] = (LET held = link)) (LET seen = (m :| Holder)) \
-                  (LET c = (CATCH (BOOM {held = m}))) (LOOP (ATTR link next)))\n\
+                  (LET parts = [#(missing)]) \
+                  (LET c = (EVAL #($..parts) -> Number EXCEPT #(0))) (LOOP (ATTR link next)))\n\
                   EXPR #(LOOP end :Null) -> Number = #(7)\n\
                   PRINT (LOOP chain)";
-    assert_eq!(caching(source), 1);
+    assert_eq!(caching(source), 0);
     let [few, many] = at_ends(source);
     assert_eq!((few.printed.as_str(), few.root), ("7", 0));
     assert_eq!(few, many);
 }
 
 #[test]
-fn a_shares_loop_catching_a_fault_over_new_content_each_hop_holds_its_hosts_region_flat() {
-    // A `Str`-returning loop's hops are co-tenants of one host, so what each catches lands in the
-    // host's region.
-    let source = "EXPR #(BOOM p :Any) -> Any = \
-                  #((LET box = ({v = p} :! :{v :Any})) (box.v.field))\n\
-                  EXPR #(LOOP link :Link) -> Str = \
+fn a_shares_loop_excepting_an_entry_refusal_each_hop_holds_its_hosts_region_flat() {
+    // A `Str`-returning loop's hops are co-tenants of one host, so the `Fault` each hop's
+    // `EXCEPT` builds lands in the host's region.
+    let source = "EXPR #(LOOP link :Link) -> Str = \
                   #((MODULE m OVER #[link] = (LET held = link)) (LET seen = (m :| Holder)) \
-                  (LET c = (CATCH (BOOM {held = m}))) (LOOP (ATTR link next)))\n\
+                  (LET parts = [#(missing)]) \
+                  (LET c = (EVAL #($..parts) -> Number EXCEPT #(0))) (LOOP (ATTR link next)))\n\
                   EXPR #(LOOP end :Null) -> Str = #(\"done\")\n\
                   PRINT (LOOP chain)";
-    assert_eq!(caching(source), 1);
     let [few, many] = at_ends(source);
     assert_eq!((few.printed.as_str(), few.root), ("done", 0));
     assert_eq!(few, many);
+}
+
+#[test]
+fn an_excepts_fault_outlives_its_frame() {
+    // `GUARDED` views the module it is handed, but its `EVAL` makes its body porous, so it caches
+    // nothing: the `Fault` its `EXCEPT` takes is built in its frame's region, and what the block
+    // reads of it leaves the frame as any value does.
+    let source = "EXPR #(GUARDED m :Holder) -> (LIST OF Number) = \
+                  #((LET v = (m :| Holder)) (LET parts = [#(PRINT 1), #(4 + missing)]) \
+                  (EVAL #($..parts) -> (LIST OF Number) EXCEPT #(it.span.path)))\n\
+                  MODULE h = (LET held = 1)\n\
+                  PRINT (GUARDED h)";
+    assert_eq!(caching(source), 0, "`GUARDED` caches nothing");
+    assert_eq!(run(&format!("{PRELUDE}{source}")), "[1]");
 }
 
 /// A callable offered to code describes what that code passes it: `LOOP`'s written tail hops pass
@@ -1582,9 +1594,9 @@ fn a_callable_offered_to_code_describes_what_the_code_passes_it() {
                   MODULE strs = (LET v = \"s\")\n\
                   EXPR #(DESCRIBE xs :(LIST OF Number)) -> Str = #(\"numbers\")\n\
                   EXPR #(DESCRIBE xs :(LIST OF Str)) -> Str = #(\"strings\")\n\
-                  EXPR #(RUN code :(Expression NEEDING #[(LOOP _ AT _)])) -> Any = \
-                  #(EVAL code -> Any)\n\
-                  EXPR #(LOOP elem :Has AT n :Number) -> Any = #(\n  \
+                  EXPR #(RUN code :(Expression NEEDING #[(LOOP _ AT _)])) -> Str = \
+                  #(EVAL code -> Str)\n\
+                  EXPR #(LOOP elem :Has AT n :Number) -> Str = #(\n  \
                   (PRINT (DESCRIBE [elem.v]))\n  \
                   (MATCH n WITH #{0: (PRINT \"done\"), 1: (LOOP elem AT 0), \
                   _: (RUN #(\\(LOOP $strs AT 1)))})\n)\n\

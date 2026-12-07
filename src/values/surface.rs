@@ -777,6 +777,10 @@ pub enum Retype {
     /// What *fits* pins a module at under this signature type, which leaves a head parameter
     /// unpinned.
     Fit(KType),
+    /// The representation of the variant application the value's own tag carries, computed at
+    /// the run: an arm of a bare family clause whose scrutinee's static type shows an application.
+    /// Its reader resolves it before re-stamping, so no retype re-stamps by it.
+    Represented,
 }
 
 impl Retype {
@@ -794,6 +798,7 @@ pub enum Restamping {
     Keeps,
     Computed,
     Fit,
+    Represented,
 }
 
 impl Restamping {
@@ -819,6 +824,7 @@ impl Restamping {
             Restamping::Keeps => Retype::Keeps,
             Restamping::Computed => Retype::Computed(declared),
             Restamping::Fit => Retype::Fit(declared),
+            Restamping::Represented => Retype::Represented,
         }
     }
 }
@@ -838,6 +844,7 @@ fn target_by(
         Retype::Computed(declared) | Retype::Fit(declared) => {
             target(types, scratch, kind, own, declared)
         }
+        Retype::Represented => unreachable!("an arm's reader resolves `Represented` first"),
     }
 }
 
@@ -1156,18 +1163,47 @@ fn node_kind(node: TypeNode<'_, Parametric>) -> Option<Kind> {
 /// `declared` leaves a parameter unpinned, and two pins of one parameter are unordered. It reads
 /// the predicate [`Seen::seen_at`] retypes by. A record type with a field `Null` lies strictly
 /// under is retyped to at most itself, and at least itself with each such field at `Null`, since a
-/// record keeps the `Null`s its own type has; where such a field is parametric, at most itself.
+/// record keeps the `Null`s its own type has; where such a field is parametric, at most itself. A
+/// retype to a type that erases what it holds ([`erasing`]) re-stamps nothing, but the load holds
+/// the value at exactly that type, opaque, whatever it carries.
 pub fn retyped_to(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     declared: Parametric,
 ) -> Interval {
+    if let Some(closed) = types.concrete(declared)
+        && erasing(types, scratch, closed)
+    {
+        return Interval::point(declared);
+    }
     match retyped_kind(types, declared) {
         Some(Kind::Module) if !pins_every_parameter(types, declared) => under(declared),
         Some(Kind::Record) => record_retyped_to(types, scratch, declared),
         Some(_) => Interval::point(declared),
         None => under(declared),
     }
+}
+
+/// Whether the closed type `ty` **erases** what a value seen at it holds: `Value` lies under it —
+/// `Any`, `Value`, `Value | Type`, `Value | Code`. No binder or return is declared at one, and a
+/// value read at one is opaque
+/// ([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)).
+pub fn erasing(types: &Chain<'_, '_, '_, '_>, scratch: BumpAllocator<'_>, ty: KType) -> bool {
+    is_subtype_of(types, scratch, KType::ANY_VALUE, ty)
+}
+
+/// Whether the static type `typed` holds an opaque value: its lower end is itself an erasing type
+/// ([`erasing`]), the point the load holds a value it erased at. Its lower end then bounds nothing
+/// the value carries, which lies only under its upper end. Every check that a type lies within a
+/// static type reads this one exemption.
+pub fn held_opaque(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    typed: Interval,
+) -> bool {
+    types
+        .concrete(typed.lower)
+        .is_some_and(|lower| erasing(types, scratch, lower))
 }
 
 /// Whether `field`, a record type's field, is one a record seen at it may keep at `Null`: `Null`

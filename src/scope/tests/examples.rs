@@ -1020,14 +1020,14 @@ fn a_call_only_quantified_function_is_read_only_at_the_head_of_a_call() {
         // A `$` name reads where the quote is written, and is never an instance site.
         (member("LET q = #($pick)"), "pick"),
         (
-            member("LET q = #(LET f = (FN :{} -> Any = #([$pick])))"),
+            member("LET q = #(LET f = (FN :{} -> :(LIST OF Number) = #([$pick])))"),
             "pick",
         ),
         // An `EVAL` offering the name passes its value into the code.
         (
             member(
-                "LET run = (FN :{body :(Expression NEEDING #[pick])} -> Any = \
-                 #(EVAL body -> Any))",
+                "LET run = (FN :{body :(Expression NEEDING #[pick])} -> Number = \
+                 #(EVAL body -> Number))",
             ),
             "pick",
         ),
@@ -1049,7 +1049,7 @@ fn a_call_only_quantified_function_is_read_only_at_the_head_of_a_call() {
         format!("{PICK}\nPRINT ((pick) {{x = 1}})"),
         format!("{PICK}\nLET keep = [pick]"),
         member("LET keep = [pick]"),
-        member("LET f = (FN :{} -> Any = #([pick]))"),
+        member("LET f = (FN :{} -> :(LIST OF Number) = #([pick]))"),
         format!("{module}\nUSING m SCOPE (pick {{x = 1}})"),
         format!("{module}\n{identity}\nUSING (m :! Ident) SCOPE (identity {{x = 1}})"),
         // A quantified function calling itself by name.
@@ -1077,9 +1077,9 @@ fn a_body_s_value_binds_no_keyworded_quantified_function() {
     let expression = "EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)";
     let combined = "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)";
     for source in [
-        format!("LET f = (FN :{{}} -> Any = #({expression}))"),
-        format!("LET f = (FN :{{}} -> Any = #({combined}))"),
-        format!("LET f = (FN :{{}} -> Any = #(\n  LET y = 1\n  {expression}\n))"),
+        format!("LET f = (FN :{{}} -> Number = #({expression}))"),
+        format!("LET f = (FN :{{}} -> Number = #({combined}))"),
+        format!("LET f = (FN :{{}} -> Number = #(\n  LET y = 1\n  {expression}\n))"),
     ] {
         shaped(&source, |_, _, shape| {
             assert!(
@@ -1091,7 +1091,7 @@ fn a_body_s_value_binds_no_keyworded_quantified_function() {
     for source in [
         PICK.to_string(),
         format!("LET f = (FN :{{}} -> Number = #(\n  {PICK}\n  pick {{x = 1}}\n))"),
-        format!("LET f = (FN :{{}} -> Any = #({PICK}))"),
+        format!("LET f = (FN :{{}} -> Number = #({PICK}))"),
         format!("MODULE m = ({PICK})"),
     ] {
         shaped(&source, |fixture, _, shape| {
@@ -1110,7 +1110,8 @@ fn a_body_s_value_binds_no_keyworded_quantified_function() {
 #[test]
 fn an_over_entry_is_part_of_the_module_whether_or_not_it_is_read() {
     let source = "LET top = 1\n\
-                  EXPR #(MK unread :Number) -> Any = #(MODULE m OVER #[unread top] = (LET x = 2))";
+                  SIG Holds = #[(VAL x :Number)]\n\
+                  EXPR #(MK unread :Number) -> Holds = #(MODULE m OVER #[unread top] = (LET x = 2))";
     shaped(source, |fixture, _, shape| {
         let shape = shape.unwrap_or_else(|error| {
             panic!(
@@ -1137,10 +1138,10 @@ fn an_over_entry_is_part_of_the_module_whether_or_not_it_is_read() {
 #[test]
 fn a_code_digest_is_blind_to_position_and_names_top_level_reads_by_binding() {
     let source = "LET t = 1\nLET u = 1\n\
-                  LET f = (FN :{x :Any} -> Any = #(t))\n\
+                  LET f = (FN :{x :Number} -> Number = #(t))\n\
                   LET pad = 2\n\
-                  LET g = (FN :{x :Any} -> Any = #(t))\n\
-                  LET h = (FN :{x :Any} -> Any = #(u))";
+                  LET g = (FN :{x :Number} -> Number = #(t))\n\
+                  LET h = (FN :{x :Number} -> Number = #(u))";
     shaped(source, |fixture, _, shape| {
         let shape = shape.expect("the program shapes");
         let code = |name: &str| {
@@ -1155,12 +1156,12 @@ fn a_code_digest_is_blind_to_position_and_names_top_level_reads_by_binding() {
 #[test]
 fn a_callables_threaded_set_holds_what_its_frame_built_and_hands_on() {
     let source = "\
-LET g = (FN :{a :Number, xs :Any} -> Any = #(a))
-LET f = (FN :{a :Number, xs :Any} -> Any = #((LET u = a) (LET v = [u]) (LET k = [v]) (LET r = xs) (LET w = [7]) (g {a = u, xs = {head = k, tail = r}})))
-LET h = (FN :{a :Number, xs :Any} -> Any = #(g {a = a, xs = (ATTR xs next)}))";
+LET g = (FN FOR ALL #[Elt] :{a :Number, xs :Elt} -> Number = #(a))
+LET f = (FN FOR ALL #[Elt] :{a :Number, xs :Elt} -> Number = #((LET u = a) (LET v = [u]) (LET k = [v]) (LET r = xs) (LET w = [7]) (g {a = u, xs = {head = k, tail = r}})))
+LET h = (FN :{a :Number, xs :{next :Number}} -> Number = #(g {a = a, xs = (ATTR xs next)}))";
     shaped(source, |fixture, lines, shape| {
         let shape = shape.expect("the program shapes");
-        let body = nested_at(shape, &lines[1], 3, 5);
+        let body = nested_at(shape, &lines[1], 3, 8);
         let slot = |name: &str| body.slot(value(fixture, name)).unwrap().0;
         let mut expected = [slot("v"), slot("k")];
         expected.sort_unstable();

@@ -83,6 +83,7 @@ impl Language for Mini {
             ("Value", KType::ANY_VALUE),
             ("Expression", KType::EXPRESSION),
             ("Code", KType::ANY_CODE),
+            ("Type", KType::ANY_TYPE),
         ]
         .into_iter()
         .map(|(name, handle)| {
@@ -459,6 +460,7 @@ fn evaluate<'graph, 'here, 'scratch>(
                     Next::Spawned(step.spawn(request))
                 }
                 Err(refused) => {
+                    let refused = refused.fault;
                     let message = refused.display(program.symbols(), types).to_string();
                     record(format!("refused {message}"));
                     let fault =

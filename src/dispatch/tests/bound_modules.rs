@@ -45,7 +45,7 @@ const USE: &str = "SIG Counter FOR ALL #[Carrier] = \
                    #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]\n\
                    MODULE ints = ((LET zero = 0) \
                    (LET succ = (FN :{x :Number} -> Number = #(x + 1))))\n\
-                   EXPR #(USE r :Counter) -> Any = #(EVAL #($r.zero) -> Any)\n";
+                   EXPR #(USE r :Counter) -> Number = #(EVAL #($r.zero) -> Number)\n";
 
 /// `Picks`, a signature over a `Carrier` whose `PICK` head a `USING` surfaces.
 const PICKS: &str = "SIG Picks FOR ALL #[Carrier] = \
@@ -56,17 +56,18 @@ const PAIRED: &str = "SIG Paired FOR ALL #[Left Right] = #[(VAL left :Left) (VAL
                       MODULE pair = ((LET left = 1) (LET right = \"r\"))\n\
                       LET stamped :(Paired WITH {Left = Number}) = pair\n";
 
-/// `Counter`, and `MKU`, whose overloads build a module over a number or a string, neither of
-/// which `Counter` admits; `made` is a module of the shape `MKU 1` builds, closed at load.
+/// `Counter`, `Zeroed` over a `Zero` type, and `MKU`, whose overloads build a module over a number
+/// or a string at `Zeroed`, neither of which `Counter` admits; `made` is a module of the shape `MKU 1` builds, closed at load.
 const MKU: &str = r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]
-EXPR #(MKU n :Number) -> Module = #(
+SIG Zeroed FOR ALL #[Zero] = #[(VAL zero :Zero)]
+EXPR #(MKU n :Number) -> (Zeroed WITH {Zero = Number}) = #(
   MODULE built OVER #[n] = (
     LET Zero = Number
     LET zero = n
   )
   built
 )
-EXPR #(MKU s :Str) -> Module = #(
+EXPR #(MKU s :Str) -> (Zeroed WITH {Zero = Str}) = #(
   MODULE built OVER #[s] = (
     LET Zero = Str
     LET zero = s
@@ -255,7 +256,7 @@ fn substitute(
 fn binding_a_module_parameter_closes_its_paths() {
     let source = format!(
         "{COUNTER}{PICK}{PINNED}\
-         LET step = (FN :{{m :Counter}} -> Any = #(\n  LET p = (PICK m.zero)\n  p\n))\n"
+         LET step = (FN :{{m :Counter}} -> :(Str | Number) = #(\n  LET p = (PICK m.zero)\n  p\n))\n"
     );
     let (before, after) = opened(&source, |door| {
         let symbols = door.symbols();
@@ -276,7 +277,7 @@ fn binding_a_module_parameter_closes_its_paths() {
 fn binding_a_module_binder_beside_a_name_keeps_its_paths() {
     let source = format!(
         "{COUNTER}{PINNED}\
-         EXPR FOR ALL #[Elt] #(WRAP x :Elt AND m :Counter) -> Any = #(\n  \
+         EXPR FOR ALL #[Elt] #(WRAP x :Elt AND m :Counter) -> Elt = #(\n  \
          LET s :{{a :Elt b :(m.Carrier)}} = {{a = x, b = m.zero}}\n  x\n)"
     );
     let under = opened(&source, |door| {
@@ -298,7 +299,7 @@ fn binding_a_module_binder_beside_a_name_keeps_its_paths() {
 fn binding_a_module_parameter_writes_it_into_its_paths() {
     let source = format!(
         "{COUNTER}{STAMPED_COUNTER}\
-         LET step = (FN :{{m :Counter}} -> Any = #(\n  LET k = m.zero\n  k\n))\n"
+         LET step = (FN :{{m :Counter}} -> Str = #(\n  LET k = m.zero\n  (PRINT k)\n))\n"
     );
     let (held, seed, read) = opened(&source, |door| {
         let symbols = door.symbols();
@@ -324,7 +325,7 @@ fn binding_a_module_parameter_writes_it_into_its_paths() {
 fn a_path_through_a_retyped_binder_closes_as_the_module_it_shows() {
     let source = format!(
         "{COUNTER}{STAMPED_COUNTER}\
-         LET step = (FN :{{m :Counter}} -> Any = #(\n  LET n :Counter = m\n  \
+         LET step = (FN :{{m :Counter}} -> Type = #(\n  LET n :Counter = m\n  \
          LET Carriers = :(n.Carrier)\n  Carriers\n))\n"
     );
     let (load, under) = opened(&source, |door| {
@@ -371,8 +372,8 @@ fn a_module_held_in_place_is_pinned_at_its_operand_s_paths() {
     ] {
         let program = |param: &str, prefix: &str| {
             format!(
-                "{prelude}EXPR FOR ALL #[Elt] #(SUBJECT x :Elt AND {param}) -> Any = #(\n  \
-                 {prefix}{body}\n  s0\n)\n"
+                "{prelude}EXPR FOR ALL #[Elt] #(SUBJECT x :Elt AND {param}) -> Str = #(\n  \
+                 {prefix}{body}\n  (PRINT s0)\n)\n"
             )
         };
         let (load, under) = opened(&program(param, ""), |door| {
@@ -396,7 +397,7 @@ fn a_module_held_in_place_is_pinned_at_its_operand_s_paths() {
                 upper(door, &under, f, "s0"),
             )
         });
-        let restart = program("n :Any", &format!("LET m = {module}\n  "));
+        let restart = program("n :Number", &format!("LET m = {module}\n  "));
         let restarted = opened(&restart, |door| {
             upper(door, door.load(), subject(door.root()), "s0")
         });
@@ -417,7 +418,7 @@ fn a_module_held_in_place_is_pinned_at_its_operand_s_paths() {
 fn a_member_read_through_a_run_bound_name_is_what_a_fresh_load_reads() {
     let prefix = "SIG Has = #[(VAL f :Number)]\nSIG Named = #[(VAL f :Str)]\n";
     let (body, declared, expected) = (
-        "#(SUBJECT x :(Elt | Has)) -> Any = #(\n  LET y = x.f\n  y\n)",
+        "#(SUBJECT x :(Elt | Has)) -> Str = #(\n  LET y = x.f\n  (PRINT y)\n)",
         ":Never",
         "[Number, Number]",
     );
@@ -473,8 +474,8 @@ fn a_member_read_through_a_run_bound_name_is_what_a_fresh_load_reads() {
 #[test]
 fn a_path_pinned_over_a_run_bound_name_is_its_pin() {
     let prelude = "SIG Paired FOR ALL #[Left Right] = #[(VAL left :Left) (VAL right :Right)]\n";
-    let body = "#(WRAP x :Elt AND p :(Paired WITH {Left = Elt})) -> Any = #(\n  \
-                LET y :(p.Left) = p.left\n  LET Lefts = :(p.Left)\n  y\n)\n";
+    let body = "#(WRAP x :Elt AND p :(Paired WITH {Left = Elt})) -> Str = #(\n  \
+                LET y :(p.Left) = p.left\n  LET Lefts = :(p.Left)\n  (PRINT y)\n)\n";
     let source = format!("{prelude}EXPR FOR ALL #[Elt] {body}");
     let under = opened(&source, |door| {
         let f = subject(door.root());
@@ -494,7 +495,7 @@ fn a_path_pinned_over_a_run_bound_name_is_its_pin() {
 /// declared selects.
 #[test]
 fn a_head_surfaced_through_an_ascription_over_a_name_registers_over_it() {
-    let body = "#(SUBJECT x :Elt AND p :Picks) -> Any = #(\n  \
+    let body = "#(SUBJECT x :Elt AND p :Picks) -> Str = #(\n  \
                 LET s0 = (USING (p :! (Picks WITH {Carrier = Elt})) SCOPE (PICK zero))\n  s0\n)\n";
     let source = format!("{PICKS}EXPR FOR ALL #[Elt] {body}");
     let (load, under) = opened(&source, |door| {
@@ -522,8 +523,8 @@ fn a_head_surfaced_through_an_ascription_over_a_name_registers_over_it() {
 /// name declared types it.
 #[test]
 fn a_module_over_a_run_bound_name_is_its_signature_over_the_name() {
-    let body = "#(SUBJECT x :Elt) -> Any = #(\n  \
-                MODULE md0 OVER #[Elt] = (LET f = (FN :{y :Elt} -> Elt = #(y)))\n  md0\n)\n";
+    let body = "#(SUBJECT x :Elt) -> Str = #(\n  \
+                MODULE md0 OVER #[Elt] = (LET f = (FN :{y :Elt} -> Elt = #(y)))\n  (PRINT md0)\n)\n";
     let source = format!("EXPR FOR ALL #[Elt] {body}");
     let under = opened(&source, |door| {
         let f = subject(door.root());
@@ -543,9 +544,9 @@ fn a_module_over_a_run_bound_name_is_its_signature_over_the_name() {
 #[test]
 fn a_module_capturing_a_run_bound_name_closes_its_tree_under_a_binding() {
     let bodies = [
-        "#(SUBJECT x :Elt) -> Any = #(\n  MODULE md0 OVER #[Elt] = (LET f = 7)\n  md0\n)\n",
-        "#(SUBJECT x :Elt) -> Any = #(\n  LET Row = :(LIST OF Elt)\n  \
-         MODULE md0 OVER #[Row] = (LET f = (FN :{y :Row} -> Row = #(y)))\n  md0\n)\n",
+        "#(SUBJECT x :Elt) -> Str = #(\n  MODULE md0 OVER #[Elt] = (LET f = 7)\n  (PRINT md0)\n)\n",
+        "#(SUBJECT x :Elt) -> Str = #(\n  LET Row = :(LIST OF Elt)\n  \
+         MODULE md0 OVER #[Row] = (LET f = (FN :{y :Row} -> Row = #(y)))\n  (PRINT md0)\n)\n",
     ];
     for body in bodies {
         let (load, under) = opened(&format!("EXPR FOR ALL #[Elt] {body}"), |door| {
@@ -577,8 +578,8 @@ fn a_module_capturing_a_run_bound_name_closes_its_tree_under_a_binding() {
 #[test]
 fn a_module_held_in_place_at_its_own_type_is_the_parameter_s_type() {
     let source = format!(
-        "{COUNTER}LET step = (FN :{{m :Counter}} -> Any = #(\n  LET s0 = (m :! Counter)\n  \
-         LET s1 = m\n  s0\n))\n"
+        "{COUNTER}LET step = (FN :{{m :Counter}} -> Str = #(\n  LET s0 = (m :! Counter)\n  \
+         LET s1 = m\n  (PRINT s0)\n))\n"
     );
     let (held, read) = opened(&source, |door| {
         let step = born(door.symbols(), door.root(), "step");
@@ -609,8 +610,9 @@ fn a_module_held_in_place_is_refused_by_a_binding_as_a_fresh_load_refuses_it() {
         ("(Counter & Zeroed)", [true, false]),
     ] {
         let body = format!("LET s0 = (m :! {held}).zero");
-        let source =
-            format!("{prelude}LET step = (FN :{{m :Counter}} -> Any = #(\n  {body}\n  s0\n))\n");
+        let source = format!(
+            "{prelude}LET step = (FN :{{m :Counter}} -> Str = #(\n  {body}\n  (PRINT s0)\n))\n"
+        );
         for (module, fits) in ["stamped", "sstamped"].into_iter().zip(fits) {
             let admitted = opened(&source, |door| {
                 let step = born(door.symbols(), door.root(), "step");
@@ -629,8 +631,8 @@ fn a_module_held_in_place_is_refused_by_a_binding_as_a_fresh_load_refuses_it() {
                 .is_ok()
             });
             let restart = format!(
-                "{prelude}LET step = (FN :{{n :Any}} -> Any = #(\n  LET m = {module}\n  \
-                 {body}\n  s0\n))\n"
+                "{prelude}LET step = (FN :{{n :Number}} -> Str = #(\n  LET m = {module}\n  \
+                 {body}\n  (PRINT s0)\n))\n"
             );
             let loaded = CellSubstrate::load::<Koan>(
                 &restart,
@@ -652,7 +654,7 @@ fn a_module_held_in_place_is_refused_by_a_binding_as_a_fresh_load_refuses_it() {
 fn binding_a_module_parameter_substitutes_it_into_the_trees_its_records_hold() {
     let source = format!(
         "{COUNTER}{STAMPED_COUNTER}\
-         LET step = (FN :{{m :Counter}} -> Any = #(\n  LET n = m\n  n\n))\n"
+         LET step = (FN :{{m :Counter}} -> Str = #(\n  LET n = m\n  (PRINT n)\n))\n"
     );
     let (before, after, bound) = opened(&source, |door| {
         let symbols = door.symbols();
@@ -687,7 +689,7 @@ fn binding_a_module_parameter_substitutes_it_into_the_trees_its_records_hold() {
 #[test]
 fn binding_a_name_a_type_binder_reads_before_an_unbound_path_leaves_it_unknown() {
     let source = format!(
-        "{COUNTER}EXPR FOR ALL #[Elt] #(WRAP x :Elt AND m :Counter) -> Any = #(\n  \
+        "{COUNTER}EXPR FOR ALL #[Elt] #(WRAP x :Elt AND m :Counter) -> Elt = #(\n  \
          LET Both = :{{a :Elt b :(m.Carrier)}}\n  x\n)"
     );
     let (before, after) = opened(&source, |door| {
@@ -707,7 +709,7 @@ fn binding_a_name_a_type_binder_reads_before_an_unbound_path_leaves_it_unknown()
 #[test]
 fn binding_a_name_a_type_reads_before_a_path_finds_its_entry() {
     let source = format!(
-        "{COUNTER}EXPR FOR ALL #[Elt] #(WRAP x :Elt AND m :Counter) -> Any = #(\n  \
+        "{COUNTER}EXPR FOR ALL #[Elt] #(WRAP x :Elt AND m :Counter) -> Elt = #(\n  \
          LET s :{{a :(Elt & Number) b :(m.Carrier)}} = {{a = x, b = m.zero}}\n  x\n)"
     );
     let under = opened(&source, |door| {
@@ -751,7 +753,7 @@ fn an_eval_frame_types_its_code_over_its_dollar_names_as_they_bind() {
 fn a_view_over_a_bound_module_is_over_a_closed_tree() {
     let source = format!(
         "{COUNTER}{BOUND_COUNTER}\
-         EXPR #(SUBJECT m :Counter) -> Any = #(\n  LET v = (m :| Counter)\n  v\n)\n"
+         EXPR #(SUBJECT m :Counter) -> Str = #(\n  LET v = (m :| Counter)\n  (PRINT v)\n)\n"
     );
     let (load, under) = opened(&source, |door| {
         let body = subject(door.root());
@@ -765,8 +767,8 @@ fn a_view_over_a_bound_module_is_over_a_closed_tree() {
         )
     });
     let restart = format!(
-        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Any) -> Any = #(\n  LET m = stamped\n  \
-         LET v = (m :| Counter)\n  v\n)\n"
+        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Number) -> Str = #(\n  LET m = stamped\n  \
+         LET v = (m :| Counter)\n  (PRINT v)\n)\n"
     );
     let restarted = opened(&restart, |door| {
         let body = subject(door.root());
@@ -786,7 +788,7 @@ fn a_view_over_a_bound_module_is_over_a_closed_tree() {
 /// through the carrier the substituted view hides.
 #[test]
 fn a_view_a_binder_holds_is_the_view_rule_under_every_binding() {
-    let body = "EXPR #(SUBJECT m :Counter) -> Any = #(\n  LET w = (m :| Counter)\n  w\n)\n";
+    let body = "EXPR #(SUBJECT m :Counter) -> Str = #(\n  LET w = (m :| Counter)\n  (PRINT w)\n)\n";
     let source = format!("{COUNTER}{BOUND_COUNTER}{body}");
     let (load, under) = opened(&source, |door| {
         let f = subject(door.root());
@@ -799,8 +801,8 @@ fn a_view_a_binder_holds_is_the_view_rule_under_every_binding() {
         )
     });
     let restart = format!(
-        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Any) -> Any = #(\n  LET m = stamped\n  \
-         LET w = (m :| Counter)\n  w\n)\n"
+        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Number) -> Str = #(\n  LET m = stamped\n  \
+         LET w = (m :| Counter)\n  (PRINT w)\n)\n"
     );
     let restarted = opened(&restart, |door| {
         upper(door, door.load(), subject(door.root()), "w")
@@ -819,17 +821,17 @@ const PAIR: &str = "SIG Pair FOR ALL #[Carrier Tag] = #[(VAL zero :Carrier) (VAL
 #[test]
 fn a_view_a_binder_holds_at_an_application_over_a_name_runs() {
     let programs = [
-        "EXPR FOR ALL #[Elem] #(ONCE t :Elem) -> Any = #(\n  \
-         (LET v = (ints :| (Pair WITH {Tag = Elem})))\n  (v.zero)\n)\n\
-         PRINT (ONCE 1)\n",
-        "EXPR FOR ALL #[Elem] #(TWICE t :Elem m :Pair) -> Any = #(\n  \
-         (LET v = (m :| (Pair WITH {Tag = Elem})))\n  (v.zero)\n)\n\
-         PRINT (TWICE 1 ints)\n",
-        "EXPR FOR ALL #[Elem] #(ONCE t :Elem) -> Any = #(\n  \
-         (LET f = (FN :{k :Number} -> Any = #(\n    \
-         (LET v = (ints :| (Pair WITH {Tag = Elem})))\n    (v.zero)\n  )))\n  \
+        "EXPR FOR ALL #[Elem] #(ONCE t :Elem) -> Str = #(\n  \
+         (LET v = (ints :| (Pair WITH {Tag = Elem})))\n  (PRINT v.zero)\n)\n\
+         ONCE 1\n",
+        "EXPR FOR ALL #[Elem] #(TWICE t :Elem m :Pair) -> Str = #(\n  \
+         (LET v = (m :| (Pair WITH {Tag = Elem})))\n  (PRINT v.zero)\n)\n\
+         TWICE 1 ints\n",
+        "EXPR FOR ALL #[Elem] #(ONCE t :Elem) -> Str = #(\n  \
+         (LET f = (FN :{k :Number} -> Str = #(\n    \
+         (LET v = (ints :| (Pair WITH {Tag = Elem})))\n    (PRINT v.zero)\n  )))\n  \
          (f {k = 1})\n)\n\
-         PRINT (ONCE 1)\n",
+         ONCE 1\n",
     ];
     for program in programs {
         assert_eq!(
@@ -847,7 +849,7 @@ fn a_view_a_binder_holds_at_an_application_over_a_name_runs() {
 fn a_view_a_binder_holds_at_an_application_over_a_name_is_the_view_rule_under_every_binding() {
     let body = |elem: &str| {
         format!(
-            "#(SUBJECT t :{elem}) -> Any = #(\n  LET v = (ints :| (Pair WITH {{Tag = {elem}}}))\n  v\n)\n"
+            "#(SUBJECT t :{elem}) -> Str = #(\n  LET v = (ints :| (Pair WITH {{Tag = {elem}}}))\n  (PRINT v)\n)\n"
         )
     };
     let source = format!("{PAIR}EXPR FOR ALL #[Elem] {}", body("Elem"));
@@ -879,13 +881,13 @@ fn a_view_a_binder_holds_at_an_application_over_a_name_is_the_view_rule_under_ev
 /// type closed through the carrier the substituted view hides.
 #[test]
 fn a_view_written_in_place_is_the_view_rule_under_every_binding() {
-    let body = "#(\n  LET k = 1\n  (m :| Counter)\n)\n";
+    let body = "#(\n  LET k = 1\n  (m :| Counter)\n  (PRINT k)\n)\n";
     fn viewed<'a, S: RecordSource<'a>>(door: &Door<'_, '_>, facts: &FactsOver<S>) -> String {
         let typed = (facts.statement_type(door.types, subject(door.root()), 1))
             .expect("the view's statement is typed");
         display_name(typed.upper, door.types, door.symbols()).to_string()
     }
-    let source = format!("{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT m :Counter) -> Any = {body}");
+    let source = format!("{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT m :Counter) -> Str = {body}");
     let (load, under) = opened(&source, |door| {
         let f = subject(door.root());
         let m = unknown(door.symbols(), f, "m");
@@ -894,8 +896,8 @@ fn a_view_written_in_place_is_the_view_rule_under_every_binding() {
         (viewed(door, door.load()), viewed(door, &under))
     });
     let restart = format!(
-        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Any) -> Any = \
-         #(\n  LET m = stamped\n  (m :| Counter)\n)\n"
+        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Number) -> Str = \
+         #(\n  LET m = stamped\n  (m :| Counter)\n  (PRINT 1)\n)\n"
     );
     let restarted = opened(&restart, |door| viewed(door, door.load()));
     assert!(load.starts_with("(VIEW OF "), "{load}");
@@ -907,9 +909,9 @@ fn a_view_written_in_place_is_the_view_rule_under_every_binding() {
 /// load types it.
 #[test]
 fn a_local_reading_a_view_over_a_bound_module_is_what_a_fresh_load_reads() {
-    let body = "LET w = (m :| Counter)\n  LET k = w.zero\n  k\n)\n";
+    let body = "LET w = (m :| Counter)\n  LET k = w.zero\n  (PRINT k)\n)\n";
     let source =
-        format!("{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT m :Counter) -> Any = #(\n  {body}");
+        format!("{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT m :Counter) -> Str = #(\n  {body}");
     let under = opened(&source, |door| {
         let f = subject(door.root());
         let m = unknown(door.symbols(), f, "m");
@@ -918,7 +920,7 @@ fn a_local_reading_a_view_over_a_bound_module_is_what_a_fresh_load_reads() {
         upper(door, &under, f, "k")
     });
     let restart = format!(
-        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Any) -> Any = #(\n  LET m = stamped\n  {body}"
+        "{COUNTER}{BOUND_COUNTER}EXPR #(SUBJECT n :Number) -> Str = #(\n  LET m = stamped\n  {body}"
     );
     let restarted = opened(&restart, |door| {
         upper(door, door.load(), subject(door.root()), "k")
@@ -935,12 +937,12 @@ fn a_module_parameter_is_the_type_its_argument_carries() {
                   (LET succ = (FN :{x :Number} -> Number = #(x))))\n\
                   LET stamped :Module = bound\n";
     for body in [
-        "LET k = m\n  k\n)\n",
-        "LET k = [m]\n  k\n)\n",
-        "LET k = (m :| Counter)\n  k\n)\n",
-        "LET k = m.zero\n  k\n)\n",
+        "LET k = m\n  (PRINT k)\n)\n",
+        "LET k = [m]\n  (PRINT k)\n)\n",
+        "LET k = (m :| Counter)\n  (PRINT k)\n)\n",
+        "LET k = m.zero\n  (PRINT k)\n)\n",
     ] {
-        let source = format!("{COUNTER}{module}EXPR #(SUBJECT m :Module) -> Any = #(\n  {body}");
+        let source = format!("{COUNTER}{module}EXPR #(SUBJECT m :Module) -> Str = #(\n  {body}");
         let under = opened(&source, |door| {
             let f = subject(door.root());
             let m = unknown(door.symbols(), f, "m");
@@ -949,7 +951,7 @@ fn a_module_parameter_is_the_type_its_argument_carries() {
             ends(door, &under, f, "k")
         });
         let restart = format!(
-            "{COUNTER}{module}EXPR #(SUBJECT n :Any) -> Any = #(\n  LET m = stamped\n  {body}"
+            "{COUNTER}{module}EXPR #(SUBJECT n :Number) -> Str = #(\n  LET m = stamped\n  {body}"
         );
         let restarted = opened(&restart, |door| {
             ends(door, door.load(), subject(door.root()), "k")
@@ -964,20 +966,21 @@ fn a_module_parameter_is_the_type_its_argument_carries() {
 #[test]
 fn a_call_the_text_selects_unfolds_over_names() {
     let made = "(MODULE built OVER #[e] = (LET Zero = Number))\n    built\n  ";
+    let tagged = "SIG Tagged = #[(LET Zero = Number)]\n";
     for (outer, inner) in [
         (
             String::new(),
-            format!("EXPR #(MAKE e :Elt) -> Module = #(\n    {made})\n  "),
+            format!("EXPR #(MAKE e :Elt) -> Tagged = #(\n    {made})\n  "),
         ),
         (
-            format!("EXPR FOR ALL #[Tee] #(MAKE e :Tee) -> Module = #(\n    {made})\n"),
+            format!("EXPR FOR ALL #[Tee] #(MAKE e :Tee) -> Tagged = #(\n    {made})\n"),
             String::new(),
         ),
     ] {
         let body = |declared: &str, inner: &str| {
             format!(
-                "{outer}EXPR {declared} -> Any = #(\n  {inner}LET a = (MAKE x)\n  \
-                 LET z :(a.Zero) = 5\n  z\n)\n"
+                "{tagged}{outer}EXPR {declared} -> Str = #(\n  {inner}LET a = (MAKE x)\n  \
+                 LET z :(a.Zero) = 5\n  (PRINT z)\n)\n"
             )
         };
         let (loaded, under) = opened(&body("FOR ALL #[Elt] #(SUBJECT x :Elt)", &inner), |door| {
@@ -1004,12 +1007,13 @@ fn a_call_by_name_and_a_view_over_a_name_are_trees_a_binding_closes() {
     let body = |declared: &str, elt: &str| {
         format!(
             "SIG Coll FOR ALL #[Elem] = #[(VAL first :Elem)]\n\
-             EXPR {declared} -> Any = #(\n  \
-             LET h = (FN :{{y :{elt}}} -> Module = #(\n    \
+             SIG Tagged FOR ALL #[Zero] = #[]\n\
+             EXPR {declared} -> Str = #(\n  \
+             LET h = (FN :{{y :{elt}}} -> (Tagged WITH {{Zero = Number}}) = #(\n    \
              (MODULE built OVER #[y] = (LET Zero = Number))\n    built\n  ))\n  \
              LET a = (h {{y = x}})\n  LET z :(a.Zero) = 5\n  \
              MODULE made OVER #[x] = (LET first = x)\n  \
-             LET v = (made :| (Coll WITH {{Elem = {elt}}}))\n  z\n)\n"
+             LET v = (made :| (Coll WITH {{Elem = {elt}}}))\n  (PRINT z)\n)\n"
         )
     };
     fn trees<'a, S: RecordSource<'a>>(
@@ -1052,8 +1056,8 @@ fn a_call_by_name_and_a_view_over_a_name_are_trees_a_binding_closes() {
 fn a_type_literal_over_a_name_is_the_type_value_a_binding_closes() {
     let body = |declared: &str, elt: &str| {
         format!(
-            "EXPR {declared} -> Any = #(\n  LET t = :(LIST OF {elt})\n  \
-             MODULE built OVER #[t] = (LET Zero = Number)\n  LET a = built\n  a\n)\n"
+            "EXPR {declared} -> Str = #(\n  LET t = :(LIST OF {elt})\n  \
+             MODULE built OVER #[t] = (LET Zero = Number)\n  LET a = built\n  (PRINT a)\n)\n"
         )
     };
     let under = opened(&body("FOR ALL #[Elt] #(SUBJECT x :Elt)", "Elt"), |door| {
@@ -1080,12 +1084,14 @@ fn a_type_literal_over_a_name_is_the_type_value_a_binding_closes() {
 fn two_writes_of_a_call_an_answer_selects_are_one_tree() {
     let body = |declared: &str| {
         format!(
-            "LET Either = :(Number | Str)\nEXPR {declared} -> Any = #(\n  \
-             EXPR #(MKU n :Number) -> Module = #(\n    \
+            "LET Either = :(Number | Str)\n\
+             SIG Zeroed FOR ALL #[Zero] = #[(VAL zero :Zero)]\n\
+             EXPR {declared} -> Str = #(\n  \
+             EXPR #(MKU n :Number) -> (Zeroed WITH {{Zero = Number}}) = #(\n    \
              (MODULE built OVER #[n] = ((LET Zero = Number) (LET zero = n)))\n    built\n  )\n  \
-             EXPR #(MKU s :Str) -> Module = #(\n    \
+             EXPR #(MKU s :Str) -> (Zeroed WITH {{Zero = Str}}) = #(\n    \
              (MODULE built OVER #[s] = ((LET Zero = Str) (LET zero = s)))\n    built\n  )\n  \
-             LET a = (MKU x)\n  LET b = (MKU x)\n  LET z :(a.Zero) = b.zero\n  z\n)\n"
+             LET a = (MKU x)\n  LET b = (MKU x)\n  LET z :(a.Zero) = b.zero\n  (PRINT z)\n)\n"
         )
     };
     fn pair<'a, S: RecordSource<'a>>(
@@ -1139,8 +1145,8 @@ fn two_writes_of_a_call_an_answer_selects_are_one_tree() {
 /// `p` beside it closes them to the module's `Right`, as a fresh load with both declared reads it.
 #[test]
 fn binding_a_path_s_application_alone_moves_it_to_the_class_a_fresh_load_names() {
-    let body = "#(WRAP x :Elt AND p :(Paired WITH {Left = Elt})) -> Any = #(\n  \
-                LET k = p.right\n  LET j :(p.Right) = k\n  j\n)\n";
+    let body = "#(WRAP x :Elt AND p :(Paired WITH {Left = Elt})) -> Str = #(\n  \
+                LET k = p.right\n  LET j :(p.Right) = k\n  (PRINT j)\n)\n";
     let source = format!("{PAIRED}EXPR FOR ALL #[Elt] {body}");
     let (alone, closed) = opened(&source, |door| {
         let f = quantified(door);
@@ -1158,8 +1164,8 @@ fn binding_a_path_s_application_alone_moves_it_to_the_class_a_fresh_load_names()
         upper(door, door.load(), subject(door.root()), "k")
     });
     let restart = format!(
-        "{PAIRED}LET Elt = Number\nEXPR #(WRAP x :Elt) -> Any = #(\n  LET p = stamped\n  \
-         LET k = p.right\n  LET j :(p.Right) = k\n  j\n)\n"
+        "{PAIRED}LET Elt = Number\nEXPR #(WRAP x :Elt) -> Str = #(\n  LET p = stamped\n  \
+         LET k = p.right\n  LET j :(p.Right) = k\n  (PRINT j)\n)\n"
     );
     let restarted = opened(&restart, |door| {
         upper(door, door.load(), subject(door.root()), "k")
@@ -1173,7 +1179,7 @@ fn binding_a_path_s_application_alone_moves_it_to_the_class_a_fresh_load_names()
 /// Under a binding it is what a fresh load with the name declared reads.
 #[test]
 fn header_picks_over_a_run_bound_name_are_asked() {
-    let body = "#(SUBJECT x :Elt) -> Any = #(\n  \
+    let body = "#(SUBJECT x :Elt) -> Str = #(\n  \
                 LET s0 = (USING (pk :! (Picks WITH {Carrier = Elt})) SCOPE (PICK zero))\n  s0\n)\n";
     let module = "MODULE pk = ((LET zero = 1) (EXPR #(PICK x :Number) -> Str = #(\"n\")))\n";
     let source = format!("{PICKS}{module}EXPR FOR ALL #[Elt] {body}");
@@ -1190,27 +1196,17 @@ fn header_picks_over_a_run_bound_name_are_asked() {
     assert_eq!(under, restarted);
 }
 
-/// A module binder the run builds whose static type is at most `Module` is typed by the name of
-/// the type it carries, so a `:|` over it asks a question a binding answers: a binding of `a` to
-/// `made` refuses the view as a fresh load with `a` declared as `made` refuses it.
+/// A call that builds a module is declared at a signature, not at `Module`: `Module` names no
+/// module's type, so a view over its result could not be asked a question a binding answers.
 #[test]
-fn a_view_over_a_module_the_run_builds_is_refused_as_a_fresh_load_refuses_it() {
-    let body =
-        |a: &str| format!("#(SUBJECT x :Elt) -> Any = #(\n  LET a = {a}\n  a :| Counter\n)\n");
-    let refused = opened(
-        &format!("{MKU}EXPR FOR ALL #[Elt] {}", body("(MKU x)")),
-        |door| {
-            let f = quantified(door);
-            let a = unknown(door.symbols(), f, "a");
-            door.under(f, &[(a, framed(door, "made", "made"))]).err()
-        },
+fn a_return_declared_module_is_refused_at_load() {
+    assert_eq!(
+        super::run(
+            "EXPR #(MKU n :Number) -> Module = #(\n  MODULE built OVER #[n] = (LET zero = n)\n  built\n)\n"
+        ),
+        "load: <test>:1:26: a return declared `Module` names no module's type; declare a \
+         signature, pinned over the names its members read"
     );
-    let refused = refused.expect("the binding refuses the view");
-    let restarted = super::run(&format!("{MKU}LET Elt = :Number\nEXPR {}", body("made")));
-    let restarted = restarted
-        .strip_prefix("load: ")
-        .expect("the fresh load refuses");
-    assert_eq!(unlocated(&refused), unlocated(restarted));
 }
 
 /// Two `LET` binders holding one call hold one tree: `z`, annotated through `a` and bound through
@@ -1220,8 +1216,8 @@ fn a_view_over_a_module_the_run_builds_is_refused_as_a_fresh_load_refuses_it() {
 fn two_holders_of_one_call_type_a_read_across_them_by_their_binding() {
     for (first, second) in [("a", "b"), ("b", "a")] {
         let source = format!(
-            "{MKU}EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
-             LET {first} = (MKU x)\n  LET {second} = (MKU x)\n  LET z :(a.Zero) = b.zero\n  z\n)\n"
+            "{MKU}EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(\n  \
+             LET {first} = (MKU x)\n  LET {second} = (MKU x)\n  LET z :(a.Zero) = b.zero\n  (PRINT z)\n)\n"
         );
         let typed = opened(&source, |door| {
             let f = quantified(door);
@@ -1256,7 +1252,7 @@ struct ModuleRead {
 /// [`ModuleRead`] of `Typed`, declared as `declared` in `SUBJECT`'s body over `m :Module`.
 fn over_a_module_parameter(declared: &str) -> ModuleRead {
     let body = format!("#(\n  LET Typed = {declared}\n  Typed\n)\n");
-    let source = format!("{STAMPED}EXPR #(SUBJECT m :Module) -> Any = {body}");
+    let source = format!("{STAMPED}EXPR #(SUBJECT m :Module) -> Type = {body}");
     let (at_load, under) = opened(&source, |door| {
         let f = subject(door.root());
         let m = unknown(door.symbols(), f, "m");
@@ -1266,7 +1262,7 @@ fn over_a_module_parameter(declared: &str) -> ModuleRead {
         (at_load, declared_as(door, &under, f, "Typed"))
     });
     let restart = format!(
-        "{STAMPED}EXPR #(SUBJECT n :Any) -> Any = #(\n  LET m = stamped\n  LET Typed = {declared}\n  Typed\n)\n"
+        "{STAMPED}EXPR #(SUBJECT n :Number) -> Type = #(\n  LET m = stamped\n  LET Typed = {declared}\n  Typed\n)\n"
     );
     let restarted = opened(&restart, |door| {
         declared_as(door, door.load(), subject(door.root()), "Typed")
@@ -1302,9 +1298,9 @@ fn a_meet_with_a_paths_variable_is_a_derived_name_a_binding_closes() {
 #[ignore = "a member read through a body that captures is a tree no binder names until view-members-traced ships"]
 fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
     let source = format!(
-        "{WRAPS}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Any = #(\n  \
+        "{WRAPS}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Str = #(\n  \
          MODULE inner OVER #[c extra] = ((LET Tag = c.Carrier) (LET base = c.zero) (LET more = extra))\n  \
-         LET t :(inner.Tag) = 1\n  t\n)"
+         LET t :(inner.Tag) = 1\n  (PRINT t)\n)"
     );
     let (load, under) = opened(&source, |door| {
         let f = subject(door.root());
@@ -1318,9 +1314,9 @@ fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
         (ends(door, door.load(), f, "t"), ends(door, &under, f, "t"))
     });
     let restart = format!(
-        "{WRAPS}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Any = #(\n  \
+        "{WRAPS}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Str = #(\n  \
          MODULE inner OVER #[extra] = ((LET Tag = c.Carrier) (LET base = c.zero) (LET more = extra))\n  \
-         LET t :(inner.Tag) = 1\n  t\n)"
+         LET t :(inner.Tag) = 1\n  (PRINT t)\n)"
     );
     let restarted = opened(&restart, |door| {
         ends(door, door.load(), subject(door.root()), "t")
@@ -1345,20 +1341,21 @@ fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
 #[test]
 fn two_binders_holding_one_call_are_read_as_a_fresh_load_reads_them() {
     let prelude = "SIG Zeroed = #[(VAL zero :Any)]\n\
+                   SIG Holds FOR ALL #[Zero] = #[(VAL zero :Zero)]\n\
                    MODULE boundNumber = ((LET Zero = Number) (LET zero = 1))\n\
                    LET stampedNumber :Module = boundNumber\n\
                    MODULE boundStr = ((LET Zero = Str) (LET zero = \"s\"))\n\
                    LET stampedStr :Module = boundStr\n";
     let built = |name: &str, typed: &str| {
         format!(
-            "EXPR #(MKUA {name} :{typed}) -> Module = #(\n    \
+            "EXPR #(MKUA {name} :{typed}) -> (Holds WITH {{Zero = {typed}}}) = #(\n    \
              (MODULE built OVER #[{name}] = ((LET Zero = {typed}) (LET zero = {name})))\n    \
              built\n  )\n  "
         )
     };
     let body = |holders: &str| {
         format!(
-            "#(SUBJECT x :Elt) -> Any = #(\n  {}{}{holders}\n  \
+            "#(SUBJECT x :Elt) -> Elt = #(\n  {}{}{holders}\n  \
              LET z0 :(ha.Zero) = hb.zero\n  LET v0 = (ha :| Zeroed)\n  x\n)\n",
             built("n", "Number"),
             built("s", "Str"),
@@ -1412,7 +1409,7 @@ fn a_run_module_s_digest_is_retyped_under_a_header() {
     let source = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
                   MODULE strs = ((LET zero = \"a\"))\n\
                   LET held :Counter = strs\n\
-                  EXPR #(SUBJECT g :Module) -> Any = #(\n  (LET h :Counter = g)\n  (h)\n)\n";
+                  EXPR #(SUBJECT g :Module) -> Str = #(\n  (LET h :Counter = g)\n  (PRINT h)\n)\n";
     let (under, expected) = opened(source, |door| {
         let Bound::Module { carried: own, .. } = door.module("strs") else {
             unreachable!("a module binds a module")

@@ -126,8 +126,8 @@ fn restarted<const N: usize>(restart: &str, names: [&str; N]) -> [String; N] {
 /// table, as a fresh load with `Elt` declared ranks them.
 #[test]
 fn a_rigid_pair_left_open_at_the_load_is_ranked_under_a_binding() {
-    // `z.v`, a field typed `Any`, is no name a binding closes: the call keeps both candidates.
-    let body = "#(WRAP x :Elt z :{v :Any}) -> Any = #(\n  \
+    // `z.v`, a field typed `(Str | Number)`, is no name a binding closes: the call keeps both candidates.
+    let body = "#(WRAP x :Elt z :{v :(Str | Number)}) -> (Str | Number) = #(\n  \
                 EXPR #(PICK y :Elt) -> Str = #(\"e\")\n  \
                 EXPR #(PICK y :Str) -> Number = #(1)\n  \
                 LET p = (PICK z.v)\n  p\n)";
@@ -149,14 +149,14 @@ fn a_rigid_pair_left_open_at_the_load_is_ranked_under_a_binding() {
 }
 
 /// A frame ranks a rigid pair by the table its binding closes: under `Elt := Number`, `PICK 5`
-/// takes `PICK y :Elt` over `PICK y :Any`, and a string takes `PICK y :Str`; under `Elt := Bool`,
+/// takes `PICK y :Elt` over `PICK y :Other`, and a string takes `PICK y :Str`; under `Elt := Bool`,
 /// `PICK true` takes `PICK y :Elt`.
 #[test]
 fn a_frame_ranks_a_rigid_pair_by_the_table_its_binding_closes() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt z :Any) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt Rest] #(WRAP x :Elt z :Rest) -> Str = #(\n  \
                   EXPR #(PICK y :Elt) -> Str = #(\"e\")\n  \
                   EXPR #(PICK y :Str) -> Str = #(\"s\")\n  \
-                  EXPR #(PICK y :Any) -> Str = #(\"a\")\n  \
+                  EXPR FOR ALL #[Other] #(PICK y :Other) -> Str = #(\"a\")\n  \
                   LET p = (PICK z)\n  p\n)\n\
                   PRINT (WRAP 1 5)\nPRINT (WRAP 1 \"t\")\nPRINT (WRAP 1 true)\n\
                   PRINT (WRAP true true)\n";
@@ -168,7 +168,7 @@ fn a_frame_ranks_a_rigid_pair_by_the_table_its_binding_closes() {
 fn quoting(declared: &str) -> String {
     format!(
         "EXPR #(OP x :Number) -> Str = #(\"n\")\nEXPR #(OP x :Str) -> Number = #(1)\n\
-         {declared}#(SUBJECT x :Elt) -> Any = #(\n  LET s0 = (EVAL #($(OP $x)) -> Any)\n  x\n)"
+         {declared}#(SUBJECT x :Elt) -> Elt = #(\n  LET s0 = (EVAL #($(OP $x)) -> (Str | Number))\n  x\n)"
     )
 }
 
@@ -231,7 +231,7 @@ fn a_binding_refusing_a_quote_s_code_leaves_the_frame_holding_it_unrefused() {
 
 /// `WRAP`'s body: `y` holds `x :Elt` to `Number`, which is `Never` where `Elt` is, and `z` reads
 /// `y` alone.
-const ARRIVES: &str = "#(WRAP x :Elt) -> Any = #(\n  LET y :Number = x\n  LET z = y\n  z\n)";
+const ARRIVES: &str = "#(WRAP x :Elt) -> Number = #(\n  LET y :Number = x\n  LET z = y\n  z\n)";
 
 /// A value held to a type is `Never` where it never arrives: at the load, the decided name over
 /// whether `Elt` is `Never`, so a binding of `Elt` to `Never` gives `y` and `z`, which only reads
@@ -279,15 +279,15 @@ fn load_and_under<const N: usize>(
 }
 
 /// `SUBJECT`'s body: `m` matches `y :Item` against a `Number` arm and `_`, and `t` reads `m` alone.
-const MATCHES: &str = "#(SUBJECT y :Item) -> Any = #(\n  \
-                       LET m = (MATCH y WITH #{:Number: (1), _: (\"s\")})\n  LET t = m\n  t\n)";
+const MATCHES: &str = "#(SUBJECT y :Item) -> Number = #(\n  \
+                       LET m = (MATCH y WITH #{:Number: (1), _: (\"s\")})\n  LET t = m\n  t\n  1\n)";
 
 /// A `MATCH` over `y :Item` is typed by which arms run, one decided name per arm: a binding of
 /// `Item` gives `m` and `t` what a fresh load with `Item` declared gives them — the `Number` arm's
-/// type alone under `Number`, `_`'s under `Str`, and both at most under `Any`.
+/// type alone under `Number`, `_`'s under `Str`, and both at most under `(Number | Str)`.
 #[test]
 fn a_match_s_type_under_a_binding_is_what_a_fresh_load_takes() {
-    for declared in [":Number", ":Str", ":Any"] {
+    for declared in [":Number", ":Str", ":(Number | Str)"] {
         let source = format!("LET Bound = {declared}\nEXPR FOR ALL #[Item] {MATCHES}");
         let (load, under) = load_and_under(&source, "Item", ["m", "t"]);
         let restarted = restarted(
@@ -307,8 +307,8 @@ const APPLIES: &str = "EXPR #(APPLY 2 TO 1)\n\
      MODULE lib = (LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))\n";
 
 /// `SUBJECT`'s body: `s` applies `lib.pick` to `g :Outer`, and `t` reads `s` alone.
-const STORED: &str = "#(SUBJECT g :Outer) -> Any = #(\n  LET s = (APPLY lib.pick TO g)\n  \
-                      LET t = s\n  t\n)";
+const STORED: &str = "#(SUBJECT g :Outer) -> Number = #(\n  LET s = (APPLY lib.pick TO g)\n  \
+                      LET t = s\n  t\n  1\n)";
 
 /// `Outer` is read through its bound, which a binding lower solves otherwise, so the load stores
 /// `APPLY`'s solve whole and fixes `pick` at the derived name it types: a binding of `Outer` gives
@@ -335,7 +335,8 @@ const OPS: &str = "EXPR #(OP x :Number) -> Str = #(\"n\")\n\
                    EXPR FOR ALL #[Elt] #(OP x :(LIST OF Elt)) -> :(LIST OF Elt) = #(x)\n";
 
 /// `SUBJECT`'s body: `s` calls `OP` over `y :Item`, and `t` reads `s` alone.
-const JUDGED: &str = "#(SUBJECT y :Item) -> Any = #(\n  LET s = (OP y)\n  LET t = s\n  t\n)";
+const JUDGED: &str =
+    "#(SUBJECT y :Item) -> Number = #(\n  LET s = (OP y)\n  LET t = s\n  t\n  1\n)";
 
 /// The list overload's group solved from `y :Item` is a solve a run may solve otherwise, so its
 /// verdict's intervals are derived names judged again under a binding: under `Item := (LIST OF
@@ -360,8 +361,8 @@ fn a_verdict_s_unreproduced_intervals_are_derived_names() {
 const RET: &str = "UNION (Elem -> Ret) = #{Of: :(FN :{x :Number} -> Elem), None: Null}\n";
 
 /// `SUBJECT`'s body: `s` constructs `Ret.Of` over `g :Outer`, and `t` reads `s` alone.
-const CONSTRUCTS: &str = "#(SUBJECT g :Outer) -> Any = #(\n  LET s = (Ret.Of g)\n  \
-                          LET t = s\n  t\n)";
+const CONSTRUCTS: &str = "#(SUBJECT g :Outer) -> Number = #(\n  LET s = (Ret.Of g)\n  \
+                          LET t = s\n  t\n  1\n)";
 
 /// `Elem` is solved from `Outer`'s return through its bound, which a binding lower solves
 /// otherwise, so the construction is the decided name on whether it solves, typed by the
@@ -390,7 +391,8 @@ const DISTANCES: &str = "NEWTYPE Distance = Number\n";
 
 /// `SUBJECT`'s body: `s` constructs the newtype `Distance` over `y :Item`, and `t` reads `s`
 /// alone.
-const FITS: &str = "#(SUBJECT y :Item) -> Any = #(\n  LET s = (Distance y)\n  LET t = s\n  t\n)";
+const FITS: &str =
+    "#(SUBJECT y :Item) -> Distance = #(\n  LET s = (Distance y)\n  LET t = s\n  t\n)";
 
 /// Whether `y :Item` fits `Distance`'s representation is a binding's to decide, so the
 /// construction's lower end is the decided name on that fit, `Never` or the head: a binding of
@@ -414,8 +416,7 @@ fn a_newtype_construction_over_a_name_is_the_head_on_its_fit() {
 }
 
 /// `SUBJECT`'s body: `s` reads the list `xs` at `y :Item`, and `t` reads `s` alone.
-const INDEXES: &str =
-    "#(SUBJECT y :Item) -> Any = #(\n  LET xs = [10 20 30]\n  LET s = (xs y)\n  LET t = s\n  t\n)";
+const INDEXES: &str = "#(SUBJECT y :Item) -> Number = #(\n  LET xs = [10 20 30]\n  LET s = (xs y)\n  LET t = s\n  t\n  1\n)";
 
 /// The ends of `s` and `t` in [`INDEXES`] at the load, under `Item := declared`, and as a fresh
 /// load with `Item` declared reads them.
@@ -431,10 +432,10 @@ fn indexed(declared: &str) -> ([String; 2], Result<[String; 2], String>, [String
 
 /// Whether `y :Item` is a number is a binding's to decide, so the read's `Ok` is the decided name
 /// on it: a binding of `Item` gives `s` and `t` what a fresh load with `Item` declared gives them,
-/// the element alone under `Number` and the wide read under `Any`.
+/// the element alone under `Number` and the wide read under `(Number | Str)`.
 #[test]
 fn a_read_at_a_name_is_typed_on_whether_it_is_a_number() {
-    for declared in [":Number", ":Any"] {
+    for declared in [":Number", ":(Number | Str)"] {
         let (load, under, restarted) = indexed(declared);
         assert!(
             load[0].contains("ONE OF"),
@@ -454,8 +455,8 @@ fn a_read_at_a_name_bound_to_a_record_of_bounds_is_what_a_fresh_load_reads() {
 
 /// `SUBJECT`'s body: the module `m` holds `v`, a `MATCH` over `y :Item` whose type a binding
 /// decides exact or not.
-const SIGNS: &str = "#(SUBJECT y :Item) -> Any = #(\n  \
-     MODULE m OVER #[y] = (LET v = (MATCH y WITH #{:Number: (1), _: (\"s\")}))\n  m\n)";
+const SIGNS: &str = "#(SUBJECT y :Item) -> Number = #(\n  \
+     MODULE m OVER #[y] = (LET v = (MATCH y WITH #{:Number: (1), _: (\"s\")}))\n  m\n  1\n)";
 
 /// Each `MODULE` body signature the load lays, rendered.
 fn signatures(door: &Door<'_, '_>) -> Vec<String> {
@@ -474,7 +475,7 @@ fn signatures(door: &Door<'_, '_>) -> Vec<String> {
 /// and at `Never`'s where it is not.
 #[test]
 fn a_module_body_s_signature_is_laid_on_whether_its_members_are_exact() {
-    for declared in [":Number", ":Any"] {
+    for declared in [":Number", ":(Number | Str)"] {
         let source = format!("LET Bound = {declared}\nEXPR FOR ALL #[Item] {SIGNS}");
         let laid = opened(&source, signatures);
         let ([load], under) = load_and_under(&source, "Item", ["m"]);
@@ -492,9 +493,9 @@ fn a_module_body_s_signature_is_laid_on_whether_its_members_are_exact() {
 
 /// `SUBJECT`'s body: `f` is a quantified `FN` wanted at a function type over `Outer`, and `t`
 /// reads `f` alone.
-const INSTANCES: &str = "#(SUBJECT g :Outer) -> Any = #(\n  \
+const INSTANCES: &str = "#(SUBJECT g :Outer) -> Number = #(\n  \
      LET f :(FN :{x :Outer} -> Number) = (FN FOR ALL #[Pick] :{x :Pick} -> Pick = #(x))\n  \
-     LET t = f\n  t\n)";
+     LET t = f\n  t\n  1\n)";
 
 /// The instance `f` takes is solved over `Outer`, a solve a binding may make otherwise, so the
 /// load fixes it at each variable's derived name, instantiated again under a binding: under
@@ -528,8 +529,8 @@ fn an_instance_a_run_may_make_otherwise_is_its_variables_derived_names() {
 #[test]
 fn an_inner_callable_over_an_outer_name_selects_under_its_binding() {
     let source = format!(
-        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
-         LET g = (FN :{{y :Number}} -> Any = #(\n    LET p = (PICK x)\n    p\n  ))\n  g\n)"
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(FN :{{y :Number}} -> (Str | Number)) = #(\n  \
+         LET g = (FN :{{y :Number}} -> (Str | Number) = #(\n    LET p = (PICK x)\n    p\n  ))\n  g\n)"
     );
     let (load, under) = opened(&source, |door| {
         let f = quantified(door);
@@ -551,8 +552,8 @@ fn an_inner_callable_over_an_outer_name_selects_under_its_binding() {
 #[test]
 fn an_inner_callable_inside_a_block_selects_under_its_binding() {
     let source = format!(
-        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
-         MATCH 1 WITH #{{Number: ((LET g = (FN :{{y :Number}} -> Any = #(\
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(FN :{{y :Number}} -> (Str | Number)) = #(\n  \
+         MATCH 1 WITH #{{Number: ((LET g = (FN :{{y :Number}} -> (Str | Number) = #(\
          (LET p = (PICK x)) (p)))) (g))}}\n)"
     );
     let (load, under) = opened(&source, |door| {
@@ -576,7 +577,7 @@ fn an_inner_callable_inside_a_block_selects_under_its_binding() {
 /// would: under `Elt := Str`, `x + 1` has no overload.
 #[test]
 fn a_binding_no_overload_admits_refuses_as_the_load_would() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  LET y = (x + 1)\n  y\n)";
+    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Number = #(\n  LET y = (x + 1)\n  y\n)";
     let refused = opened(source, |door| {
         let f = quantified(door);
         let elt = unknown(door.symbols(), f, "Elt");
@@ -595,8 +596,8 @@ fn a_binding_no_overload_admits_refuses_as_the_load_would() {
 /// over `Elt` is unknown at the load and closed under `Elt := Number`.
 #[test]
 fn a_type_binder_over_a_bound_name_declares_closed() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
-                  NEWTYPE Box = :{v :Elt}\n  (Box {v = x})\n)";
+    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Number = #(\n  \
+                  NEWTYPE Box = :{v :Elt}\n  (Box {v = x})\n  1\n)";
     let (load, under) = opened(source, |door| {
         let f = quantified(door);
         let elt = unknown(door.symbols(), f, "Elt");
@@ -615,7 +616,7 @@ fn a_type_binder_over_a_bound_name_declares_closed() {
 /// ascription holds no such proof.
 #[test]
 fn an_ascription_a_binding_no_longer_proves_holds_no_proof_under_it() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  LET s :Elt = x\n  s\n)";
+    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Elt = #(\n  LET s :Elt = x\n  s\n)";
     let (load, under) = opened(source, |door| {
         let f = quantified(door);
         let elt = unknown(door.symbols(), f, "Elt");
@@ -630,7 +631,7 @@ fn an_ascription_a_binding_no_longer_proves_holds_no_proof_under_it() {
 /// `Key := Never` with `Elt` at its bound `Any`, and is `Never` where `Elt := Never` too.
 #[test]
 fn a_binding_that_starves_a_refused_check_vacates_it() {
-    let source = "EXPR FOR ALL #[Elt Key] #(WRAP x :Elt AND k :Key) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt Key] #(WRAP x :Elt AND k :Key) -> Elt = #(\n  \
                   LET s0 = (x :! Key)\n  x\n)";
     let (half, whole) = opened(source, |door| {
         let f = quantified(door);
@@ -658,7 +659,7 @@ fn a_binding_that_starves_a_refused_check_vacates_it() {
 fn a_binding_that_closes_a_registration_checks_its_overlap() {
     let under = |body: &str, bound: KType| {
         let source = format!(
-            "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+            "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
              OP #(+) OVER Elt = #({body})\n  x\n)"
         );
         opened(&source, |door| {
@@ -680,7 +681,7 @@ fn a_binding_that_closes_a_registration_checks_its_overlap() {
 /// `:(LIST OF Number)` under `Elt := Number`.
 #[test]
 fn a_binder_over_a_list_of_its_name_is_the_list_its_binding_closes() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP xs :(LIST OF Elt)) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(WRAP xs :(LIST OF Elt)) -> :(LIST OF Elt) = #(\n  \
                   LET ys = xs\n  ys\n)";
     let (named, typed) = opened(source, |door| {
         let f = quantified(door);
@@ -702,7 +703,7 @@ fn a_binder_over_a_list_of_its_name_is_the_list_its_binding_closes() {
 /// `[Never, (FIELD f OF Elt)]`.
 #[test]
 fn a_field_read_of_a_variable_is_exact_under_a_binding() {
-    let source = "EXPR FOR ALL #{Elt: :{f :Number}} #(GET x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #{Elt: :{f :Number}} #(GET x :Elt) -> Number = #(\n  \
                   LET y = x.f\n  y\n)";
     let typed = opened(source, |door| {
         let f = quantified(door);
@@ -716,7 +717,7 @@ fn a_field_read_of_a_variable_is_exact_under_a_binding() {
 }
 
 /// `SUBJECT`'s body: `m` constructs `Meters` over `y :Item`, and `t` reads `m` alone.
-const METERS: &str = "#(SUBJECT y :Item) -> Any = #(\n  LET m = (Meters y)\n  LET t = m\n  t\n)";
+const METERS: &str = "#(SUBJECT y :Item) -> Meters = #(\n  LET m = (Meters y)\n  LET t = m\n  t\n)";
 
 /// A construction of a closed newtype over a run-bound payload is `Meters` at most where the
 /// payload may not fit, and exactly `Meters` under `Item := Number`, as a fresh load with the
@@ -739,7 +740,8 @@ fn a_construction_over_a_run_bound_payload_is_what_a_fresh_load_types() {
 }
 
 /// `SUBJECT`'s body: `s` calls `f :Fn` by name, and `t` reads `s` alone.
-const CALLS: &str = "#(SUBJECT f :Fn) -> Any = #(\n  LET s = (f {x = 1})\n  LET t = s\n  t\n)";
+const CALLS: &str =
+    "#(SUBJECT f :Fn) -> Number = #(\n  LET s = (f {x = 1})\n  LET t = s\n  t\n  1\n)";
 
 /// A call through a head whose type is a run-bound name is typed by the call a binding gives it:
 /// under `Fn := (FN :{x :Number} -> Number)` and `Fn := (FN :{x :Any} -> Str)`, `s` and `t` are
@@ -757,9 +759,9 @@ fn a_call_through_a_run_bound_head_is_what_a_fresh_load_types() {
 }
 
 /// `SUBJECT`'s body: `s` calls the closed `g` by name over `p :Arg`, and `t` reads `s` alone.
-const LAYS: &str = "#(SUBJECT p :Arg) -> Any = #(\n  \
+const LAYS: &str = "#(SUBJECT p :Arg) -> Number = #(\n  \
                     LET g = (FN :{x :Number} -> Number = #(x))\n  \
-                    LET s = (g p)\n  LET t = s\n  t\n)";
+                    LET s = (g p)\n  LET t = s\n  t\n  1\n)";
 
 /// A call by name whose argument's type is a run-bound name lays it out by the rule a binding
 /// closes: under `Arg := {x :Number}`, `s` and `t` are what a fresh load with `Arg` declared gives
@@ -796,7 +798,7 @@ LET hidden = (ints :| Counter)
 "#;
 
 /// `BOTH`'s body: `Both` meets `Elt` with `hidden`'s opaque carrier.
-const BOTH: &str = r#"#(BOTH x :Elt) -> Any = #(
+const BOTH: &str = r#"#(BOTH x :Elt) -> Elt = #(
   LET Both = :(Elt & hidden.Carrier)
   x
 )
@@ -827,7 +829,7 @@ fn a_meet_with_an_opaque_carrier_is_a_derived_name_a_binding_closes() {
 }
 
 /// `SUBJECT`'s body: `Node` and its alias fellow `Children`, which reads `Elt`.
-const NODE: &str = "#(SUBJECT x :Elt) -> Any = #(\n  \
+const NODE: &str = "#(SUBJECT x :Elt) -> Elt = #(\n  \
                     NEWTYPE Node = :{kids :Children}\n  \
                     LET Children = :(LIST OF (Node | Elt))\n  \
                     x\n)\n";

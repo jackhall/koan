@@ -9,7 +9,6 @@ use crate::type_lattice::image::*;
 pub static IMAGE: Frozen<'static> = Frozen::imaged_over(FrozenTable::EMPTY, &seed::IMAGE);
 pub static SYMBOLS: StaticTexts = StaticTexts::imaged(FrozenTable::EMPTY);
 pub const RESULT: KType = KType::NEVER;
-pub const ERROR: KType = KType::NEVER;
-pub const ERROR_VARIANTS: &[KType] = &[];
+pub const FAULT: KType = KType::NEVER;
 pub const OVERLOAD_TYPES: &[KType] = &[];
 pub const SHAPE_TYPES: &[&[KType]] = &[];

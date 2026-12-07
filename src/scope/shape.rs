@@ -44,7 +44,7 @@ use std::fmt;
 use super::runs::GuardKind;
 use crate::memory::BumpAllocator;
 use crate::parse::BuiltinShapeId;
-use crate::parse::{DefinitionKind, Heads, Role};
+use crate::parse::{BodyKind, DefinitionKind, Heads, Role};
 use crate::parse::{ExpressionPart, KExpression, KLiteral, KeyElement, Mark, Scope};
 use crate::source::SourceRef;
 use crate::symbols::{
@@ -59,7 +59,10 @@ use crate::values::{Chain, ContentDigest};
 use super::channels::Channels;
 use super::groups::GroupFrame;
 use super::keyed::{Keyed, KeyedEntry};
-use super::typed::{AsWritten, Elaboration, Rebounds, Root, Static, StaticCallable, written_or};
+use super::typed::{
+    AsWritten, Elaboration, ErasingBinder, OpaqueUse, Rebounds, Root, Static, StaticCallable,
+    written_or,
+};
 
 mod build;
 mod sites;
@@ -442,7 +445,7 @@ pub enum ShapeKind {
     Callable,
     /// A `MODULE` or `GROUP` body: captures, and is an eager context.
     Module,
-    /// A `MATCH` or `TRY` arm, or a `USING … SCOPE` body: activated in the enclosing frame beside a
+    /// A `MATCH` arm, or a `USING … SCOPE` body: activated in the enclosing frame beside a
     /// pointer to the enclosing activation.
     Block,
     /// A quote value's code: captures its `$` names where the quote is written, like a callable,
@@ -657,7 +660,7 @@ pub struct BodyShape<'graph> {
     /// its frame built itself, each sorted; see [`threaded`](BodyShape::threaded).
     threaded: &'graph [Slot],
     threaded_parts: &'graph [Site],
-    /// What this body is to the `MATCH` or `TRY` holding it, when it is an arm.
+    /// What this body is to the `MATCH` holding it, when it is an arm.
     arm: Option<Arm<'graph>>,
     /// A code shape's carried type: its code kind needing its open `\` marks. `Code` for every
     /// other kind.
@@ -720,12 +723,12 @@ pub enum Offer<'graph> {
     Key(&'graph CandidateList<'graph>),
 }
 
-/// What a `MATCH` or `TRY` arm's block is to the expression shape holding it.
+/// What a `MATCH` arm's block is to the expression shape holding it.
 #[derive(Clone, Copy, Debug)]
 pub struct Arm<'graph> {
     /// What admits a value to the arm.
     pub guard: Guard<'graph>,
-    /// Whether a type or value (`MATCH … WITH`) or a label (`MATCH … UNDER`, `TRY`) is written
+    /// Whether a type or value (`MATCH … WITH`) or a label (`MATCH … UNDER`) is written
     /// there.
     pub heads: Heads,
     /// Whether the block's last statement is in tail position.
@@ -739,7 +742,7 @@ pub enum Guard<'graph> {
     Type(&'graph ExpressionPart<'graph>),
     /// A scalar literal (`MATCH … WITH`).
     Value(Scalar<'graph>),
-    /// A variant or error-kind label (`MATCH … UNDER`, `TRY`).
+    /// A variant label (`MATCH … UNDER`).
     Label(Symbol),
     /// `_`, the default arm.
     Default,
@@ -887,6 +890,11 @@ impl<'graph> BodyShape<'graph> {
     pub fn slot(&self, name: BinderSymbol) -> Option<(Slot, Position)> {
         let index = self.names.find(name)?;
         Some((Slot(index as u32), self.names.get(index)))
+    }
+
+    /// The slot of the type name `name`, where the shape declares it.
+    pub fn type_slot(&self, name: TypeSymbol) -> Option<Slot> {
+        self.slot(BinderSymbol::Type(name)).map(|(slot, _)| slot)
     }
 
     /// The name declared at `slot`.
@@ -1041,7 +1049,7 @@ impl<'graph> BodyShape<'graph> {
         self.nested.entries()
     }
 
-    /// What this body is to the `MATCH` or `TRY` holding it: `Some` exactly for an arm.
+    /// What this body is to the `MATCH` holding it: `Some` exactly for an arm.
     pub fn arm(&self) -> Option<Arm<'graph>> {
         self.arm
     }
@@ -1122,11 +1130,6 @@ impl<'graph> BodyShape<'graph> {
             }
             _ => false,
         }
-    }
-
-    /// The site of the body's last statement, the node whose value the body yields.
-    pub fn tail_site(&self) -> Option<Site> {
-        self.body().last().map(|node| self.site_of_node(node))
     }
 
     /// The type the value binder at `slot` is annotated with — the type part of the
@@ -1252,6 +1255,19 @@ impl<'graph> BodyShape<'graph> {
 /// spanned part's or node's around it. `None` when `node` does not hold the part.
 pub fn source_of(shape: &BodyShape<'_>, node: &KExpression<'_>, site: Site) -> Option<SourceRef> {
     build::source_within(node, shape.sites.address(site))
+}
+
+/// Where the part of `node` its builtin form gives `role` is written: its own span, else `node`'s.
+pub fn role_source(node: &KExpression<'_>, role: crate::parse::Role) -> SourceRef {
+    let part = (node.cache().builtin_shape())
+        .and_then(|form| form.roles().zip(node.parts).find(|(each, _)| *each == role));
+    match part.and_then(|(_, part)| part.span) {
+        Some(span) => SourceRef {
+            span,
+            file: node.source.file,
+        },
+        None => node.source,
+    }
 }
 
 /// Call `visit` on every part within `node`, at any depth, in written order.
@@ -1637,6 +1653,36 @@ pub enum ShapeError<'graph> {
         call: SourceRef,
         refusal: &'graph ShapeError<'graph>,
     },
+    /// `refusal` of a use of an opaque value, beside `read`, the read that made it opaque: a part
+    /// whose static type is exactly an erasing type.
+    Opaque {
+        read: SourceRef,
+        refusal: &'graph ShapeError<'graph>,
+    },
+    /// An opaque value used at `at` as `use_` says, a use that admits what an erasing type holds.
+    OpaqueUse { use_: OpaqueUse, at: SourceRef },
+    /// A `binder` at `at` declared at `written`, a type that erases what it holds: a callable's
+    /// slot or return, an `EVAL`'s result, or a `LET`'s annotation. `hint` is the closed type the
+    /// load gives a return's body, where it erases nothing.
+    Erasing {
+        written: KType,
+        binder: ErasingBinder,
+        hint: Option<KType>,
+        at: SourceRef,
+    },
+    /// A callable's return or an `EVAL`'s result, by `binder`, declared `Module` at `at`.
+    ModuleReturn {
+        binder: ErasingBinder,
+        at: SourceRef,
+    },
+    /// A callable a slot of which binds a variable, read at `at` anywhere but the head of a call.
+    BindingRead { at: SourceRef },
+    /// A call's argument at `at`, at a slot binding the variable `parameter`, that is not written as
+    /// a type: the type it names is computed at run, so no call's type could be read at load.
+    ComputedType {
+        parameter: TypeSymbol,
+        at: SourceRef,
+    },
     /// A recursion through the call at `at` whose calls, composed around it, give `name` a type
     /// built over itself, which no binding the load can bound gives: the name needs a declared
     /// recursive type.
@@ -1653,6 +1699,7 @@ pub enum QuotedPart {
     Quantifiers,
     Members,
     Captures,
+    Except,
 }
 
 impl QuotedPart {
@@ -1666,6 +1713,7 @@ impl QuotedPart {
             Role::Definition(DefinitionKind::Members) => QuotedPart::Members,
             Role::Quantifiers => QuotedPart::Quantifiers,
             Role::Captures => QuotedPart::Captures,
+            Role::Body(BodyKind::Excepted) => QuotedPart::Except,
             _ => unreachable!("only a part read as a quote or a container of quotes is unquoted"),
         }
     }
@@ -1682,6 +1730,7 @@ impl QuotedPart {
             }
             QuotedPart::Members => "members as a list of quotes: write #[…]",
             QuotedPart::Captures => "captures as a list of quotes: write #[…]",
+            QuotedPart::Except => "`EXCEPT` block as a quote: write #(…)",
         }
     }
 }
@@ -1752,8 +1801,15 @@ impl ShapeError<'_> {
             | ShapeError::EvalNeverSatisfied { at, .. }
             | ShapeError::Type { at, .. }
             | ShapeError::RepeatedGuard { at, .. }
+            | ShapeError::ComputedType { at, .. }
+            | ShapeError::BindingRead { at }
+            | ShapeError::Erasing { at, .. }
+            | ShapeError::ModuleReturn { at, .. }
             | ShapeError::Grows { at, .. } => *at,
-            ShapeError::UnderCall { refusal, .. } => refusal.at(),
+            ShapeError::UnderCall { refusal, .. } | ShapeError::Opaque { refusal, .. } => {
+                refusal.at()
+            }
+            ShapeError::OpaqueUse { at, .. } => *at,
         }
     }
 
@@ -1787,6 +1843,23 @@ impl fmt::Display for ShapeErrorDisplay<'_, '_, '_, '_> {
     }
 }
 
+/// A [`ShapeErrorDisplay`] worded without where the error was found: what an `EXCEPT`'s `Fault`
+/// holds as its `message`.
+pub struct Unlocated<'x, 'run, 'p, 'reg>(ShapeErrorDisplay<'x, 'run, 'p, 'reg>);
+
+impl fmt::Display for Unlocated<'_, '_, '_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.message(f)
+    }
+}
+
+impl<'x, 'run, 'p, 'reg> ShapeErrorDisplay<'x, 'run, 'p, 'reg> {
+    /// The error's message alone, without where it was found.
+    pub fn unlocated(self) -> Unlocated<'x, 'run, 'p, 'reg> {
+        Unlocated(self)
+    }
+}
+
 impl ShapeErrorDisplay<'_, '_, '_, '_> {
     /// The error's message, after where it was found.
     fn message(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1801,6 +1874,50 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 refusal.display(self.symbols, self.types).message(f)?;
                 let text = call.text();
                 write!(f, "\n  in ({}) at {call}", super::fault::ungrouped(&text))
+            }
+            ShapeError::Opaque { read, refusal } => {
+                refusal.display(self.symbols, self.types).message(f)?;
+                let text = read.text();
+                write!(
+                    f,
+                    "\n  `{}` at {read} is read at a type that hides what it holds",
+                    super::fault::ungrouped(&text)
+                )
+            }
+            ShapeError::OpaqueUse { use_, .. } => f.write_str(match use_ {
+                OpaqueUse::Applied => "an opaque value can't be applied",
+                OpaqueUse::Compared => "an opaque value can't be compared",
+                OpaqueUse::Guarded => "an opaque value can't be matched against guards",
+                OpaqueUse::Ascribed => "an opaque value can't be retyped with `:!`",
+                OpaqueUse::LeftToCall => {
+                    "an opaque value can't be passed to a call whose overload the load can't select"
+                }
+            }),
+            ShapeError::Erasing {
+                written,
+                binder,
+                hint,
+                ..
+            } => {
+                let shown = |ty: &KType| display_name(*ty, self.types, self.symbols).to_string();
+                let hint = hint.as_ref().map(shown);
+                super::typed::write_erasing(f, &shown(written), *binder, hint.as_deref())
+            }
+            ShapeError::ModuleReturn { binder, .. } => {
+                super::typed::write_module_return(f, *binder)
+            }
+            ShapeError::BindingRead { .. } => f.write_str(
+                "a slot of this callable binds a type its call names, so it is read only at the \
+                 head of a call; wrap it in an `FN` that writes the type, or pass it in a module \
+                 typed by a signature that declares it",
+            ),
+            ShapeError::ComputedType { parameter, .. } => {
+                let parameter = self.symbols.display(parameter.symbol());
+                write!(
+                    f,
+                    "the type `{parameter}` names is computed at run; write a type here, or pass \
+                     it through a `:Type` parameter of a callable whose return does not read it"
+                )
             }
             ShapeError::Grows { name: grown, at } => {
                 let text = at.text();
@@ -1983,7 +2100,7 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
             }
             ShapeError::NotAGuard { .. } => f.write_str(
                 "an arm's guard is a type or a scalar literal under `MATCH … WITH`, and a label \
-                 under `MATCH … UNDER` and `TRY`",
+                 under `MATCH … UNDER`",
             ),
             ShapeError::NoAdmittingArm {
                 scrutinee, union, ..
@@ -2582,7 +2699,7 @@ pub fn refused_lines<'x>(
         read
     };
     let lone = (0..arguments.len()).find(|position| {
-        judge_by_class(types, scratch, shape, &alone(*position)).verdict == Verdict::Never
+        judge_by_class(types, scratch, shape, &[], &alone(*position)).verdict == Verdict::Never
     });
     match lone {
         Some(position) => {

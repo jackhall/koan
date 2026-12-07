@@ -19,9 +19,9 @@ SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE ints = ((LET zero = 0))
 MODULE strs = ((LET zero = "a"))
 EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Any = #(NEEDS m.zero)
-EXPR #(MAKER m :Counter) -> :(FN :{k :Counter} -> Any) = #(
-  FN :{k :Counter} -> Any = #(USE k)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
+EXPR #(MAKER m :Counter) -> :(FN :{k :Counter} -> Number) = #(
+  FN :{k :Counter} -> Number = #(USE k)
 )
 PRINT "start"
 ```
@@ -37,13 +37,14 @@ PRINT (g {k = strs})
 Each of these prints `start` and then faults:
 
 ```koan
-MODULE held = ((LET g = (FN :{k :Counter} -> Any = #(USE k))))
+MODULE held = ((LET g = (FN :{k :Counter} -> Number = #(USE k))))
 PRINT (held.g {k = strs})
 ```
 
 ```koan
-EXPR #(BUILDER m :Counter) -> Module = #(
-  MODULE made OVER #[m] = ((LET g = (FN :{k :Counter} -> Any = #(USE k))))
+SIG Maker = #[(VAL g :(FN :{k :Counter} -> Number))]
+EXPR #(BUILDER m :Counter) -> Maker = #(
+  MODULE made OVER #[m] = ((LET g = (FN :{k :Counter} -> Number = #(USE k))))
 )
 LET built = (BUILDER ints)
 PRINT (built.g {k = strs})

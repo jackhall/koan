@@ -23,13 +23,13 @@ fn refused(source: &str) -> String {
 /// field, a union's the union of its members', and agrees with the value read of the field.
 #[test]
 fn a_projection_off_a_for_all_name_is_licensed_by_its_bound() {
-    let sizeof = "EXPR FOR ALL #{Elt: :{size :Any}} #(SIZEOF x :Elt) -> Any = #(\n  \
+    let sizeof = "EXPR FOR ALL #{Elt: :{size :Any}} #(SIZEOF x :Elt) -> :(Number | Str) = #(\n  \
                   LET n :(Elt.size) = (x.size)\n  \
                   n)\n\
-                  EXPR #(GO y :(:{size :Number} | :{size :Str})) -> Any = #(SIZEOF y)\n\
+                  EXPR #(GO y :(:{size :Number} | :{size :Str})) -> :(Number | Str) = #(SIZEOF y)\n\
                   PRINT (GO {size = 5})";
     assert_eq!(run(sizeof), "5");
-    let resizer = "EXPR FOR ALL #{Elt: :{size :Any}} #(RESIZER x :Elt) -> Any = #(\n  \
+    let resizer = "EXPR FOR ALL #{Elt: :{size :Any}} #(RESIZER x :Elt) -> :(FN :{n :Number} -> Elt) = #(\n  \
                    (FN :{n :(Elt.size)} -> Elt = #(x)))\n\
                    LET grow = (RESIZER {size = 5, width = 2})\n\
                    PRINT (grow {n = 6})";
@@ -49,7 +49,7 @@ fn a_spelling_its_bound_does_not_license_is_refused_at_load() {
     let body = |bound: &str, spelled: &str| {
         format!(
             "{MAYBE}\n{OPTION}\nSIG Holds FOR ALL #[Car] = #[(VAL c :Car)]\n\
-             EXPR FOR ALL #{{Elt: {bound}}} #(SUBJECT x :Elt) -> Any = #(\n  {spelled}\n)"
+             EXPR FOR ALL #{{Elt: {bound}}} #(SUBJECT x :Elt) -> Number = #(\n  {spelled}\n)"
         )
     };
     let cases = [
@@ -101,10 +101,10 @@ fn a_spelling_its_bound_does_not_license_is_refused_at_load() {
 /// `MATCH … UNDER` over a path through a head parameter its signature leaves unpinned.
 #[test]
 fn a_name_with_no_declared_bound_licenses_nothing() {
-    refused("EXPR #(PROJ k :Type) -> Any = #(\n  LET n :(k.size) = 1\n  n)");
+    refused("EXPR #(PROJ k :Type) -> Number = #(\n  LET n :(k.size) = 1\n  n)");
     let refusal = refused(
         "SIG Shaped FOR ALL #[Shape] = #[]\n\
-         EXPR #(OPEN v :Any m :Shaped) -> Any = #(\n  MATCH v UNDER m.Shape WITH #{_: (0)})",
+         EXPR FOR ALL #[Elt] #(OPEN v :Elt m :Shaped) -> Number = #(\n  MATCH v UNDER m.Shape WITH #{_: (0)})",
     );
     assert!(
         refusal.contains("takes a union, and Shape is not one"),
@@ -118,7 +118,7 @@ fn a_name_with_no_declared_bound_licenses_nothing() {
 fn a_union_clause_is_checked_at_load_over_the_variants_its_text_shows() {
     let open = |arms: &str| {
         format!(
-            "{OPTION}\nEXPR FOR ALL #[Elt] #(OPEN x :(Elt -> Option)) -> Any = #(\n  \
+            "{OPTION}\nEXPR FOR ALL #[Elt] #(OPEN x :(Elt -> Option)) -> :(Elt | Number) = #(\n  \
              MATCH x UNDER :(Elt -> Option) WITH {arms})"
         )
     };
@@ -141,7 +141,9 @@ fn a_union_clause_is_checked_at_load_over_the_variants_its_text_shows() {
 #[test]
 fn a_type_declared_over_a_for_all_name_licenses_what_its_declaration_shows() {
     let subject = |body: &str| {
-        format!("EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  {body}\n)\nPRINT (SUBJECT 5)")
+        format!(
+            "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> :(Elt | Number) = #(\n  {body}\n)\nPRINT (SUBJECT 5)"
+        )
     };
     let chain = "UNION Chain = #{Link: :{v :Elt}, End: Null}";
     assert_eq!(
@@ -160,9 +162,9 @@ fn a_type_declared_over_a_for_all_name_licenses_what_its_declaration_shows() {
     assert_eq!(
         run(&subject(
             "UNION (Item -> Tree) = #{Leaf: Item, Pair: :{l :Elt}}\n  \
-             LET t :(Number -> Tree) = (Tree.Leaf 1)\n  t"
+             LET t :(Number -> Tree) = (Tree.Leaf 1)\n  (PRINT t)\n  0"
         )),
-        ":(Leaf {Item = Number})(1)"
+        ":(Leaf {Item = Number})(1)\n0"
     );
     let bogus = refused(&subject(&format!(
         "{chain}\n  LET c :(Chain.Bogus) = 1\n  c"
@@ -178,8 +180,8 @@ fn a_type_declared_over_a_for_all_name_licenses_what_its_declaration_shows() {
 /// type.
 #[test]
 fn a_guard_reads_a_field_only_some_bindings_have() {
-    let source = "EXPR FOR ALL #[Elt] #(SIZEOR x :Elt) -> Any = #(\n  \
-                  MATCH x WITH #{:(:{size :Any}): (it.size), _: (0)})\n\
+    let source = "EXPR FOR ALL #[Elt] #(SIZEOR x :Elt) -> Number = #(\n  \
+                  MATCH x WITH #{:(:{size :Number}): (it.size), _: (0)})\n\
                   PRINT (SIZEOR {size = 5, width = 2})\n\
                   PRINT (SIZEOR 7)";
     assert_eq!(run(source), "5\n0");
@@ -189,8 +191,9 @@ fn a_guard_reads_a_field_only_some_bindings_have() {
 /// declares no such field or member, and reads each binding's field where it does.
 #[test]
 fn a_field_read_through_a_for_all_name_is_licensed_by_its_bound() {
-    let size =
-        |bound: &str| format!("EXPR FOR ALL #{{Elt: {bound}}} #(SIZE x :Elt) -> Any = #(x.size)");
+    let size = |bound: &str| {
+        format!("EXPR FOR ALL #{{Elt: {bound}}} #(SIZE x :Elt) -> Number = #(x.size)")
+    };
     let refusal = refused(&size("Any"));
     assert!(
         refusal.contains("Elt has no field size: its bound Any declares none"),
@@ -205,7 +208,7 @@ fn a_field_read_through_a_for_all_name_is_licensed_by_its_bound() {
     );
     let member = "SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
                   MODULE ints = (LET zero = 0)\n\
-                  EXPR FOR ALL #{Elt: Ord} #(ZERO m :Elt) -> Any = #(m.zero)\n\
+                  EXPR FOR ALL #{Elt: Ord} #(ZERO m :Elt) -> Number = #(m.zero)\n\
                   PRINT (ZERO ints)";
     assert_eq!(run(member), "0", "a signature bound licenses its members");
     let undeclared = refused(&member.replace("(m.zero)", "(m.one)"));
@@ -225,7 +228,7 @@ fn a_member_read_through_a_union_holding_a_for_all_name_is_licensed_by_its_bound
              SIG Named = #[(VAL zero :Str)]\n\
              MODULE ints = (LET zero = 0)\n\
              MODULE words = (LET zero = \"none\")\n\
-             EXPR FOR ALL #{{Elt: {bound}}} #(ZERO m :(Elt | Has)) -> Any = #(m.zero)\n\
+             EXPR FOR ALL #{{Elt: {bound}}} #(ZERO m :(Elt | Has)) -> :(Number | Str) = #(m.zero)\n\
              PRINT (ZERO ints)\n\
              PRINT (ZERO words)"
         )
@@ -235,13 +238,13 @@ fn a_member_read_through_a_union_holding_a_for_all_name_is_licensed_by_its_bound
     let met = "SIG Shaped FOR ALL #[Shape] = #[(VAL make :Shape)]\n\
                SIG Fixed = #[(LET Shape = Number) (VAL size :Number)]\n\
                MODULE nums = ((LET make = 3) (LET Shape = Number) (LET size = 1))\n\
-               EXPR FOR ALL #[Elt] #(SHAPE x :Elt AND m :Any) -> Any = #(\n  \
+               EXPR FOR ALL #[Elt] #(SHAPE x :Elt) -> Elt = #(\n  \
                  LET Both = :((Shaped WITH {Shape = Elt}) & Fixed)\n  \
-                 LET take = (FN :{n :Both} -> Any = #(\n    \
+                 LET take = (FN :{n :Both} -> Elt = #(\n    \
                    LET s :(n.Shape) = n.make\n    \
                    s))\n  \
-                 take {n = m})\n\
-               PRINT (SHAPE 1 AND nums)";
+                 take {n = nums})\n\
+               PRINT (SHAPE 1)";
     assert_eq!(run(met), "3");
     let refusal = refused(&union("Any"));
     assert!(
@@ -257,7 +260,7 @@ fn a_member_read_through_a_union_holding_a_for_all_name_is_licensed_by_its_bound
 fn a_bound_inside_a_type_over_an_encloser_name_is_refused_at_load() {
     let refusal = |declaration: &str| {
         refused(&format!(
-            "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  {declaration}\n  x\n)\n\
+            "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  {declaration}\n  x\n)\n\
              PRINT (SUBJECT 5)"
         ))
     };
@@ -290,7 +293,7 @@ fn a_surfaced_type_name_is_what_its_module_s_signature_declares() {
         format!(
             "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n{MAYBE}\n\
              MODULE m = (LET s = (Maybe.None null))\n\
-             EXPR #(OPEN n :Any) -> Any = #(\n  \
+             EXPR #(OPEN n :{pinned}) -> Maybe = #(\n  \
              USING (n :! {pinned}) SCOPE (\n    \
              LET x :(Shape.None) = (Maybe.None null)\n    x))\n\
              PRINT (OPEN m)"

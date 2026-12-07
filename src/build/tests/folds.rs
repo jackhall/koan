@@ -13,7 +13,7 @@ use super::super::folds::keyed_names;
 
 /// Callables nested in callables, a block and a module body, so frontiers span chains of
 /// several depths.
-const SOURCE: &str = "LET f = (FN :{x :Number, n :Number} -> Any = #(\n  \
+const SOURCE: &str = "LET f = (FN :{x :Number, n :Number} -> :(FN :{y :Number} -> Number) = #(\n  \
                       LET g = (FN :{y :Number} -> Number = #(1 < (y) <= 3))\n  \
                       MODULE m = ((LET h = (FN :{z :Number} -> Number = #(z))))\n  g\n))\n\
                       LET k = (FN :{w :Number} -> Number = #(w))\n\

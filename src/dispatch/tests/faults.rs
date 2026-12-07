@@ -1,5 +1,6 @@
-//! Faults ([README § Errors](../README.md#errors)): a value of `Error` is an ordinary value, a part
-//! that faults stops the parts after it, and the frames an uncaught fault passed through stay
+//! Faults ([README § Errors](../README.md#errors)): no expression shape catches one, so a fault
+//! anywhere stops the program with its message and trace, a part that faults stops the parts after
+//! it, and the frames an uncaught fault passed through stay
 //! unreleased until the host drops the outcome holding them. An uncaught fault prints its trace,
 //! innermost first, a chain of tail hops counted per callee and call site.
 
@@ -9,15 +10,76 @@ use crate::values::BuildBudget;
 use super::tail::peak_of;
 use super::{Koan, output, run};
 
-/// A value of declared type `Any` that holds the string `"s"`, so the load refuses nothing a run
-/// over it faults on.
-const ANY_STR: &str = "LET r = ({v = \"s\"} :! :{v :Any})\n";
+/// A value of declared type `Number | Str` that holds the string `"s"`, so the load can't decide
+/// what a run over it does and the run faults.
+const ANY_STR: &str = "LET r = ({v = \"s\"} :! :{v :(Number | Str)})\n";
+
+/// No builtin expression shape catches a fault, and no builtin type names one: `Error` names no
+/// binding, while `Result` keeps its `Error` variant.
+#[test]
+fn no_expression_shape_catches_and_error_is_no_type() {
+    let catching = ["TRY", "CATCH"];
+    for shape in crate::parse::BUILTIN_SHAPES {
+        for element in shape.elements {
+            if let crate::parse::ShapeElement::Keyword(name) = element {
+                assert!(!catching.contains(&name.text()), "{:?}", shape.id);
+            }
+        }
+    }
+    assert_eq!(
+        run("LET e = Error"),
+        "load: <test>:1:9: `Error` names no binding visible here"
+    );
+    assert_eq!(
+        run("PRINT (Result.Error 1)"),
+        ":(Error {Error = Number, Ok = Never})(1)"
+    );
+}
 
 #[test]
-fn a_value_of_error_raises_nothing() {
+fn the_question_mark_is_no_suffix() {
     assert_eq!(
-        run("PRINT (Error.Refused {message = \"boom\", frames = []})\nPRINT \"after\""),
-        "Refused({frames = [], message = boom})\nafter"
+        run("LET x = 1\nPRINT x?"),
+        "load: parse error at <test>:2:7: identifier `x?` contains invalid character '?'; \
+         identifiers use letters, digits, and `_`"
+    );
+    // A `?` between operands is an operator keyword, which no overload names.
+    assert_eq!(
+        run("LET x = 1\nPRINT (x ? 1)"),
+        "load: <test>:2:7: `_ ? _` has no overload visible here"
+    );
+}
+
+#[test]
+fn a_fault_anywhere_stops_the_program_with_its_trace() {
+    let grab = "EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)";
+    let in_an_arm = format!(
+        "\
+{grab}
+EXPR #(OUTER box :{{p :(:{{x :Number}} | :{{z :Number}})}}) -> Number = #(GRAB box)
+PRINT \"before\"
+PRINT (MATCH 1 WITH #{{Number: (OUTER {{p = {{x = 1}}}})}})
+PRINT \"after\""
+    );
+    assert_eq!(
+        run(&in_an_arm),
+        "before\nerror: :{x :Number} has no field z\n  \
+         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (GRAB box) at <test>:2:68\n  \
+         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (OUTER {p = {x = 1}}) at \
+         <test>:4:31"
+    );
+    let in_a_block = format!(
+        "\
+{grab}
+MODULE lib = (LET h = {{p = {{x = 1}}}})
+PRINT \"before\"
+PRINT (USING lib SCOPE (GRAB h))
+PRINT \"after\""
+    );
+    assert_eq!(
+        run(&in_a_block),
+        "before\nerror: :{x :Number} has no field z\n  \
+         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (GRAB h) at <test>:4:24"
     );
 }
 
@@ -25,7 +87,7 @@ fn a_value_of_error_raises_nothing() {
 fn a_part_that_faults_stops_the_parts_after_it() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR #(THREE a :Any b :Any c :Any) -> Any = #(a)\n\
+            "{ANY_STR}EXPR FOR ALL #[Elt Other Rest] #(THREE a :Elt b :Other c :Rest) -> Elt = #(a)\n\
              PRINT (THREE (PRINT \"a\") (1 + r.v) (PRINT \"b\"))"
         )),
         "a\nerror: no overload of `_ + _` admits (Number, Str)"
@@ -36,7 +98,8 @@ fn a_part_that_faults_stops_the_parts_after_it() {
 fn an_eager_part_of_a_tie_that_faults_stops_the_parts_after_it() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}LET d = {{f = (FN :{{}} -> Any = #(d)), a = (PRINT \"a\"), \
+            "{ANY_STR}LET d = {{f = (FN :{{}} -> :{{f :(FN :{{}} -> Any) a :Str b :Number c :Str}} = #(d)), \
+             a = (PRINT \"a\"), \
              b = (1 + r.v), c = (PRINT \"b\")}}"
         )),
         "a\nerror: no overload of `_ + _` admits (Number, Str)"
@@ -130,10 +193,11 @@ fn a_frames_last_statement_owes_its_line() {
 fn a_tail_arm_owes_its_frames_line() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR #(ARM x :Any) -> Any = #(MATCH x WITH #{{:Number: (1 + r.v), :Str: (x)}})\n\
+            "{ANY_STR}EXPR FOR ALL #[Elt] #(ARM x :Elt) -> Number = \
+             #(MATCH x WITH #{{:Number: (1 + r.v), :Str: (0)}})\n\
              PRINT (ARM 1)"
         )),
-        format!("{PLUS}\n  in :(FN :{{x :Any}} -> Any) (ARM 1) at <test>:3:7")
+        format!("{PLUS}\n  in :(FN FOR ALL #[Elt] :{{x :Elt}} -> Number) (ARM 1) at <test>:3:7")
     );
 }
 
@@ -141,9 +205,9 @@ fn a_tail_arm_owes_its_frames_line() {
 fn an_eval_frame_names_eval() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}PRINT (EVAL (#(1 + x) USING {{x = r.v}}) -> Any)"
+            "{ANY_STR}PRINT (EVAL (#(1 + x) USING {{x = r.v}}) -> Number)"
         )),
-        format!("{PLUS}\n  in `EVAL` (EVAL (#(1 + x) USING {{x = r.v}}) -> Any) at <test>:2:7")
+        format!("{PLUS}\n  in `EVAL` (EVAL (#(1 + x) USING {{x = r.v}}) -> Number) at <test>:2:7")
     );
 }
 
@@ -152,12 +216,12 @@ fn a_return_miss_is_traced_from_the_frame_that_missed() {
     assert_eq!(
         run(&format!(
             "{ANY_STR}EXPR #(BAD) -> Number = #(r.v)\n\
-             EXPR #(CALLS) -> Any = #((LET b = (BAD)) (b))\n\
+             EXPR #(CALLS) -> Number = #((LET b = (BAD)) (b))\n\
              PRINT (CALLS)"
         )),
         "error: :(FN :{} -> Number) returned Str, which does not satisfy Number\n  \
-         in :(FN :{} -> Number) (BAD) at <test>:3:35\n  \
-         in :(FN :{} -> Any) (CALLS) at <test>:4:7"
+         in :(FN :{} -> Number) (BAD) at <test>:3:38\n  \
+         in :(FN :{} -> Number) (CALLS) at <test>:4:7"
     );
 }
 

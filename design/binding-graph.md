@@ -578,5 +578,3 @@ is a reference that evaluates the same graph from scratch.
   — a `FOR ALL` bound inside a type that names an encloser's name.
 - [Partial evaluation of the top level](../roadmap/one-build/partial-evaluation.md)
   — values decided at build, over this graph.
-- [`Any` is opaque](../roadmap/types/opaque-any.md) — no name for the type a
-  value declared `Any` carries, and a call typed by its declaration.

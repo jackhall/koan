@@ -24,14 +24,18 @@ fn a_spread_of_what_is_no_list_is_refused_where_the_load_can_tell_and_faults_oth
         "load: <test>:1:7: `..` spreads a list, and this value is Number, which can never be one"
     );
     assert_eq!(
-        run("LET f = (FN :{b :{v :Any}} -> Any = #([..b.v]))\nPRINT (f {b = {v = 5}})"),
-        "error: `..` spreads a list, and Number is none\n  in :(FN :{b :{v :Any}} -> Any) (f {b = {v = 5}}) at <test>:2:7"
+        run(
+            "LET f = (FN :{b :{v :(Number | (LIST OF Number))}} -> :(LIST OF Number) = #([..b.v]))\nPRINT (f {b = {v = 5}})"
+        ),
+        "error: `..` spreads a list, and Number is none\n  in :(FN :{b :{v :((LIST OF Number) | Number)}} -> :(LIST OF Number)) (f {b = {v = 5}}) at <test>:2:7"
     );
-    // A parameter declared `Any` is the name of the type it carries, which a call the text fixes
-    // passes it: a fresh load's refusal, at the load.
+    // A parameter at a `FOR ALL` name is the name of the type it carries, which a call the text
+    // fixes passes it: the load makes the call's instance and refuses it, the call beneath.
     assert_eq!(
-        run("LET f = (FN :{v :Any} -> Any = #([..v]))\nPRINT (f {v = 5})"),
-        "load: <test>:1:34: `..` spreads a list, and this value is Number, which can never be one\n  \
+        run(
+            "LET f = (FN FOR ALL #[Elt] :{v :Elt} -> :(LIST OF Any) = #([..v]))\nPRINT (f {v = 5})"
+        ),
+        "load: <test>:1:60: `..` spreads a list, and this value is Number, which can never be one\n  \
          in (f {v = 5}) at <test>:2:7"
     );
 }
@@ -99,10 +103,8 @@ fn a_spread_cycle_or_a_spread_of_no_list_refuses_its_group() {
         not_a_list
     );
     assert_eq!(
-        run(&format!(
-            "LET v :Any = 5\nLET xs = [..v {length}]\nPRINT xs"
-        )),
-        not_a_list
+        run(&format!("LET v = 5\nLET xs = [..v {length}]\nPRINT xs")),
+        "load: <test>:2:10: `..` spreads a list, and this value is Number, which can never be one"
     );
     assert_eq!(
         run(&format!("LET xs = [..f 1]\nLET f = {length}\nPRINT xs")),
@@ -113,7 +115,7 @@ fn a_spread_cycle_or_a_spread_of_no_list_refuses_its_group() {
 
 #[test]
 fn a_recursive_list_view_crosses_out_of_its_frame() {
-    let source = "LET mk = (FN :{n :Number} -> Any = #((LET ys = [n n]) \
+    let source = "LET mk = (FN :{n :Number} -> :(LIST OF :((FN :{} -> Number) | Number)) = #((LET ys = [n n]) \
                   (LET xs = [..ys (FN :{} -> Number = #(LENGTH xs))]) (xs)))\n\
                   LET r = (mk {n = 4})\nPRINT r\nPRINT (LENGTH r)\nPRINT [..r ..r]";
     assert_eq!(

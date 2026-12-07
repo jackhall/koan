@@ -16,12 +16,12 @@ prints `start` and then faults:
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE strs = ((LET zero = "a"))
 EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Any = #(NEEDS m.zero)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 UNION Link = #{More: Counter, End: Null}
 SIG Node = #[(VAL next :Link)]
 MODULE node = ((LET next = (Link.More strs)))
 
-EXPR #(VIA n :Node) -> Any = #(
+EXPR #(VIA n :Node) -> Number = #(
   MATCH n.next UNDER Link WITH #{More: (USE it), End: (0)}
 )
 

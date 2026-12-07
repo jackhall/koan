@@ -4,14 +4,15 @@
 
 use crate::parse::KeyElement;
 use crate::scope::{
-    CodeRefused, CoercionRefused, ComposeRefused, Elaboration, Fault, FaultKind, Named, Site,
-    Untieable, UsingRefused,
+    Bottom, CodeRefused, CoercionRefused, ComposeRefused, Elaboration, EntryKind, EntryRefusal,
+    Fault, Inner, Link, Named, ShapeError, Site, Untieable, UsingRefused,
 };
+use crate::source::{FileId, SourceRef, Span};
 use crate::symbols::{BinderSymbol, KeywordSymbol, TypeSymbol};
 use crate::type_lattice::{DeclaredType, KType, Parametric};
 use crate::values::{ConstructionRefused, KeyRejected, SealRefused, Value};
 
-use super::{value_name, with_fixture};
+use super::{NOWHERE, value_name, with_fixture};
 
 #[test]
 fn each_kind_renders_its_message() {
@@ -217,11 +218,18 @@ fn each_kind_renders_its_message() {
                  admits it",
             ),
             (
-                Fault::Unrunnable(CodeRefused::Unbound(BinderSymbol::Value(name))),
+                Fault::Unrunnable(CodeRefused::Unbound {
+                    name: BinderSymbol::Value(name),
+                    hole: true,
+                    at: NOWHERE,
+                }),
                 "unbound name 'x'",
             ),
             (
-                Fault::Unrunnable(CodeRefused::QuantifiedRead(BinderSymbol::Value(name))),
+                Fault::Unrunnable(CodeRefused::QuantifiedRead {
+                    name: BinderSymbol::Value(name),
+                    at: NOWHERE,
+                }),
                 "`x` is quantified, so it is read only at the head of a call; wrap it in an \
                  unquantified `FN` to pass it",
             ),
@@ -331,14 +339,115 @@ fn a_trace_line_drops_only_the_parentheses_grouping_its_whole_call() {
     assert_eq!(ungrouped("(PRINT \"\\\")\")"), "PRINT \"\\\")\"");
 }
 
-#[test]
-fn each_kind_names_its_variant() {
-    let names = FaultKind::ALL.map(FaultKind::name);
-    for (at, name) in names.iter().enumerate() {
-        assert!(
-            TypeSymbol::classify(name).is_some(),
-            "{name} is a type token"
-        );
-        assert!(!names[..at].contains(name), "{name} names one kind");
+/// A place in a file no source registers, at `start`.
+fn place(start: u32) -> SourceRef {
+    SourceRef {
+        span: Span {
+            start,
+            end: start + 1,
+        },
+        file: FileId(u32::MAX),
     }
+}
+
+/// An entry link walks to the refusal's fault, as a fault link does, so an uncaught one traces the
+/// same.
+#[test]
+fn an_entry_link_walks_to_its_fault() {
+    let error = ShapeError::Overlaps {
+        key: &[],
+        builtin: KType::NUMBER,
+        at: place(1),
+    };
+    let refusal: EntryRefusal<'_> = EntryRefusal::shaped(&error);
+    let link = Link {
+        line: None,
+        inner: Inner::Entry(&refusal),
+    };
+    let walked = Inner::Link(&link).walked(|_| ());
+    assert!(matches!(walked, Bottom::Fault(Fault::Refused { .. })));
+}
+
+/// Each refusal an `EVAL`'s entry makes has its kind, its place and which of equal places it is.
+#[test]
+fn each_entry_refusal_has_its_kind() {
+    with_fixture(|fixture| {
+        let name = BinderSymbol::Value(value_name("x", fixture.symbols));
+        let key = BinderSymbol::Key(fixture.symbols.key("FROB _").expect("a key"));
+        let overlaps = ShapeError::Overlaps {
+            key: &[],
+            builtin: KType::NUMBER,
+            at: place(1),
+        };
+        let unbound = ShapeError::Unbound {
+            name,
+            site: Site(0),
+            at: place(2),
+        };
+        let shaped = |error: &ShapeError<'_>| {
+            let refusal: EntryRefusal<'_> = EntryRefusal::shaped(error);
+            (refusal.kind, refusal.at, refusal.nth)
+        };
+        assert_eq!(shaped(&overlaps), (EntryKind::Overlap, place(1), 0));
+        assert_eq!(shaped(&unbound), (EntryKind::Unbound, place(2), 0));
+        let under = ShapeError::UnderCall {
+            call: place(3),
+            refusal: &overlaps,
+        };
+        assert_eq!(shaped(&under), (EntryKind::Overlap, place(3), 0));
+        let opaque = ShapeError::Opaque {
+            read: place(4),
+            refusal: &unbound,
+        };
+        assert_eq!(shaped(&opaque), (EntryKind::Unbound, place(2), 0));
+        let shadowed = ShapeError::ShadowsBuiltin { name, at: place(5) };
+        assert_eq!(shaped(&shadowed), (EntryKind::Shape, place(5), 0));
+        let twice = |first, second| ShapeError::Rebind {
+            name,
+            first,
+            second,
+        };
+        assert_eq!(
+            shaped(&twice(place(6), place(7))),
+            (EntryKind::Shape, place(7), 0)
+        );
+        assert_eq!(
+            shaped(&twice(place(6), place(6))),
+            (EntryKind::Shape, place(6), 1)
+        );
+        let code = |refused| {
+            let refusal: EntryRefusal<'_> = EntryRefusal::code(refused);
+            (refusal.kind, refusal.at, refusal.nth)
+        };
+        let unbound = |name, hole| CodeRefused::Unbound {
+            name,
+            hole,
+            at: place(8),
+        };
+        assert_eq!(code(unbound(key, true)), (EntryKind::Unfilled, place(8), 0));
+        assert_eq!(code(unbound(key, false)), (EntryKind::Unbound, place(8), 0));
+        assert_eq!(code(unbound(name, true)), (EntryKind::Unbound, place(8), 0));
+        let quantified = CodeRefused::QuantifiedRead { name, at: place(9) };
+        assert_eq!(code(quantified), (EntryKind::Shape, place(9), 0));
+    });
+}
+
+/// A refusal an instance made under a call is located at the call, which the code wrote, not
+/// where the refusal lies, which may be another file's callee.
+#[test]
+fn an_entry_refusal_under_a_call_is_located_at_the_call() {
+    let elsewhere = SourceRef {
+        span: Span { start: 0, end: 4 },
+        file: FileId(u32::MAX - 1),
+    };
+    let beneath = ShapeError::ShadowsBuiltin {
+        name: BinderSymbol::Value(crate::symbols::ValueSymbol::classify("x").expect("a name")),
+        at: elsewhere,
+    };
+    let under = ShapeError::UnderCall {
+        call: place(3),
+        refusal: &beneath,
+    };
+    let refusal: EntryRefusal<'_> = EntryRefusal::shaped(&under);
+    assert_eq!((refusal.kind, refusal.at), (EntryKind::Shape, place(3)));
 }

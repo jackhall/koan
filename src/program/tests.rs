@@ -268,6 +268,8 @@ fn describe<'graph>(
         }
         Value::Type(value) => display_name(value.handle(), types, program.symbols()).to_string(),
         Value::Knotted(member) => describe_member(member, program, types),
+        // A member a frame's declared return retyped reads as the bare member it wraps.
+        Value::Retyped(retyped) => describe_member(retyped.member(), program, types),
         _ => String::from("other"),
     }
 }

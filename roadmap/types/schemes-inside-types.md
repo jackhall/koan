@@ -8,7 +8,7 @@ Only a callable's own group may name one, through the recipe its static type
 carries. Under
 
 ```koan
-EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
   SIG Local = #[(VAL pick :(FN FOR ALL #{Item: Elt} :{y :Item} -> Item))]
   MODULE m OVER #[Elt] = (
     LET pick = (FN FOR ALL #{Item: Elt} :{y :Item} -> Item = #(y)))

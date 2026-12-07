@@ -526,7 +526,7 @@ struct Listing {
 }
 
 /// Everything a nested body takes from the statement it is entered from: whether its last
-/// statement is in tail position, for a `MATCH` or `TRY` arm the arm's facts, its parameters (each
+/// statement is in tail position, for a `MATCH` arm the arm's facts, its parameters (each
 /// beside where the node declaring it is written), a callable body's signature run, a `USING …
 /// SCOPE` body's quantified names and surfaced heads, and the groups it holds.
 #[derive(Clone, Copy)]
@@ -774,7 +774,7 @@ struct Draft<'graph, 'x> {
     /// The parameters of a `USING … SCOPE` body bound to quantified functions, each read only at
     /// the head of a call.
     quantified: BumpVec<'x, BinderSymbol>,
-    /// What this body is to the `MATCH` or `TRY` holding it, when it is an arm.
+    /// What this body is to the `MATCH` holding it, when it is an arm.
     arm: Option<Arm<'graph>>,
     /// An arm's: its `MATCH`'s scrutinee, and whether `it` is a value its body received, as that
     /// scrutinee is to the body holding the `MATCH` — read at that body's seal, once its components
@@ -1681,7 +1681,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 at: node.source,
             });
         }
-        if form.id == BuiltinShapeId::Eval {
+        if matches!(form.id, BuiltinShapeId::Eval | BuiltinShapeId::EvalExcept) {
             self.offer(level, statement, &node.parts[1].value, node.source, &[])?;
         }
         // A type binder records its whole declaration node: the door reads which declaration it
@@ -2233,17 +2233,21 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             BinderSymbol::Value(IMPLICIT.right.symbol()),
         ];
         let unary = [BinderSymbol::Value(IMPLICIT.operands.symbol())];
+        let it = [BinderSymbol::Value(IMPLICIT.it.symbol())];
         let own_names: &[BinderSymbol] = match kind {
             BodyKind::Lambda => signature_names,
             BodyKind::Operator => &operator,
             BodyKind::UnaryOperator => &unary,
-            BodyKind::Module | BodyKind::Surfaced | BodyKind::Caught => &[],
+            BodyKind::Excepted => &it,
+            BodyKind::Module | BodyKind::Surfaced => &[],
         };
         // A callable's body is a written quote, or any other part, read as code where the callable
-        // is born; an in-place body is a bare group. The static check has already refused any
-        // other spelling.
+        // is born; an `EXCEPT` block is a written quote; an in-place body is a bare group. The
+        // static check has already refused any other spelling.
         let body = match (Role::Body(kind).reading(), part) {
-            (Reading::Code, ExpressionPart::QuotedExpression(body)) => Body::Written(body),
+            (Reading::Code | Reading::Quote, ExpressionPart::QuotedExpression(body)) => {
+                Body::Written(body)
+            }
             (Reading::Code, _) => self.named_body(level, statement, part, own_names)?,
             _ => match body_of(part) {
                 Some(body) => Body::Written(body),
@@ -2256,8 +2260,8 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             },
         };
         // A module body has no callable type, so it records no form; it is still what its binder
-        // births. A block — a `USING`, `TRY` or `CATCH` body — is a part of the enclosing shape and
-        // births nothing.
+        // births. A block — a `USING` body or an `EXCEPT` block — is a part of the enclosing shape
+        // and births nothing.
         let site = self.site(level, part);
         let callable = kind.is_callable();
         if kind.opens() != Opens::Block {
@@ -2463,7 +2467,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// written under `MATCH … WITH` is a type read where the match runs, or a scalar literal; a
     /// label names a variant or an error kind and is no mention; `_` is the default arm. A label,
     /// `_` or value written twice is refused here, and a type written twice where the walk types
-    /// it. An arm's last statement is in tail position exactly where the `MATCH` or `TRY` is: at
+    /// it. An arm's last statement is in tail position exactly where the `MATCH` is: at
     /// the root of a body's last statement that binds nothing, in a tail body.
     fn enter_arms(
         &mut self,

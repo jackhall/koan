@@ -33,14 +33,14 @@ fn a_quantified_binding_outside_a_module_is_held_and_each_call_solves() {
     );
     assert_eq!(
         run(&format!(
-            "EXPR #(USE z :Number) -> Any = #(\n  {pick}\n  LET kept = pick\n  \
+            "EXPR #(USE z :Number) -> Number = #(\n  {pick}\n  LET kept = pick\n  \
              PRINT (kept {{x = \"s\"}})\n  kept {{x = z}}\n)\nPRINT (USE 5)"
         )),
         "s\n5"
     );
     assert_eq!(
-        run(&format!("EXPR #(USE z :Number) -> Any = #({pick})")),
-        "load: <test>:1:33: Any does not fix `Elt`"
+        run(&format!("EXPR #(USE z :Number) -> Number = #({pick})")),
+        "load: <test>:1:36: Number does not fix `Elt`"
     );
     assert_eq!(run(&module("(PRINT \"loaded\")")), "loaded");
 }
@@ -124,13 +124,13 @@ fn a_body_s_declared_return_instantiates_its_last_binding() {
 #[test]
 fn an_instance_is_used_like_any_unquantified_function() {
     let kind = "EXPR #(KIND f :(FN :{x :Number} -> Number)) -> Str = #(\"numbers\")\n\
-                EXPR #(KIND f :Any) -> Str = #(\"any\")\n";
+                EXPR FOR ALL #[Elt] #(KIND f :Elt) -> Str = #(\"any\")\n";
     assert_eq!(
         run(&format!(
             "{kind}{}",
             module(
                 "(LET inc :(FN :{x :Number} -> Number) = pick) \
-                 (PRINT inc) (PRINT (KIND inc)) (PRINT ((FN :{} -> Any = #(inc)) {}))"
+                 (PRINT inc) (PRINT (KIND inc)) (PRINT ((FN :{} -> :(FN :{x :Number} -> Number) = #(inc)) {}))"
             )
         )),
         ":(FN :{x :Number} -> Number)\nnumbers\n:(FN :{x :Number} -> Number)"
@@ -155,10 +155,12 @@ fn a_quantified_literal_is_born_as_its_instance() {
 #[test]
 fn an_instance_solving_a_run_bound_type_is_made_at_each_call() {
     assert_eq!(
-        run("EXPR FOR ALL #[Outer] #(WRAP y :Outer) -> Any = #(\n  \
+        run(
+            "EXPR FOR ALL #[Outer] #(WRAP y :Outer) -> :(FN :{x :Outer} -> Outer) = #(\n  \
              LET f :(FN :{x :Outer} -> Outer) = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))\n)\n\
              PRINT (WRAP 1)\n\
-             PRINT ((WRAP \"s\") {x = \"t\"})"),
+             PRINT ((WRAP \"s\") {x = \"t\"})"
+        ),
         ":(FN :{x :Number} -> Number)\nt"
     );
 }
@@ -183,7 +185,10 @@ fn a_name_is_instantiated_at_a_type_each_run_binds() {
 fn an_instance_over_a_run_bound_type_is_exactly_that_instance() {
     let source = module(&format!(
         "{} (PRINT (WRAP true))",
-        wrap("Any", "(LET f = (pick :! :(FN :{x :Outer} -> Outer))) (f)")
+        wrap(
+            ":(FN :{x :Outer} -> Outer)",
+            "(LET f = (pick :! :(FN :{x :Outer} -> Outer))) (f)"
+        )
     ));
     loaded(&source, |program| {
         let wrap = expressed(program, module_body(program, "lib"), "WRAP");
@@ -200,7 +205,7 @@ fn a_literal_written_in_place_is_born_at_a_type_each_run_binds() {
         run(&format!(
             "{}\nPRINT (WRAP true)",
             wrap(
-                "Any",
+                ":(FN :{x :Outer} -> Outer)",
                 "(FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)) :! :(FN :{x :Outer} -> Outer)"
             )
         )),
@@ -249,7 +254,7 @@ fn a_call_by_name_and_a_container_instantiate_at_a_type_each_run_binds() {
         run(&module(&format!(
             "{} (PRINT (WRAP 1))",
             wrap(
-                "Any",
+                ":(LIST OF (FN :{x :Outer} -> Outer))",
                 "(LET fs :(LIST OF (FN :{x :Outer} -> Outer)) = [pick]) (fs)"
             )
         ))),
@@ -322,8 +327,8 @@ fn instances_made_under_one_binding_are_equal() {
 fn an_instance_body_reads_its_solution_and_calls_its_siblings() {
     let source = "MODULE lib = (\
                   (LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #((PRINT Elt) (other {x = x})))) \
-                  (LET other = (FN :{x :Any} -> Any = \
-                  #((LET unused = (FN :{} -> Any = #(pick {x = 1}))) (x)))) \
+                  (LET other = (FN FOR ALL #[Item] :{x :Item} -> Item = \
+                  #((LET unused = (FN :{} -> Number = #(pick {x = 1}))) (x)))) \
                   (LET inc :(FN :{x :Number} -> Number) = pick) \
                   (PRINT (inc {x = 9})))";
     assert_eq!(run(source), "Number\n9");
@@ -377,7 +382,7 @@ fn a_quantified_slot_is_solved_from_the_other_arguments_first() {
                  #(f {x = y})\n";
     let source = format!(
         "{apply}{}",
-        module("(LET g = (FN :{y :(Number | Str)} -> Any = #(APPLY pick TO y)))")
+        module("(LET g = (FN :{y :(Number | Str)} -> :(Number | Str) = #(APPLY pick TO y)))")
     );
     let column = source.rfind("pick").expect("the argument is written") + 1;
     assert_eq!(
@@ -402,7 +407,7 @@ fn candidates_take_an_instance_argument_at_their_own_slots() {
     assert_eq!(
         run(&format!(
             "{take}{}",
-            module("(LET g = (FN :{y :(Number | Str)} -> Any = #(TAKE pick AND y)))")
+            module("(LET g = (FN :{y :(Number | Str)} -> Str = #(TAKE pick AND y)))")
         )),
         "load: <test>:3:116: the overloads of `TAKE _ AND _` this call keeps want this function at \
          different types; ascribe it"
@@ -453,8 +458,8 @@ fn an_instance_made_in_a_frame_is_called_where_it_lands() {
     let source = "MODULE lib = (\
                   (LET tag = \"seen\") \
                   (LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #((PRINT tag) (other {x = x})))) \
-                  (LET other = (FN :{x :Any} -> Any = \
-                  #((LET unused = (FN :{} -> Any = #(pick {x = 1}))) (x)))) \
+                  (LET other = (FN FOR ALL #[Item] :{x :Item} -> Item = \
+                  #((LET unused = (FN :{} -> Number = #(pick {x = 1}))) (x)))) \
                   (LET mk = (FN :{} -> :(FN :{x :Number} -> Number) = #(pick))) \
                   (LET got = (mk {})) \
                   (PRINT (got {x = 9})))";
@@ -467,7 +472,7 @@ fn a_shared_variable_another_argument_leaves_open_is_refused() {
                #(f {x = y})\n";
     let source = format!(
         "{map}{}",
-        module("(LET g = (FN :{y :(Number | Str)} -> Any = #(MAP pick AT y)))")
+        module("(LET g = (FN :{y :(Number | Str)} -> :(Number | Str) = #(MAP pick AT y)))")
     );
     let line = &source[source.rfind('\n').unwrap() + 1..];
     let column = line.rfind("pick").expect("the argument is written") + 1;
@@ -501,28 +506,6 @@ fn an_instance_bound_by_name_keeps_its_exact_type() {
 }
 
 #[test]
-fn an_imprecise_other_argument_fixes_nothing() {
-    let source = module(
-        "(LET ap = (FN FOR ALL #[Item] :{f :(FN :{x :Item} -> Item), y :(LIST OF Item)} -> Any = \
-         #(f {x = 1}))) \
-         (LET g = (FN :{z :Any} -> Any = #(ap {f = pick, y = z})))",
-    );
-    // Located at the record literal, the nearest spanned part.
-    let column = source.find("{f = pick").expect("the record is written") + 1;
-    let unfixed = UNFIXED.replace("`Elt`", "`Item`");
-    assert_eq!(run(&source), format!("load: <test>:1:{column}: {unfixed}"));
-    let pair = "EXPR FOR ALL #[Elt] #(PAIR f :(FN :{x :Elt} -> Elt) WITH y :(LIST OF Elt)) -> Elt = \
-                #(f {x = 1})\n";
-    let source = format!(
-        "{pair}{}",
-        module("(LET g = (FN :{z :Any} -> Any = #(PAIR pick WITH z)))")
-    );
-    let line = &source[source.rfind('\n').expect("two lines") + 1..];
-    let column = line.rfind("pick").expect("the argument is written") + 1;
-    assert_eq!(run(&source), format!("load: <test>:2:{column}: {UNFIXED}"));
-}
-
-#[test]
 fn a_union_wanted_type_fixes_nothing_and_renders_as_written() {
     let source = module("(LET f :((FN :{x :Number} -> Number) | Null) = pick)");
     let column = source.rfind("pick").expect("the read is written") + 1;
@@ -541,15 +524,9 @@ const RANKED_APPLY: &str = "EXPR #(APPLY 2 TO 1)\n\
 /// `g` calls `call` over a parameter `b` declared `Number | Str`, once with each.
 fn over_b(call: &str) -> String {
     module(&format!(
-        "(LET g = (FN :{{b :(Number | Str)}} -> Any = #({call}))) \
+        "(LET g = (FN :{{b :(Number | Str)}} -> :(Number | Str) = #({call}))) \
          (PRINT (g {{b = 1}})) (PRINT (g {{b = \"s\"}}))"
     ))
-}
-
-/// The column of the last `pick` on the last line of `source`.
-fn pick_column(source: &str) -> usize {
-    let line = &source[source.rfind('\n').unwrap() + 1..];
-    line.rfind("pick").expect("the argument is written") + 1
 }
 
 #[test]
@@ -606,7 +583,7 @@ fn an_instance_field_sharing_the_class_with_a_contribution_takes_it() {
 #[test]
 fn an_instance_field_whose_other_fields_never_fit_refuses_the_call() {
     let ap = "(LET ap = (FN FOR ALL #[Item] :{f :(FN :{x :Item} -> Item), y :(LIST OF Item)} -> \
-              Any = #(f)))";
+              :(FN :{x :Item} -> Item) = #(f)))";
     let refused = run(&beside_over_b(ap, "ap {f = pick, y = 1}"));
     assert!(
         refused.starts_with("load:") && refused.contains("which can never satisfy the parameters"),
@@ -615,21 +592,11 @@ fn an_instance_field_whose_other_fields_never_fit_refuses_the_call() {
 }
 
 #[test]
-fn an_earlier_argument_the_load_knows_nothing_of_fixes_nothing() {
-    let source = format!(
-        "{RANKED_APPLY}{}",
-        module("(LET g = (FN :{z :Any} -> Any = #(APPLY pick TO z)))")
-    );
-    let column = pick_column(&source);
-    assert_eq!(run(&source), format!("load: <test>:3:{column}: {UNFIXED}"));
-}
-
-#[test]
 fn an_earlier_argument_over_a_lexical_variable_fixes_the_instance_at_each_binding() {
     let source = format!(
         "{RANKED_APPLY}{}",
         module(
-            "(EXPR FOR ALL #[Outer] #(WRAP xs :(LIST OF Outer)) -> Any = \
+            "(EXPR FOR ALL #[Outer] #(WRAP xs :(LIST OF Outer)) -> :(LIST OF Outer) = \
              #((LET r = (APPLY pick TO xs)) (r))) \
              (PRINT (WRAP [1])) (PRINT (WRAP [\"s\"]))"
         )
@@ -654,7 +621,7 @@ fn an_earlier_argument_over_a_lexical_variables_element_fixes_the_instance() {
     let source = format!(
         "{apply}{}",
         module(
-            "(EXPR FOR ALL #{Outer: :(LIST OF Number)} #(WRAP xs :Outer) -> Any = \
+            "(EXPR FOR ALL #{Outer: :(LIST OF Number)} #(WRAP xs :Outer) -> Number = \
              #(APPLY pick TO xs)) (PRINT (WRAP [1])) (PRINT (WRAP [2, 3]))"
         )
     );
@@ -672,7 +639,7 @@ fn an_earlier_argument_read_through_a_lexical_bound_fixes_the_instance_at_its_so
     let source = format!(
         "{apply}{}",
         module(
-            "(EXPR FOR ALL #{Outer: :(FN :{x :Number} -> Number)} #(WRAP g :Outer) -> Any = \
+            "(EXPR FOR ALL #{Outer: :(FN :{x :Number} -> Number)} #(WRAP g :Outer) -> Number = \
              #(APPLY pick TO g)) (PRINT (WRAP (FN :{x :Number} -> Number = #(x))))"
         )
     );
@@ -684,7 +651,7 @@ fn a_candidate_over_a_lexical_variable_fixes_an_instance_argument() {
     let source = module(&format!(
         "{} (PRINT (WRAP 1)) (PRINT (WRAP \"s\"))",
         wrap(
-            "Any",
+            "Outer",
             "(EXPR #(APPLY 2 TO 1)) \
              (EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :Elt) -> Outer = \
              #(f {x = y})) \
@@ -701,7 +668,7 @@ fn a_shared_variable_a_reproducible_solve_fixes_takes_its_point() {
     let source = format!(
         "{map}{}",
         module(
-            "(EXPR FOR ALL #[Outer] #(WRAP xs :(LIST OF Outer)) -> Any = #(MAP pick AT xs)) \
+            "(EXPR FOR ALL #[Outer] #(WRAP xs :(LIST OF Outer)) -> :(LIST OF Outer) = #(MAP pick AT xs)) \
              (PRINT (WRAP [1])) (PRINT (WRAP [\"s\"]))"
         )
     );
@@ -715,7 +682,7 @@ fn an_earlier_contribution_that_never_admits_drops_the_candidate() {
                  #(f {x = 1})\n";
     let refused = run(&format!(
         "{apply}{}",
-        module("(LET g = (FN :{m :((LIST OF Number) | Null)} -> Any = #(APPLY pick TO m)))")
+        module("(LET g = (FN :{m :((LIST OF Number) | Null)} -> Number = #(APPLY pick TO m)))")
     ));
     assert!(
         refused.starts_with("load:") && refused.contains("no overload of `APPLY _ TO _`"),
@@ -733,8 +700,8 @@ fn an_instance_argument_after_two_earlier_classes_takes_each_class_s_solution() 
     let source = format!(
         "{pick3}{}",
         module(
-            "(LET h = (FN :{x :Any} -> Bool = #(true))) \
-             (LET g = (FN :{b :(Number | Str)} -> Any = #(PICK pick AT b OR h))) \
+            "(LET h = (FN :{x :(Number | Str)} -> Bool = #(true))) \
+             (LET g = (FN :{b :(Number | Str)} -> :(Number | Str) = #(PICK pick AT b OR h))) \
              (PRINT (g {b = 1})) (PRINT (g {b = \"s\"}))"
         )
     );
@@ -750,7 +717,7 @@ fn a_later_earlier_class_checks_what_an_earlier_one_solved() {
         "EXPR FOR ALL #[Elt Key] #(PICK f :(FN :{x :Elt} -> Elt) AT y :(FN :{x :Elt} -> Null) ",
         "OR h :{a :Elt, b :Key}) -> Elt = #(f {x = h.a})\n",
         "MODULE lib = ((LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))) ",
-        "(LET g = (FN :{y :(FN :{x :(Number | Str)} -> Null)} -> Any = ",
+        "(LET g = (FN :{y :(FN :{x :(Number | Str)} -> Null)} -> :(Number | Str) = ",
         "#(PICK pick AT y OR {a = 1, b = true}))) ",
         "(PRINT (g {y = (FN :{x :(Number | Str)} -> Null = #(null))})))",
     );
@@ -758,8 +725,8 @@ fn a_later_earlier_class_checks_what_an_earlier_one_solved() {
 }
 
 /// `APPLY`, quantified, beside `lib`, whose `WRAP` passes `pick` and its own `a` declared at
-/// `wrapped` to `APPLY`. `ranked` ranks `APPLY`'s `y` before `f`.
-fn applied_through(ranked: bool, wrapped: &str) -> String {
+/// `wrapped` to `APPLY`, and returns `ret`. `ranked` ranks `APPLY`'s `y` before `f`.
+fn applied_through(ranked: bool, wrapped: &str, ret: &str) -> String {
     let ranking = match ranked {
         true => "EXPR #(APPLY 2 TO 1)\n",
         false => "",
@@ -770,7 +737,7 @@ fn applied_through(ranked: bool, wrapped: &str) -> String {
 )
 MODULE lib = (
   LET pick = (FN FOR ALL #[Elt] :{{x :Elt}} -> Elt = #(x))
-  EXPR {wrapped} -> Any = #(
+  EXPR {wrapped} -> {ret} = #(
     APPLY pick TO a
   )
   PRINT (WRAP 1)
@@ -779,30 +746,27 @@ MODULE lib = (
     )
 }
 
-/// An argument at most `Any` among those that solve an instance site's variables leaves the site
-/// to the run, so the load refuses it; declared at a `FOR ALL` name, the same site loads. `APPLY`
-/// ranks `y` first, so `y` solves `Elt` before `f` is made.
+/// An argument declared at `Any` among those that solve an instance site's variables is refused at
+/// load, whatever `APPLY` ranks; declared at a `FOR ALL` name, the same site loads. `APPLY` ranks
+/// `y` first, so `y` solves `Elt` before `f` is made.
 #[test]
-fn an_argument_at_most_any_beside_an_instance_site_is_refused() {
-    let refused = run(&applied_through(true, "#(WRAP a :Any)"));
-    assert!(
-        refused.starts_with("load: ") && refused.ends_with(UNFIXED),
-        "{refused}"
-    );
-    let loaded = run(&applied_through(true, "FOR ALL #[Tee] #(WRAP a :Tee)"));
+fn an_argument_declared_any_beside_an_instance_site_is_refused() {
+    for ranked in [true, false] {
+        let line = if ranked { 7 } else { 6 };
+        assert_eq!(
+            run(&applied_through(ranked, "#(WRAP a :Any)", "Number")),
+            format!(
+                "load: <test>:{line}:18: Any erases what it holds, so no slot is declared at it; \
+                 declare a `FOR ALL` name for this slot"
+            )
+        );
+    }
+    let loaded = run(&applied_through(
+        true,
+        "FOR ALL #[Tee] #(WRAP a :Tee)",
+        "Tee",
+    ));
     assert_eq!(loaded, "1");
-}
-
-/// An argument that is never one type, at a slot ranked after the instance site's, fixes nothing:
-/// at most `Any`, the load refuses the site. `APPLY` ranks `f` first, as written, so `y` admits but
-/// does not solve.
-#[test]
-fn an_inexact_later_argument_beside_an_instance_site_is_refused() {
-    let refused = run(&applied_through(false, "#(WRAP a :Any)"));
-    assert!(
-        refused.starts_with("load: ") && refused.ends_with(UNFIXED),
-        "{refused}"
-    );
 }
 
 /// An argument a binding may make one type, at a slot ranked after the instance site's, fixes the
@@ -811,7 +775,11 @@ fn an_inexact_later_argument_beside_an_instance_site_is_refused() {
 #[test]
 fn a_later_argument_a_binding_makes_one_type_fixes_the_instance_site() {
     assert_eq!(
-        run(&applied_through(false, "FOR ALL #[Tee] #(WRAP a :Tee)")),
+        run(&applied_through(
+            false,
+            "FOR ALL #[Tee] #(WRAP a :Tee)",
+            "Tee"
+        )),
         "1"
     );
     let listed = r#"EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(LIST OF Elt)) -> Elt = #(
@@ -819,7 +787,7 @@ fn a_later_argument_a_binding_makes_one_type_fixes_the_instance_site() {
 )
 MODULE lib = (
   LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))
-  EXPR FOR ALL #[Tee] #(WRAP a :Tee) -> Any = #(
+  EXPR FOR ALL #[Tee] #(WRAP a :Tee) -> Number = #(
     APPLY pick TO [a, 1]
   )
   PRINT (WRAP 1)
@@ -827,28 +795,4 @@ MODULE lib = (
 )
 "#;
     assert_eq!(run(listed), "1\n1");
-}
-
-/// Declared `Any` is a spelling: an instance site whose solve reads a parameter declared `Any`,
-/// alone or inside a list, is fixed or refused as it is where the parameter is plain `Any`, no
-/// name (`unnamed_any`).
-#[test]
-fn an_instance_site_over_a_parameter_declared_any_solves_as_over_plain_any() {
-    for (wanted, argument) in [(":(LIST OF Tee)", "[x, 1]"), (":Tee", "x")] {
-        let source = format!(
-            "EXPR #(SUBJECT x :Any) -> Any = #(\n  \
-             EXPR FOR ALL #[Tee] #(TAKEA f :(FN :{{x :Tee}} -> Tee) TO y {wanted}) -> Any = #(y)\n  \
-             TAKEA (FN FOR ALL #[Pick] :{{x :Pick}} -> Pick = #(x)) TO {argument}\n\
-             )\n\
-             PRINT (SUBJECT \"s\")"
-        );
-        let plain = crate::dispatch::walk::unnamed_any(|| run(&source));
-        assert_eq!(run(&source), plain, "{argument}");
-        // Neither fixes `Tee` at one type: `[x, 1]` lies between two lists, `x` is at most `Any`.
-        assert_eq!(
-            plain,
-            format!("load: <test>:3:9: {}", UNFIXED.replace("`Elt`", "`Tee`")),
-            "{argument}"
-        );
-    }
 }

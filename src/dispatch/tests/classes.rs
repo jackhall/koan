@@ -48,14 +48,6 @@ fn a_body_returning_no_view_is_sealed_and_caches_whatever_its_placement() {
     let body = "(LET v = (m :| Counter)) (c)";
     assert_eq!(
         class(
-            &format!("LET f = (FN :{{m :Counter, c :Number}} -> Any = #({body}))"),
-            "f"
-        ),
-        "sealed 1 caches",
-        "the return is porous, the value returned is not"
-    );
-    assert_eq!(
-        class(
             &format!("LET f = (FN :{{m :Counter, c :Number}} -> Number = #({body}))"),
             "f"
         ),
@@ -68,7 +60,7 @@ fn a_body_returning_no_view_is_sealed_and_caches_whatever_its_placement() {
 fn a_body_returning_its_view_is_porous() {
     assert_eq!(
         class(
-            "LET f = (FN :{m :Counter, c :Number} -> Any = #((LET v = (m :| Counter)) (v)))",
+            "LET f = (FN :{m :Counter, c :Number} -> Counter = #((LET v = (m :| Counter)) (v)))",
             "f"
         ),
         "porous 1"
@@ -77,11 +69,11 @@ fn a_body_returning_its_view_is_porous() {
 
 #[test]
 fn a_call_into_a_frame_at_a_porous_slot_is_an_exit_and_a_builtin_is_none() {
-    let keep = "EXPR #(KEEP x :Any) -> Number = #(1)\n";
+    let keep = "EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Number = #(1)\n";
     assert_eq!(
         class(
             &format!(
-                "{keep}LET f = (FN :{{m :Counter, c :Number}} -> Any = \
+                "{keep}LET f = (FN :{{m :Counter, c :Number}} -> Number = \
                  #((LET v = (m :| Counter)) (KEEP v) (c)))"
             ),
             "f"
@@ -90,7 +82,7 @@ fn a_call_into_a_frame_at_a_porous_slot_is_an_exit_and_a_builtin_is_none() {
     );
     assert_eq!(
         class(
-            "LET f = (FN :{m :Counter, c :Number} -> Any = #((LET v = (m :| Counter)) (PRINT v) (c)))",
+            "LET f = (FN :{m :Counter, c :Number} -> Number = #((LET v = (m :| Counter)) (PRINT v) (c)))",
             "f"
         ),
         "sealed 1 caches",
@@ -99,7 +91,7 @@ fn a_call_into_a_frame_at_a_porous_slot_is_an_exit_and_a_builtin_is_none() {
     assert_eq!(
         class(
             &format!(
-                "{keep}LET f = (FN :{{m :Counter, c :Number}} -> Any = \
+                "{keep}LET f = (FN :{{m :Counter, c :Number}} -> Number = \
                  #((LET v = (m :| Counter)) (KEEP c) (c)))"
             ),
             "f"
@@ -115,7 +107,7 @@ fn a_call_by_name_is_an_exit_where_a_porous_value_meets_a_porous_slot() {
     assert_eq!(
         class(
             &format!(
-                "LET g = (FN :{{x :Any}} -> Number = #(1))\n\
+                "LET g = (FN FOR ALL #[Elt] :{{x :Elt}} -> Number = #(1))\n\
                  LET f = (FN :{{m :Counter, c :Number}} -> Number = #({view} (g {{x = v}}) (c)))"
             ),
             "f"
@@ -126,7 +118,7 @@ fn a_call_by_name_is_an_exit_where_a_porous_value_meets_a_porous_slot() {
     assert_eq!(
         class(
             &format!(
-                "LET g = (FN :{{x :Any}} -> Number = #(1))\n\
+                "LET g = (FN FOR ALL #[Elt] :{{x :Elt}} -> Number = #(1))\n\
                  LET f = (FN :{{m :Counter, c :Number}} -> Number = #({view} (g {{x = c}}) (c)))"
             ),
             "f"
@@ -145,38 +137,23 @@ fn a_call_by_name_is_an_exit_where_a_porous_value_meets_a_porous_slot() {
         "porous 1",
         "a callee known at most"
     );
-    assert_eq!(
-        class(
-            &format!(
-                "LET f = (FN :{{m :Counter, c :Number, h :Any}} -> Number = #({view} (h v) (c)))"
-            ),
-            "f"
-        ),
-        "porous 1",
-        "a callee the load cannot type"
-    );
 }
 
 #[test]
 fn a_value_the_body_received_passed_on_is_no_exit() {
-    let keep = "EXPR #(KEEP x :Any) -> Number = #(1)\n";
+    let keep = "EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Number = #(1)\n";
     let view = "(LET v = (m :| Counter))";
     let passing = |call: &str| {
         class(
             &format!(
-                "{keep}LET g = (FN :{{x :Any}} -> Number = #(1))\n\
-                 LET f = (FN :{{m :Counter, c :Number, h :Any}} -> Number = #({view} {call} (c)))"
+                "{keep}LET g = (FN FOR ALL #[Elt] :{{x :Elt}} -> Number = #(1))\n\
+                 LET f = (FN :{{m :Counter, c :Number}} -> Number = #({view} {call} (c)))"
             ),
             "f",
         )
     };
     assert_eq!(passing("(KEEP m)"), "sealed 1 caches", "a keyworded use");
     assert_eq!(passing("(g {x = m})"), "sealed 1 caches", "a call by name");
-    assert_eq!(
-        passing("(h m)"),
-        "sealed 1 caches",
-        "a callee the load cannot type"
-    );
     assert_eq!(
         passing("(g {x = v})"),
         "porous 1",
@@ -192,8 +169,8 @@ fn a_value_the_body_received_passed_on_is_no_exit() {
         "porous 1",
         "and a member of it"
     );
-    let source = "LET g = (FN :{x :Any} -> Number = #(1))\n\
-                  LET mk = (FN :{m :Counter} -> Any = #(\
+    let source = "LET g = (FN FOR ALL #[Elt] :{x :Elt} -> Number = #(1))\n\
+                  LET mk = (FN :{m :Counter} -> :(FN :{n :Number} -> Number) = #(\
                   (LET h = (FN :{n :Number} -> Number = #((LET v = (m :| Counter)) (g {x = m}) (n)))) \
                   (h)))";
     loaded(&format!("{COUNTER}{source}"), |program| {
@@ -204,7 +181,7 @@ fn a_value_the_body_received_passed_on_is_no_exit() {
 
 #[test]
 fn a_let_bound_bare_to_a_received_value_passed_on_is_no_exit() {
-    let keep = "EXPR #(KEEP x :Any) -> Number = #(1)\n";
+    let keep = "EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Number = #(1)\n";
     let view = "(LET v = (m :| Counter))";
     let passing = |call: &str| {
         class(
@@ -237,19 +214,19 @@ fn a_let_bound_bare_to_a_received_value_passed_on_is_no_exit() {
     );
 }
 
-/// `SIG Holder`, `PEEK` and `KEEP`, registrations at a signature-typed and an `Any` slot, and `g`
+/// `SIG Holder`, `PEEK` and `KEEP`, registrations at a signature-typed and a `FOR ALL` slot, and `g`
 /// and `r`, functions at the same.
 const PASSERS: &str = "SIG Holder FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
                        EXPR #(PEEK h :Holder) -> Number = #(1)\n\
-                       EXPR #(KEEP x :Any) -> Number = #(1)\n\
+                       EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Number = #(1)\n\
                        LET g = (FN :{x :Holder} -> Number = #(1))\n\
-                       LET r = (FN :{x :Any} -> Number = #(1))\n";
+                       LET r = (FN FOR ALL #[Elt] :{x :Elt} -> Number = #(1))\n";
 
 /// The class of `f`, a body viewing its parameter `m`, then running `statements`.
 fn passing(statements: &str) -> String {
     class(
         &format!(
-            "{PASSERS}LET f = (FN :{{m :Counter, c :Number, k :Any}} -> Number = \
+            "{PASSERS}LET f = (FN FOR ALL #[Elt] :{{m :Counter, c :Number, k :Elt}} -> Number = \
              #((LET v = (m :| Counter)) {statements} (c)))"
         ),
         "f",
@@ -264,11 +241,6 @@ fn a_module_built_over_what_the_body_received_is_no_exit() {
         passing(&format!("{pack} (g {{x = pack}})")),
         "sealed 1 caches",
         "a call by name"
-    );
-    assert_eq!(
-        passing(&format!("{pack} (k pack)")),
-        "sealed 1 caches",
-        "a callee the load cannot type"
     );
 }
 
@@ -379,7 +351,9 @@ fn a_return_holds_nothing_minted_by_the_same_rule() {
     let returning = |returns: &str, last: &str| {
         class(
             &format!(
-                "LET f = (FN :{{m :Counter, c :Number}} -> {returns} = \
+                "SIG Held = #[(VAL held :Number)]\n\
+                 SIG HeldView = #[(VAL held :Counter)]\n\
+                 LET f = (FN :{{m :Counter, c :Number}} -> {returns} = \
                  #((LET v = (m :| Counter)) {last}))"
             ),
             "f",
@@ -387,23 +361,32 @@ fn a_return_holds_nothing_minted_by_the_same_rule() {
     };
     assert_eq!(returning("Counter", "(m)"), "sealed 1 caches", "received");
     assert_eq!(
-        returning("Any", "(m.zero)"),
+        returning("Counter", "(m.zero)"),
         "sealed 1 caches",
         "a builtin member read of a received value"
     );
     assert_eq!(
-        returning("Any", "(MODULE pack OVER #[c] = (LET held = c))"),
+        returning("Held", "(MODULE pack OVER #[c] = (LET held = c))"),
         "sealed 1 caches",
         "a binding last statement"
     );
     assert_eq!(
-        returning("Any", "(MODULE pack OVER #[c] = (LET held = c)) (pack)"),
+        returning("Held", "(MODULE pack OVER #[c] = (LET held = c)) (pack)"),
         "sealed 1 caches"
     );
-    assert_eq!(returning("Any", "({a = c, b = m})"), "sealed 1 caches");
-    assert_eq!(returning("Any", "({a = 5, b = m})"), "sealed 1 caches");
     assert_eq!(
-        returning("Any", "(MODULE pack OVER #[v] = (LET held = v)) (pack)"),
+        returning(":{a :Number, b :Counter}", "({a = c, b = m})"),
+        "sealed 1 caches"
+    );
+    assert_eq!(
+        returning(":{a :Number, b :Counter}", "({a = 5, b = m})"),
+        "sealed 1 caches"
+    );
+    assert_eq!(
+        returning(
+            "HeldView",
+            "(MODULE pack OVER #[v] = (LET held = v)) (pack)"
+        ),
         "porous 1"
     );
 }
@@ -429,18 +412,6 @@ fn a_module_body_counts_toward_the_body_running_it() {
             "f"
         ),
         "sealed 1 caches"
-    );
-}
-
-#[test]
-fn a_call_result_returned_is_the_only_exit() {
-    assert_eq!(
-        class(
-            "LET g = (FN :{x :Number} -> Any = #(x))\n\
-             LET f = (FN :{m :Counter, c :Number} -> Any = #((LET v = (m :| Counter)) (g {x = c})))",
-            "f"
-        ),
-        "porous 1"
     );
 }
 
@@ -475,7 +446,7 @@ fn an_arm_counts_toward_the_body_running_it() {
     );
     assert_eq!(
         class(
-            "EXPR #(KEEP x :Any) -> Number = #(1)\n\
+            "EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Number = #(1)\n\
              LET f = (FN :{m :Counter, c :Number} -> Number = \
              #((LET v = (m :| Counter)) (MATCH (c) WITH #{Number: (KEEP v)})))",
             "f"
@@ -486,7 +457,7 @@ fn an_arm_counts_toward_the_body_running_it() {
 
 #[test]
 fn a_nested_function_is_a_body_of_its_own() {
-    let source = "LET f = (FN :{m :Counter, c :Number} -> Any = #(\
+    let source = "LET f = (FN :{m :Counter, c :Number} -> Number = #(\
                   (LET h = (FN :{m :Counter, y :Number} -> Number = #((LET v = (m :| Counter)) (y)))) \
                   (c)))";
     assert_eq!(class(source, "f"), "sealed 0");
@@ -511,8 +482,8 @@ fn a_view_leaves_through_each_porous_return() {
             "f",
         )
     };
-    assert_eq!(returning("Value", "[v]"), "porous 1");
-    assert_eq!(returning("Module", "v"), "porous 1");
+    assert_eq!(returning(":(LIST OF Counter)", "[v]"), "porous 1");
+    assert_eq!(returning("Counter", "v"), "porous 1");
     assert_eq!(returning(":{b :Number}", "{a = v, b = 1}"), "porous 1");
     assert_eq!(returning("Type", "v.Carrier"), "porous 1");
     assert_eq!(returning("Box", "Box {v = v}"), "porous 1");
@@ -566,7 +537,7 @@ fn caching(source: &str, name: &str) -> bool {
 #[test]
 fn a_closed_view_mints_nothing_at_run() {
     assert!(!caching(
-        "LET f = (FN :{c :Number} -> Any = #((LET v = (ints :| Counter)) (c)))",
+        "LET f = (FN :{c :Number} -> Number = #((LET v = (ints :| Counter)) (c)))",
         "f"
     ));
 }
@@ -626,7 +597,7 @@ fn the_run_finds_each_minting_site_the_load_recorded() {
 /// followed, with only whitespace between, by a `text` block, and holding no pending expression
 /// shape.
 pub(super) fn tutorial_snippets() -> Vec<(String, String)> {
-    const PENDING: [&str; 6] = ["MATCH", "TRY", "CATCH", "Result", "TYPE", "CLOSE"];
+    const PENDING: [&str; 4] = ["MATCH", "Result", "TYPE", "CLOSE"];
     let pending = |code: &str| {
         code.split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .any(|word| PENDING.contains(&word))

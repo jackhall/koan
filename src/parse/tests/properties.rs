@@ -757,11 +757,11 @@ fn check_part(part: &ExpressionPart<'_>, span: Span, source: &str, symbols: &Sym
     match part {
         ExpressionPart::Keyword(symbol) => {
             let rendering = symbols.render(symbol.symbol());
-            // A synthetic operator head takes its trigger's span instead: the `.` or `?` a
-            // compound atom folded on.
+            // A synthetic operator head takes its trigger's span instead: the `.` a compound atom
+            // folded on.
             if rendering != text {
                 assert!(
-                    matches!(rendering.as_str(), "ATTR" | "TRY"),
+                    rendering == "ATTR",
                     "a keyword slices back to its spelling, got {text:?} for {rendering:?}",
                 );
                 assert_eq!(
@@ -1013,18 +1013,23 @@ fn digits(bytes: &[u8], at: &mut usize) -> usize {
 
 // --- Compound desugaring (law 10) ---
 
-/// One step of a compound atom: `.name` reads a field, `?` is the try suffix.
+/// One step of a compound atom: `.name` reads a field, or a type member where `is_type`.
 #[derive(Debug, Clone)]
-enum Suffix {
-    Attr { name: String, is_type: bool },
-    Try,
+struct Suffix {
+    name: String,
+    is_type: bool,
 }
 
 fn suffix() -> impl Strategy<Value = Suffix> {
     prop_oneof![
-        2 => identifier().prop_map(|name| Suffix::Attr { name, is_type: false }),
-        2 => type_name().prop_map(|name| Suffix::Attr { name, is_type: true }),
-        1 => Just(Suffix::Try),
+        identifier().prop_map(|name| Suffix {
+            name,
+            is_type: false
+        }),
+        type_name().prop_map(|name| Suffix {
+            name,
+            is_type: true
+        }),
     ]
 }
 
@@ -1033,29 +1038,13 @@ fn suffix() -> impl Strategy<Value = Suffix> {
 fn compound(base: &str, base_shape: &str, suffixes: &[Suffix]) -> (String, String) {
     let mut token = base.to_string();
     let mut shape = base_shape.to_string();
-    for step in suffixes {
-        match step {
-            Suffix::Attr {
-                name,
-                is_type: false,
-            } => {
-                token.push('.');
-                token.push_str(name);
-                shape = format!("[t(ATTR) {shape} t({name})]");
-            }
-            Suffix::Attr {
-                name,
-                is_type: true,
-            } => {
-                token.push('.');
-                token.push_str(name);
-                shape = format!(":(t(ATTR) {shape} T({name}))");
-            }
-            Suffix::Try => {
-                token.push('?');
-                shape = format!("[t(TRY) {shape}]");
-            }
-        }
+    for Suffix { name, is_type } in suffixes {
+        token.push('.');
+        token.push_str(name);
+        shape = match is_type {
+            false => format!("[t(ATTR) {shape} t({name})]"),
+            true => format!(":(t(ATTR) {shape} T({name}))"),
+        };
     }
     (token, shape)
 }
@@ -1333,7 +1322,7 @@ proptest! {
 
     /// **Law 10.** A whole-token literal match runs first, so a number keeps its spelling; every
     /// other compound atom desugars left-nested, one operator at a time: each `.` builds an
-    /// `ATTR` over everything read so far, each `?` a `TRY`, and a Type-classed field wraps the
+    /// `ATTR` over everything read so far, and a Type-classed field wraps the
     /// access as a type expression.
     #[test]
     fn a_compound_atom_desugars_left_nested(

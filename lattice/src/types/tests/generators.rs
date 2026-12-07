@@ -933,8 +933,9 @@ fn arb_shape_over(
                 prop::collection::vec(position(), positions + 1),
                 prop::collection::vec(prop::option::of(0..3u32), positions),
                 arb_plantings(positions + 1, vars.len()),
+                arb_binding_slots(positions, vars.len()),
             )
-                .prop_map(move |(mut slots, ranks, plantings)| {
+                .prop_map(move |(mut slots, ranks, plantings, binding)| {
                     for (variable, (pair, forms)) in vars.iter().zip(&plantings) {
                         for (position, form) in pair.iter().zip(forms) {
                             slots[*position] = planted(&world, *variable, *form);
@@ -959,7 +960,9 @@ fn arb_shape_over(
                         let classes = dense_classes(scratch, &ranks);
                         world
                             .types
-                            .shape_scheme_raw(scratch, &names, &bounds, &run, classes, ret)
+                            .shape_scheme_binding_raw(
+                                scratch, &names, &bounds, &binding, &run, classes, ret,
+                            )
                             .0
                     })
                 })
@@ -989,6 +992,22 @@ fn arb_plantings(
                 .map(|(pair, (first, second))| (pair, [first, second.unwrap_or(first)]))
                 .collect()
         })
+}
+
+/// Which of a group's `variables` a slot binds, among `slots` slots (a function's parameters in
+/// symbol-sorted key order): each variable at most one slot, no slot binding two.
+fn arb_binding_slots(slots: usize, variables: usize) -> impl Strategy<Value = Vec<Option<u16>>> {
+    let most = variables.min(slots);
+    prop::sample::subsequence((0..slots).collect::<Vec<usize>>(), 0..=most)
+        .prop_map(move |picked| {
+            let mut binding: Vec<Option<u16>> = picked
+                .into_iter()
+                .map(|slot| Some(u16::try_from(slot).expect("few slots")))
+                .collect();
+            binding.resize(variables, None);
+            binding
+        })
+        .prop_shuffle()
 }
 
 /// A function type of one to three parameters, the body of a scheme over a quantifier group of its
@@ -1037,8 +1056,9 @@ fn arb_function(
             (
                 prop::collection::vec(position, arity + 1),
                 arb_plantings(arity + 1, vars.len()),
+                arb_binding_slots(arity, vars.len()),
             )
-                .prop_map(move |(mut positions, plantings)| {
+                .prop_map(move |(mut positions, plantings, binding)| {
                     for (variable, (pair, forms)) in vars.iter().zip(&plantings) {
                         for (position, form) in pair.iter().zip(forms) {
                             positions[*position] = planted(&world, *variable, *form);
@@ -1050,7 +1070,9 @@ fn arb_function(
                     with_scratch(|scratch| {
                         world
                             .types
-                            .function_scheme_raw(scratch, &names, &bounds, &params, ret)
+                            .function_scheme_binding_raw(
+                                scratch, &names, &bounds, &binding, &params, ret,
+                            )
                             .0
                     })
                 })
@@ -1410,6 +1432,7 @@ pub fn placed<'ty>(
                 scratch,
                 &[world.type_names[0]],
                 &[bound],
+                &[],
                 &[(world.binders[0], elt)],
                 KType::NUMBER.into(),
             );

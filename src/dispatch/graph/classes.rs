@@ -91,6 +91,13 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
             held.and_then(|held| read(held, entry.chain))
                 .or_else(|| view.and_then(|view| read(view, &[])))
         });
+        // A module retyped to a closed signature, as a frame's return retypes it, holds each
+        // member that signature fixes: the run's restamp target only pins more of it.
+        let retyped = || match (tree, entry.through) {
+            (Tree::Retyped { carried, .. }, None) => judge::static_of(types, carried)
+                .and_then(|carried| path_binding(types, scratch, carried, &[], entry.label, None)),
+            _ => None,
+        };
         // A label the application pins is that pin, which *fits* solves it to at every run.
         let pinned =
             through
@@ -117,7 +124,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         // class: at every run the root carries that application, so the path binds what the pin
         // does.
         let read_pin = exact.and_then(|exact| self.read_pin(exact, entry.chain, entry.label));
-        match (read_pin, pinned.or(closed).or_else(bound)) {
+        match (read_pin, pinned.or(closed).or_else(bound).or_else(retyped)) {
             (Some(resolved), _) => Ok(resolved),
             (None, Some(closed)) => Ok(Resolved::Closed(closed)),
             // A root whose signature, after the chain, declares no such member reads none at any

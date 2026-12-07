@@ -16,9 +16,10 @@ signature, exactly as you would call any other function:
 
 ```koan
 SIG Ordered = #[(VAL compare :Number)]
+SIG Sampled = #[(VAL sample :Number)]
 MODULE int_order = (LET compare = 7)
 LET int_order_view = (int_order :! Ordered)
-EXPR #(MAKESET elem :Ordered) -> Module = #(
+EXPR #(MAKESET elem :Ordered) -> Sampled = #(
   MODULE built OVER #[elem] =
     LET sample = (elem.compare)
 )
@@ -41,9 +42,27 @@ Two applications to modules with the same content build modules with the same
 content, and so with the same types; applications to different modules build
 different ones.
 
-There is no return-slot restriction: a function may return anything, and a module is
-just one of the things it can return. "Functor" names how you are *reading* the
-function, not a kind the language tracks.
+A functor declares what it returns as any function does, and a module's type
+is a signature: `-> Sampled` here. `-> Module` names no module's type, so the
+load refuses it. "Functor" names how you are *reading* the function, not a kind
+the language tracks.
+
+Where what the module holds depends on the argument, pin the signature's head
+parameters over the functor's own `FOR ALL` names, and each call's module is
+typed by what that call passes:
+
+```koan
+SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
+EXPR FOR ALL #[Elem] #(BOX x :Elem) -> (Boxed WITH {Sample = Elem}) = #(
+  MODULE made OVER #[x] = ((LET sample = x))
+)
+LET n :Number = (BOX 5).sample
+PRINT n
+```
+
+```text
+5
+```
 
 ## The function is an ordinary value
 
@@ -55,8 +74,9 @@ alongside the keyworded one:
 
 ```koan
 SIG Ordered = #[(VAL compare :Number)]
+SIG Sampled = #[(VAL sample :Number)]
 MODULE int_order = (LET compare = 7)
-LET make_set = FN EXPR #(MAKESET elem :Ordered) -> Module = #(MODULE built OVER #[elem] = (LET sample = (elem.compare)))
+LET make_set = FN EXPR #(MAKESET elem :Ordered) -> Sampled = #(MODULE built OVER #[elem] = (LET sample = (elem.compare)))
 LET a = (MAKESET int_order)
 LET b = (make_set {elem = int_order})
 PRINT a.sample
@@ -74,11 +94,12 @@ Type-class (capitalized) name is an error — a function is a value, not a type:
 
 ```koan
 SIG Ordered = #[(VAL compare :Number)]
-LET MakeSet = FN EXPR #(MAKESET elem :Ordered) -> Module = #(MODULE built = (LET sample = 1))
+SIG Sampled = #[(VAL sample :Number)]
+LET MakeSet = FN EXPR #(MAKESET elem :Ordered) -> Sampled = #(MODULE built = (LET sample = 1))
 ```
 
 ```text
-error: <input>:2:5: `CombinedExpression` takes Identifier as its part 1
+error: <input>:3:5: `CombinedExpression` takes Identifier as its part 1
 ```
 
 ## What a module captures
@@ -89,7 +110,8 @@ it, as `OVER #[<names>]`. Reading one it does not list is refused before the
 program runs:
 
 ```koan
-EXPR #(SCALED factor :Number) -> Module = #(
+SIG Scale = #[(VAL apply :(FN :{x :Number} -> Number))]
+EXPR #(SCALED factor :Number) -> Scale = #(
   MODULE scale =
     LET apply = (FN :{x :Number} -> Number = #(x * factor))
 )
@@ -97,11 +119,12 @@ LET triple = (SCALED 3)
 ```
 
 ```text
-error: <input>:1:44: `factor` is read from outside this module; list it under its `OVER`, as `OVER #[factor]`
+error: <input>:2:43: `factor` is read from outside this module; list it under its `OVER`, as `OVER #[factor]`
 ```
 
 ```koan
-EXPR #(SCALED factor :Number) -> Module = #(
+SIG Scale = #[(VAL apply :(FN :{x :Number} -> Number))]
+EXPR #(SCALED factor :Number) -> Scale = #(
   MODULE scale OVER #[factor] =
     LET apply = (FN :{x :Number} -> Number = #(x * factor))
 )
@@ -118,7 +141,8 @@ keyworded definition is listed by its key, written as its use is, with `_` in
 each slot; what that definition itself reads needs no listing:
 
 ```koan
-EXPR #(SCALED factor :Number) -> Module = #(
+SIG Tens = #[(VAL ten :Number)]
+EXPR #(SCALED factor :Number) -> Tens = #(
   (EXPR #(SCALE x :Number) -> Number = #(x * factor))
   MODULE scale OVER #[(SCALE _)] =
     LET ten = (SCALE 10)
@@ -134,7 +158,8 @@ PRINT triple.ten
 Without the list, the program is refused, and the message names the key:
 
 ```koan
-EXPR #(SCALED factor :Number) -> Module = #(
+SIG Tens = #[(VAL ten :Number)]
+EXPR #(SCALED factor :Number) -> Tens = #(
   (EXPR #(SCALE x :Number) -> Number = #(x * factor))
   MODULE scale =
     LET ten = (SCALE 10)
@@ -143,7 +168,7 @@ LET triple = (SCALED 3)
 ```
 
 ```text
-error: <input>:3:3: `SCALE _` is read from outside this module; list it under its `OVER`, as `OVER #[(SCALE _)]`
+error: <input>:4:3: `SCALE _` is read from outside this module; list it under its `OVER`, as `OVER #[(SCALE _)]`
 ```
 
 Why the list? A module is its code and what it captures, so two modules built
@@ -255,7 +280,7 @@ SIG Ordered = #[(VAL compare :Number)]
 SIG Collection FOR ALL #[Set] = #[(VAL empty :Set)]
 MODULE up = (LET compare = 1)
 MODULE down = (LET compare = 2)
-EXPR #(MAKESET elem :Ordered) -> Module = #(
+EXPR #(MAKESET elem :Ordered) -> Collection = #(
   (MODULE built OVER #[elem] = (LET empty = [elem.compare]))
   (built :| Collection)
 )
@@ -276,7 +301,7 @@ SIG Ordered = #[(VAL compare :Number)]
 SIG Collection FOR ALL #[Set] = #[(VAL empty :Set)]
 MODULE up = (LET compare = 1)
 MODULE down = (LET compare = 2)
-EXPR #(MAKESET elem :Ordered) -> Module = #(
+EXPR #(MAKESET elem :Ordered) -> Collection = #(
   (MODULE built OVER #[elem] = (LET empty = [elem.compare]))
   (built :| Collection)
 )
@@ -295,11 +320,11 @@ refused. Bind the call with `LET`, and read the type through the name:
 SIG Ordered = #[(VAL compare :Number)]
 SIG Collection FOR ALL #[Set] = #[(VAL empty :Set)]
 MODULE up = (LET compare = 1)
-EXPR #(MAKESET elem :Ordered) -> Module = #(
+EXPR #(MAKESET elem :Ordered) -> Collection = #(
   (MODULE built OVER #[elem] = (LET empty = [elem.compare]))
   (built :| Collection)
 )
-EXPR #(FRESH elem :Ordered) -> Any = #(LET kept :((MAKESET elem).Set) = (MAKESET elem).empty)
+EXPR #(FRESH elem :Ordered) -> Str = #(LET kept :((MAKESET elem).Set) = (MAKESET elem).empty)
 ```
 
 ```text
@@ -310,16 +335,16 @@ error: <input>:8:51: this type reads a member of a module built by a call writte
 SIG Ordered = #[(VAL compare :Number)]
 SIG Collection FOR ALL #[Set] = #[(VAL empty :Set)]
 MODULE up = (LET compare = 1)
-EXPR #(MAKESET elem :Ordered) -> Module = #(
+EXPR #(MAKESET elem :Ordered) -> Collection = #(
   (MODULE built OVER #[elem] = (LET empty = [elem.compare]))
   (built :| Collection)
 )
-EXPR #(FRESH elem :Ordered) -> Any = #(
+EXPR #(FRESH elem :Ordered) -> Str = #(
   (LET made = (MAKESET elem))
   (LET kept :(made.Set) = made.empty)
-  kept
+  (PRINT kept)
 )
-PRINT (FRESH up)
+FRESH up
 ```
 
 ```text
@@ -329,12 +354,13 @@ Set([1])
 Through a functor's parameter, a type member is the type the module passed in
 gives the signature's head parameter. In `TWICE`, `counter.zero`,
 `counter.succ` and `:(counter.Carrier)` all name that one type, so koan knows
-before the program runs that `once` is a value `counter.succ` takes:
+before the program runs that `once` is a value `counter.succ` takes. `TWICE`
+returns that type, named by a `FOR ALL` name its parameter's signature pins:
 
 ```koan
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]
 MODULE ints = ((LET zero = 0) (LET succ = (FN :{x :Number} -> Number = #(x + 1))))
-EXPR #(TWICE counter :Counter) -> Any = #(
+EXPR FOR ALL #[Cr] #(TWICE counter :(Counter WITH {Carrier = Cr})) -> Cr = #(
   (LET once :(counter.Carrier) = (counter.succ {x = counter.zero}))
   (counter.succ {x = once})
 )
@@ -357,7 +383,7 @@ module's own type member of the same name does not change this: `words` names
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE ints = (LET zero = 0)
 MODULE words = ((LET Carrier = Str) (LET zero = 0))
-EXPR #(CARRIER counter :Counter) -> Any = #(:(counter.Carrier))
+EXPR #(CARRIER counter :Counter) -> Type = #(:(counter.Carrier))
 PRINT (CARRIER ints)
 PRINT (CARRIER (ints :| Counter))
 PRINT (CARRIER words)
@@ -513,6 +539,30 @@ narrower arguments, so that `None` fits `:(Number -> Option)` and
 A payload that can't be read as the variant's type — a `Tree.Node` whose record
 value has no `left` field, or whose `value` is a number while its `left` holds
 strings — is an error naming the variant and the payload's type.
+
+A [`MATCH … UNDER`](06-pattern-matching.md) may name the union alone, with
+nothing applied. Each arm's `it` is then read off the type of the value you
+match: `o` is a `Some` holding a number, so the `Some` arm's `it` is a
+`Number`:
+
+```koan
+UNION (Elem -> Option) = #{Some: Elem, None: Null}
+LET o = (Option.Some 2)
+PRINT (MATCH o UNDER Option WITH #{
+  Some: (it + 1)
+  None: (0)
+})
+```
+
+```text
+3
+```
+
+Where the value's type says nothing of its payload — a parameter declared at
+the bare `:Option`, say — `it` is read at the parameter's bound, `Any`, and so
+is held but never read: `Some: (it + 1)` there is refused when the program
+loads. Write the clause as an application, `UNDER (Number -> Option)`, and
+`it` is read at that application's payload.
 
 Two things a parameterized union can't do: bound a parameter with `UNDER`, and
 use a parameter inside a function type's parameter list — a variant

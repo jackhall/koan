@@ -42,13 +42,18 @@ use super::unify::Interval;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct ContentKey(pub u128);
 
-/// A scheme's quantifier group: each variable's name and bound, in group order — the order the
-/// scheme door numbered them in. The names are render-only; the arity and the bounds are identity.
-/// Laid in the region when its scheme is first interned.
+/// A scheme's quantifier group: each variable's name, bound and binding slot, in group order — the
+/// order the scheme door numbered them in. The names are render-only; the arity, the bounds and the
+/// binding slots are identity. A variable's **binding slot** is the slot whose argument is a type the
+/// call solves the variable to (`AS Ty :Type` under `-> Ty`): a shape's slot by its position among
+/// the slots, a function type's parameter by its index in symbol-sorted key order. No relation reads
+/// it. Laid in the region when its scheme is first interned.
 #[derive(Clone, Copy, Debug)]
 pub struct Group<'run> {
     pub names: &'run [TypeSymbol],
     pub bounds: &'run [KType],
+    /// One entry per variable: the slot binding it, or `None` where its slots solve it.
+    pub binding: &'run [Option<u16>],
 }
 
 impl Group<'_> {
@@ -56,7 +61,20 @@ impl Group<'_> {
     pub const EMPTY: Group<'static> = Group {
         names: &[],
         bounds: &[],
+        binding: &[],
     };
+
+    /// The slot binding `variable`, or `None` where its slots solve it.
+    pub fn binding_of(&self, variable: usize) -> Option<u16> {
+        self.binding.get(variable).copied().flatten()
+    }
+
+    /// The variable `slot` binds, if any.
+    pub fn bound_by(&self, slot: usize) -> Option<usize> {
+        self.binding
+            .iter()
+            .position(|binding| binding.is_some_and(|at| usize::from(at) == slot))
+    }
 }
 
 /// The content of one interned type, its children read as `H` and its concrete fields as

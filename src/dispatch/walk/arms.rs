@@ -1,6 +1,5 @@
 //! The walk's rule for a `MATCH`: its static type, each arm's `it`, the union clause's variants and
-//! which arms a run can take. A `TRY`'s arms are read here too, as a `MATCH … UNDER Error`'s
-//! ([catching.rs](catching.rs)).
+//! which arms a run can take.
 //!
 //! Each arm's guard is read as a type: a type guard's recorded expression, a value guard's scalar
 //! type, a label's variant of the union clause, and none for `_`. A clause's variants are those
@@ -9,7 +8,12 @@
 //! ([`arms_under`](crate::elaborate::arms_under)). Its `it` is the
 //! scrutinee retyped to that type ([`retyped_to`]), as a parameter is retyped to its declared
 //! type — a label's the variant's payload at the variant's representation — and `_`'s the
-//! scrutinee as it is, or under `UNDER` a payload of a variant no label names. Each arm is typed as
+//! scrutinee as it is, or under `UNDER` a payload of a variant no label names. Under a bare
+//! family clause, `UNDER Option`, a label's `it` is read off the scrutinee's static type instead:
+//! the payload of the application its upper end shows, exact only where its lower end is that
+//! application, and re-stamped at the run at the application the scrutinee carries
+//! ([`Retype::Represented`](crate::values::Retype::Represented)); where the upper end shows none,
+//! the family's bounds. Each arm is typed as
 //! an inline block entered with `it` at that interval, which the `MATCH` also keeps at the arm's
 //! site for a walk rooted at the arm ([`entering_of`](super::Pass::entering_of)), beside how the
 //! run re-stamps `it`, which a binding decides as its restamp question does
@@ -37,17 +41,19 @@
 //! See [README.md § Static types](../README.md#static-types).
 
 use crate::elaborate::judge::{self, Derives, Marks};
-use crate::elaborate::{arm_shapes, variant_label, variant_named, variants};
+use crate::elaborate::{
+    applied_variant, arm_shapes, bare_family, variant_label, variant_named, variants,
+};
 use crate::memory::{BumpVec, Lays, collect, resident};
 use crate::parse::KExpression;
 use crate::scope::{
     ArmChoice, Arms, ArmsLayout, AskedBy, BodyShape, Elimination, Guard, GuardAsks, GuardKind,
-    Payload, Question, Rule, Run, Scalar, ShapeError, SiteAnswer, SiteRule, Store, Table,
-    first_ranked, guard_outranks,
+    OpaqueUse, Payload, Question, Restamp, Rule, Run, Scalar, ShapeError, SiteAnswer, SiteRule,
+    Store, Table, first_ranked, guard_outranks,
 };
 use crate::symbols::Symbol;
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Verdict};
-use crate::values::{payload_of, under, unknown};
+use crate::values::{Restamping, payload_of, under, unknown};
 
 use super::{Entering, Pass};
 
@@ -72,6 +78,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         under_union: bool,
     ) -> Result<Interval, ShapeError<'o>> {
         let scrutinee = self.part(level, &node.parts[1].value)?;
+        // A guard compares an opaque scrutinee, which admits what an erasing type holds.
+        if !under_union && crate::values::held_opaque(self.types, self.scratch, scrutinee) {
+            let part = &node.parts[1].value;
+            return Err(self.opaque_use(level, part, OpaqueUse::Guarded, node.source));
+        }
         let clause = match under_union {
             true => self.declared(level, &node.parts[3].value),
             false => None,
@@ -79,7 +90,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.armed(level, node, scrutinee, clause, under_union)
     }
 
-    /// The arms of the `MATCH` or `TRY` `node` over a scrutinee of the static type `scrutinee`,
+    /// The arms of the `MATCH` `node` over a scrutinee of the static type `scrutinee`,
     /// under the union `clause` where `under_union`: each arm typed with its `it`, the arms
     /// narrowed, and the kept arms' types spanned.
     pub(super) fn armed(
@@ -99,24 +110,34 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         // A clause that shows no variants was refused at load.
         let clause_read = match clause.filter(|_| under_union) {
-            Some(union) if variants(types, union).is_some() => Clause::Shown(union),
-            Some(union) if self.shown_variants(union).is_some() => Clause::Declared(union),
-            _ => Clause::Unread,
+            Some(union) => self.clause_of(union),
+            None => Clause::Unread,
         };
         let mut reads = BumpVec::with_capacity_in(arms.len(), scratch);
         for arm in arms.iter() {
             let guard = arm.arm().expect("an arm knows it is one").guard;
-            let (read, restamped) =
+            let (read, stamp) =
                 self.read_arm(level, guard, scrutinee, under_union, clause_read, &arms);
             // The arm's site keeps its `it`'s interval and what the run re-stamps `it` at.
             let site = self.arm_site(level, arm);
             self.record_part(level, site, read.it);
-            if let Some(declared) = restamped {
-                if let Some(retype) = judge::restamp(self, types, scratch, declared) {
+            match stamp {
+                Stamp::At(declared) => {
+                    if let Some(retype) = judge::restamp(self, types, scratch, declared) {
+                        self.record_retype(level, site, retype);
+                    }
+                    let mut asks = BumpVec::with_capacity_in(1, scratch);
+                    self.lay_restamp(level, (site, SiteRule::ArmRestamp), &mut asks, declared);
+                }
+                Stamp::Represented => {
+                    let how = Restamping::Represented;
+                    let retype = Restamp {
+                        how,
+                        at: KType::ANY.into(),
+                    };
                     self.record_retype(level, site, retype);
                 }
-                let mut asks = BumpVec::with_capacity_in(1, scratch);
-                self.lay_restamp(level, (site, SiteRule::ArmRestamp), &mut asks, declared);
+                Stamp::Unread => {}
             }
             reads.push(read);
         }
@@ -207,7 +228,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             _ => None,
         };
         // Past 64 arms, a bit each, a binding's choice is the run's.
-        let choice = (reads.len() <= 64).then(|| self.arm_choice(scrutinee, clause, &reads));
+        let choice =
+            (reads.len() <= 64).then(|| self.arm_choice(scrutinee, clause, under_union, &reads));
         if let Some(choice) = choice {
             let taken = match chosen {
                 Some(chosen) => SiteAnswer::Arm(chosen + 1),
@@ -251,12 +273,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         &self,
         scrutinee: Interval,
         clause: Option<Parametric>,
+        under_union: bool,
         reads: &[Read<'graph>],
     ) -> ArmChoice<'p> {
         let (scratch, count) = (self.scratch, reads.len());
         let mut asks = BumpVec::new_in(scratch);
         self.ask_arrives(&mut asks, &[scrutinee.upper]);
         let arriving = asks.len() as u16;
+        // Under `WITH`, whether a binding makes the scrutinee opaque, which no guard compares.
+        let opaque = (!under_union).then(|| {
+            asks.push(Question::Under {
+                a: Parametric::from(KType::ANY_VALUE),
+                b: scrutinee.lower,
+            });
+            arriving
+        });
         let mut guards = BumpVec::with_capacity_in(count, scratch);
         let mut typed = BumpVec::with_capacity_in(count, scratch);
         for read in reads {
@@ -299,6 +330,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let layout = ArmsLayout {
             count: count as u16,
             arriving,
+            opaque,
             ranks: asks.len() as u16,
             ranked: typed.len() as u16,
         };
@@ -314,7 +346,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
     }
 
-    /// Lay `choice`, which arms of the `MATCH` or `TRY` `node` of the shape at `level` run over a
+    /// Lay `choice`, which arms of the `MATCH` `node` of the shape at `level` run over a
     /// scrutinee whose upper end is `scrutinee` ([`SiteRule::ArmsRun`]), beside `taken`, the
     /// walk's outcome, and the refusals of a binding that leaves it no arm, `refused`, or several
     /// ranked alike.
@@ -328,12 +360,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) {
         let (count, guards) = (choice.guards.len(), choice.guards);
         let site = self.node_site(level, node);
+        // A binding making the scrutinee opaque refuses its guards, naming the read.
+        let opaque = (choice.layout.opaque.is_some()).then(|| {
+            let part = &node.parts[1].value;
+            self.opaque_use(level, part, OpaqueUse::Guarded, node.source)
+        });
         let arms = |pass: &mut Self| {
             let lay = pass.lay;
-            lay.fill(count + 2 + count + 1, |at| match at.checked_sub(1) {
+            let laid = count + 2 + count + 1 + usize::from(opaque.is_some());
+            lay.fill(laid, |at| match at.checked_sub(1) {
                 None => Payload::Arms(choice.layout),
                 Some(at) if at < count => Payload::Guard(guards[at]),
                 Some(at) if at == count => Payload::Refusal(resident(lay, refused)),
+                Some(at) if at == 2 * count + 2 => Payload::Refusal(resident(
+                    lay,
+                    opaque.expect("only an opaque ask lays a refusal past the ambiguous ones"),
+                )),
                 Some(at) => Payload::Refusal(resident(
                     lay,
                     ShapeError::AmbiguousArms {
@@ -351,8 +393,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The type of arms typed as `typed`: each arm's type on what it does as every binding agrees
     /// (`choice`'s [`runs`](ArmChoice::runs)) — closed where they do, else a decided name per arm
     /// on [`Question::Arms`] — the plain union of the upper ends of those that may run, over the
-    /// meet of their lower ends, so it is the same at load and under every binding. Past 64 arms,
-    /// with no choice, each does what the walk took, `walked`, which holds at every binding.
+    /// meet of their lower ends, so it is the same at load and under every binding. An arm that
+    /// may run holding an opaque value makes the span opaque, exactly that union, where it runs.
+    /// Past 64 arms, with no choice, each does what the walk took, `walked`, which holds at every
+    /// binding.
     fn arms_type(
         &self,
         choice: Option<ArmChoice<'p>>,
@@ -367,6 +411,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             rigid
         });
         let (mut lower, mut uppers) = (any, BumpVec::with_capacity_in(typed.len(), scratch));
+        // Whether an opaque arm surely runs, and the questions deciding whether each other runs.
+        let (mut opaque, mut opaque_where) = (false, BumpVec::new_in(scratch));
         for (at, each) in typed.iter().enumerate() {
             let run = match (choice, &rigid) {
                 (Some(choice), Some(rigid)) => {
@@ -374,9 +420,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
                 _ => Some(walked[at]),
             };
+            let held_opaque = opaque_arm(types, scratch, *each);
             let (low, up) = match (run, choice) {
                 (Some(Run::Never), _) => (any, never),
-                (Some(Run::May | Run::Selected), _) | (None, None) => (each.lower, each.upper),
+                (Some(Run::May | Run::Selected), _) | (None, None) => {
+                    opaque |= held_opaque;
+                    (each.lower, each.upper)
+                }
                 (None, Some(choice)) => {
                     let question = Question::Arms {
                         choice,
@@ -385,24 +435,38 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     let decided = |arms: &[Parametric], undecided| {
                         judge::decided(self, types, scratch, (question, arms), undecided)
                     };
-                    (
-                        decided(&[any, each.lower, each.lower], never),
-                        decided(&[never, each.upper, each.upper], each.upper),
-                    )
+                    let up = decided(&[never, each.upper, each.upper], each.upper);
+                    if held_opaque {
+                        opaque_where.push(question);
+                        uppers.push(up);
+                        continue;
+                    }
+                    (decided(&[any, each.lower, each.lower], never), up)
                 }
             };
             lower = judge::met(self, types, scratch, lower, low).unwrap_or(never);
             uppers.push(up);
         }
-        Interval {
-            lower,
-            upper: types.union_of(scratch, &uppers),
+        let upper = types.union_of(scratch, &uppers);
+        if opaque {
+            return Interval::point(upper);
         }
+        // An opaque arm a binding decides makes the span opaque where it runs.
+        for question in opaque_where {
+            lower = judge::decided(
+                self,
+                types,
+                scratch,
+                (question, &[lower, upper, upper]),
+                never,
+            );
+        }
+        Interval { lower, upper }
     }
 
     /// How the arm guarded by `guard` reads a scrutinee of the static type `scrutinee` — under a
-    /// union clause where `under_union`, read as `clause` — among `arms`, beside the type its `it`
-    /// is re-stamped at where the load knows the guard's type.
+    /// union clause where `under_union`, read as `clause` — among `arms`, beside how the run
+    /// re-stamps its `it`.
     fn read_arm(
         &self,
         level: usize,
@@ -411,14 +475,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         under_union: bool,
         clause: Clause,
         arms: &[&'graph BodyShape<'graph>],
-    ) -> (Read<'graph>, Option<Parametric>) {
+    ) -> (Read<'graph>, Stamp) {
         let (types, scratch) = (self.types, self.scratch);
         let retyped = |declared: Option<Parametric>| match declared {
             Some(declared) => (
                 judge::retyped(self, types, scratch, declared),
-                Some(declared),
+                Stamp::At(declared),
             ),
-            None => (unknown(), None),
+            None => (unknown(), Stamp::Unread),
         };
         let (admits, (it, retype)) = match guard {
             Guard::Type(quote) => {
@@ -427,10 +491,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
             Guard::Value(scalar) => {
                 let admits: Parametric = scalar_type(scalar).into();
-                (Some(admits), (Interval::point(admits), None))
+                (Some(admits), (Interval::point(admits), Stamp::Unread))
             }
             Guard::Label(label) => match clause {
-                Clause::Shown(union) => {
+                // The scrutinee's application read where its static type shows one, and the
+                // family's bounds where it does not.
+                Clause::Family(union) if let Some(it) = self.family_read(label, scrutinee) => {
+                    (variant_named(types, union, label), (it, Stamp::Represented))
+                }
+                Clause::Shown(union) | Clause::Family(union) => {
                     let variant = variant_named(types, union, label);
                     let payload = variant.and_then(|variant| payload_of(types, scratch, variant));
                     (variant, retyped(payload))
@@ -452,14 +521,75 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Guard::Default => {
                 let it = match (under_union, clause) {
                     (false, _) => scrutinee,
-                    (true, Clause::Shown(union)) => self.uncovered_payload(union, arms),
+                    (true, Clause::Shown(union) | Clause::Family(union)) => {
+                        self.uncovered_payload(union, arms)
+                    }
                     (true, Clause::Declared(union)) => self.uncovered_declared(union, arms),
                     (true, Clause::Unread) => unknown(),
                 };
-                (None, (it, None))
+                (None, (it, Stamp::Unread))
             }
         };
         (Read { guard, admits, it }, retype)
+    }
+
+    /// How the load reads the `MATCH … UNDER` clause `union`: a bare family's, a union's its text
+    /// shows, or one declared over run-bound names.
+    fn clause_of(&self, union: Parametric) -> Clause {
+        match variants(self.types, union) {
+            Some(_) if bare_family(self.types, union) => Clause::Family(union),
+            Some(_) => Clause::Shown(union),
+            None if self.shown_variants(union).is_some() => Clause::Declared(union),
+            None => Clause::Unread,
+        }
+    }
+
+    /// The `it` of the arm labelled `label` under a bare family clause, read off the scrutinee's
+    /// static type `scrutinee`: the payload of the application its upper end is, or of the member
+    /// `label` names where it is a union of applications, retyped as a parameter is, and `Never`
+    /// where no such member is. It is exact only where the lower end is that same application, so
+    /// the scrutinee carries exactly it: a wider application admits payloads a narrower one's
+    /// lies under. `None` — the family's bounds
+    /// — where the upper end shows no application (the bare family, an erasing type) or the
+    /// payload is erased.
+    fn family_read(&self, label: Symbol, scrutinee: Interval) -> Option<Interval> {
+        let (types, scratch, upper) = (self.types, self.scratch, scrutinee.upper);
+        let applied = |variant: Parametric| applied_variant(types, variant);
+        let never = Interval::point(KType::NEVER.into());
+        // The application the label reads, where the load shows one, and its payload.
+        let (member, payload) = if applied(upper) {
+            if variant_label(types, upper) != Some(label) {
+                return Some(never);
+            }
+            (Some(upper), payload_of(types, scratch, upper)?)
+        } else if variants(types, upper).is_some() {
+            let Some(variant) = variant_named(types, upper, label) else {
+                return Some(never);
+            };
+            if !applied(variant) {
+                return None;
+            }
+            (Some(variant), payload_of(types, scratch, variant)?)
+        } else if self.shown_variants(upper).is_some() {
+            // A union declared over run-bound names: the payload a binding seals.
+            let operand = [DeclaredType::Type(upper)];
+            let rule = Rule::Payload(label);
+            let Ok(payload) = judge::ruled_one(self, types, scratch, rule, &operand);
+            (None, payload?)
+        } else {
+            return None;
+        };
+        let it = judge::retyped(self, types, scratch, payload);
+        if crate::values::held_opaque(types, scratch, it) {
+            return None;
+        }
+        Some(match member == Some(scrutinee.lower) {
+            true => it,
+            false => Interval {
+                lower: KType::NEVER.into(),
+                upper: it.upper,
+            },
+        })
     }
 
     /// The payload a `_` arm under the union `union` binds: at most the union of the
@@ -592,6 +722,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 /// What the load reads of a `MATCH … UNDER`'s union clause.
 #[derive(Clone, Copy)]
 enum Clause {
+    /// A family union with nothing applied, `UNDER Option`: each arm's `it` read off the
+    /// scrutinee's static type where it shows an application.
+    Family(Parametric),
     /// A union, its variants those its text shows, each written over the names it reads.
     Shown(Parametric),
     /// A union declared over run-bound names, its variants its declaration's.
@@ -604,10 +737,21 @@ impl Clause {
     /// The union clause a refusal names.
     fn union(self) -> Option<Parametric> {
         match self {
-            Clause::Shown(union) | Clause::Declared(union) => Some(union),
+            Clause::Family(union) | Clause::Shown(union) | Clause::Declared(union) => Some(union),
             Clause::Unread => None,
         }
     }
+}
+
+/// How the run re-stamps an arm's `it`, as the walk reads it.
+#[derive(Clone, Copy)]
+enum Stamp {
+    /// At this declared type, as a parameter is re-stamped at its own.
+    At(Parametric),
+    /// At the representation of the variant application the scrutinee carries.
+    Represented,
+    /// As the run finds it: no type the load reads.
+    Unread,
 }
 
 /// The type a value guard's scalar is.
@@ -653,9 +797,20 @@ fn outranks(
     }
 }
 
-/// The static types `typed` spanned — a `TRY`'s body's beside its arms': the plain union of their
+/// Whether an arm typed `typed` holds an opaque value ([`held_opaque`](crate::values::held_opaque))
+/// where it arrives.
+fn opaque_arm(
+    types: &crate::values::Chain<'_, '_, '_, '_>,
+    scratch: crate::memory::BumpAllocator<'_>,
+    typed: Interval,
+) -> bool {
+    typed.upper != KType::NEVER.into() && crate::values::held_opaque(types, scratch, typed)
+}
+
+/// The static types `typed` spanned — an `EVAL … EXCEPT`'s code's beside its block's: the plain union of their
 /// upper ends, over the meet of their lower ends through the meet rule ([`judge::met`]), so it is
-/// the same at load and under every binding.
+/// the same at load and under every binding; exactly that union, opaque, where one holds an opaque
+/// value.
 pub(super) fn spanned<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &crate::values::Chain<'_, '_, '_, '_>,
@@ -665,6 +820,9 @@ pub(super) fn spanned<U>(
     let mut uppers = BumpVec::with_capacity_in(typed.len(), scratch);
     uppers.extend(typed.iter().map(|each| each.upper));
     let upper = types.union_of(scratch, &uppers);
+    if typed.iter().any(|each| opaque_arm(types, scratch, *each)) {
+        return Interval::point(upper);
+    }
     let never = Parametric::from(KType::NEVER);
     let mut lower = Parametric::from(KType::ANY);
     for each in typed {

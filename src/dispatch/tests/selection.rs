@@ -14,7 +14,7 @@ fn a_candidate_list_keys_on_the_full_bucket_key() {
 #[test]
 fn a_typed_argument_a_candidate_does_not_admit_falls_through_to_the_next() {
     let source = "EXPR #(PICK x :Str) -> Str = #(\"str\")\n\
-                  EXPR #(PICK x :Any) -> Str = #(\"any\")\n\
+                  EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Str = #(\"any\")\n\
                   PRINT (PICK 1)\n\
                   PRINT (PICK \"s\")";
     assert_eq!(run(source), "any\nstr");
@@ -22,7 +22,7 @@ fn a_typed_argument_a_candidate_does_not_admit_falls_through_to_the_next() {
 
 #[test]
 fn the_first_class_decides_when_it_orders_the_candidates() {
-    let source = "EXPR #(SHOW x :Number WITH y :Any) -> Str = #(\"number first\")\n\
+    let source = "EXPR FOR ALL #[Other] #(SHOW x :Number WITH y :Other) -> Str = #(\"number first\")\n\
                   EXPR FOR ALL #[Elt] #(SHOW x :Elt WITH y :Str) -> Str = #(\"str second\")\n\
                   PRINT (SHOW 1 WITH \"s\")";
     assert_eq!(run(source), "number first");
@@ -31,7 +31,7 @@ fn the_first_class_decides_when_it_orders_the_candidates() {
 #[test]
 fn a_class_that_orders_neither_candidate_passes_both_to_the_next() {
     let source = "EXPR #(MOVE x :(Str | Bool) TO y :Number) -> Str = #(\"narrow\")\n\
-                  EXPR #(MOVE x :(Number | Str) TO y :Any) -> Str = #(\"wide\")\n\
+                  EXPR FOR ALL #[Other] #(MOVE x :(Number | Str) TO y :Other) -> Str = #(\"wide\")\n\
                   PRINT (MOVE \"s\" TO 1)";
     assert_eq!(run(source), "narrow");
 }
@@ -40,10 +40,10 @@ fn a_class_that_orders_neither_candidate_passes_both_to_the_next() {
 fn a_keyworded_call_solves_a_group_class_by_class_and_a_call_by_name_jointly() {
     let pair = "EXPR FOR ALL #[Elt] #(PAIR x :(LIST OF Elt) WITH y :(LIST OF Elt)) -> Str = \
                 #(\"paired\")\n";
-    let mixed = "EXPR #(MIXED) -> Any = #([1, \"x\"])\n";
+    let mixed = "LET mixed = ({v = [1, \"x\"]} :! :{v :(:(LIST OF :(Number | Str)) | Number)})\n";
     assert_eq!(
         run(&format!(
-            "{pair}{mixed}PRINT (PAIR [1, \"x\"] WITH [1])\nPRINT (PAIR [1] WITH (MIXED))"
+            "{pair}{mixed}PRINT (PAIR [1, \"x\"] WITH [1])\nPRINT (PAIR [1] WITH mixed.v)"
         )),
         "paired\nerror: no overload of `PAIR _ WITH _` admits \
          (:(LIST OF Number), :(LIST OF :(Number | Str)))",
@@ -109,14 +109,14 @@ fn two_admitting_candidates_neither_ranks_first_are_ambiguous_wherever_declared(
     assert_eq!(
         run("EXPR #(PICK x :Number) -> Str = #(\"a\")\n\
              EXPR #(PICK x :Number) -> Str = #(\"b\")\n\
-             LET r = ({v = 1} :! :{v :Any})\n\
+             LET r = ({v = 1} :! :{v :(Number | Str)})\n\
              PRINT (PICK r.v)"),
         expected,
         "one scope"
     );
     assert_eq!(
         run("EXPR #(PICK x :Number) -> Str = #(\"outer\")\n\
-             LET r = ({v = 1} :! :{v :Any})\n\
+             LET r = ({v = 1} :! :{v :(Number | Str)})\n\
              EXPR #(INNER) -> Str = #(\n  \
              EXPR #(PICK x :Number) -> Str = #(\"inner\")\n  \
              PICK r.v\n\
@@ -153,7 +153,7 @@ fn a_certain_ambiguity_refuses_the_load() {
 #[test]
 fn no_admitting_candidate_is_a_miss_naming_the_argument_types() {
     assert_eq!(
-        run("LET r = ({v = \"a\"} :! :{v :Any})\nPRINT (r.v + 1)"),
+        run("LET r = ({v = \"a\"} :! :{v :(Number | Str)})\nPRINT (r.v + 1)"),
         "error: no overload of `_ + _` admits (Str, Number)"
     );
     assert_eq!(
@@ -176,7 +176,7 @@ fn a_builtin_wins_a_tie_with_a_user_overload() {
         "true"
     );
     assert_eq!(
-        run("EXPR #(PRINT x :Any) -> Str = #(\"mine\")\nPRINT 1"),
+        run("EXPR FOR ALL #[Elt] #(PRINT x :Elt) -> Str = #(\"mine\")\nPRINT 1"),
         "1"
     );
 }
@@ -212,7 +212,7 @@ fn a_user_operator_is_admitted_beside_a_builtin_it_does_not_overlap() {
          :(EXPR #(_ :Number + _ :Number) -> Number) already takes"
     );
     assert_eq!(
-        run("EXPR #(ADD) -> Any = #(\n  OP #(+) OVER Number = #(0)\n  1 + 2\n)"),
+        run("EXPR #(ADD) -> Number = #(\n  OP #(+) OVER Number = #(0)\n  1 + 2\n)"),
         "load: <test>:2:3: this overload of `_ + _` takes operands the builtin \
          :(EXPR #(_ :Number + _ :Number) -> Number) already takes",
         "a body nested in the program is checked with it"
@@ -223,21 +223,23 @@ fn a_user_operator_is_admitted_beside_a_builtin_it_does_not_overlap() {
 fn code_an_eval_runs_is_checked_for_overlaps_where_it_runs() {
     let source = "LET q = #((OP #(+) OVER Number = #(0)) (1 + 2))\n\
                   PRINT \"loaded\"\n\
-                  EVAL q -> Any";
+                  EVAL q -> Number";
     assert_eq!(
         run(source),
         "loaded\nerror: <test>:1:11: this overload of `_ + _` takes operands the builtin \
-         :(EXPR #(_ :Number + _ :Number) -> Number) already takes\n  in `EVAL` (EVAL q -> Any) at <test>:3:1"
+         :(EXPR #(_ :Number + _ :Number) -> Number) already takes\n  in `EVAL` (EVAL q -> Number) at <test>:3:1"
     );
 }
 
 #[test]
-fn a_candidate_that_may_admit_still_solves_its_group_from_the_carried_types() {
-    let source = "EXPR #(EITHER) -> Any = #(1)\n\
+fn an_opaque_argument_contributes_any_to_a_group_so_the_call_is_not_a_miss() {
+    let source = "LET either = ({v = 1} :! :{v :Any})\n\
                   EXPR FOR ALL #[Elt] #(BOTH x :Elt AND y :Elt) -> Str = #(\"both\")\n\
-                  PRINT (BOTH (EITHER) AND \"s\")";
+                  PRINT (BOTH either.v AND \"s\")";
+
     assert_eq!(
         run(source),
-        "error: no overload of `BOTH _ AND _` admits (Number, Str)"
+        "both",
+        "an opaque argument is `Any` to the group, which `Str` also fits"
     );
 }

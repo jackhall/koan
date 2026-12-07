@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0b75bce5474116da66eef30e8b5e747f5411d23f9baa29d31fdbc6bf3dac348f # shrinks to program = Dispatched { ranked: true, registrations: [Registration { quantified: 1, slots: [Variable(0), Union(Record([]), Union(Never, Variable(0)))] }], parameters: [(Number, "1"), (Any, "{x = 1}")], arguments: [None, None] }

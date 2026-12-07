@@ -52,8 +52,6 @@ the link in each section to the relevant chapter.
 |---------------------------------------------------|-----------------------------------|
 | `MATCH <value> UNDER <Union> WITH #{<Tag>: (<body>), ...}` | Branch on a union's variants; every variant needs an arm unless a `_` arm defaults the rest, and `it` is the payload. |
 | `MATCH <value> WITH #{<Type or literal>: (<body>), ...}` | Branch on the value; each guard is a type or a scalar literal, the most specific admitting one runs, and `it` is the value at the guard's type. |
-| `TRY (<body>) WITH #{<Kind>: (<arm>), ...}`        | Run a block; an error of a kind an arm names (or `_`) runs that arm, `it` the error's record value. A kind no arm takes passes on. |
-| `CATCH (<body>)`                                   | Run a block, producing `Result.Ok` of its value or `Result.Error` of its error. |
 | `Result.Ok <value>`, `Result.Error <value>`       | Built-in result union's variants, reached by projection. |
 
 ## Quoting — see [10](10-quoting.md)
@@ -62,7 +60,8 @@ the link in each section to the relevant chapter.
 |---------------|------------------------------------------------------|
 | `#(<expr>)`   | Quote: capture an expression as a value, unevaluated. |
 | `#[<element> ...]`, `#{<key>: <value>, ...}` | A list or dict literal with every element quoted; a `_` key stays bare. |
-| `EVAL <code> -> <Type>` | Run a quote's code, its value checked against the declared return as a function's is (`-> Any` declares nothing). Its names bind only as the quote says, never in the scope `EVAL` is written in. |
+| `EVAL <code> -> <Type>` | Run a quote's code, its value checked against the declared return as a function's is (never `Any`, nor `Module`). Its names bind only as the quote says, never in the scope `EVAL` is written in. |
+| `EVAL <code> -> <Type> EXCEPT #(<block>)` | As `EVAL`, but where the code is refused before any of it runs, run the block instead, `it` the refusal as a `Fault` (`message`, `kind`, `file`, `span`). |
 | `x` inside a quote | A hole: binds only to a builtin, a binder in the quote's own code, or a name `USING` supplies. |
 | `$x`, `$(<keyworded use>)` inside a quote | Resolve the name, or the one keyworded use, where the quote is written. |
 | `\x`, `\(<keyworded use>)` inside a quote | Resolve where the code is run, from what the code parameter's type offers. |
@@ -91,7 +90,7 @@ the link in each section to the relevant chapter.
 | `<module> :! <Sig>`                              | Transparent ascription: the module seen at the signature, each head parameter visible. |
 | `<module> :\| <Sig>`                             | Opaque ascription.                 |
 | `USING <module> SCOPE (<body>)`                  | Run a body with a module's members in scope. |
-| `EXPR #(<KW> <p> :<Sig>) -> Module = #(<body>)`    | A functor: a function returning a module (a module parameterized by a module). |
+| `EXPR #(<KW> <p> :<Sig>) -> <Sig> = #(<body>)`     | A functor: a function returning a module (a module parameterized by a module). |
 | `<Sig> WITH {<Param> = <Type>}`                  | An application: pin some of a signature's head parameters. |
 | `:(<Sig> & <Sig>)`                               | The meet of two signatures: a module fits it when it fits both. |
 
@@ -119,10 +118,10 @@ the link in each section to the relevant chapter.
 | Form                          | Meaning                                            |
 |-------------------------------|----------------------------------------------------|
 | `Number` `Str` `Bool` `Null`  | Built-in scalar types.                             |
-| `Value`                       | Accepts any ordinary value.                        |
+| `Value`                       | Any ordinary value, held but never read; written only inside a type. |
 | `Type`                        | Accepts any type.                                  |
 | `Code`                        | Accepts any quoted code.                           |
-| `Any`                         | Accepts any value, type or code (opts a slot out of checking). |
+| `Any`                         | Any value, type or code, held but never read; written only inside a type (`:(LIST OF Any)`), never on a parameter, a return or a `LET`. |
 | `:(LIST OF <Type>)`           | List type.                                         |
 | `:(MAP <Key> -> <Value>)`     | Map / dictionary type.                             |
 | `:(FN :{<params>} -> <Result>)`| Lambda type — the parameter list is a record type (`:{}` when nullary). |

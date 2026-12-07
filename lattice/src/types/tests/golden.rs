@@ -208,6 +208,7 @@ fn every_node_kind_has_its_own_tag() {
     let group = Group {
         names: &group_names,
         bounds: &group_bounds,
+        binding: &[None],
     };
     let bump = Bump::new();
     let region = &bump;
@@ -478,7 +479,14 @@ fn every_compound_variant_digests_as_pinned() {
             "Scheme",
             scheme_handle(
                 types
-                    .function_scheme(scratch, &[elt], &[KType::ANY], &[(x, variable)], variable)
+                    .function_scheme(
+                        scratch,
+                        &[elt],
+                        &[KType::ANY],
+                        &[],
+                        &[(x, variable)],
+                        variable,
+                    )
                     .handle,
             ),
             0x2219f6bbfe3c6ae14d5bd86993f44594,
@@ -491,6 +499,7 @@ fn every_compound_variant_digests_as_pinned() {
                         scratch,
                         &[elt],
                         &[KType::NUMBER],
+                        &[],
                         &[Keyword(plus), Slot(types.quantified(0, KType::NUMBER))],
                         &[],
                         types.quantified(0, KType::NUMBER),

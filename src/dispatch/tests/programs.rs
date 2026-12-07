@@ -98,7 +98,7 @@ fn a_frame_s_value_carries_its_declared_return() {
 fn a_return_that_misses_its_declared_type_faults() {
     assert_eq!(
         run(
-            "LET r = ({v = \"s\"} :! :{v :Any})\nEXPR #(BAD) -> Number = #(r.v)\nPRINT (BAD)\nPRINT \"after\""
+            "LET r = ({v = \"s\"} :! :{v :(Number | Str)})\nEXPR #(BAD) -> Number = #(r.v)\nPRINT (BAD)\nPRINT \"after\""
         ),
         "error: :(FN :{} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{} -> Number) (BAD) at <test>:3:7"
     );
@@ -133,9 +133,10 @@ fn attr_reads_a_field_by_a_label_written_bare_or_quoted() {
         "every record `p` can carry lacks `z`"
     );
     assert_eq!(
-        run("EXPR #(HIDE x :Any) -> Any = #(x)\n\
-             LET p = {x = 1, y = \"a\"}\n\
-             PRINT (ATTR (HIDE p) z)"),
+        run(
+            "LET r = ({v = {x = 1, y = \"a\"}} :! :{v :(:{x :Number, y :Str} | Number)})\n\
+             PRINT (ATTR r.v z)"
+        ),
         "error: :{x :Number y :Str} has no field z",
         "a record the load cannot read faults at run"
     );
@@ -174,10 +175,10 @@ fn a_call_by_name_admits_its_arguments_and_solves_its_own_group() {
     );
     assert_eq!(
         run(
-            "LET call = (FN :{f :(FN :{x :Number} -> Str), b :{y :Any}} -> Str = #(f {x = b.y}))\n\
+            "LET call = (FN :{f :(FN :{x :Number} -> Str), b :{y :(Number | Str)}} -> Str = #(f {x = b.y}))\n\
              PRINT (call {f = (FN :{x :Number} -> Str = #(\"ran\")), b = {y = \"s\"}})"
         ),
-        "error: :(FN :{x :Number} -> Str) cannot be called with :{x :Str}\n  in :(FN :{x :Number} -> Str) (f {x = b.y}) at <test>:1:70\n  in :(FN :{f :(FN :{x :Number} -> Str) b :{y :Any}} -> Str) (call {f = (FN :{x :Number} -> Str = #(\"ran\")), b = {y = \"s\"}}) at <test>:2:7",
+        "error: :(FN :{x :Number} -> Str) cannot be called with :{x :Str}\n  in :(FN :{x :Number} -> Str) (f {x = b.y}) at <test>:1:81\n  in :(FN :{f :(FN :{x :Number} -> Str) b :{y :(Number | Str)}} -> Str) (call {f = (FN :{x :Number} -> Str = #(\"ran\")), b = {y = \"s\"}}) at <test>:2:7",
         "a callee the load knows at most is the call's to admit"
     );
     let pair = |call: &str| {
@@ -226,9 +227,10 @@ fn from_projects_a_record_to_the_fields_it_names() {
         "every record `both` can carry lacks `q`"
     );
     assert_eq!(
-        run("EXPR #(HIDE x :Any) -> Any = #(x)\n\
-             LET both = {x = 1, y = \"a\", z = \"b\"}\n\
-             PRINT (#[x q] FROM (HIDE both))"),
+        run(
+            "LET r = ({v = {x = 1, y = \"a\", z = \"b\"}} :! :{v :(:{x :Number, y :Str, z :Str} | Number)})\n\
+             PRINT (#[x q] FROM r.v)"
+        ),
         "error: :{x :Number y :Str z :Str} has no field q",
         "a record the load cannot read faults at run"
     );
@@ -250,7 +252,7 @@ fn a_type_headed_application_is_a_construction() {
 #[test]
 fn eval_over_a_number_refuses_the_load() {
     assert_eq!(
-        run("LET n = 1\nPRINT (EVAL n -> Any)"),
+        run("LET n = 1\nPRINT (EVAL n -> Number)"),
         "load: <test>:2:7: this value is Number, which can never be code for `EVAL` to run"
     );
 }
@@ -259,7 +261,7 @@ fn eval_over_a_number_refuses_the_load() {
 fn an_uncaught_error_ends_the_program_with_its_message() {
     assert_eq!(
         run(
-            "LET r = ({v = \"a\"} :! :{v :Any})\nPRINT \"before\"\nPRINT (1 + r.v)\nPRINT \"after\""
+            "LET r = ({v = \"a\"} :! :{v :(Number | Str)})\nPRINT \"before\"\nPRINT (1 + r.v)\nPRINT \"after\""
         ),
         "before\nerror: no overload of `_ + _` admits (Number, Str)"
     );
@@ -268,14 +270,14 @@ fn an_uncaught_error_ends_the_program_with_its_message() {
 #[test]
 fn every_evaluation_passes_a_fault_it_receives_through_unchanged() {
     assert_eq!(
-        run("LET r = ({v = \"s\"} :! :{v :Any})\n\
+        run("LET r = ({v = \"s\"} :! :{v :(Number | Str)})\n\
              EXPR #(ONE x :Number) -> Number = #(x)\n\
              PRINT [1, (ONE (ONE r.v))]"),
         "error: no overload of `ONE _` admits (Str)"
     );
     assert_eq!(
         run(
-            "LET r = ({v = \"a\"} :! :{v :Any})\nEXPR #(DEEP) -> Number = #(1 + r.v)\nPRINT {n = (DEEP)}"
+            "LET r = ({v = \"a\"} :! :{v :(Number | Str)})\nEXPR #(DEEP) -> Number = #(1 + r.v)\nPRINT {n = (DEEP)}"
         ),
         "error: no overload of `_ + _` admits (Number, Str)\n  in :(FN :{} -> Number) (DEEP) at <test>:3:12",
         "through a frame's contract"
@@ -382,7 +384,7 @@ fn a_program_nested_to_the_limit_runs_and_one_level_more_is_refused() {
 #[test]
 fn a_type_expression_runs_as_its_load_time_type() {
     assert_eq!(run("PRINT :(LIST OF Number)"), ":(LIST OF Number)");
-    let source = "EXPR FOR ALL #[Elt] #(TWIN x :Elt AND y :Elt) -> Any = #(:(LIST OF Elt))\n\
+    let source = "EXPR FOR ALL #[Elt] #(TWIN x :Elt AND y :Elt) -> Type = #(:(LIST OF Elt))\n\
                   PRINT (TWIN 1 AND 2)\n\
                   PRINT (TWIN \"a\" AND \"b\")";
     assert_eq!(
@@ -394,7 +396,7 @@ fn a_type_expression_runs_as_its_load_time_type() {
 
 #[test]
 fn a_type_parameter_binds_the_argument_its_call_passes() {
-    let body = "-> Any = #((PRINT Elt) (:(LIST OF Elt)))";
+    let body = "-> Type = #((PRINT Elt) (:(LIST OF Elt)))";
     assert_eq!(
         run(&format!(
             "EXPR #(MAKESET Elt :Type) {body}\nPRINT (MAKESET Number)"
@@ -418,12 +420,12 @@ fn a_closed_type_that_does_not_elaborate_refuses_the_load() {
         "load: <test>:1:15: Number has no member z"
     );
     assert_eq!(
-        run("LET f = (FN :{} -> Any = #(:(Number.z)))"),
-        "load: <test>:1:28: Number has no member z",
+        run("LET f = (FN :{} -> Type = #(:(Number.z)))"),
+        "load: <test>:1:29: Number has no member z",
         "in the body of a callable no one calls"
     );
     assert_eq!(
-        run("LET q = #(PRINT :(Number.z))\nPRINT \"loaded\"\nEVAL q -> Any"),
+        run("LET q = #(PRINT :(Number.z))\nPRINT \"loaded\"\nEVAL q -> Str"),
         "loaded\nerror: <test>:1:17: Number has no member z",
         "in a quote's code, reported by the `EVAL` that runs it"
     );
@@ -460,8 +462,8 @@ fn a_callable_over_a_run_bound_type_is_born_with_the_solution() {
 #[test]
 fn a_captured_type_parameter_reads_the_enclosing_call_s_solution() {
     let source = "MODULE lib = (\
-                  (LET mk = (FN FOR ALL #[Elt] :{x :Elt, y :Elt} -> :(FN :{} -> Any) = \
-                  #(FN :{} -> Any = #(:(LIST OF Elt))))) \
+                  (LET mk = (FN FOR ALL #[Elt] :{x :Elt, y :Elt} -> :(FN :{} -> Type) = \
+                  #(FN :{} -> Type = #(:(LIST OF Elt))))) \
                   (PRINT ((mk {x = 1, y = 2}) {})) \
                   (PRINT ((mk {x = \"s\", y = \"t\"}) {})))";
     assert_eq!(run(source), ":(LIST OF Number)\n:(LIST OF Str)");
@@ -470,10 +472,10 @@ fn a_captured_type_parameter_reads_the_enclosing_call_s_solution() {
 #[test]
 fn a_nominal_over_a_run_bound_type_is_declared_per_call() {
     let source = "MODULE lib = (\
-                  (LET mk = (FN FOR ALL #[Elt] :{x :Elt, y :Elt} -> Any = \
-                  #((NEWTYPE Boxed = :{v :Elt}) (Boxed {v = x})))) \
-                  (PRINT (mk {x = 1, y = 2})) \
-                  (PRINT (mk {x = \"a\", y = \"b\"})))";
+                  (LET mk = (FN FOR ALL #[Elt] :{x :Elt, y :Elt} -> Type = \
+                  #((NEWTYPE Boxed = :{v :Elt}) (Boxed)))) \
+                  (PRINT ((mk {x = 1, y = 2}) {v = 1})) \
+                  (PRINT ((mk {x = \"a\", y = \"b\"}) {v = \"a\"})))";
     assert_eq!(run(source), "Boxed({v = 1})\nBoxed({v = a})");
 }
 
@@ -498,14 +500,14 @@ fn a_quantified_function_runs_through_a_call() {
     assert_eq!(run(&module("(PRINT ((pick) {x = 2}))")), "2");
     assert_eq!(
         run(
-            "LET f = (FN :{} -> Any = #(LET g = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))))\n\
+            "LET f = (FN :{} -> Number = #(LET g = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))))\n\
              PRINT (f {})"
         ),
-        "load: <test>:1:27: Any does not fix `Elt`"
+        "load: <test>:1:30: Number does not fix `Elt`"
     );
     assert_eq!(
         run(
-            "LET q = #(LET g = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))\nPRINT (EVAL q -> Any)"
+            "LET q = #(LET g = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))\nPRINT (EVAL q -> Number)"
         ),
         "error: <test>:1:10: nothing fixes `Elt` here: a quantified function is read only at the \
          head of a call, held by a `LET` whose value its body does not return, or where the type \
@@ -531,13 +533,15 @@ fn a_quantified_function_runs_through_a_call() {
         "loaded"
     );
     assert_eq!(
-        run(&module("(LET q = #($pick)) (LET keep = [(EVAL q -> Any)])")),
+        run(&module(
+            "(LET q = #($pick)) (LET keep = [(EVAL q -> Number)])"
+        )),
         "load: <test>:1:83: `pick` is quantified, so it is read only at the head of a call; wrap it \
          in an unquantified `FN` to pass it"
     );
     assert_eq!(
         run(&module(
-            "(LET q = #($pick {x = 4})) (PRINT (EVAL q -> Any))"
+            "(LET q = #($pick {x = 4})) (PRINT (EVAL q -> Number))"
         )),
         "4"
     );
@@ -678,7 +682,7 @@ fn the_records_index_is_no_larger_than_the_facts_it_keys() {
     }
     for at in 0..16 {
         source.push_str(&format!(
-            "LET step{at} = (FN :{{m :Counter}} -> Any = \
+            "LET step{at} = (FN :{{m :Counter}} -> Number = \
              #(LET s = (SAME m.zero AND (m.succ {{x = m.zero}}))))\n"
         ));
     }

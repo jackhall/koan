@@ -14,9 +14,23 @@ use proptest::prelude::*;
 use super::generate::{Desc, NOMINALS, ascribed, retyped_type, spelled, value_under};
 use super::run;
 
-/// A type a retype re-stamps values at, beside a value under it.
+/// Whether `desc` is a bare erasing type, which the load refuses as a slot's type, a declared
+/// return and a `LET` annotation: `Any`, or a union with it.
+fn erasing(desc: &Desc) -> bool {
+    match desc {
+        Desc::Any => true,
+        Desc::Union(a, b) => erasing(a) || erasing(b),
+        _ => false,
+    }
+}
+
+/// A type a retype re-stamps values at, beside a value under it. A bare erasing type is left out:
+/// the load refuses it at the sites that declare one.
 fn retyped() -> impl Strategy<Value = (Desc, String)> {
-    retyped_type().prop_flat_map(|desc| {
+    let drawn = retyped_type().prop_filter("a bare erasing type is refused at load", |desc| {
+        !erasing(desc)
+    });
+    drawn.prop_flat_map(|desc| {
         let value = value_under(&desc);
         (Just(desc), value)
     })
@@ -25,29 +39,37 @@ fn retyped() -> impl Strategy<Value = (Desc, String)> {
 /// One program per retype site, each retyping `value` to `desc` and ending in an evaluated node
 /// whose static type is the retype's: a bare name is read in place and never checked, so each is
 /// wrapped in a list.
-fn sites(desc: &Desc, value: &str) -> [String; 5] {
+fn sites(desc: &Desc, value: &str) -> [String; 7] {
     sites_at(&spelled(desc, &[]), &ascribed(desc, &[]), value)
 }
 
 /// [`sites`] at the type written `spelled`, and `ascribed` after a name it types.
-fn sites_at(spelled: &str, ascribed: &str, value: &str) -> [String; 5] {
+fn sites_at(spelled: &str, ascribed: &str, value: &str) -> [String; 7] {
     [
         format!("PRINT [({value} :! {spelled})]"),
         format!("LET x {ascribed} = {value}\nPRINT [x]"),
-        format!("LET f = (FN :{{x {ascribed}}} -> Any = #([x]))\nPRINT (f {{x = {value}}})"),
+        format!(
+            "LET f = (FN :{{x {ascribed}}} -> (LIST OF {spelled}) = #([x]))\nPRINT (f {{x = {value}}})"
+        ),
         // A quote's code reads a name from outside only through `$`.
         format!("LET v = {value}\nPRINT [(EVAL #($v) -> {spelled})]"),
-        format!("EXPR #(GIVE x :Any) -> {spelled} = #({value})\nPRINT [(GIVE 1)]"),
+        format!("EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> {spelled} = #({value})\nPRINT [(GIVE 1)]"),
+        // A bare family clause's arm, over an exact scrutinee and over one held at an application.
+        format!("LET o = (Option.Some ({value} :! {spelled}))\n{ARMED}"),
+        format!("LET o = ((Option.Some {value}) :! (Option {{Elem = {spelled}}}))\n{ARMED}"),
     ]
     .map(|site| format!("{NOMINALS}\n{site}"))
 }
+
+/// A `MATCH` under the bare family `Option` over `o`, its `Some` arm's `it` in a list.
+const ARMED: &str = "PRINT (MATCH o UNDER Option WITH #{Some: ([it]), None: ([])})";
 
 /// A signature, so a type value of kind `Signature` can be drawn.
 const SIGNED: &str = "SIG Signed = #[(VAL z :Number)]\n";
 
 /// A quote's code or a type value, beside a type above it a retype may re-stamp it at, spelled as
 /// a slot writes it: each code kind above the quote's own that has a name, needing a name or not;
-/// `Type`, or `Signature` for a signature; and `Code`, `Any`, which re-stamp nothing.
+/// `Type`, or `Signature` for a signature; and `Code`, which re-stamps nothing.
 fn code_or_type() -> impl Strategy<Value = (String, String)> {
     let quotes: [(&str, &[&str]); 6] = [
         ("#(y)", &["Name", "Symbol", "Expression", "Block"]),
@@ -81,10 +103,7 @@ fn code_or_type() -> impl Strategy<Value = (String, String)> {
         let (value, kinds) = types[at];
         (value.to_string(), kind.get(kinds).to_string())
     });
-    let tops = (
-        prop_oneof![Just("#(y)"), Just("Number")],
-        prop_oneof![Just("Code"), Just("Any")],
-    )
+    let tops = (prop_oneof![Just("#(y)"), Just("Number")], Just("Code"))
         .prop_filter("a type value is no code", |(value, top)| {
             !(*value == "Number" && *top == "Code")
         })
@@ -173,7 +192,7 @@ fn a_quote_retyped_to_a_code_kind_dispatches_at_it() {
     }
     assert_eq!(run(&format!("{KIND}PRINT (KIND #(y))")), "name");
     let printed = run("EXPR #(ONLY c :Name) -> Str = #(\"name\")\n\
-                       LET f = (FN :{q :Expression} -> Any = #(ONLY q))\n\
+                       LET f = (FN :{q :Expression} -> Str = #(ONLY q))\n\
                        PRINT (f {q = #(y)})");
     assert!(
         printed.starts_with("load:")
@@ -202,8 +221,8 @@ fn a_type_value_retyped_to_a_kind_dispatches_at_it() {
 #[test]
 fn an_annotated_cyclic_quote_is_born_at_its_annotation() {
     let source = format!(
-        "{KIND}LET t :Expression = #($t)\nPRINT (KIND (EVAL t -> Any))\n\
-         LET u = #($u)\nPRINT (KIND (EVAL u -> Any))"
+        "{KIND}LET t :Expression = #($t)\nPRINT (KIND (EVAL t -> Expression))\n\
+         LET u = #($u)\nPRINT (KIND (EVAL u -> Name))"
     );
     assert_eq!(run(&source), "expression\nname");
 }
@@ -212,7 +231,8 @@ fn an_annotated_cyclic_quote_is_born_at_its_annotation() {
 /// its own syntax.
 #[test]
 fn retyped_code_evaluates_and_fills_as_its_syntax() {
-    let eval = "LET e = (FN :{q :Expression} -> Any = #(EVAL q -> Any))\nPRINT (e {q = #(1 + 2)})";
+    let eval =
+        "LET e = (FN :{q :Expression} -> Number = #(EVAL q -> Number))\nPRINT (e {q = #(1 + 2)})";
     assert_eq!(run(eval), "3");
     let filled = format!(
         "{KIND}LET q :Expression = #(x)\nLET r = (q USING {{x = 1}})\n\
@@ -252,11 +272,11 @@ fn a_closed_retype_target_is_read_and_never_computed() {
         ("LET b = ([1 2] :! (LIST OF Any))\nPRINT b", "[1, 2]"),
         ("LET a :(LIST OF Any) = [2]\nPRINT a", "[2]"),
         (
-            "LET f = (FN :{x :(LIST OF Any)} -> Any = #(x))\nPRINT (f {x = [1]})",
+            "LET f = (FN :{x :(LIST OF Any)} -> (LIST OF Any) = #(x))\nPRINT (f {x = [1]})",
             "[1]",
         ),
         (
-            "LET f = (FN :{x :Any} -> (LIST OF Any) = #([1]))\nPRINT (f {x = 1})",
+            "LET f = (FN :{x :Number} -> (LIST OF Any) = #([1]))\nPRINT (f {x = 1})",
             "[1]",
         ),
         (
@@ -279,7 +299,7 @@ fn a_closed_retype_target_is_read_and_never_computed() {
 /// target beyond those `SUBJECT`'s own quantified frame computes.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> (LIST OF Elt) = #(
 ///   LET f = (FN :{y :(LIST OF Elt)} -> (LIST OF Elt) = #(y))
 ///   (f {y = [x]})
 /// )
@@ -290,7 +310,7 @@ fn a_closed_retype_target_is_read_and_never_computed() {
 fn a_frame_open_over_a_run_bound_name_re_stamps_by_the_type_it_closes() {
     let program = |last: &str| {
         format!(
-            "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+            "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> (LIST OF Elt) = #(\n  \
              LET f = (FN :{{y :(LIST OF Elt)}} -> (LIST OF Elt) = #(y))\n  \
              {last}\n)\n\
              PRINT (SUBJECT 1)\nPRINT (SUBJECT \"a\")"

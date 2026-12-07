@@ -15,14 +15,13 @@
 //!   settled it, and retyped to it; a module operand, under `:!` or `:|`, is seen as its signature
 //!   through the view door;
 //! - an **`EVAL`** `<code> -> <Type>`: its code run in a frame that owes the declared type, as a
-//!   called frame owes its return;
+//!   called frame owes its return; under `EXCEPT #(<block>)`, a refusal its frame's entry makes of
+//!   the code, before any of it runs, runs the block on it as a `Fault` instead;
 //! - a **`USING … SCOPE`**: its body run as a block entered on the module, each surfaced name bound
 //!   to the member it names and each surfaced key to the module's functions there;
 //! - a **`MATCH`**: its scrutinee selecting an arm over what the load kept of them
 //!   ([`select::arm`](super::select::arm)), the arm run as a block entered on its `it`, owing
 //!   the evaluation's contract where the arm is in tail position;
-//! - a **`TRY`** or **`CATCH`**: its body run as a block above the node, and a fault it ends with
-//!   copied out into an `Error` ([`caught`](super::caught));
 //! - a bucket declaration, which is `Null`;
 //! - a **keyworded call**, which evaluates its slots and runs what [`select`](super::select) picks
 //!   among the candidates [the load](super::statics) kept, or what the load selected: a builtin's
@@ -75,7 +74,7 @@ use crate::elaborate::{arm_shapes, closed_variant};
 use crate::knot::module::layout;
 use crate::knot::module::view::{self, Ascription, Unascribable};
 use crate::knot::{
-    KFault, KInner, KValue, KValueFamily, Knotted, flattened, instance, lambda, quote,
+    KFault, KInner, KValue, KValueFamily, Knotted, code_span, flattened, instance, lambda, quote,
 };
 use crate::memory::{Active, Bump, BumpAllocator, BumpVec, Writer, collect, resident};
 use crate::parse::BuiltinShapeId;
@@ -90,33 +89,28 @@ use crate::program::{
 use crate::scheduler::{Held, KeptPart, Request, Slot as Asked, Step, StepError, Taken, Use};
 use crate::scope::Inner;
 use crate::scope::{
-    AtRun, BodyShape, CandidateList, CandidateRoute, Coordinate, Elaboration, Elimination, Fault,
-    Guard, HandedTo, IMPLICIT, InstanceRead, Located, Narrowing, ParameterBinding, Scalar,
-    ShapeKind, Site, StaticType,
+    AtRun, BodyShape, CandidateList, CandidateRoute, Contribution, Coordinate, Elaboration,
+    Elimination, EntryRefusal, Fault, Guard, HandedTo, IMPLICIT, InstanceRead, Located, Narrowing,
+    ParameterBinding, Scalar, ShapeKind, Site,
 };
 use crate::symbols::{BinderSymbol, Symbol, SymbolInterner};
 use crate::type_lattice::{KType, TypeNode, Verdict};
 #[cfg(debug_assertions)]
 use crate::type_lattice::{bound_above, lower_end_outside, satisfied_by};
 use crate::values::{
-    Chain, Circular, Concatenation, Dict, Key, List, PathSegment, Piece, Record, Tagged, Text,
-    TypeValue, Value, construction, representation, satisfies,
+    Chain, Circular, Concatenation, Dict, Key, List, PathSegment, Piece, Record, Retype, Tagged,
+    Text, TypeValue, Value, construction, representation, satisfies,
 };
 
 use super::builtins::{self, Native};
-use super::caught;
 use super::lookup;
 use super::select::{self, Selection};
 use super::{Evaluation, Operand};
 
-/// How far a node got: nothing asked yet, or gathering its parts.
-pub(super) const BORN: u32 = 0;
 /// The one child whose value is its own — a frame, a block, an `EVAL` — is in.
 pub(super) const FINISHING: u32 = 2;
-/// A `TRY` or `CATCH` body's outcome is in.
-pub(super) const CAUGHT: u32 = 3;
-/// A `TRY` or `CATCH` is entered beside a kept cell of the fault it caught.
-pub(super) const GATHERING: u32 = 4;
+/// The frame of an `EVAL … EXCEPT` is in: its value, or the refusal its entry made of its code.
+const EXCEPTING: u32 = 3;
 
 /// A step that took both its states.
 pub(super) type Taking<'a, 'graph, 'step, 'here, 'scratch, 'lent> =
@@ -134,6 +128,8 @@ pub(super) enum Form<'step> {
     Ascribe(&'step KExpression<'step>, Ascription),
     /// `EVAL <code> -> <Type>`.
     Eval(&'step KExpression<'step>),
+    /// `EVAL <code> -> <Type> EXCEPT #(<block>)`.
+    Except(&'step KExpression<'step>),
     /// `USING <module> SCOPE <body>`.
     Using(&'step KExpression<'step>),
     /// `MATCH <scrutinee> WITH <arms>`, or, `under`, `MATCH <scrutinee> UNDER <union> WITH <arms>`.
@@ -141,10 +137,6 @@ pub(super) enum Form<'step> {
         node: &'step KExpression<'step>,
         under: bool,
     },
-    /// `TRY <body> WITH <arms>`.
-    Try(&'step KExpression<'step>),
-    /// `CATCH <body>`.
-    Catch(&'step KExpression<'step>),
     Declaration,
     Call(&'step KExpression<'step>, &'step CandidateList<'step>),
     /// `ATTR <operand> <label>` with its label written bare: a member read.
@@ -230,13 +222,11 @@ fn evaluate_on<'graph, 'here, 'scratch, 'tier, 'reg>(
         types,
         stage: Cell::new(node.stage),
         received: Cell::new(node.received),
-        caught: Cell::new(node.caught),
         delivered: Cell::new(delivered),
     };
     let next = evaluated_node(step, &at);
     node.stage = at.stage.get();
     node.received = at.received.get();
-    node.caught = at.caught.get();
     next
 }
 
@@ -245,10 +235,13 @@ fn evaluated_node<'graph, 'here, 'scratch>(
     step: &mut Taking<'_, 'graph, '_, 'here, 'scratch, '_>,
     at: &Evaluation<'_, 'graph, 'here, '_, '_, '_, 'scratch>,
 ) -> Next<'graph, 'here> {
-    if at.stage.get() == FINISHING {
-        return finishing(step, at);
+    let form = form(at.view.shape(), at.node);
+    match (at.stage.get(), form) {
+        (FINISHING, _) => return finishing(step, at),
+        (EXCEPTING, Form::Except(node)) => return excepting(step, at, node),
+        _ => {}
     }
-    match form(at.view.shape(), at.node) {
+    match form {
         Form::Leaf(part) => leaf(step, at, part),
         Form::Name(part) => read(step, at, part),
         Form::Block(shape) => {
@@ -265,7 +258,7 @@ fn evaluated_node<'graph, 'here, 'scratch>(
         Form::Lambda(node) => born_lambda(step, at, node),
         Form::Declaration => finish(step, at, Value::Null),
         Form::Ascribe(node, mode) => ascribe(step, at, node, mode),
-        Form::Eval(node) => evaluated(step, at, node),
+        Form::Eval(node) | Form::Except(node) => evaluated(step, at, node),
         Form::Using(node) => using(step, at, node),
         Form::Call(node, list) | Form::Member { node, list, .. } => call(step, at, node, list),
         Form::Apply(node) => {
@@ -275,8 +268,6 @@ fn evaluated_node<'graph, 'here, 'scratch>(
             apply(step, at, node, &head.value, &argument.value)
         }
         Form::Match { node, under } => matched(step, at, node, under),
-        Form::Try(node) => caught::caught(step, at, node, true),
-        Form::Catch(node) => caught::caught(step, at, node, false),
         Form::Unevaluable(node) => raise(step, Fault::Unevaluable { node }),
     }
 }
@@ -379,11 +370,10 @@ pub(super) fn of_node<'step>(
         }
         Some(BuiltinShapeId::AscribeOpaque) => return Form::Ascribe(node, Ascription::Opaque),
         Some(BuiltinShapeId::Eval) => return Form::Eval(node),
+        Some(BuiltinShapeId::EvalExcept) => return Form::Except(node),
         Some(BuiltinShapeId::UsingScope) => return Form::Using(node),
         Some(BuiltinShapeId::Match) => return Form::Match { node, under: false },
         Some(BuiltinShapeId::MatchUnder) => return Form::Match { node, under: true },
-        Some(BuiltinShapeId::Try) => return Form::Try(node),
-        Some(BuiltinShapeId::Catch) => return Form::Catch(node),
         Some(BuiltinShapeId::BucketDeclaration) => return Form::Declaration,
         _ => {}
     }
@@ -720,6 +710,11 @@ fn matched<'step, 'graph, 'here, 'scratch>(
             let Some(payload) = value.untagged().map(payload) else {
                 return Next::Failed(StepError::Refused);
             };
+            // A bare family's arm re-stamps at the application the scrutinee carries.
+            let (variant, retype) = match retype {
+                Some(Retype::Represented) => (value.concrete_ktype(), None),
+                retype => (variant, retype),
+            };
             match representation(types, &scratch, variant) {
                 Some(represented) => payload.becoming((payload.value).retyped_as(
                     writer,
@@ -738,7 +733,7 @@ fn matched<'step, 'graph, 'here, 'scratch>(
     arm_ran(step, at, bodies[chosen], it)
 }
 
-/// Each arm of the `MATCH` or `TRY` `node` beside its guard and the type the guard admits by: a
+/// Each arm of the `MATCH` `node` beside its guard and the type the guard admits by: a
 /// type guard's denoted type, and a label's variant of `union`.
 pub(super) fn arm_guards<'list, 'step>(
     types: &Chain<'_, '_, '_, '_>,
@@ -813,7 +808,9 @@ fn scalar_value<'graph>(scalar: Scalar<'graph>) -> Value<'graph> {
 
 /// `EVAL <code> -> <Type>`: the code run in a frame over the names and keys the `EVAL` offers,
 /// owing the declared type as a called frame owes its return; the frame reports the code's first
-/// registration overlapping a builtin. An operand that is no code, and every refusal, is a fault.
+/// registration overlapping a builtin. An operand that is no code, and every refusal, is a fault —
+/// but under `EXCEPT` a refusal its entry makes of its code, before any of it runs, which the block
+/// takes ([`excepted`]).
 fn evaluated<'step, 'graph, 'here, 'scratch>(
     step: &mut Taking<'_, 'graph, '_, 'here, 'scratch, '_>,
     at: &Evaluation<'step, 'graph, 'here, '_, '_, '_, 'scratch>,
@@ -822,7 +819,7 @@ fn evaluated<'step, 'graph, 'here, 'scratch>(
     let program = at.program;
     let types = &at.types;
     let scratch = Bump::new();
-    let [_, operand, _, declared] = node.parts else {
+    let [_, operand, _, declared] = &node.parts[..4] else {
         unreachable!("an `EVAL` has its keyword, its code, `->` and a type")
     };
     let wanted = [Wanted::Evaluated(&operand.value)];
@@ -872,10 +869,109 @@ fn evaluated<'step, 'graph, 'here, 'scratch>(
                 Some(root) => step.spawn_composing(request, root.digest),
                 None => step.spawn(request),
             };
-            park(at, asked, FINISHING)
+            let handled = node.parts.len() > 4;
+            park(at, asked, if handled { EXCEPTING } else { FINISHING })
         }
-        Err(refused) => raise(step, refused),
+        Err(refused) if node.parts.len() > 4 => excepted(step, at, node, code, refused),
+        Err(refused) => raise(step, refused.fault),
     }
+}
+
+/// An `EVAL … EXCEPT`'s frame is in: its value finishes the node, the refusal its entry made of
+/// the code runs the block ([`excepted`]), and any other fault — one raised while the code ran, or
+/// a nested `EVAL`'s, which its own frame wrapped — passes on.
+fn excepting<'step, 'graph, 'here, 'scratch>(
+    step: &mut Taking<'_, 'graph, '_, 'here, 'scratch, '_>,
+    at: &Evaluation<'step, 'graph, 'here, '_, '_, '_, 'scratch>,
+    node: &'step KExpression<'step>,
+) -> Next<'graph, 'here> {
+    let refusal = match at.delivered.take() {
+        Some(Delivered::Value(value)) => return finish(step, at, value),
+        Some(Delivered::Fault(inner)) => match inner {
+            Inner::Entry(refusal) => refusal,
+            Inner::Link(link) if let Inner::Entry(refusal) = link.inner => refusal,
+            inner => return Next::Raised(inner),
+        },
+        None => return Next::Failed(StepError::Unredeemable),
+    };
+    // The code, as the frame was handed it: gathered again and laid flat.
+    let scratch = Bump::new();
+    let wanted = [Wanted::Evaluated(&node.parts[1].value)];
+    let operands = match gathered(step, at, &wanted, Use::Keeps, &scratch) {
+        Gathered::Ready(operands) => operands,
+        other => return unready(other),
+    };
+    let [Operand::Value(Held { value, .. })] = operands[..] else {
+        unreachable!("an `EVAL`'s operand is evaluated")
+    };
+    let code = value.as_code().expect("the frame ran this code");
+    let code = flattened(step.writer(), code, &at.types);
+    excepted(step, at, node, code, refusal)
+}
+
+/// The block of the `EVAL … EXCEPT` `node`, run on `refusal`, the refusal its entry made of `code`
+/// before any of it ran, as a `Fault`: its `message` worded without the refusal's position, its
+/// `kind`, the `file` its position names and the `span` in `code` a code read reaches it by
+/// ([`code_span`]), the record retyped to `Fault`'s representation and wrapped as the nominal. The
+/// block is never in tail position.
+fn excepted<'step, 'graph, 'here>(
+    step: &mut Taking<'_, 'graph, '_, 'here, '_, '_>,
+    at: &Evaluation<'step, 'graph, 'here, '_, '_, '_, '_>,
+    node: &'step KExpression<'step>,
+    code: Knotted<'graph, 'here>,
+    refusal: &EntryRefusal<'_, KValue<'graph, 'here>>,
+) -> Next<'graph, 'here> {
+    let (program, types, scratch) = (at.program, &at.types, Bump::new());
+    let shape = at.view.shape();
+    let Some(block) = shape.site_of_body(node).and_then(|site| shape.nested(site)) else {
+        return Next::Failed(StepError::Refused);
+    };
+    let writer = step.writer();
+    let symbols = program.symbols();
+    let message = match refusal.fault {
+        Fault::Refused { error } => error.display(symbols, types).unlocated().to_string(),
+        fault => fault.display(symbols, types).to_string(),
+    };
+    let label = |name: &str| BinderSymbol::classify(name).expect("a field label");
+    let number = |count: usize| Value::Number(count as f64);
+    let span = code_span(code, refusal.at, refusal.nth, &scratch);
+    let path = (span.path.iter()).map(|index| Value::Number(f64::from(*index)));
+    let span = [
+        (
+            label("path"),
+            Value::List(List::new(writer, path, types, &scratch)),
+        ),
+        (label("from"), number(span.from)),
+        (label("to"), number(span.to)),
+    ];
+    let fields = [
+        (label("message"), Value::Str(writer.text(&message))),
+        (label("kind"), Value::Str(writer.text(refusal.kind.name()))),
+        (
+            label("file"),
+            Value::Str(writer.text(&refusal.at.file_path())),
+        ),
+        (
+            label("span"),
+            Value::Record(Record::new(writer, &span, types, &scratch)),
+        ),
+    ];
+    let record = Value::Record(Record::new(writer, &fields, types, &scratch));
+    let nominal = program.fault_type();
+    let represented = representation(types, &scratch, nominal).expect("`Fault` is a nominal");
+    let record = record.retyped_as(writer, represented, None, types, &scratch);
+    let identity = construction(types, &scratch, nominal, record.concrete_ktype())
+        .expect("`Fault` wraps its record");
+    let fault = Value::Tagged(Tagged::hold(writer, record, identity, types));
+    let entry = BlockEntry {
+        segment: block.segment(),
+        enclosing: at.view.view(),
+        entered: Entered::Arm(fault),
+        owed: None,
+        use_: inside(at),
+        within: at.within,
+    };
+    ran_block(at, entry, FINISHING)
 }
 
 /// The record of the names and keys an `EVAL` offers the code `operand` holds — a key as the list
@@ -999,16 +1095,22 @@ fn container<'step, 'graph, 'here, 'scratch>(
     {
         return spread(step, at, part, items, &parts);
     }
-    // The load typed a list or dict literal whose elements are exact by the fill the run would
-    // compute, so the run stamps that type rather than merging its cells' types again.
-    let shape = at.view.shape();
-    let decided = (at
-        .view
-        .facts()
-        .value_type(&at.types, shape, shape.site(part)))
-    .and_then(|typed| closed_ends(&at.types, typed))
-    .filter(|typed| typed.is_exact())
-    .map(|typed| typed.upper);
+    // The load typed a list, dict or record literal exactly, so the run stamps that type rather
+    // than merging its cells' types again: an opaque part is held at its erased type there, and
+    // the value is built at the type the load holds it at
+    // ([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)).
+    let decided = (node_type(at))
+        .and_then(|typed| closed_ends(&at.types, typed))
+        .filter(|typed| typed.is_exact())
+        .map(|typed| typed.upper)
+        .filter(|ktype| {
+            matches!(
+                (part, at.types.node(*ktype)),
+                (ExpressionPart::ListLiteral(_), TypeNode::List { .. })
+                    | (ExpressionPart::DictLiteral(_), TypeNode::Dict { .. })
+                    | (ExpressionPart::RecordLiteral(_), TypeNode::Record { .. })
+            )
+        });
     let symbols = at.program.symbols();
     let written = match part {
         ExpressionPart::Template(_) => match written_part(at, part) {
@@ -1023,14 +1125,18 @@ fn container<'step, 'graph, 'here, 'scratch>(
         match part {
             ExpressionPart::ListLiteral(_) => Value::List(match decided {
                 Some(ktype) => {
-                    debug_assert_eq!(
-                        ktype,
-                        crate::values::list_type(
+                    debug_assert!(
+                        crate::type_lattice::is_subtype_of(
                             types,
                             &scratch,
-                            values.iter().map(Value::concrete_ktype)
+                            crate::values::list_type(
+                                types,
+                                &scratch,
+                                values.iter().map(Value::concrete_ktype)
+                            ),
+                            ktype
                         ),
-                        "the load decides a literal's type as the run fills it"
+                        "the run fills a literal under the type the load decides"
                     );
                     List::typed(writer, values.iter().copied(), ktype, types)
                 }
@@ -1051,7 +1157,10 @@ fn container<'step, 'graph, 'here, 'scratch>(
             ExpressionPart::RecordLiteral(fields) => {
                 let mut named = BumpVec::with_capacity_in(fields.len(), &scratch);
                 named.extend((fields.iter().map(|(name, _)| *name)).zip(values.iter().copied()));
-                Value::Record(Record::new(writer, &named, types, &scratch))
+                Value::Record(match decided {
+                    Some(ktype) => Record::typed(writer, &named, ktype, types, &scratch),
+                    None => Record::new(writer, &named, types, &scratch),
+                })
             }
             ExpressionPart::Template(template) => {
                 templated(writer, types, symbols, template, written, values)
@@ -1137,6 +1246,11 @@ fn call<'step, 'graph, 'here, 'scratch>(
     let writer = step.writer();
     let mut arguments = BumpVec::with_capacity_in(operands.len(), &scratch);
     arguments.extend(operands.iter().map(Operand::ktype));
+    let mut named = BumpVec::with_capacity_in(operands.len(), &scratch);
+    named.extend(operands.iter().map(|operand| {
+        let value = operand.value()?;
+        Some(value.as_type()?.handle())
+    }));
     let site = at.view.shape().site_of_node(node);
     // One read of the instance's answer serves the use's statics, selection and route.
     let read = (at.view.facts()).use_read(&at.types, &scratch, at.view.shape(), site);
@@ -1150,11 +1264,16 @@ fn call<'step, 'graph, 'here, 'scratch>(
         let selected = matches!(fixed.narrowing, Narrowing::Selected(_));
         chose(at.view.shape().segment(), site, node.source, selected);
     }
+    let given = select::Given {
+        carried: &arguments,
+        contributed: &contributed,
+        named: &named,
+    };
     let selection = match fixed.narrowing {
         Narrowing::Full => {
             let maybe = list.candidates.iter().map(|c| (*c, Verdict::Maybe));
             let open = Elimination::Open;
-            select::selected(at, maybe, &[], open, &arguments, &contributed, &scratch)
+            select::selected(at, maybe, &[], open, given, &scratch)
         }
         Narrowing::Kept(kept) => {
             #[cfg(test)]
@@ -1163,21 +1282,13 @@ fn call<'step, 'graph, 'here, 'scratch>(
             }
             let (entries, points) = (kept.entries.iter().copied(), kept.points);
             let elimination = kept.elimination;
-            select::selected(
-                at,
-                entries,
-                points,
-                elimination,
-                &arguments,
-                &contributed,
-                &scratch,
-            )
+            select::selected(at, entries, points, elimination, given, &scratch)
         }
         Narrowing::Selected(coordinate) => {
             let facts = at.view.facts();
             let points = (facts.selection_by(&at.types, &scratch, at.view.shape(), read))
                 .expect("a selected use records its points");
-            select::chosen(at, coordinate, &points, &arguments, &contributed, &scratch)
+            select::chosen(at, coordinate, &points, given, &scratch)
         }
     };
     // Only a call in tail position reads its route.
@@ -1426,7 +1537,7 @@ fn handed<'here>(
 fn contributed<'x>(
     at: &Evaluation<'_, '_, '_, '_, '_, '_, '_>,
     site: Site,
-    recorded: &[StaticType<'_>],
+    recorded: &[Contribution<'_>],
     scratch: &'x Bump,
 ) -> Result<BumpVec<'x, Option<KType>>, Elaboration> {
     let (facts, shape) = (at.view.facts(), at.view.shape());
@@ -1713,13 +1824,8 @@ fn carried_under_static<'step, 'graph, 'here>(
     types: &Chain<'_, '_, '_, '_>,
     value: &KValue<'graph, '_>,
 ) {
-    let shape = at.view.shape();
     let node = at.node;
-    let facts = at.view.facts();
-    let expected = match node {
-        Evaluated::Part(site) => facts.value_type(&at.types, shape, site),
-        Evaluated::Statement(index) => facts.statement_type(&at.types, shape, index as usize),
-    };
+    let expected = node_type(at);
     // The static type closes under the frame's binding through the frame's chain, which a home
     // build's chain need not reach: skip the ends it does not resolve, as `container`'s read of a
     // load's decided type does.
@@ -1730,15 +1836,38 @@ fn carried_under_static<'step, 'graph, 'here>(
     };
     let scratch = Bump::new();
     let carried = value.ktype();
+    // An opaque value is held at exactly its erased type whatever it carries: only the upper end
+    // bounds what it carries.
+    let opaque = crate::values::held_opaque(types, &scratch, expected);
+    let symbols = at.program.symbols();
+    let shown = |ty: crate::type_lattice::Parametric| {
+        crate::type_lattice::display_name(ty, types, symbols).to_string()
+    };
     debug_assert!(
         satisfied_by(
             types,
             &scratch,
             bound_above(types, &scratch, expected.upper),
             carried
-        ) && !lower_end_outside(types, &scratch, expected, carried),
-        "the carried type lies within the load-time static type"
+        ) && (opaque || !lower_end_outside(types, &scratch, expected, carried)),
+        "the carried type {} lies within the load-time static type [{}, {}] at {node:?}",
+        carried
+            .as_type()
+            .map_or("a scheme".into(), |ty| shown(ty.into())),
+        shown(expected.lower),
+        shown(expected.upper),
     );
+}
+
+/// The load's static type of the node `at` evaluates, a part or a whole statement, closed under
+/// the frame's binding where its instance answers it.
+fn node_type(at: &Evaluation<'_, '_, '_, '_, '_, '_, '_>) -> Option<crate::type_lattice::Interval> {
+    let shape = at.view.shape();
+    let facts = at.view.facts();
+    match at.node {
+        Evaluated::Part(site) => facts.value_type(&at.types, shape, site),
+        Evaluated::Statement(index) => facts.statement_type(&at.types, shape, index as usize),
+    }
 }
 
 /// `part` lowered straight to a value, as [`Value::lower_part`] lowers it, its strings sharing

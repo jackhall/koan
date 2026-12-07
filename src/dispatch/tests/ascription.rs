@@ -51,18 +51,27 @@ fn an_ascription_retypes_its_value() {
         "{ALIASES}{WHICH}\
          PRINT (WHICH ([1] :! Loose))\n\
          PRINT (WHICH ([1] :! Wide))\n\
-         PRINT (WHICH ([1] :! Any))\n\
          PRINT (WHICH ([1] :! (LIST OF Any)))\n\
          PRINT (WHICH ([1] :! :(LIST OF Any)))"
     );
-    assert_eq!(run(&source), "any\nnumber or str\nnumbers\nany\nany");
+    assert_eq!(run(&source), "any\nnumber or str\nany\nany");
+    // `Any` itself retypes to an opaque value, which no overload's slot admits.
+    assert_eq!(
+        run(
+            "EXPR #(WHICH x :(LIST OF Number)) -> Str = #(\"numbers\")\nPRINT (WHICH ([1] :! Any))"
+        ),
+        "load: <test>:2:7: no overload of `WHICH _` admits this argument:\n  \
+         Any, which can never satisfy :(LIST OF Number)\n  \
+         `[1] :! Any` at <test>:2:14 is read at a type that hides what it holds"
+    );
 }
 
 #[test]
 fn an_ascription_a_value_misses_is_a_fault() {
     assert_eq!(
         run(
-            "LET r = ({v = [1, \"a\"]} :! :{v :Any})\nPRINT (r.v :! (LIST OF Number))\nPRINT \"after\""
+            "LET r = ({v = [1, \"a\"]} :! :{v :((LIST OF (Number | Str)) | Null)})\n\
+             PRINT (r.v :! (LIST OF Number))\nPRINT \"after\""
         ),
         "error: :(LIST OF :(Number | Str)) does not satisfy its ascription :(LIST OF Number)"
     );
@@ -94,7 +103,7 @@ fn a_module_ascribed_no_signature_is_held_to_it_as_a_value() {
     // A type the load reads only under a binding refuses the load where a call fixes it, naming
     // the call.
     let refused = run("MODULE m = (LET x = 1)\n\
-                       EXPR FOR ALL #[Elt] #(VIEW x :Elt) -> Any = #(m :| Elt)\n\
+                       EXPR FOR ALL #[Elt] #(VIEW x :Elt) -> Elt = #(m :| Elt)\n\
                        PRINT (VIEW 1)");
     assert!(
         refused.starts_with("load: <test>:2:46: ")
@@ -140,7 +149,7 @@ fn a_cyclic_value_is_retyped_as_a_plain_one() {
          EXPR #(WHICH x :(LIST OF :(FN :{{}} -> Any))) -> Str = #(\"own\")\n\
          EXPR #(SHOW x :(LIST OF Any)) -> Str = #(WHICH x)\n\
          LET xs = [f]\n\
-         LET f = (FN :{{}} -> Any = #(xs))\n\
+         LET f = (FN :{{}} -> :(LIST OF :(FN :{{}} -> Any)) = #(xs))\n\
          PRINT (WHICH xs)\n\
          PRINT (SHOW xs)\n\
          PRINT (WHICH (xs :! (LIST OF Any)))\n\
@@ -149,7 +158,7 @@ fn a_cyclic_value_is_retyped_as_a_plain_one() {
     );
     assert_eq!(
         run(&source),
-        "own\nany\nany\n[:(FN :{} -> Any)]\n[:(FN :{} -> Any)]"
+        "own\nany\nany\n[:(FN :{} -> :(LIST OF :(FN :{} -> Any)))]\n[:(FN :{} -> :(LIST OF :(FN :{} -> Any)))]"
     );
 }
 
@@ -166,11 +175,11 @@ fn a_tail_chain_returns_at_the_outermost_contract() {
     );
     assert_eq!(run(&source), "any\nnumbers\nany");
     assert_eq!(
-        run("LET r = ({v = \"s\"} :! :{v :Any})\n\
+        run("LET r = ({v = \"s\"} :! :{v :(Number | Str)})\n\
              EXPR #(INNER) -> Number = #(r.v)\n\
-             EXPR #(OUTER) -> Any = #(INNER)\n\
+             EXPR #(OUTER) -> Number = #(INNER)\n\
              PRINT (OUTER)"),
-        "error: :(FN :{} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{} -> Number) (INNER) at <test>:3:25\n  in :(FN :{} -> Any) (OUTER) at <test>:4:7",
+        "error: :(FN :{} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{} -> Number) (INNER) at <test>:3:28\n  in :(FN :{} -> Number) (OUTER) at <test>:4:7",
         "a miss names the innermost callee"
     );
 }
@@ -197,8 +206,10 @@ fn eval_holds_its_value_to_its_declared_return() {
         "a tail out of the code hands the `EVAL`'s contract on"
     );
     assert_eq!(
-        run("EXPR #(RUN b :{c :Any}) -> Any = #(EVAL b.c -> Any)\nPRINT \"loaded\"\nRUN {c = 1}"),
-        "loaded\nerror: Number is not code for `EVAL` to run\n  in :(FN :{b :{c :Any}} -> Any) (RUN {c = 1}) at <test>:3:1"
+        run(
+            "EXPR #(RUN b :{c :(Code | Number)}) -> Number = #(EVAL b.c -> Number)\nPRINT \"loaded\"\nRUN {c = 1}"
+        ),
+        "loaded\nerror: Number is not code for `EVAL` to run\n  in :(FN :{b :{c :(Code | Number)}} -> Number) (RUN {c = 1}) at <test>:3:1"
     );
     let run_at = "EXPR FOR ALL #[Elt] #(RUN c :Code AT x :Elt) -> Elt = #(EVAL c -> Elt)\n";
     assert_eq!(run(&format!("{run_at}PRINT (RUN #(1) AT 2)")), "1");
@@ -229,7 +240,8 @@ fn an_ascription_has_its_type_at_load() {
         );
         assert_eq!(
             ends(program, top, "any"),
-            ("Never".to_string(), "Any".to_string())
+            ("Any".to_string(), "Any".to_string()),
+            "`Any` is erasing, so the ascription is exact at it"
         );
     });
 }
@@ -238,13 +250,16 @@ fn an_ascription_has_its_type_at_load() {
 fn an_ascription_the_load_can_decide_is_settled() {
     let source = format!(
         "{ALIASES}\
-         LET r = ({{v = [1, \"a\"]}} :! :{{v :Any}})\n\
+         LET r = ({{v = [1, \"a\"]}} :! :{{v :((LIST OF (Number | Str)) | Null)}})\n\
          LET decided = ([1] :! Loose)\n\
          LET checked = (r.v :! (LIST OF Number))"
     );
     loaded(&source, |program| {
         assert!(settled(program, "decided"));
-        assert!(!settled(program, "checked"), "`r.v` is at most `Any`");
+        assert!(
+            !settled(program, "checked"),
+            "`r.v` is at most `LIST OF (Number | Str)` or `Null`"
+        );
     });
 }
 
@@ -286,9 +301,9 @@ fn an_exact_argument_a_slot_does_not_admit_drops_its_candidate() {
 #[test]
 fn a_slot_above_no_type_an_argument_can_carry_refuses_the_load() {
     assert_eq!(
-        run("LET r = ({v = 1} :! :{v :Any})\n\
+        run("LET r = ({v = 1} :! :{v :(Number | Str)})\n\
              LET rec = {a = r.v}\n\
-             EXPR #(GET x :{b :Number}) -> Any = #(x)\n\
+             EXPR #(GET x :{b :Number}) -> :{b :Number} = #(x)\n\
              PRINT (GET rec)"),
         "load: <test>:4:7: no overload of `GET _` admits this argument:\n  at least :{a :Never}, \
          which can never satisfy :{b :Number}"
@@ -343,24 +358,22 @@ fn a_call_is_exact_at_its_callee_s_return() {
 }
 
 #[test]
-fn a_call_the_load_cannot_solve_exactly_is_at_most_its_return() {
+fn a_call_over_an_opaque_argument_solves_exactly_at_any() {
     let source = "EXPR FOR ALL #[Elt] #(SINGLE x :Elt) -> :(LIST OF Elt) = #([x])\n\
                   LET use = FN EXPR #(USE b :{u :Any} WITH f :(FN :{} -> :(LIST OF Any))) \
-                  -> Any = #(\n  \
+                  -> :(LIST OF Any) = #(\n  \
                   LET single = (SINGLE b.u)\n  \
                   LET called = (f {})\n  \
                   single\n\
                   )\n";
     loaded(source, |program| {
         let used = body(program, program.shape(), "use");
-        let never = "Never".to_string();
         assert_eq!(
             ends(program, used, "single"),
-            (never.clone(), ":(LIST OF Any)".to_string()),
-            "`Elt` solves to an interval that is no point"
+            (":(LIST OF Any)".to_string(), ":(LIST OF Any)".to_string()),
+            "`Elt` solves to the opaque `Any` the argument is held at, a point"
         );
         assert_eq!(let_narrowing(program, used, "single"), "selected");
-        let _ = never;
         assert_eq!(
             ends(program, used, "called"),
             (":(LIST OF Any)".to_string(), ":(LIST OF Any)".to_string()),
@@ -415,7 +428,7 @@ fn a_container_or_nominal_parameter_is_exact() {
          UNION Maybe = #{Some: Number, None: Null}\n\
          LET f = (FN :{xs :(LIST OF Any), r :{x :Number}, d :(MAP Str -> Number), \
          u :(Number | Str), b :(Boxed {Type = Number}), n :Distance, bb :Boxed, \
-         s :(Maybe.Some), m :Maybe} -> Any = #(xs))",
+         s :(Maybe.Some), m :Maybe} -> :(LIST OF Any) = #(xs))",
         |program| {
             let f = body(program, program.shape(), "f");
             for (name, declared) in [
@@ -477,14 +490,14 @@ fn a_nominal_ascription_is_exact() {
 #[test]
 fn a_nominal_parameter_selects_at_load_and_a_union_keeps_its_variant() {
     let source = format!(
-        "{KIND}EXPR #(PASS b :Boxed) -> Any = #(b)\n\
+        "{KIND}EXPR #(PASS b :Boxed) -> Boxed = #(b)\n\
          LET show = FN EXPR #(SHOW b :Boxed) -> Str = #(\n  \
          LET kind = (KIND b)\n  \
          kind\n\
          )\n\
          EXPR #(DESCRIBE x :(Maybe.Some)) -> Str = #(\"has a value\")\n\
          EXPR #(DESCRIBE x :(Maybe.None)) -> Str = #(\"empty\")\n\
-         EXPR #(TAG m :Maybe) -> Any = #(m)\n"
+         EXPR #(TAG m :Maybe) -> Maybe = #(m)\n"
     );
     loaded(&source, |program| {
         let shown = body(program, program.shape(), "show");
@@ -587,6 +600,6 @@ fn a_record_retype_to_a_nullable_field_is_read_between_its_nulls_and_itself() {
     );
     // A slot neither end admits is still refused at the load.
     let wrong = "EXPR #(STR r :{x :Str}) -> Str = #(\"str\")\n\
-                 LET f = (FN :{p :{x :Number, y :(Number | Null)}} -> Any = #(STR p))";
+                 LET f = (FN :{p :{x :Number, y :(Number | Null)}} -> Str = #(STR p))";
     assert!(run(wrong).starts_with("load:"), "{}", run(wrong));
 }

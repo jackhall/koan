@@ -88,34 +88,34 @@ WRONG 5
 error: <input>:1:35: this body returns Number, which can never satisfy its declared return Str
 ```
 
-A parameter declared `Any` takes whatever its argument is, and the body is
-checked again for each call, against the type that argument has. `LOOSE 5`
-hands `x` a `Number`, so for that call the body is refused as `WRONG`'s is for
-every call:
+A parameter declared at a `FOR ALL` name takes whatever its argument is, and
+the body is checked again for each call, against the type that argument has.
+`LOOSE 5` hands `x` a `Number`, so for that call the body is refused as
+`WRONG`'s is for every call:
 
 ```koan
-EXPR #(LOOSE x :Any) -> Str = #(x)
+EXPR FOR ALL #[Elt] #(LOOSE x :Elt) -> Str = #(x)
 LOOSE 5
 ```
 
 ```text
-error: <input>:1:32: this body returns Number, which can never satisfy its declared return Str
+error: <input>:1:47: this body returns Number, which can never satisfy its declared return Str
   in (LOOSE 5) at <input>:2:1
 ```
 
 The line beneath the message names the call the body was checked for. Where
 the body's type is only known once it runs — here `box.x`, a record field
-declared `Any`, may hold anything — its value is checked every time the
+declared `Number | Str`, may hold either — its value is checked every time the
 function returns, and a mismatch is an error:
 
 ```koan
-EXPR #(LOOSE box :{x :Any}) -> Str = #(box.x)
+EXPR #(LOOSE box :{x :(Number | Str)}) -> Str = #(box.x)
 LOOSE {x = 5}
 ```
 
 ```text
-error: :(FN :{box :{x :Any}} -> Str) returned Number, which does not satisfy Str
-  in :(FN :{box :{x :Any}} -> Str) (LOOSE {x = 5}) at <input>:2:1
+error: :(FN :{box :{x :(Number | Str)}} -> Str) returned Number, which does not satisfy Str
+  in :(FN :{box :{x :(Number | Str)}} -> Str) (LOOSE {x = 5}) at <input>:2:1
 ```
 
 The message names the function by its type, and the line beneath it the call
@@ -136,7 +136,8 @@ starting up
 
 If you annotated `ANNOUNCE` as `-> Null` it would fail the return check. A
 function that genuinely produces nothing returns the `null` literal and is
-annotated `-> Null`. Use `-> Any` to opt out of return checking entirely.
+annotated `-> Null`. A return is never declared `Any`: the load refuses it
+and names the type the body returns.
 
 ### Return types built from several words
 
@@ -168,7 +169,7 @@ container type beats a looser one:
 
 ```koan
 EXPR #(SIZE xs :(LIST OF Number)) -> Str = #("numbers")
-EXPR #(SIZE xs :Any) -> Str = #("something else")
+EXPR FOR ALL #[Elt] #(SIZE xs :Elt) -> Str = #("something else")
 PRINT (SIZE [1, 2, 3])
 PRINT (SIZE "hi")
 ```
@@ -178,8 +179,9 @@ numbers
 something else
 ```
 
-`:(LIST OF Number)` is more specific than `:Any`, so the list routes to the
-first definition and everything else falls through to the second.
+`:(LIST OF Number)` is more specific than a bare `FOR ALL` name, so the list
+routes to the first definition and everything else falls through to the
+second.
 
 ### Inside a body, a parameter has its declared type
 
@@ -203,7 +205,10 @@ anything
 ```
 
 A returned value is viewed at the declared return type the same way. A
-parameter or return declared `Any` keeps the value's own type.
+parameter declared at a `FOR ALL` name keeps the value's own type. No parameter
+or return is declared `Any` or `Value`, which would hide the value's type: the
+load refuses it and names what to write instead, a `FOR ALL` name for a
+parameter and the type the body returns for a return.
 
 ## Two kinds of function
 

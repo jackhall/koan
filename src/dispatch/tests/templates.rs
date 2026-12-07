@@ -28,7 +28,7 @@ fn a_kept_brace_makes_a_record_of_the_strings_and_the_kept_values() {
 
 #[test]
 fn a_consumer_selects_on_the_kept_values_types() {
-    let consumer = "EXPR #(SHOW t :{strings :(LIST OF Str), values :(LIST OF Number)}) -> Any = #(\n\
+    let consumer = "EXPR #(SHOW t :{strings :(LIST OF Str), values :(LIST OF Number)}) -> Str = #(\n\
                     \x20 PRINT (t.values 0)\n\x20 PRINT (t.strings 1)\n)\n";
     assert_eq!(
         run(&format!("{consumer}SHOW %\"n = %{{1}}!\"")),
@@ -71,7 +71,9 @@ fn a_brace_reads_names_where_the_template_is() {
         "error: unbound name 'name'"
     );
     assert_eq!(
-        run("LET x = 3\nLET q = #(%\"%{$x}{x}\")\nPRINT (EVAL (q USING {x = 9}) -> Any)"),
+        run(
+            "LET x = 3\nLET q = #(%\"%{$x}{x}\")\nPRINT (EVAL (q USING {x = 9}) -> :{strings :(LIST OF Str), values :(LIST OF Number)})"
+        ),
         "{strings = [, 9], values = [3]}"
     );
     assert!(run("LET s = %\"{s}\"").starts_with("load: "));

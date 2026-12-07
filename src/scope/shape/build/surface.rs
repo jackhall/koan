@@ -43,6 +43,7 @@ use super::super::super::groups::{
 };
 use super::super::{Position, ShapeError, ShapeKind, Site, Slot, SurfacedHead, Which};
 use super::{Builder, body_of, quoted_body};
+use crate::scope::signature::reads_type_parameters;
 use crate::source::SourceRef;
 
 /// What one operand surfaces: its names, in the order the spine gives them, the operator groups
@@ -407,6 +408,11 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
                             Some(BuiltinShapeId::CombinedQuantifiedExpression) => {
                                 Quantified::CallOnly
                             }
+                            Some(BuiltinShapeId::CombinedExpression)
+                                if binds_own_variable(statement) =>
+                            {
+                                Quantified::CallOnly
+                            }
                             _ if draft.kind == ShapeKind::Module
                                 && quantified_statement(statement) =>
                             {
@@ -538,30 +544,67 @@ pub(super) enum Quantified {
 /// Whether `statement`'s value is a quantified function a keyworded form binds: a
 /// `LET … = FN EXPR FOR ALL …`, or a bare `EXPR FOR ALL …` definition.
 pub(super) fn quantified_value(statement: &KExpression<'_>) -> bool {
-    matches!(
-        statement.cache().builtin_shape().map(|shape| shape.id),
+    match statement.cache().builtin_shape().map(|shape| shape.id) {
         Some(
             BuiltinShapeId::CombinedQuantifiedExpression
-                | BuiltinShapeId::QuantifiedExpressionDefinition
-        )
-    )
-}
-
-/// Whether `statement` binds a quantified function: a `LET` of a quantified `FN`, or a
-/// `LET … = FN EXPR FOR ALL …`.
-fn quantified_statement(statement: &KExpression<'_>) -> bool {
-    match statement.cache().builtin_shape().map(|shape| shape.id) {
-        Some(BuiltinShapeId::CombinedQuantifiedExpression) => true,
-        Some(BuiltinShapeId::LetValue) => role_part(statement, Role::Rhs)
-            .is_some_and(|rhs| written_as(rhs, BuiltinShapeId::QuantifiedLambda)),
+            | BuiltinShapeId::QuantifiedExpressionDefinition,
+        ) => true,
+        Some(BuiltinShapeId::CombinedExpression | BuiltinShapeId::ExpressionDefinition) => {
+            binds_own_variable(statement)
+        }
         _ => false,
     }
 }
 
-/// Whether a signature member's type part is a quantified function type or expression shape.
+/// Whether `statement` binds a quantified function: a `LET` of a quantified `FN`, or a
+/// `LET … = FN EXPR FOR ALL …`, or either spelled without `FOR ALL` over a slot binding a variable.
+fn quantified_statement(statement: &KExpression<'_>) -> bool {
+    match statement.cache().builtin_shape().map(|shape| shape.id) {
+        Some(BuiltinShapeId::CombinedQuantifiedExpression) => true,
+        Some(BuiltinShapeId::CombinedExpression) => binds_own_variable(statement),
+        Some(BuiltinShapeId::LetValue) => role_part(statement, Role::Rhs).is_some_and(|rhs| {
+            written_as(rhs, BuiltinShapeId::QuantifiedLambda)
+                || form_node(rhs, BuiltinShapeId::Lambda).is_some_and(binds_own_variable)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether a signature member's type part is a quantified function type or expression shape: one
+/// written with a `FOR ALL`, or one a slot of which binds a variable.
 fn quantified_type(part: &ExpressionPart<'_>) -> bool {
     written_as(part, BuiltinShapeId::QuantifiedLambdaType)
         || written_as(part, BuiltinShapeId::QuantifiedExpressionHead)
+        || form_node(part, BuiltinShapeId::LambdaType).is_some_and(binds_own_variable)
+        || form_node(part, BuiltinShapeId::ExpressionHead).is_some_and(binds_own_variable)
+}
+
+/// Whether the callable or callable type `node` declares has a slot binding a variable: a type
+/// parameter its signature's own types or its return read ([`reads_type_parameters`]), which makes
+/// it quantified as a `FOR ALL` does — decided by the head's syntax alone.
+pub(super) fn binds_own_variable(node: &KExpression<'_>) -> bool {
+    let (Some(signature), Some(ret)) = (
+        role_part(node, Role::Signature).or_else(|| role_part(node, Role::Head)),
+        role_part(node, Role::TypeExpression),
+    ) else {
+        return false;
+    };
+    reads_type_parameters(signature, ret)
+}
+
+/// `part`, through one-part wrappers and a sigil, where it is a node of the form `id`.
+fn form_node<'n, 'g>(
+    part: &'n ExpressionPart<'g>,
+    id: BuiltinShapeId,
+) -> Option<&'n KExpression<'g>> {
+    let (ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node)) = part else {
+        return None;
+    };
+    match (node.cache().builtin_shape(), node.parts) {
+        (Some(form), _) => (form.id == id).then_some(node),
+        (None, [only]) => form_node(&only.value, id),
+        _ => None,
+    }
 }
 
 /// Whether `part`, through one-part wrappers and a sigil, is a node of the form `id`.

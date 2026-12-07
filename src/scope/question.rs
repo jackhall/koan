@@ -70,7 +70,7 @@ pub enum Question<'a> {
         selection: Selection<'a>,
         candidate: u16,
     },
-    /// What the arm at `arm` of a `MATCH` or `TRY` whose arms are chosen by `choice` does
+    /// What the arm at `arm` of a `MATCH` whose arms are chosen by `choice` does
     /// ([`ArmChoice::runs`]).
     Arms { choice: ArmChoice<'a>, arm: u16 },
     /// Which of `against`, the closed builtin overloads at a registration's key, the registration
@@ -225,6 +225,7 @@ impl<'a> Question<'a> {
                     | Rule::Fielded
                     | Rule::Lacks(_)
                     | Rule::SignatureValue(_)
+                    | Rule::SignatureValueBelow(_)
                     | Rule::Application
                     | Rule::MemberApplication(_)
                     | Rule::Wanted
@@ -785,7 +786,7 @@ pub fn answer(
         }
         Question::Outranks { b, .. } if !b.rebounds.is_empty() => None,
         Question::Verdict { shape, arguments } => Some(Answer::Verdict(
-            judge_signed(types, scratch, shape.ty, arguments).verdict,
+            judge_signed(types, scratch, shape, arguments).verdict,
         )),
         Question::NeverSatisfies { value, wanted } => {
             Some(match unsatisfiable(types, scratch, value, wanted) {
@@ -845,14 +846,15 @@ pub fn answer(
     }
 }
 
-/// Whether a binder declared at the closed type `ty` is a module binder: `ty` a signature, or an
-/// application of one.
+/// Whether a binder declared at the closed type `ty` is a module binder: `ty` a signature, an
+/// application of one, or a union of those, as a call selecting among functors returns.
 pub fn is_module(types: &Chain<'_, '_, '_, '_>, ty: KType) -> bool {
     match types.node(ty) {
         TypeNode::Signature { .. } => true,
         TypeNode::SignatureApply { signature, .. } => {
             matches!(types.node(signature), TypeNode::Signature { .. })
         }
+        TypeNode::Union { members } => members.iter().all(|member| is_module(types, member)),
         _ => false,
     }
 }

@@ -38,8 +38,8 @@ pub(crate) use body::ADMITTED_BY_NAME;
 pub(crate) use body::{INSTANCED, bound_of};
 pub use body::{Runner, call, eval, run, under_composition};
 pub use bundle::{
-    ArmKept, Catching, Entered, FrameKept, FrameLink, Handed, KBirth, KBirthFamily, KBundle,
-    KScratch, KScratchFamily, KState, KStateFamily, Keeps, Passing, Within,
+    ArmKept, Entered, FrameKept, Handed, KBirth, KBirthFamily, KBundle, KScratch, KScratchFamily,
+    KState, KStateFamily, Keeps, Passing, Within,
 };
 pub use compose::{born_under, called_function};
 pub use exit::Exit;

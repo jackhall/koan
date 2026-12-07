@@ -18,7 +18,7 @@ sees into, and every frame runs the closed solve. Under
 
 ```koan
 EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Elt = #(x)
-EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Any = #(
+EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Outer = #(
   ONLY a
 )
 ```

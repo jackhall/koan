@@ -7,7 +7,7 @@ use crate::scope::{BodyShape, Located, Site, each_part};
 use super::with_shapes;
 
 /// A program nesting callables, a block, a quote, an arm set and every container literal.
-const NESTED: &str = "LET f = (FN :{x :Number} -> Any = #(\n  \
+const NESTED: &str = "LET f = (FN :{x :Number} -> Number = #(\n  \
                       LET g = (FN :{y :Number} -> Number = #(1 < (y) <= 3))\n  \
                       LET q = #(x + 1)\n  \
                       LET r = {a = [x 2], b = {\"k\": (g 1)}}\n  \

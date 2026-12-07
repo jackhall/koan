@@ -12,7 +12,7 @@ const WIDE: &str = "LET wide = (FN :{} -> :{x :Number, y :Str} = #({x = 1, y = \
 #[test]
 fn a_hidden_field_of_a_retyped_functions_return_refuses_the_load() {
     let source = format!(
-        "{WIDE}LET read = (FN :{{g :(FN :{{}} -> :{{x :Number}})}} -> Any = #(ATTR (g {{}}) y))\n\
+        "{WIDE}LET read = (FN :{{g :(FN :{{}} -> :{{x :Number}})}} -> Str = #(ATTR (g {{}}) y))\n\
          PRINT (read {{g = wide}})"
     );
     assert!(
@@ -25,7 +25,7 @@ fn a_hidden_field_of_a_retyped_functions_return_refuses_the_load() {
 #[test]
 fn a_call_through_a_retyped_function_is_exactly_its_declared_return() {
     let source = format!(
-        "{WIDE}LET read = (FN :{{g :(FN :{{}} -> :{{x :Number}})}} -> Any = #(\n  \
+        "{WIDE}LET read = (FN :{{g :(FN :{{}} -> :{{x :Number}})}} -> :{{x :Number}} = #(\n  \
          LET got = (g {{}})\n  \
          got\n\
          ))\n\
@@ -62,14 +62,19 @@ fn a_function_passed_through_a_function_typed_slot_equals_itself() {
 #[test]
 fn a_retype_of_a_retyped_function_is_one_header_over_the_same_node() {
     let source = format!(
-        "{WIDE}LET outer = (FN :{{g :(FN :{{}} -> Any)}} -> Any = #(g))\n\
-         LET inner = (FN :{{g :(FN :{{}} -> :{{x :Number}})}} -> Any = #(outer {{g = g}}))\n\
+        "{WIDE}LET outer = (FN :{{g :(FN :{{}} -> :(Null | :{{x :Number}}))}} -> \
+         :(FN :{{}} -> :(Null | :{{x :Number}})) = #(g))\n\
+         LET inner = (FN :{{g :(FN :{{}} -> :{{x :Number}})}} -> \
+         :(FN :{{}} -> :(Null | :{{x :Number}})) = #(outer {{g = g}}))\n\
          LET passed = (inner {{g = wide}})\n\
          PRINT passed\n\
          PRINT (passed == wide)\n\
          PRINT (passed {{}})"
     );
-    assert_eq!(run(&source), ":(FN :{} -> Any)\ntrue\n{x = 1, y = hidden}");
+    assert_eq!(
+        run(&source),
+        ":(FN :{} -> :(:{x :Number} | Null))\ntrue\n{x = 1}"
+    );
 }
 
 #[test]
@@ -83,7 +88,7 @@ fn a_function_declaring_fewer_parameters_than_its_slot_shows_runs() {
 
 #[test]
 fn an_annotated_function_in_a_cycle_is_born_at_its_annotation() {
-    let source = "LET f :(FN :{} -> Any) = (FN :{} -> :(FN :{} -> Any) = #(f))\n\
+    let source = "LET f :(FN :{} -> :(FN :{} -> Any)) = (FN :{} -> :(FN :{} -> Any) = #(f))\n\
                   PRINT (f {})";
     assert_eq!(run(source), ":(FN :{} -> Any)");
 }
@@ -92,7 +97,7 @@ fn an_annotated_function_in_a_cycle_is_born_at_its_annotation() {
 fn a_tail_chain_through_a_retyped_function_returns_the_outermost_return() {
     let source = "LET inner = (FN :{} -> :(LIST OF Number) = #([1]))\n\
                   EXPR #(WHICH x :(LIST OF Number)) -> Str = #(\"numbers\")\n\
-                  EXPR #(WHICH x :Any) -> Str = #(\"any\")\n\
+                  EXPR FOR ALL #[Elt] #(WHICH x :Elt) -> Str = #(\"any\")\n\
                   LET outer = (FN :{g :(FN :{} -> :(LIST OF Any))} -> :(LIST OF Any) = #(g {}))\n\
                   PRINT (WHICH (outer {g = inner}))";
     assert_eq!(run(source), "any");
@@ -100,8 +105,8 @@ fn a_tail_chain_through_a_retyped_function_returns_the_outermost_return() {
 
 #[test]
 fn functions_of_one_code_and_type_compare_by_their_captures() {
-    let source = "LET make = (FN :{c :Number} -> Any = #(FN :{x :Number} -> Number = #(c)))\n\
-                  LET other = (FN :{c :Number} -> Any = #(FN :{x :Number} -> Number = #(c)))\n\
+    let source = "LET make = (FN :{c :Number} -> :(FN :{x :Number} -> Number) = #(FN :{x :Number} -> Number = #(c)))\n\
+                  LET other = (FN :{c :Number} -> :(FN :{x :Number} -> Number) = #(FN :{x :Number} -> Number = #(c)))\n\
                   PRINT ((make {c = 1}) == (make {c = 1}))\n\
                   PRINT ((make {c = 1}) == (other {c = 1}))\n\
                   PRINT ((make {c = 1}) == (make {c = 2}))";

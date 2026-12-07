@@ -25,11 +25,10 @@ use crate::memory::Bump;
 use crate::parse::ExpressionPart;
 use crate::program::{CellSubstrate, LoadError};
 use crate::scope::{
-    Answer, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer, DerivedId,
-    DerivedTerm, Fixed, InstanceRead, Laying, NameAddress, Passing, Payload, Point, Posed,
-    Question, Run, Segment, Selectable, Selection, ShapeError, SiteAnswer, SiteQuestion, SiteRule,
-    Slot, Spellings, Static, StaticInstance, StaticType, decide, each_part, free_variables,
-    part_of,
+    Answer, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer, Contribution,
+    DerivedId, DerivedTerm, Fixed, InstanceRead, Laying, NameAddress, Passing, Payload, Point,
+    Posed, Question, Run, Segment, Selectable, Selection, ShapeError, SiteAnswer, SiteQuestion,
+    SiteRule, Slot, Spellings, Static, StaticInstance, decide, each_part, free_variables, part_of,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -283,13 +282,13 @@ fn bound_names(bound: &Bound) -> Vec<String> {
 fn contribution(
     types: &Chain<'_, '_, '_, '_>,
     symbols: &SymbolInterner,
-    typed: StaticType<'_>,
+    typed: Contribution<'_>,
 ) -> Option<String> {
     let named = |ty: DeclaredType<Parametric>| display_name(ty, types, symbols).to_string();
     match typed {
         Static::Unknown => None,
         Static::Closed(closed) => Some(named(Parametric::from(closed).into())),
-        Static::Rigid { value, .. } => Some(named(value.into())),
+        Static::Rigid { value, .. } => Some(named(value.upper.into())),
     }
 }
 
@@ -604,13 +603,34 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                     continue;
                 }
                 for (position, typed) in laid.iter().enumerate() {
+                    // A contribution over names reads as a fresh load's under the binding: its
+                    // upper end, or the carried type where that is `Any` and the ends differ.
                     let applied = match *typed {
                         Static::Rigid { value, variables } => {
-                            match apply(types, &scratch, naming, value.into(), &named) {
-                                Some(DeclaredType::Type(value)) => {
-                                    Static::Rigid { value, variables }
+                            let end = |end: Parametric| match apply(
+                                types,
+                                &scratch,
+                                naming,
+                                end.into(),
+                                &named,
+                            ) {
+                                Some(DeclaredType::Type(end)) => Some(end),
+                                _ => None,
+                            };
+                            let (Some(lower), Some(upper)) = (end(value.lower), end(value.upper))
+                            else {
+                                continue;
+                            };
+                            match (types.concrete(lower), types.concrete(upper)) {
+                                (_, Some(upper)) if upper != KType::ANY => Static::Closed(upper),
+                                (Some(lower), Some(upper)) if lower == upper => {
+                                    Static::Closed(upper)
                                 }
-                                _ => continue,
+                                (Some(_), Some(_)) => Static::Unknown,
+                                _ => Static::Rigid {
+                                    value: crate::type_lattice::Interval { lower, upper },
+                                    variables,
+                                },
                             }
                         }
                         typed => typed,
@@ -756,7 +776,6 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                             .filter(|point| asks.ask(point.exact) == Some(Answer::Bool(true)))
                             .map(|point| point.upper),
                         Passing::Type(ty) => Some(ty),
-                        Passing::Carried(typed) => Some(typed.upper),
                         Passing::Module(tree) => {
                             if let Some(line) = module_line(types, symbols, *tree) {
                                 lines.push(canonical(&format!("{key} passes {slot} {line}")));
@@ -769,13 +788,7 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                             Some(DeclaredType::Type(ty)) => types.concrete(ty),
                             _ => None,
                         };
-                    // A carried type passes where the binding makes the argument's ends one type.
-                    let exact = match passing {
-                        Passing::Carried(typed) => closed(typed.lower)
-                            .is_some_and(|lower| term.and_then(closed) == Some(lower)),
-                        _ => true,
-                    };
-                    if exact && let Some(closed) = term.and_then(closed) {
+                    if let Some(closed) = term.and_then(closed) {
                         let line = fixed_line(
                             types,
                             symbols,
@@ -915,6 +928,7 @@ fn retype_line(types: &Chain<'_, '_, '_, '_>, symbols: &SymbolInterner, retype: 
     match retype {
         Retype::Point(at) => format!("point {}", named(at)),
         Retype::Keeps => "keeps".to_string(),
+        Retype::Represented => "represented".to_string(),
         Retype::Computed(at) => format!("computed {}", named(at)),
         Retype::Fit(at) => format!("fit {}", named(at)),
     }
@@ -1048,10 +1062,6 @@ fn restarted_lines(source: &str, bound: &Bound) -> Result<Vec<String>, String> {
                         Passing::Type(ty) => types
                             .concrete(ty)
                             .map(|ty| fixed_line(&types, symbols, owner, Fixed::Type(ty))),
-                        Passing::Carried(typed) => types
-                            .concrete(typed.upper)
-                            .filter(|upper| types.concrete(typed.lower) == Some(*upper))
-                            .map(|ty| fixed_line(&types, symbols, owner, Fixed::Type(ty))),
                         Passing::Module(tree) => module_line(&types, symbols, *tree),
                         Passing::Point(_) => None,
                     };
@@ -1090,23 +1100,24 @@ fn every_rule_is_converted_or_listed_once() {
 }
 
 /// A use whose argument's type is a run-bound name lays its contribution question: the argument
-/// `x :Elt` contributes `Elt`, unless a binding makes `Elt` `Any`.
+/// `x :Elt` contributes `Elt`, never `Never`, and a binding making `Elt` `Any` leaves it to the call
+/// only where its ends are then not one type — three asks.
 ///
 /// ```text
 /// EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(PICK x)
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)
 /// ```
 #[test]
 fn a_use_over_a_run_bound_argument_lays_its_contribution_question() {
     let source = "EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)\n\
-                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(PICK x)";
+                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
         if question.rule == SiteRule::Contribution {
             laid.push((question.asks.len(), question.taken));
         }
     });
-    assert_eq!(laid, [(2, SiteAnswer::Arm(0))]);
+    assert_eq!(laid, [(3, SiteAnswer::Arm(0))]);
 }
 
 /// A use whose argument a binding may make `Never` lays its selection question, which selects the
@@ -1114,12 +1125,12 @@ fn a_use_over_a_run_bound_argument_lays_its_contribution_question() {
 ///
 /// ```text
 /// EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(PICK x)
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)
 /// ```
 #[test]
 fn a_use_over_a_run_bound_argument_lays_its_selection_question() {
     let source = "EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)\n\
-                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(PICK x)";
+                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
         if question.rule == SiteRule::Selection {
@@ -1129,17 +1140,18 @@ fn a_use_over_a_run_bound_argument_lays_its_selection_question() {
     assert_eq!(laid, [SiteAnswer::Arm(1)]);
 }
 
-/// A use's selection question lays what each candidate's call passes its callee: `PICK`'s `Tee`
-/// takes the candidate's point, `x`'s type, which a binding of `Elt` writes in.
+/// A use's selection question lays what each candidate's call passes its callee: `PICK`'s `x`
+/// takes `x`'s tree, a module where a binding of `Elt` is a module's type, and its `Tee` the
+/// candidate's point, `x`'s type, which a binding of `Elt` writes in.
 ///
 /// ```text
 /// EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(PICK x)
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)
 /// ```
 #[test]
 fn a_use_over_a_run_bound_argument_lays_what_its_candidate_passes() {
     let source = "EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)\n\
-                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(PICK x)";
+                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
         if question.rule == SiteRule::Selection {
@@ -1147,14 +1159,19 @@ fn a_use_over_a_run_bound_argument_lays_what_its_candidate_passes() {
                 if let Payload::Candidate { passes, .. } = arm {
                     let passes = passes.expect("PICK is a callable body");
                     laid.extend(passes.slots.iter().map(|(_, passing)| match passing {
-                        Passing::Point(at) => Some(*at),
-                        _ => None,
+                        Passing::Point(at) => Ok(*at),
+                        Passing::Module(_) => Err("module"),
+                        _ => Err("other"),
                     }));
                 }
             }
         }
     });
-    assert_eq!(laid, [Some(0)], "one point, at the group's first variable");
+    assert_eq!(
+        laid,
+        [Err("module"), Ok(0)],
+        "x's tree, and one point, at the group's first variable"
+    );
 }
 
 /// Each ask answered rigidly where its door answers, and every `Same` left open answered yes where
@@ -1178,13 +1195,13 @@ impl Asks for Making<'_> {
 /// never runs, or `Any`, which leaves the solve to the call.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 ///   LET c = ((FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y)) {y = x})
 ///   c)
 /// ```
 #[test]
 fn a_call_by_name_over_a_run_bound_argument_lays_its_question() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
                   LET c = ((FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y)) {y = x})\n  \
                   c)";
     let mut laid = Vec::new();
@@ -1209,13 +1226,13 @@ fn a_call_by_name_over_a_run_bound_argument_lays_its_question() {
 /// slot's words, as a fresh load refuses it.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
-///   ((FN FOR ALL #[Tee] :{y :Tee, f :(FN :{z :Tee} -> Tee)} -> Any = #(y)) {y = x, f = (FN FOR ALL #[Que] :{z :Que} -> Que = #(z))}))
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
+///   ((FN FOR ALL #[Tee] :{y :Tee, f :(FN :{z :Tee} -> Tee)} -> Tee = #(y)) {y = x, f = (FN FOR ALL #[Que] :{z :Que} -> Que = #(z))}))
 /// ```
 #[test]
 fn a_call_by_name_leaving_its_instance_slot_unfixed_refuses_in_its_words() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
-                  ((FN FOR ALL #[Tee] :{y :Tee, f :(FN :{z :Tee} -> Tee)} -> Any = #(y)) \
+    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
+                  ((FN FOR ALL #[Tee] :{y :Tee, f :(FN :{z :Tee} -> Tee)} -> Tee = #(y)) \
                   {y = x, f = (FN FOR ALL #[Que] :{z :Que} -> Que = #(z))}))";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
@@ -1241,14 +1258,14 @@ fn a_call_by_name_leaving_its_instance_slot_unfixed_refuses_in_its_words() {
 ///
 /// ```text
 /// SIG Zeroed = #[(VAL zero :Any)]
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 ///   LET v = (x :| Zeroed)
 ///   x)
 /// ```
 #[test]
 fn a_view_over_a_run_bound_name_lays_its_question() {
     let source = "SIG Zeroed = #[(VAL zero :Any)]\n\
-                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
                   LET v = (x :| Zeroed)\n  \
                   x)";
     let mut laid = Vec::new();
@@ -1293,13 +1310,13 @@ fn a_view_over_a_run_bound_name_lays_its_question() {
 /// refuses the spread in its words.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 ///   LET sp = [..x 1]
 ///   x)
 /// ```
 #[test]
 fn a_spread_over_a_run_bound_name_lays_its_refusal() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
                   LET sp = [..x 1]\n  \
                   x)";
     let mut laid = Vec::new();
@@ -1324,13 +1341,13 @@ fn a_spread_over_a_run_bound_name_lays_its_refusal() {
 /// `Elt` `Number` refuses the later guard in its words.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 ///   LET rg = (MATCH x WITH #{:Elt: (1), :Number: (2), _: (0)})
 ///   x)
 /// ```
 #[test]
 fn guards_a_binding_may_make_alike_lay_their_refusal() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
                   LET rg = (MATCH x WITH #{:Elt: (1), :Number: (2), _: (0)})\n  \
                   x)";
     let mut laid = Vec::new();
@@ -1355,15 +1372,15 @@ fn guards_a_binding_may_make_alike_lay_their_refusal() {
 /// the callable: where `Elt` is `Str`, the body's `Number` can never satisfy the declared return.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(
 ///   LET g = (FN :{} -> Elt = #(0))
-///   x)
+///   "s")
 /// ```
 #[test]
 fn a_return_over_a_run_bound_name_lays_its_check_in_the_closing() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(\n  \
                   LET g = (FN :{} -> Elt = #(0))\n  \
-                  x)";
+                  \"s\")";
     let mut laid = Vec::new();
     stored(source, &mut |record, question, _| {
         if question.rule == SiteRule::ReturnCheck {
@@ -1386,13 +1403,13 @@ fn a_return_over_a_run_bound_name_lays_its_check_in_the_closing() {
 /// outside `Number` leaves `:Elt` alone, which the `MATCH` chooses.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 ///   LET rg = (MATCH x WITH #{:Elt: (1), :Number: (2), _: (0)})
 ///   x)
 /// ```
 #[test]
 fn a_match_over_a_run_bound_guard_lays_which_arms_run() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
                   LET rg = (MATCH x WITH #{:Elt: (1), :Number: (2), _: (0)})\n  \
                   x)";
     let number = DeclaredType::Type(Parametric::from(KType::NUMBER));
@@ -1428,13 +1445,13 @@ fn a_match_over_a_run_bound_guard_lays_which_arms_run() {
 /// refuses where `Elt` is no `Number`.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 ///   LET w :(FN :{y :Elt} -> Number) = (FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y))
 ///   w)
 /// ```
 #[test]
 fn an_instance_wanted_over_a_run_bound_name_lays_its_question() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
                   LET w :(FN :{y :Elt} -> Number) = (FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y))\n  \
                   w)";
     let mut laid = Vec::new();

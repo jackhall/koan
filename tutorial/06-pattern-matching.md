@@ -49,7 +49,7 @@ straight into `PRINT`. When the arms produce different types, the `MATCH` may
 be any of them. To check a `MATCH`'s value yourself, ascribe it with `:!`:
 
 ```koan
-LET twice = (FN :{box :{x :Any}} -> Any = #((MATCH box.x WITH #{Number: (it + it), Str: (it)}) :! Number))
+LET twice = (FN :{box :{x :(Number | Str)}} -> Number = #((MATCH box.x WITH #{Number: (it + it), Str: (it)}) :! Number))
 PRINT (twice {box = {x = 4}})
 PRINT (twice {box = {x = "four"}})
 ```
@@ -57,7 +57,7 @@ PRINT (twice {box = {x = "four"}})
 ```text
 8
 error: Str does not satisfy its ascription Number
-  in :(FN :{box :{x :Any}} -> Any) (twice {box = {x = "four"}}) at <input>:3:7
+  in :(FN :{box :{x :(Number | Str)}} -> Number) (twice {box = {x = "four"}}) at <input>:3:7
 ```
 
 ## Matching on a type or a value
@@ -104,7 +104,7 @@ beats every type, and a narrower type beats a wider one. A `_` key is the
 default arm: it admits anything and loses to every other guard.
 
 ```koan
-LET describe = (FN :{x :Any} -> Str = #(
+LET describe = (FN FOR ALL #[Elt] :{x :Elt} -> Str = #(
   MATCH x WITH #{0: ("zero"), Number: ("some number"), Str: ("a string"), _: ("something else")}
 ))
 PRINT (describe {x = 0})

@@ -232,14 +232,17 @@ fn a_tail_call_reads_its_route_and_derives_none() {
     let (printed, derived) = routed(4, &format!("{RUNS}PRINT (go {{k = ints}})\n"));
     assert_eq!(printed, format!("{}7", "n\n".repeat(4)));
     assert_eq!(derived, 0);
-    // A parameter declared `Any` is the name of what its value carries: the frame's binding
-    // decides the call.
-    let named = "EXPR #(VIA f :Any) -> Number = #(f {k = ints})\nPRINT (VIA go)\n";
+    // A parameter declared at a function type is the name of what its value carries: the frame's
+    // binding decides the call.
+    let named =
+        "EXPR #(VIA f :(FN :{k :Counter} -> Number)) -> Number = #(f {k = ints})\nPRINT (VIA go)\n";
     let (printed, derived) = routed(4, &format!("{RUNS}{named}"));
     assert_eq!(printed, format!("{}7", "n\n".repeat(4)));
     assert_eq!(derived, 0);
-    // A call of a function no name stands for, a field typed `Any`, decides at the call.
-    let unknown = "EXPR #(VIA r :{f :Any}) -> Number = #(r.f {k = ints})\nPRINT (VIA {f = go})\n";
+    // A call of a function no name stands for, a field typed at a union of a function type and
+    // `Number`, decides at the call.
+    let unknown = "EXPR #(VIA r :{f :((FN :{k :Counter} -> Number) | Number)}) -> Number = \
+                   #(r.f {k = ints})\nPRINT (VIA {f = go})\n";
     let (printed, derived) = routed(4, &format!("{RUNS}{unknown}"));
     assert_eq!(printed, format!("{}7", "n\n".repeat(4)));
     assert_eq!(derived, 1);
@@ -248,18 +251,18 @@ fn a_tail_call_reads_its_route_and_derives_none() {
 #[test]
 fn a_call_by_name_binds_each_parameter_to_the_field_it_names_past_a_hidden_one() {
     // Each argument record stores a field its type hides, sorting before a field it names.
-    let source = "LET f = (FN :{x :Number} -> Any = #(x))\n\
+    let source = "LET f = (FN :{x :Number} -> Number = #(x))\n\
                   PRINT (f ({x = 1, y = 3} :! :{x :Number}))\n\
                   PRINT (f ({a = 5, x = 7} :! :{x :Number}))\n\
-                  LET g = (FN :{y :Number} -> Any = #(y))\n\
+                  LET g = (FN :{y :Number} -> Number = #(y))\n\
                   PRINT (g ({x = 5, y = 7} :! :{y :Number}))\n";
     assert_eq!(super::run(source), "1\n7\n7");
     // In tail position the call hops, and its successor binds by name too.
-    let tail = "LET h = (FN :{x :Number, z :Number} -> Any = #(z))\n\
-                LET k = (FN :{r :Any} -> Any = #(h r))\n\
+    let tail = "LET h = (FN :{x :Number, z :Number} -> Number = #(z))\n\
+                LET k = (FN :{r :{x :Number, z :Number}} -> Number = #(h r))\n\
                 PRINT (k {r = ({a = 5, x = 7, y = 1, z = 9} :! :{x :Number, z :Number})})\n\
-                LET f = (FN :{x :Number} -> Any = #(x))\n\
-                LET g = (FN :{r :Any} -> Any = #(f r))\n\
+                LET f = (FN :{x :Number} -> Number = #(x))\n\
+                LET g = (FN :{r :{x :Number}} -> Number = #(f r))\n\
                 PRINT (g {r = ({a = 5, x = 7} :! :{x :Number})})\n";
     assert_eq!(super::run(tail), "9\n7");
 }
@@ -302,17 +305,18 @@ fn a_recursion_through_tail_arms_holds_its_cells_constant_however_deep() {
 #[test]
 fn an_arm_owes_its_frames_contract_whether_or_not_it_tails() {
     // An arm whose last statement binds runs as a child, and the `MATCH` holds its value to the
-    // contract; a tail arm owes the contract itself. A field typed `Any` is no name a binding
-    // closes, so the run checks the value it returns.
+    // contract; a tail arm owes the contract itself. A field typed at a union is no name a
+    // binding closes, so the run checks the value it returns.
     for arms in [
         "#{Number: (LET r = it), _: (LET r = \"s\")}",
         "#{Number: (it), _: (\"s\")}",
     ] {
-        let f = format!("EXPR #(PIN b :{{x :Any}}) -> Number = #(MATCH b.x WITH {arms})\n");
+        let f =
+            format!("EXPR #(PIN b :{{x :(Number | Str)}}) -> Number = #(MATCH b.x WITH {arms})\n");
         assert_eq!(super::run(&format!("{f}PRINT (PIN {{x = 1}})")), "1");
         assert_eq!(
             super::run(&format!("{f}PRINT (PIN {{x = \"t\"}})")),
-            "error: :(FN :{b :{x :Any}} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{b :{x :Any}} -> Number) (PIN {x = \"t\"}) at <test>:2:7"
+            "error: :(FN :{b :{x :(Number | Str)}} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{b :{x :(Number | Str)}} -> Number) (PIN {x = \"t\"}) at <test>:2:7"
         );
     }
 }
@@ -321,7 +325,7 @@ fn an_arm_owes_its_frames_contract_whether_or_not_it_tails() {
 fn a_tail_arms_call_reads_its_route_and_derives_none() {
     // Each hop of `RUNS` into itself is a tail arm's call, which reads its route.
     let runs = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                EXPR #(RUNS k :Counter link :Any) -> Number = #(MATCH link WITH \
+                EXPR #(RUNS k :Counter link :(Link | Null)) -> Number = #(MATCH link WITH \
                 #{Link: ((PRINT (PICK k.zero)) (RUNS k (ATTR it next))), Null: (7)})\n\
                 LET go = (FN :{k :Counter} -> Number = #(RUNS k chain))\n";
     let (printed, derived) = routed(4, &format!("{runs}PRINT (go {{k = ints}})\n"));
@@ -359,25 +363,20 @@ fn counted_past_baseline(defs: &str, main: &str, printed: &str) -> [usize; 3] {
 
 #[test]
 fn a_frame_parks_only_on_the_frames_it_spawns() {
-    // `BODY` spawns four frames — `ID` in the hoisted block, `BOOM`, and `ID` twice in the tie —
-    // and tails into a fifth from its tail arm. Every other part runs in its own step.
-    let defs = "LET r = ({v = \"s\"} :! :{v :Any})\n\
-                MODULE lib = (LET h = 1)\n\
-                EXPR #(ID x :Any) -> Any = #(x)\n\
-                EXPR #(BOOM p :Any) -> Any = #(p.field)\n\
-                EXPR #(BODY n :Number) -> Any = #(\
+    // `BODY` spawns four frames — `ID` in the hoisted block, `ID` in `e`, and `ID` twice in the
+    // tie — and tails into a fifth from its tail arm. Every other part runs in its own step.
+    let defs = "MODULE lib = (LET h = 1)\n\
+                EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+                EXPR #(BODY n :Number) -> Number = #(\
                 (LET a = [[n (n + 1)] {k = [n]}]) \
                 (LET b = (1 < (ID 2) < 3)) \
                 (LET c = (MATCH n WITH #{Number: [it it]})) \
-                (LET d = (TRY (1 + r.v) WITH #{_: (0)})) \
-                (LET e = (TRY (BOOM 1) WITH #{_: (0)})) \
-                (LET f = (CATCH (1 + r.v))) \
+                (LET e = (ID 5)) \
                 (LET g = (USING lib SCOPE (h))) \
-                (LET p = [(ID 3) q (ID 4)]) (LET q = (FN :{} -> Any = #(p))) \
+                (LET p = [(ID 3) q (ID 4)]) (LET q = (FN :{} -> :(LIST OF Any) = #(p))) \
                 (MODULE inner OVER #[n] = (LET z = [n])) \
-                (MATCH n WITH #{Number: (ID inner)}))\n";
-    let [cells, frames, parks] =
-        counted_past_baseline(defs, "PRINT (BODY 1)\n", "SIG (z: :(LIST OF Number))");
+                (MATCH n WITH #{Number: (ID n)}))\n";
+    let [cells, frames, parks] = counted_past_baseline(defs, "PRINT (BODY 1)\n", "1");
     assert_eq!(cells, frames, "no cell is born but a frame");
     // `BODY`, its four spawns and its tail; the statement parks on `BODY`, `BODY` on its spawns.
     assert_eq!(frames, 6);

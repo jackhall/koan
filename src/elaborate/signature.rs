@@ -93,6 +93,9 @@ pub fn callable_type<'graph, 'x, R: Reads<'graph> + ?Sized>(
                 Some(part) => elaborator.group(part, &top, true)?,
                 None => QuantifierGroup::empty(scratch),
             };
+            // A type parameter the signature's own types read joins the group, bound by its
+            // parameter: each arm types the callable by its function type.
+            let group = group.reading(signature, ret, true, scratch);
             let (interned, head) = match shape.id {
                 BuiltinShapeId::Lambda | BuiltinShapeId::QuantifiedLambda => {
                     (elaborator.function(&group, signature, ret, &top)?, None)
@@ -109,6 +112,7 @@ pub fn callable_type<'graph, 'x, R: Reads<'graph> + ?Sized>(
                 }
                 _ => return Err(unsupported),
             };
+            erasing_slots(&elaborator, signature, interned.handle)?;
             let mut map = BumpVec::with_capacity_in(group.names.len(), scratch);
             map.extend(
                 group
@@ -178,7 +182,7 @@ pub fn callable_type<'graph, 'x, R: Reads<'graph> + ?Sized>(
                 rebounds: Rebounds::NONE,
             })
         }
-        BodyKind::Module | BodyKind::Surfaced | BodyKind::Caught => Err(unsupported),
+        BodyKind::Module | BodyKind::Surfaced | BodyKind::Excepted => Err(unsupported),
     }
 }
 
@@ -393,13 +397,70 @@ fn registered_shape<'x>(
             ParameterBinding::Operands
         }
     };
+    // A variable a parameter binds is bound by the slot that names the parameter.
+    let mut sorted = BumpVec::with_capacity_in(params.len(), scratch);
+    sorted.extend(params.iter().map(|(name, _)| name));
+    sorted.sort_by_key(|name| name.symbol());
+    let slot_names = match parameters {
+        ParameterBinding::Named(names) => names,
+        ParameterBinding::Operands => &[],
+    };
+    let mut binding = BumpVec::with_capacity_in(view.group.binding.len(), scratch);
+    binding.extend(view.group.binding.iter().map(|bound| {
+        bound.and_then(|at| {
+            let name = sorted[usize::from(at)];
+            let slot = slot_names.iter().position(|slot| *slot == name)?;
+            Some(u16::try_from(slot).expect("a head has fewer than 65536 slots"))
+        })
+    }));
     let shape = types.shape_scheme(
         scratch,
         view.group.names,
         view.group.bounds,
+        &binding,
         &elements,
         classes,
         ret,
     );
     (shape, parameters)
+}
+
+/// Refuse a slot of the callable `signature` declares — a record schema's field or a quoted head's
+/// named pair — whose parameter `function` types bare at a closed type that erases what it holds: a
+/// `FOR ALL` name is written there instead, which each call solves. A type inside the slot's type
+/// is not the slot's, and an erasing one stays.
+fn erasing_slots<'graph, R: Reads<'graph> + ?Sized>(
+    elaborator: &Elaborator<'_, '_, '_, '_, '_, R>,
+    signature: &ExpressionPart<'graph>,
+    function: DeclaredType<Parametric>,
+) -> Result<(), Elaboration> {
+    let (types, scratch) = (elaborator.types, elaborator.scratch);
+    let (Some(run), TypeNode::KFunction { params, .. }) = (
+        crate::scope::signature_run(signature),
+        function.view(types).body,
+    ) else {
+        return Ok(());
+    };
+    let mut index = 0;
+    while index < run.parts.len() {
+        let Some(label) = crate::scope::pair_label(run, index) else {
+            index += 1;
+            continue;
+        };
+        let part = &run.parts[index + 1].value;
+        index += 2;
+        let written = (label.name())
+            .and_then(|name| params.get(name.symbol()))
+            .and_then(|param| super::judge::static_of(types, param));
+        if let Some(written) = written
+            && crate::values::erasing(types, scratch, written)
+        {
+            return Err(Elaboration::Erasing {
+                written,
+                binder: crate::scope::ErasingBinder::Slot,
+                site: elaborator.reader.shape().site(part),
+            });
+        }
+    }
+    Ok(())
 }

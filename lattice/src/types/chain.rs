@@ -735,20 +735,23 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         N::read(self.intern_function(scratch, params, ret.linked(self)))
     }
 
-    /// The one door that mints a quantified function type, its `FOR ALL` group (`quantifiers` and
-    /// their `bounds`, in declaration order) put in group order: it interns the plain function
-    /// type, then binds the group over it ([`bind_group`](Self::bind_group)). A
-    /// [`Scheme`](super::handle::Scheme), or the plain function type where the group is empty.
+    /// The one door that mints a quantified function type, its `FOR ALL` group (`quantifiers`,
+    /// their `bounds` and the parameter `binding` each, in declaration order) put in group order: it
+    /// interns the plain function type, then binds the group over it
+    /// ([`bind_group`](Self::bind_group)). A [`Scheme`](super::handle::Scheme), or the plain
+    /// function type where the group is empty. A variable's binding names its parameter by its
+    /// index in symbol-sorted key order; an empty `binding` binds no variable at a parameter.
     pub fn function_scheme<'s>(
         &self,
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
+        binding: &[Option<u16>],
         params: &[(BinderSymbol, Parametric)],
         ret: Parametric,
     ) -> GroupIntern<'s> {
         let body = self.intern_function(scratch, params, ret.linked(self));
-        self.scheme(scratch, quantifiers, bounds, body)
+        self.scheme(scratch, quantifiers, bounds, binding, body)
     }
 
     /// Intern a function type. Probe-first, as [`intern_shape`](Self::intern_shape) is, so the
@@ -1409,21 +1412,25 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         self.intern_shape(elements, classes, ret)
     }
 
-    /// The one door that mints a quantified expression shape, its `FOR ALL` group (`quantifiers`
-    /// and their `bounds`, in declaration order) put in group order: it interns the plain shape,
-    /// then binds the group over it ([`bind_group`](Self::bind_group)). A
-    /// [`Scheme`](super::handle::Scheme), or the plain shape where the group is empty.
+    /// The one door that mints a quantified expression shape, its `FOR ALL` group (`quantifiers`,
+    /// their `bounds` and the slot `binding` each, in declaration order) put in group order: it
+    /// interns the plain shape, then binds the group over it ([`bind_group`](Self::bind_group)). A
+    /// [`Scheme`](super::handle::Scheme), or the plain shape where the group is empty. A variable's
+    /// binding names its slot by its position among the slots; an empty `binding` binds no
+    /// variable at a slot.
+    #[allow(clippy::too_many_arguments)]
     pub fn shape_scheme<'s>(
         &self,
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
+        binding: &[Option<u16>],
         elements: &[DispatchTokenElement<Parametric>],
         classes: &[u16],
         ret: Parametric,
     ) -> GroupIntern<'s> {
         let body = self.shape_node(elements, classes, ret.linked(self));
-        self.scheme(scratch, quantifiers, bounds, body)
+        self.scheme(scratch, quantifiers, bounds, binding, body)
     }
 
     /// The declared type both scheme doors answer: [`bind_group`](Self::bind_group) over `body`.
@@ -1432,9 +1439,10 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
+        binding: &[Option<u16>],
         body: Linked<'t>,
     ) -> GroupIntern<'s> {
-        let (node, quantifier_map) = self.bind_group(scratch, quantifiers, bounds, body);
+        let (node, quantifier_map) = self.bind_group(scratch, quantifiers, bounds, binding, body);
         GroupIntern {
             handle: node.declared(),
             quantifier_map,
@@ -1456,26 +1464,32 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
+        binding: &[Option<u16>],
         body: Linked<'t>,
     ) -> (Linked<'t>, &'s [usize]) {
         debug_assert_eq!(quantifiers.len(), bounds.len(), "one bound per quantifier");
+        debug_assert!(
+            binding.is_empty() || binding.len() == quantifiers.len(),
+            "one binding per quantifier, or none",
+        );
         if quantifiers.is_empty() {
             return (body, &[]);
         }
         let positions = self.binder_positions(scratch, body);
-        let group = self.group_order(scratch, quantifiers, bounds, &positions);
+        let group = self.group_order(scratch, quantifiers, bounds, binding, &positions);
         let body = substitute_quantified(self, scratch, body, &group.bindings);
         debug_assert!(
             self.quantifier_indices_in_range(scratch, body, group.names.len()),
             "every quantified position names an index of the scheme's own group",
         );
-        let digest = digest::scheme_digest(&group.bounds, body.digest());
+        let digest = digest::scheme_digest(&group.bounds, &group.binding, body.digest());
         let handle = self.intern_digested(digest, || TypeNode::Scheme {
             group: lay_one(
                 self.half,
                 Group {
                     names: copied(self.half, &group.names),
                     bounds: copied(self.half, &group.bounds),
+                    binding: copied(self.half, &group.binding),
                 },
             ),
             body,
@@ -1525,10 +1539,12 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
+        binding: &[Option<u16>],
         positions: &[Linked<'t>],
     ) -> GroupOrder<'s, 't> {
         let arity = quantifiers.len();
-        let order = numbering::group_order(self, scratch, bounds, positions);
+        let binding_of = |index: usize| binding.get(index).copied().flatten();
+        let order = numbering::group_order(self, scratch, bounds, binding, positions);
         let mut quantifier_map = BumpVec::with_capacity_in(arity, scratch);
         quantifier_map.resize(arity, 0);
         for (interned, declared) in order.iter().enumerate() {
@@ -1543,9 +1559,12 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         names.extend(order.iter().map(|index| quantifiers[*index]));
         let mut ordered_bounds = BumpVec::with_capacity_in(arity, scratch);
         ordered_bounds.extend(order.iter().map(|index| bounds[*index]));
+        let mut ordered_binding = BumpVec::with_capacity_in(arity, scratch);
+        ordered_binding.extend(order.iter().map(|index| binding_of(*index)));
         GroupOrder {
             names,
             bounds: ordered_bounds,
+            binding: ordered_binding,
             bindings,
             quantifier_map: quantifier_map.leak(),
         }
@@ -1975,6 +1994,8 @@ struct GroupOrder<'s, 't> {
     names: BumpVec<'s, TypeSymbol>,
     /// Each quantifier's bound, in the same order.
     bounds: BumpVec<'s, KType>,
+    /// Each quantifier's binding slot, in the same order.
+    binding: BumpVec<'s, Option<u16>>,
     /// What each **declared** variable substitutes to: its `Quantified` at its group index.
     bindings: BumpVec<'s, Linked<'t>>,
     /// Declaration index → group index.

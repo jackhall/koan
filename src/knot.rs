@@ -59,7 +59,7 @@ pub(crate) mod tests;
 
 pub use builtin::{BuiltinFunction, builtin};
 pub use code::{Code, built, composed_code, quote, using};
-pub(crate) use code::{code_length, code_part, code_slice, flattened};
+pub(crate) use code::{code_length, code_part, code_slice, code_span, flattened};
 #[cfg(test)]
 pub(crate) use function::INSTANTIATED;
 pub use function::{

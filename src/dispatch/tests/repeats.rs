@@ -38,8 +38,9 @@ fn a_member_chain_peeks_each_operand_once() {
     let n = 12;
     let chain = |reads: usize| {
         format!(
-            "{}LET g = (FN :{{p :Sig{n}}} -> Any = #(p{}))\n",
+            "{}LET g = (FN :{{p :Sig{n}}} -> Sig{} = #(p{}))\n",
             nested_signatures(n),
+            n - reads,
             ".a".repeat(reads)
         )
     };
@@ -54,8 +55,9 @@ fn a_member_chain_reads_each_receipt_once() {
     let n = 12;
     let chain = |reads: usize| {
         format!(
-            "{}LET g = (FN :{{p :Sig{n}}} -> Any = #(p{}))\n",
+            "{}LET g = (FN :{{p :Sig{n}}} -> Sig{} = #(p{}))\n",
             nested_signatures(n),
+            n - reads,
             ".a".repeat(reads)
         )
     };

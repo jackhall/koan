@@ -253,10 +253,6 @@ cell's region; what this pins is the ordering between two.
 - `a_kept_hop_keeps_its_loop_cell_until_it_is_released`
   a hop under a loop cell ends with a fault: the loop cell is released at once, dead but
   undisposed under the kept hop, and its region goes only when the hop does.
-- `a_kept_cell_read_beside_is_released_after_the_step`
-  a consumer ends with `read_beside` on the cell its child's fault kept: the drain enters it again
-  through `enter_beside`, the step reads the kept link at a brand of the read's own and adopts the
-  type it names into its own chain, and the drain releases the kept cell once that step ends.
 
 **Self-contained substrate** ([src/program/substrate.rs](../src/program/substrate.rs)) — program
 storage, the types' load and agent-tier bumps and the interner in `self_cell`'s owner, and in its
@@ -342,18 +338,10 @@ in the frame's own step and crossed into the callee's birth.
   a `USING … SCOPE` block run as a frame over a view's surfaced members: a keyworded member behind
   a barrier reached by its key, over a value member the block reads, its result crossing the
   block's frame and the barrier both, every captured byte read back.
-- `a_caught_value_outlives_its_released_frames`
-  a `TRY` reads the kept cell of a frame that compared two record values holding a module, entered
-  beside it: the record values are deep-copied into the `TRY`'s region as the `Error`'s fields
-  before the drain releases the cell, and read back after through the arm's value.
-- `a_caught_fault_releases_its_frames`
-  a fault three frames deep caught by a `TRY` and by a `CATCH`, each walking the kept cells
-  outermost first, one step beside each, its frame lines laid in its own region across the steps:
-  every kept cell is released by the drain, and the graph ends empty.
-- `a_try_in_a_caching_body_catches`
-  a `TRY` and a `CATCH` in a caching body, each building its `Error` on the region's chain beside
-  the body's scratch tier, the `CATCH`'s `Result` read by the `TRY`'s arm and left through the
-  frame's exit.
+- `an_excepts_fault_outlives_its_frame`
+  an `EVAL … EXCEPT` in a frame takes the refusal its composed code's entry made, read in place
+  off the link its tenant frame laid: the `Fault` record is built in the frame's region, and the
+  block's read of it leaves through the frame's exit and is read back after.
 
 **Region header** ([src/scope/header.rs](../src/scope/header.rs),
 [src/values/habitat.rs](../src/values/habitat.rs)) — a half's header, laid by the first door that
@@ -382,9 +370,9 @@ composition's facts, a `self_cell` the depot alone holds, are dropped whole at i
 Prepended by `python3 tools/miri.py --log` on a clean run, trimmed to five.
 
 <!-- slate-durations:start -->
+- 2026-12-07: 1734s — 49 tests, 0 leaks, 0 UB
 - 2026-11-26: 2146s — 52 tests, 0 leaks, 0 UB
 - 2026-11-20: 2102s — 54 tests, 0 leaks, 0 UB
 - 2026-11-07: 1847s — 54 tests, 0 leaks, 0 UB
 - 2026-11-03: 2114s — 54 tests, 0 leaks, 0 UB
-- 2026-11-01: 1453s — 53 tests, 0 leaks, 0 UB
 <!-- slate-durations:end -->

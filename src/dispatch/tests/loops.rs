@@ -36,10 +36,11 @@ const WARM: usize = 4;
 const SLACK: usize = FIRST_CHUNK;
 
 /// `TOUCH`, the callee each hop makes first, `ONWARD`, which hands back the link after the one it
-/// is handed, and `LEN`, which counts a consed list.
+/// is handed, `Cons`, a list cell over itself, and `LEN`, which counts a consed list.
 const HELPERS: &str = "EXPR #(TOUCH m :Counter) -> Number = #(1)\n\
-                       EXPR #(ONWARD link :Link) -> Any = #(ATTR link next)\n\
-                       EXPR #(LEN n :Number xs :{head :Number, tail :Any}) -> Number = \
+                       NEWTYPE Cons = :{head :Number, tail :(Cons | Null)}\n\
+                       EXPR #(ONWARD link :Link) -> :(Link | Null) = #(ATTR link next)\n\
+                       EXPR #(LEN n :Number xs :Cons) -> Number = \
                        #(LEN (n + 1) (ATTR xs tail))\n\
                        EXPR #(LEN n :Number end :Null) -> Number = #(n)\n";
 
@@ -60,11 +61,10 @@ const STEP: &str = "EXPR #(NAME m :Counter r :{count :Number} link :Link) -> Num
                     EXPR #(NAME m :Counter r :{count :Number} end :Null) -> Number = \
                     #(ATTR r count)\n";
 
-/// The cons loop: hands on the list it was handed with one more cell in front. The list is
-/// declared at a type: a name declared `Any` that each hop builds over itself is refused.
-const ACC: &str = "EXPR #(NAME m :Counter acc :(Null | :{head :Number, tail :Any}) link :Link) -> Any = \
-                   #((LET t = (TOUCH m)) (NEXT m {head = 1, tail = acc} (ATTR link next)))\n\
-                   EXPR #(NAME m :Counter acc :{head :Number, tail :Any} end :Null) -> Any = \
+/// The cons loop: hands on the list it was handed with one more `Cons` in front.
+const ACC: &str = "EXPR #(NAME m :Counter acc :(Null | Cons) link :Link) -> Number = \
+                   #((LET t = (TOUCH m)) (NEXT m (Cons {head = 1, tail = acc}) (ATTR link next)))\n\
+                   EXPR #(NAME m :Counter acc :Cons end :Null) -> Number = \
                    #(ATTR acc head)\n";
 
 /// The walk through a helper that returns a part of its argument: `ONWARD` hands back the next
@@ -75,9 +75,9 @@ const ONWARD: &str = "EXPR #(NAME m :Counter link :Link) -> Str = \
 
 /// A loop that hands on `PASSED`, which a test replaces with a value read from outside the loop,
 /// unchanged each hop.
-const PASS: &str = "EXPR #(NAME m :Counter xs :Any link :Link) -> Number = \
+const PASS: &str = "EXPR FOR ALL #[Elt] #(NAME m :Counter xs :Elt link :Link) -> Number = \
                     #((LET t = (TOUCH m)) (NEXT m PASSED (ATTR link next)))\n\
-                    EXPR #(NAME m :Counter xs :Any end :Null) -> Number = #(0)\n";
+                    EXPR FOR ALL #[Elt] #(NAME m :Counter xs :Elt end :Null) -> Number = #(0)\n";
 
 /// A list of `length` numbers, written out. `repeat` lays it in a few doubling copies, where a
 /// per-element join costs Miri gigabytes at 10,000.
@@ -306,7 +306,10 @@ fn a_cons_loop_holds_a_constant_times_what_it_threads() {
 
 #[test]
 fn a_cons_loop_delivers_its_whole_list() {
-    let body = ACC.replace("#(ATTR acc head)", "#(acc)");
+    // Returning the list itself, the loop declares the list type as its return.
+    let body = ACC
+        .replace("#(ATTR acc head)", "#(acc)")
+        .replace("-> Number", "-> Cons");
     for form in [Form::Selfward, Form::Mutual] {
         let (defs, name) = defined(&body, form);
         let ran = measured(
@@ -373,9 +376,9 @@ fn a_call_returning_a_part_of_its_argument_places_nothing_new() {
 /// A loop whose overloads pass on unchanged a list `xs` while they rebuild a record each hop, and
 /// `ENTRY`, whose tail call into it builds `xs`, of `length` numbers.
 fn kept_list(form: Form, length: usize) -> String {
-    let body = "EXPR #(NAME m :Counter xs :Any r :{count :Number} link :Link) -> Number = \
+    let body = "EXPR FOR ALL #[Elt] #(NAME m :Counter xs :Elt r :{count :Number} link :Link) -> Number = \
                 #((LET t = (TOUCH m)) (NEXT m xs {count = ((ATTR r count) + 1)} (ATTR link next)))\n\
-                EXPR #(NAME m :Counter xs :Any r :{count :Number} end :Null) -> Number = \
+                EXPR FOR ALL #[Elt] #(NAME m :Counter xs :Elt r :{count :Number} end :Null) -> Number = \
                 #(ATTR r count)\n";
     let (defs, name) = defined(body, form);
     let list = numbers(length);
@@ -465,10 +468,10 @@ fn a_loop_hands_on_a_module_member_without_copying_it() {
 /// `OUTER` reaches it through `enter`, a spawn or a tail.
 fn outer(enter: &str) -> String {
     format!(
-        "EXPR #(OUTER m :Counter ys :Any link :Link) -> Number = #(\
-         (EXPR #(INNER m :Counter zs :Any l :Link) -> Number = \
+        "EXPR FOR ALL #[Elt] #(OUTER m :Counter ys :Elt link :Link) -> Number = #(\
+         (EXPR FOR ALL #[Other] #(INNER m :Counter zs :Other l :Link) -> Number = \
          #((LET t = (TOUCH m)) (INNER m ys (ATTR l next)))) \
-         (EXPR #(INNER m :Counter zs :Any end :Null) -> Number = #(0)) {enter})\n"
+         (EXPR FOR ALL #[Other] #(INNER m :Counter zs :Other end :Null) -> Number = #(0)) {enter})\n"
     )
 }
 
@@ -500,7 +503,7 @@ fn a_loop_hands_on_its_enclosing_frames_capture_without_copying_it() {
 /// tail copies it into the loop cell once, not each hop.
 #[test]
 fn a_tied_helper_a_frame_tails_into_is_copied_once() {
-    let defs = "EXPR #(OUTER m :Counter ys :Any link :Link) -> Number = #(\
+    let defs = "EXPR FOR ALL #[Elt] #(OUTER m :Counter ys :Elt link :Link) -> Number = #(\
                 (EXPR #(INNER m :Counter l :Link) -> Number = \
                 #((LET t = (TOUCH m)) (LET u = ys) (INNER m (ATTR l next)))) \
                 (EXPR #(INNER m :Counter end :Null) -> Number = #(0)) (INNER m link))\n";
@@ -588,15 +591,15 @@ fn a_view_threaded_through_a_loop_copies_none_of_its_source() {
 
 /// The walk through a `MATCH`: its `Link` arm's tail call hands on the next link of the link the
 /// arm admitted as `it`.
-const MATCH_WALK: &str = "EXPR #(NAME m :Counter link :Any) -> Str = \
+const MATCH_WALK: &str = "EXPR #(NAME m :Counter link :(Link | Null)) -> Str = \
                           #((LET t = (TOUCH m)) (MATCH link WITH \
                           #{Link: (NEXT m (ATTR it next)), Null: (\"done\")}))\n";
 
 /// The cons loop through a `MATCH`: its `Link` arm hands on the list it was handed with one more
 /// cell in front.
-const MATCH_ACC: &str = "EXPR #(NAME m :Counter acc :(Null | :{head :Number, tail :Any}) link :Any) -> Any = \
+const MATCH_ACC: &str = "EXPR #(NAME m :Counter acc :(Null | Cons) link :(Link | Null)) -> Number = \
                          #((LET t = (TOUCH m)) (MATCH link WITH \
-                         #{Link: (NEXT m {head = 1, tail = acc} (ATTR it next)), \
+                         #{Link: (NEXT m (Cons {head = 1, tail = acc}) (ATTR it next)), \
                          Null: (ATTR acc head)}))\n";
 
 #[test]
@@ -747,10 +750,10 @@ fn a_helper_returning_it_hands_back_its_scrutinees_payload_where_it_rests() {
 /// plain cons loop's does, never the list it hands on.
 #[test]
 fn a_match_over_a_scrutinee_its_frame_builds_threads_it() {
-    let body = "EXPR #(NAME m :Counter acc :Any link :Link) -> Any = \
-                #((LET t = (TOUCH m)) (MATCH {head = 1, tail = acc} WITH \
-                #{Any: (NEXT m it (ATTR link next))}))\n\
-                EXPR #(NAME m :Counter acc :Any end :Null) -> Any = #(ATTR acc head)\n";
+    let body = "EXPR #(NAME m :Counter acc :(Null | Cons) link :Link) -> Number = \
+                #((LET t = (TOUCH m)) (MATCH (Cons {head = 1, tail = acc}) WITH \
+                #{Cons: (NEXT m it (ATTR link next))}))\n\
+                EXPR #(NAME m :Counter acc :Cons end :Null) -> Number = #(ATTR acc head)\n";
     for form in [Form::Selfward, Form::Mutual] {
         let (looped, _) = looped(64, "", body, form, "ints null chain");
         assert_eq!(looped.printed, "1");
@@ -784,10 +787,10 @@ fn loop_programs(depth: u32) -> Vec<Looping> {
     let payload_walk = "EXPR #(NAME m :Counter n :Nat) -> Str = \
                         #((LET t = (TOUCH m)) (MATCH n UNDER Nat WITH \
                         #{Zero: (\"done\"), Succ: ((LET p = (PAYLOAD n)) (NEXT m p))}))\n";
-    let scrutinee = "EXPR #(NAME m :Counter acc :Any link :Link) -> Any = \
-                     #((LET t = (TOUCH m)) (MATCH {head = 1, tail = acc} WITH \
-                     #{Any: (NEXT m it (ATTR link next))}))\n\
-                     EXPR #(NAME m :Counter acc :Any end :Null) -> Any = #(ATTR acc head)\n";
+    let scrutinee = "EXPR #(NAME m :Counter acc :(Null | Cons) link :Link) -> Number = \
+                     #((LET t = (TOUCH m)) (MATCH (Cons {head = 1, tail = acc}) WITH \
+                     #{Cons: (NEXT m it (ATTR link next))}))\n\
+                     EXPR #(NAME m :Counter acc :Cons end :Null) -> Number = #(ATTR acc head)\n";
     let pass_big = PASS.replace("PASSED", "big");
     let pass_member = PASS.replace("PASSED", "(ATTR store data)");
     let bodies: [(&str, &str, &str, &str); 15] = [
@@ -839,7 +842,7 @@ fn loop_programs(depth: u32) -> Vec<Looping> {
     }
     programs.push(Looping {
         label: "tied helper".to_string(),
-        defs: "EXPR #(OUTER m :Counter ys :Any link :Link) -> Number = #(\
+        defs: "EXPR FOR ALL #[Elt] #(OUTER m :Counter ys :Elt link :Link) -> Number = #(\
                (EXPR #(INNER m :Counter l :Link) -> Number = \
                #((LET t = (TOUCH m)) (LET u = ys) (INNER m (ATTR l next)))) \
                (EXPR #(INNER m :Counter end :Null) -> Number = #(0)) (INNER m link))\n"

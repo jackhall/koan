@@ -1,15 +1,15 @@
 //! Atom classification: turn one atom of the layout tree into the one or two
 //! `Spanned<ExpressionPart>`s it stands for. Recognizes literals, splits an atom on its colons
 //! into a word and the type names annotating it (`x:Number`), classifies non-literal words into
-//! keywords / types / identifiers, and desugars compound words (`a.b`, `a?`) into nested
+//! keywords / types / identifiers, and desugars compound words (`a.b`) into nested
 //! `ExpressionPart`s using the `operators` table. A mark the lowering found leading the atom (`$a.b`)
 //! lands on the leading name, so `$a.b` is `ATTR $a b`.
 //!
 //! A pure-symbol token that is not a builtin compound trigger (`+`, `|`, `<=`, `==`, `!=`) reaches
 //! `classify_atom` and tags as a `Keyword`, so a post-parse chain detector recognizes
-//! user operators. Builtin triggers (`.`/`?`) keep their compound desugaring.
+//! user operators. The builtin trigger `.` keeps its compound desugaring.
 //!
-//! Synthetic operator keywords (ATTR / TRY) take 1-codepoint trigger spans;
+//! The synthetic operator keyword `ATTR` takes a 1-codepoint trigger span;
 //! mid-token errors attach the enclosing token's span so the message names the
 //! offending char while the span pinpoints the token.
 //!
@@ -23,7 +23,7 @@ use smallvec::SmallVec;
 use super::error::ParseError;
 use crate::memory::ProgramBrand;
 use crate::parse::ast::{ExpressionPart, KLiteral, Mark};
-use crate::parse::operators::{SuffixOp, find_suffix, is_atom_terminator};
+use crate::parse::operators::{find_suffix, is_atom_terminator};
 use crate::source::{FileId, Span, Spanned};
 use crate::symbols::{
     BinderSymbol, KeywordSymbol, SymbolInterner, TypeSymbol, ValueSymbol, is_keyword_token,
@@ -387,7 +387,7 @@ fn parse_compound<'a>(
 }
 
 /// The suffix operators `chars` holds next, each applied to everything read before it: `.b` an
-/// `ATTR`, `?` a `TRY`. `expr` is what they follow — the word's leading atom, or a group the
+/// `ATTR`. `expr` is what they follow — the word's leading atom, or a group the
 /// lowering found glued to an atom that starts with `.` (`(MAKESET ints).Set`).
 #[allow(clippy::too_many_arguments)]
 fn suffixes<'a>(
@@ -401,16 +401,11 @@ fn suffixes<'a>(
     file: FileId,
 ) -> Result<Spanned<ExpressionPart<'a>>, ParseError> {
     while let Some(&(ci, c)) = chars.peek() {
-        let Some(op) = find_suffix(c) else { break };
+        let Some(build) = find_suffix(c) else { break };
         chars.next();
         let trigger = trigger_span(start, ci, c);
-        expr = match op {
-            SuffixOp::Infix(build) => {
-                let rhs = read_atom(symbols, tok, chars, start, token_span)?;
-                build(brand, symbols, expr, rhs, trigger, file)
-            }
-            SuffixOp::Suffix(build) => build(brand, symbols, expr, trigger, file),
-        };
+        let rhs = read_atom(symbols, tok, chars, start, token_span)?;
+        expr = build(brand, symbols, expr, rhs, trigger, file);
     }
     Ok(expr)
 }
@@ -631,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn leading_suffix_errors() {
+    fn a_leading_question_mark_errors() {
         assert!(classify("?foo").is_err());
     }
 

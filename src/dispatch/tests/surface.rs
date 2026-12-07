@@ -9,10 +9,6 @@ use super::super::Koan;
 use super::{output, run};
 use crate::values::BuildBudget;
 
-/// A function handing back its argument at `Any`, so the load no longer knows the argument's type
-/// and a read the load would refuse reaches the operator run.
-const HIDE: &str = "EXPR #(HIDE v :Any) -> Any = #(v)\n";
-
 #[test]
 fn a_retyped_record_prints_and_compares_at_its_type() {
     assert_eq!(
@@ -116,18 +112,16 @@ fn a_literal_element_keeps_its_fields_and_reads_a_missing_one_as_null() {
 #[test]
 fn a_field_read_sees_only_the_fields_the_type_names() {
     assert_eq!(
-        run(&format!(
-            "{HIDE}LET r = ({{x = 1, y = \"a\"}} :! :{{x :Number}})\n\
-             PRINT (ATTR (HIDE r) y)"
-        )),
+        run("LET r = ({x = 1, y = \"a\"} :! :{x :Number})\n\
+             LET h = ({v = r} :! :{v :(:{x :Number} | Number)})\n\
+             PRINT (ATTR h.v y)"),
         "error: :{x :Number} has no field y"
     );
     assert_eq!(
-        run(&format!(
-            "{HIDE}LET n = ({{p = {{x = 1, y = 2}}}} :! :{{p :{{x :Number}}}})\n\
+        run("LET n = ({p = {x = 1, y = 2}} :! :{p :{x :Number}})\n\
              PRINT n.p\n\
-             PRINT (ATTR (HIDE n.p) y)"
-        )),
+             LET h = ({v = n.p} :! :{v :(:{x :Number} | Number)})\n\
+             PRINT (ATTR h.v y)"),
         "{x = 1}\nerror: :{x :Number} has no field y"
     );
 }
@@ -152,10 +146,9 @@ fn a_field_read_through_a_tagged_value_sees_its_representation() {
 #[test]
 fn a_projection_reads_only_the_fields_the_type_names() {
     assert_eq!(
-        run(&format!(
-            "{HIDE}LET r = ({{x = 1, y = \"a\"}} :! :{{x :Number}})\n\
-             PRINT (#[y] FROM (HIDE r))"
-        )),
+        run("LET r = ({x = 1, y = \"a\"} :! :{x :Number})\n\
+             LET h = ({v = r} :! :{v :(:{x :Number} | Number)})\n\
+             PRINT (#[y] FROM h.v)"),
         "error: :{x :Number} has no field y"
     );
     assert_eq!(
@@ -209,8 +202,11 @@ fn every_container_fills_its_records_at_each_position() {
     );
     // A literal whose elements the load does not know exactly fills at the run.
     assert_eq!(
-        run("EXPR #(PICK u :Any) -> Any = #([u, {x = 5}])\n\
-             PRINT (PICK {x = 1, y = 2})\nPRINT (PICK 3)"),
+        run(
+            "LET r = ({u = {x = 1, y = 2}} :! :{u :(:{x :Number, y :Number} | Number)})\n\
+             LET s = ({u = 3} :! :{u :(:{x :Number, y :Number} | Number)})\n\
+             PRINT [r.u, {x = 5}]\nPRINT [s.u, {x = 5}]"
+        ),
         "[{x = 1, y = 2}, {x = 5, y = null}]\n[3, {x = 5}]"
     );
     assert_eq!(
@@ -249,7 +245,7 @@ fn a_hidden_field_never_shows_again() {
     let gh = "LET xs = ([{g = 2, h = 1}] :! :(LIST OF :{h :Number}))\n";
     assert_eq!(
         run(&format!(
-            "{gh}LET f = (FN :{{ys :(LIST OF (:{{g :Number}} | :{{h :Number}}))}} -> Any = #(PRINT ys))\n\
+            "{gh}LET f = (FN :{{ys :(LIST OF (:{{g :Number}} | :{{h :Number}}))}} -> Str = #(PRINT ys))\n\
              f {{ys = xs}}\n\
              PRINT (xs :! :(LIST OF (:{{g :Number}} | :{{h :Number}})))\n\
              PRINT (xs :! :(LIST OF Any))\n\
@@ -261,7 +257,7 @@ fn a_hidden_field_never_shows_again() {
     );
     assert_eq!(
         run("LET r = ({p = {g = 2, h = 1}} :! :{p :{h :Number}})\n\
-             LET w = (r :! :{p :Any})\n\
+             LET w = (r :! :{p :(:{h :Number} | Number)})\n\
              PRINT w.p\n\
              LET inner = w.p\n\
              PRINT (ATTR inner g)"),
@@ -276,20 +272,20 @@ fn a_hidden_field_never_shows_again() {
         ),
         "[[{x = 1}, {x = 2}], [{g = 4, x = 9}]]"
     );
-    // A holder rebuilt over a copy is typed by what it holds, so no type promises a field it hid.
+    // A holder rebuilt over a copy is typed by what it holds, so no type promises a field it hid:
+    // the load refuses passing it where the field is wanted.
     assert_eq!(
         run("LET r = {a = {x = 1, y = 2}}\n\
              LET h = ({q = r} :! :{q :{a :{x :Number}}})\n\
-             LET t = (h :! :{q :Any}).q\n\
-             LET f = (FN :{s :{a :{x :Number, y :Number}}} -> Any = #(PRINT s.a.y))\n\
-             f {s = t}"),
-        "error: :(FN :{s :{a :{x :Number y :Number}}} -> Any) cannot be called with \
-         :{s :{a :{x :Number}}}\n  in :(FN :{s :{a :{x :Number y :Number}}} -> Any) (f {s = t}) at <test>:5:1"
+             LET f = (FN :{s :{a :{x :Number, y :Number}}} -> Str = #(PRINT s.a.y))\n\
+             f {s = h.q}"),
+        "load: <test>:4:1: this argument is :{s :{a :{x :Number}}}, which can never satisfy the \
+         parameters :{s :{a :{x :Number y :Number}}} of :(FN :{s :{a :{x :Number y :Number}}} -> Str)"
     );
     assert_eq!(
         run(
             "LET h = ({l = [{x = 1, y = 2}]} :! :{l :(LIST OF :{x :Number})})\n\
-             LET inner = (h :! :{l :Any}).l\n\
+             LET inner = (h :! :{l :((LIST OF :{x :Number}) | Number)}).l\n\
              PRINT (inner :! :(LIST OF :{x :Number, y :Number}))"
         ),
         "error: :(LIST OF :{x :Number}) does not satisfy its ascription \

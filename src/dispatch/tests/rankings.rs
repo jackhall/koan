@@ -15,8 +15,8 @@ use super::{output, run};
 use crate::values::BuildBudget;
 
 /// Two `MOVE` definitions that rank opposite ways under the two orders.
-const MOVES: &str = "EXPR #(MOVE x :Any TO y :Number) -> Str = #(\"to a number\")\n\
-                     EXPR #(MOVE x :Number TO y :Any) -> Str = #(\"from a number\")\n\
+const MOVES: &str = "EXPR #(MOVE x :(Number | Str) TO y :Number) -> Str = #(\"to a number\")\n\
+                     EXPR #(MOVE x :Number TO y :(Number | Str)) -> Str = #(\"from a number\")\n\
                      PRINT (MOVE 1 TO 1)";
 
 #[test]
@@ -66,17 +66,19 @@ fn rankings_that_disagree_are_refused_where_they_meet() {
     );
     assert_eq!(
         run(
-            "EXPR #(OUTER) -> Any = #(\n  EXPR #(MOVE 2 TO 1)\n  MOVE 1 TO 2\n)\n\
-             EXPR #(MOVE x :Any TO y :Any) -> Any = #(x)"
+            "EXPR #(OUTER) -> Str = #(\n  EXPR #(MOVE 2 TO 1)\n  MOVE 1 TO 2\n)\n\
+             EXPR #(MOVE x :(Number | Str) TO y :(Number | Str)) -> Number = #(1)"
         ),
         refused(2, 3),
         "an inner declaration does not shadow an outer definition"
     );
     assert_eq!(
-        run("MODULE m = (EXPR #(MOVE x :Any TO y :Any) -> Any = #(y))\n\
-             LET q = #((EXPR #(MOVE 2 TO 1)) (EXPR #(MOVE x :Str TO y :Str) -> Any = #(x)) \
+        run(
+            "MODULE m = (EXPR #(MOVE x :(Number | Str) TO y :(Number | Str)) -> :(Number | Str) = #(y))\n\
+             LET q = #((EXPR #(MOVE 2 TO 1)) (EXPR #(MOVE x :Str TO y :Str) -> Str = #(x)) \
              (MOVE 1 TO 2))\n\
-             PRINT (EVAL (q USING m) -> Any)"),
+             PRINT (EVAL (q USING m) -> :(Number | Str))"
+        ),
         "error: MOVE _ TO _ is ranked two ways",
         "a `USING` fill"
     );
@@ -128,8 +130,9 @@ fn ascribing<'graph>(step: Step<'_, 'graph, '_, '_, '_, '_, KBundle>) -> Action<
 #[test]
 fn a_module_ranked_in_written_order_does_not_satisfy_a_member_ranked_otherwise() {
     let verdict = |module: &str| {
-        let source =
-            format!("SIG Mover = #[(EXPR #(MOVE 2 :Any TO 1 :Any) -> Any)]\nMODULE m = ({module})");
+        let source = format!(
+            "SIG Mover = #[(EXPR #(MOVE 2 :(Number | Str) TO 1 :(Number | Str)) -> :(Number | Str))]\nMODULE m = ({module})"
+        );
         let mut substrate =
             CellSubstrate::load::<Koan>(&source, "<test>", 8, BuildBudget::default(), output())
                 .unwrap_or_else(|error| panic!("`{source}` loads: {error}"));
@@ -139,7 +142,8 @@ fn a_module_ranked_in_written_order_does_not_satisfy_a_member_ranked_otherwise()
         });
         ASCRIBED.with(|ascribed| ascribed.borrow().clone())
     };
-    let definition = "EXPR #(MOVE x :Any TO y :Any) -> Any = #(x)";
+    let definition =
+        "EXPR #(MOVE x :(Number | Str) TO y :(Number | Str)) -> :(Number | Str) = #(x)";
     assert_eq!(verdict(definition), "ranked otherwise");
     assert_eq!(
         verdict(&format!("(EXPR #(MOVE 2 TO 1)) ({definition})")),
@@ -147,11 +151,11 @@ fn a_module_ranked_in_written_order_does_not_satisfy_a_member_ranked_otherwise()
     );
 }
 
-/// Two overloads of `AREA` a call over a value typed `Any` may meet either of: the load keeps both
-/// and records how they rank.
+/// Two overloads of `AREA` a call over a value typed `(Number | Str)` may meet either of: the load
+/// keeps both and records how they rank.
 const AREAS: &str = "EXPR #(AREA x :Number) -> Str = #(\"number\")\n\
                      EXPR #(AREA x :(Number | Str)) -> Str = #(\"either\")\n\
-                     LET r = ({v = 1} :! :{v :Any})\n";
+                     LET r = ({v = 1} :! :{v :(Number | Str)})\n";
 
 /// Run `source`, counting the pairs of shapes the run ranks, past the load.
 fn ranking(source: &str) -> (String, usize) {
@@ -202,10 +206,10 @@ fn a_cycle_of_pairs_is_decided_whole() {
     // elimination at the first class leaves `c`: the table keeps every pair's answer, and the
     // call, which admits `a` and `b`, checks it at every subset of the three.
     use crate::dispatch::select::SUBSETS;
-    let source = "EXPR #(PAIR x :Number AND y :Any) -> Str = #(\"a\")\n\
+    let source = "EXPR #(PAIR x :Number AND y :(Number | Str | Bool)) -> Str = #(\"a\")\n\
                   EXPR #(PAIR x :(Number | Str) AND y :Number) -> Str = #(\"b\")\n\
                   EXPR #(PAIR x :(Str | Bool) AND y :(Number | Str)) -> Str = #(\"c\")\n\
-                  LET r = ({v = 1, w = 1} :! :{v :Any, w :Any})\n\
+                  LET r = ({v = 1, w = 1} :! :{v :(Number | Str), w :(Number | Str)})\n\
                   PRINT (PAIR r.v AND r.w)";
     SUBSETS.with(|subsets| subsets.set(Some(0)));
     let printed = run(source);

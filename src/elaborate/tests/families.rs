@@ -1,19 +1,17 @@
 //! Parameterized unions and the families they declare: each variant a family over the union's
-//! parameters, the builtin `Result` one of them, a union head applied per variant, a construction
+//! parameters, the builtin `Result` one of them and the builtin nominal `Fault` its declared twin, a union head applied per variant, a construction
 //! through a variant, a recursive family, and the declarations the door refuses. The harness has no
 //! `Never` builtin, so expected applications are built here.
 
-use crate::memory::BumpAllocator;
-use crate::symbols::{BinderSymbol, SymbolInterner, TypeSymbol};
+use crate::symbols::{BinderSymbol, TypeSymbol};
 use crate::type_lattice::{
     KKind, KType, NodeSchema, Parametric, TypeHandle, TypeNode, is_subtype_of,
 };
-use crate::values::{Chain, construction};
+use crate::values::construction;
 
-use super::super::{builtin_error, builtin_result};
-use super::{Held, Program, brought, declared, with_program};
+use super::super::{builtin_fault, builtin_result};
+use super::{Program, brought, declared};
 use crate::scope::Elaboration;
-use crate::scope::{FaultKind, Field};
 
 const RESULT: &str = "UNION (Ok Error -> Result) = #{Ok: Ok, Error: Error}";
 const OPTION: &str = "UNION (Elem -> Option) = #{Some: Elem, None: Null}";
@@ -109,48 +107,15 @@ fn the_builtin_result_is_the_declared_one() {
 }
 
 #[test]
-fn the_builtin_error_is_the_declared_one() {
-    // The declaration lists each fault kind's variant in `FaultKind::ALL`'s order, over its fields.
-    let variants: Vec<String> = FaultKind::ALL
-        .iter()
-        .map(|kind| {
-            let mut fields = vec![
-                String::from("message :Str"),
-                String::from("frames :(LIST OF :{callee :Str, call :Str, at :Str, count :Number})"),
-            ];
-            fields.extend(kind.fields().iter().map(|(name, declared)| {
-                let declared = match declared {
-                    Field::Any => ":Any",
-                    Field::Str => ":Str",
-                    Field::Number => ":Number",
-                    Field::Type => ":Type",
-                    Field::ListOfAny => ":(LIST OF Any)",
-                };
-                format!("{name} {declared}")
-            }));
-            format!("{}: :{{{}}}", kind.name(), fields.join(", "))
-        })
-        .collect();
-    let declaration = format!("UNION Error = #{{{}}}", variants.join(", "));
-    fn any_type(
-        _: &Chain<'_, '_, '_, '_>,
-        _: BumpAllocator<'_>,
-        _: &SymbolInterner,
-    ) -> Vec<(&'static str, KType)> {
-        vec![("Type", KType::of_kind(KKind::AnyType))]
-    }
-    with_program(
-        &declaration,
-        any_type,
-        |_, _, _| Held::Empty,
-        |program| {
-            program.declare().expect("the declaration seals");
-            assert_eq!(
-                builtin_error(program.types, program.symbols, program.scratch),
-                program.bound("Error")
-            );
-        },
-    );
+fn the_builtin_fault_is_the_declared_one() {
+    let declaration = "NEWTYPE Fault = :{message :Str, kind :Str, file :Str, \
+                       span :{path :(LIST OF Number), from :Number, to :Number}}";
+    brought(declaration, |program| {
+        assert_eq!(
+            builtin_fault(program.types, program.symbols, program.scratch),
+            program.bound("Fault")
+        );
+    });
 }
 
 #[test]

@@ -45,7 +45,6 @@ use crate::memory::{
 use crate::scheduler::action::{
     Action, Asked, Context, Kind, Placement, Spawns, Step, StepError, Tailing,
 };
-use crate::scheduler::beside::{KeptHeader, ReadsBeside};
 use crate::scheduler::continuation::{
     BirthAt, Born, Continuation, ContinuationFamily, NativeStep, Provenance, Report, Rested,
     StateAt, StepBundle, Work,
@@ -344,9 +343,6 @@ pub struct Scheduler<'a, 'graph, B: StepBundle<'graph>> {
 enum Entry<'graph, B: StepBundle<'graph>> {
     /// A live cell with a step to run: a woken consumer, or a root work.
     Live(CellHandle),
-    /// A live cell to enter beside `kept`, a cell a fault kept, which is released once the step
-    /// has run ([`Step::read_beside`](crate::scheduler::Step::read_beside)).
-    Beside { cell: CellHandle, kept: KeptCell },
     /// A request not yet born: the provenance the drain filled for it, the request at rest, the
     /// depot slot its asker runs under, the cell it is born under and how its birth crosses.
     /// `release_after` is a tail's predecessor, released with its borrow of that depot slot once
@@ -451,13 +447,8 @@ where
         )?;
         self.ready.push(Entry::Live(root));
         while let Some(entry) = self.ready.pop() {
-            let mut beside = None;
             let (cell, release_after, release_loop) = match entry {
                 Entry::Live(cell) => (cell, None, None),
-                Entry::Beside { cell, kept } => {
-                    beside = Some(kept);
-                    (cell, None, None)
-                }
                 Entry::Unborn {
                     provenance,
                     asked,
@@ -472,15 +463,7 @@ where
                     (cell, release_after, release_loop)
                 }
             };
-            let (action, provenance, depot) = self.step(cell, beside)?;
-            // What the step read of the kept cell it ran beside it has copied by value.
-            if let Some(kept) = beside {
-                (self.graph)
-                    .release_kept(kept)
-                    .map_err(|_| DrainStalled::Unreleasable)?;
-                #[cfg(test)]
-                self.census.retired();
-            }
+            let (action, provenance, depot) = self.step(cell)?;
             // A hop's successor has woken what its predecessor kept, and borrows its depot slot,
             // so the predecessor can go — and the loop cell it compacted away from after it.
             if let Some((predecessor, depot)) = release_after {
@@ -534,7 +517,6 @@ where
                     PARKS.with(|parks| parks.set(parks.get() + 1));
                     self.asked_by(cell, provenance, depot)
                 }
-                Kind::Beside(kept) => self.ready.push(Entry::Beside { cell, kept }),
                 Kind::Tail(asked, tailing) => {
                     let mut provenance = provenance;
                     let mut release_loop = None;
@@ -734,13 +716,11 @@ where
         (self.graph.depot.compose(digest, facts), true)
     }
 
-    /// Enter one cell, wake its state, and run the step its continuation names — beside `kept`'s
-    /// region header where it names a kept cell. Hands back the provenance and depot slot it read
-    /// off the continuation.
+    /// Enter one cell, wake its state, and run the step its continuation names. Hands back the
+    /// provenance and depot slot it read off the continuation.
     fn step(
         &mut self,
         cell: CellHandle,
-        kept: Option<KeptCell>,
     ) -> Result<(Action<'graph, B>, Provenance, DepotRef), DrainStalled> {
         self.spawns.clear();
         // `enter` borrows the graph exclusively and the step borrows the buffer, so the two are
@@ -748,32 +728,9 @@ where
         let Scheduler { graph, spawns, .. } = self;
         let (tiers, facts, books) = (graph.tiers, graph.facts, &graph.depot);
         let instances = graph.instances;
-        let Some(kept) = kept else {
-            return (graph.cells)
-                .enter(cell, |context| {
-                    run_step::<B>(
-                        (context, cell),
-                        tiers,
-                        (facts, books, instances),
-                        spawns,
-                        None,
-                    )
-                })
-                .map_err(|_| DrainStalled::Unenterable);
-        };
         (graph.cells)
-            .enter_beside(cell, kept.opened().0, |context, header, _| {
-                let header = KeptHeader {
-                    half: header.map(Active::into_value),
-                    tiers,
-                };
-                run_step::<B>(
-                    (context, cell),
-                    tiers,
-                    (facts, books, instances),
-                    spawns,
-                    Some(&header),
-                )
+            .enter(cell, |context| {
+                run_step::<B>((context, cell), tiers, (facts, books, instances), spawns)
             })
             .map_err(|_| DrainStalled::Unenterable)
     }
@@ -876,7 +833,6 @@ fn run_step<'graph, 'step, 'here, 'scratch, 'lent, B: StepBundle<'graph>>(
         Option<&'graph Instances<'graph>>,
     ),
     spawns: &mut Spawns<'graph, B>,
-    beside: Option<&dyn ReadsBeside<'graph>>,
 ) -> (Action<'graph, B>, Provenance, DepotRef)
 where
     'graph: 'step + 'here + 'lent,
@@ -940,7 +896,7 @@ where
         facts,
         &provenance,
         (depot, composed),
-        (spawns, beside),
+        spawns,
         instances,
         state,
         scratch,

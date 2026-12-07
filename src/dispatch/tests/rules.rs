@@ -17,7 +17,7 @@ use crate::type_lattice::{
     Interval, KType, Parametric, SchemaDraft, TypeNode, display_name, is_subtype_of, shape_return,
     shape_slots,
 };
-use crate::values::{Types, record_type};
+use crate::values::{Types, held_opaque, record_type};
 
 use super::super::builtins::Native;
 use super::super::rules::{Given, typed};
@@ -140,10 +140,12 @@ impl World<'_, '_> {
         is_subtype_of(self.types, self.scratch, concrete(a), concrete(b))
     }
 
-    /// Whether `x` lies within `y`: its upper end `Never`, or both ends inside `y`'s.
+    /// Whether `x` lies within `y`: its upper end `Never`, or both ends inside `y`'s, the upper
+    /// alone where `y` holds an opaque value ([`held_opaque`]), as the run's check reads it.
     fn within(&self, x: Interval, y: Interval) -> bool {
+        let opaque = held_opaque(self.types, self.scratch, y);
         x.upper == KType::NEVER.into()
-            || (self.below(y.lower, x.lower) && self.below(x.upper, y.upper))
+            || ((opaque || self.below(y.lower, x.lower)) && self.below(x.upper, y.upper))
     }
 
     /// `lower` where the load can compute it as a lower end — no union and not `Any` — else
@@ -362,8 +364,8 @@ fn a_projection_over_names_the_load_cannot_read_is_retyped_at_run() {
 #[test]
 fn a_projection_naming_a_field_no_record_holds_refuses_the_load() {
     assert_eq!(
-        run("EXPR #(GET r :{a :Number}) -> Any = #(#[b] FROM r)"),
-        "load: <test>:1:38: :{a :Number} has no field b"
+        run("EXPR #(GET r :{a :Number}) -> Number = #(#[b] FROM r)"),
+        "load: <test>:1:41: :{a :Number} has no field b"
     );
 }
 
@@ -376,7 +378,7 @@ fn a_field_of_an_exact_record_is_its_type_there() {
     });
     assert_eq!(
         run(&format!(
-            "{source}EXPR #(HIDE x :Any) -> Any = #(x)\n\
+            "{source}EXPR FOR ALL #[Elt] #(HIDE x :Elt) -> Elt = #(x)\n\
              PRINT (WHICH r.a)\n\
              PRINT (WHICH (ATTR (HIDE r) a))"
         )),
@@ -389,7 +391,7 @@ fn a_field_of_an_exact_record_is_its_type_there() {
 fn a_union_field_is_at_most_its_type() {
     let source = "LET r = ({a = 1} :! :{a :(Number | Str)})\n\
                   LET v = r.a\n\
-                  LET read = FN EXPR #(READ s :(:{x :Number} | :{x :Str})) -> Any = #(\n  \
+                  LET read = FN EXPR #(READ s :(:{x :Number} | :{x :Str})) -> :(Number | Str) = #(\n  \
                   LET x = s.x\n  \
                   x\n\
                   )\n";
@@ -412,7 +414,7 @@ fn a_union_field_is_at_most_its_type() {
 #[test]
 fn a_field_no_record_holds_refuses_the_load() {
     assert_eq!(
-        run("EXPR #(GET r :{a :Number}) -> Any = #(r.b)"),
-        "load: <test>:1:38: :{a :Number} has no field b"
+        run("EXPR #(GET r :{a :Number}) -> Number = #(r.b)"),
+        "load: <test>:1:41: :{a :Number} has no field b"
     );
 }

@@ -28,14 +28,14 @@ fn refuses_the_hidden_field(program: &str) {
 #[test]
 fn a_hidden_field_of_a_member_read_through_a_signature_refuses_the_load() {
     refuses_the_hidden_field(
-        "LET read = (FN :{h :Holder} -> Any = #(ATTR (h.r) y))\nPRINT (read {h = held})",
+        "LET read = (FN :{h :Holder} -> Str = #(ATTR (h.r) y))\nPRINT (read {h = held})",
     );
     refuses_the_hidden_field(
         "LET give = (FN :{} -> Holder = #(held))\nPRINT (ATTR ((give {}).r) y)",
     );
     refuses_the_hidden_field("LET h :Holder = held\nPRINT (ATTR (h.r) y)");
     refuses_the_hidden_field(
-        "LET read = (FN :{b :{inner :Holder}} -> Any = #(ATTR (b.inner.r) y))\n\
+        "LET read = (FN :{b :{inner :Holder}} -> Str = #(ATTR (b.inner.r) y))\n\
          PRINT (read {b = {inner = held}})",
     );
     refuses_the_hidden_field("PRINT (ATTR ((held :! Holder).r) y)");
@@ -44,7 +44,7 @@ fn a_hidden_field_of_a_member_read_through_a_signature_refuses_the_load() {
 #[test]
 fn a_member_read_through_a_signature_typed_parameter_is_exactly_its_declared_type() {
     let source = format!(
-        "{HOLDER}LET read = (FN :{{h :Holder}} -> Any = #(\n  \
+        "{HOLDER}LET read = (FN :{{h :Holder}} -> :{{x :Number}} = #(\n  \
          LET got = h.r\n  \
          got\n\
          ))\n\
@@ -63,7 +63,7 @@ fn a_member_read_through_a_signature_typed_parameter_is_exactly_its_declared_typ
 #[test]
 fn a_member_at_an_unpinned_parameter_reads_at_what_the_module_fits() {
     let source = format!(
-        "{COUNTER}LET bump = (FN :{{m :Counter}} -> Any = #(m.succ {{x = m.zero}}))\n\
+        "{COUNTER}LET bump = (FN :{{m :Counter}} -> Number = #(m.succ {{x = m.zero}}))\n\
          PRINT (bump {{m = ints}})"
     );
     assert_eq!(run(&source), "1");
@@ -127,7 +127,7 @@ fn a_header_keeps_the_brand_its_signature_hides() {
 fn a_view_through_a_header_is_the_view_of_its_member() {
     let source = format!(
         "{COUNTER}LET outside = (ints :| Counter)\n\
-         LET inside = (FN :{{m :Counter}} -> Any = #(m :| Counter))\n\
+         LET inside = (FN :{{m :Counter}} -> Counter = #(m :| Counter))\n\
          LET within = (inside {{m = ints}})\n\
          PRINT (within.succ {{x = outside.zero}})\n\
          PRINT (outside.succ {{x = within.zero}})"
@@ -191,7 +191,7 @@ fn a_quantified_member_read_at_another_scheme_is_instantiated_under_its_header()
 const TWO: &str = "SIG Picks = #[(EXPR #(PICK x :Number) -> Str)]\n\
                    MODULE two = ((EXPR #(PICK x :Number) -> Str = #(\"number\")) \
                    (EXPR #(PICK x :Str) -> Str = #(\"str\")) \
-                   (EXPR #(PICK x :Any) -> Str = #(\"any\")))\n";
+                   (EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Str = #(\"any\")))\n";
 
 /// Through a header, a keyworded member offers the module's most specific overload covering it,
 /// so a call its declared shape refuses is refused at load.
@@ -215,7 +215,7 @@ fn a_keyworded_member_through_a_header_offers_its_most_specific_covering_overloa
     // An overload admitting more than the member is retyped to it, so the load refuses what the
     // member refuses even where nothing more specific covers it.
     let any = "SIG Picks = #[(EXPR #(PICK x :Number) -> Str)]\n\
-               MODULE one = (EXPR #(PICK x :Any) -> Str = #(\"any\"))\n\
+               MODULE one = (EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Str = #(\"any\"))\n\
                LET h :Picks = one\n";
     let printed = run(&format!("{any}PRINT (USING h SCOPE (PICK \"s\"))"));
     assert!(printed.starts_with("load:"), "{printed}");
@@ -259,10 +259,10 @@ fn a_quantified_keyworded_member_returns_what_its_declared_shape_returns() {
             "{through}"
         );
         let printed = run(&format!(
-            "{source}LET got :Any = (USING {through} SCOPE (GET 1))\nPRINT (ATTR got y)"
+            "{source}LET got = (USING {through} SCOPE (GET 1))\nPRINT (ATTR got y)"
         ));
         assert!(
-            printed.starts_with("error:") && printed.contains("has no field y"),
+            printed.starts_with("load:") && printed.contains("has no field y"),
             "{through}: {printed}"
         );
     }

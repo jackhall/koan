@@ -2,7 +2,7 @@
 //! run shares with the load ([`winner`], [`never_runs`], [`solve_read`]). Which of a keyworded
 //! use's candidates runs is its selection decision's ([`Selection::runs`](super::Selection::runs)).
 //!
-//! Which arms of a `MATCH` or `TRY` run is its arms question's
+//! Which arms of a `MATCH` run is its arms question's
 //! ([`ArmChoice::runs`](super::ArmChoice::runs)); the load ranks closed arms here
 //! ([`first_ranked`] over [`guard_outranks`]).
 
@@ -72,14 +72,14 @@ pub fn never_runs(
             .any(|always| closed(always) && outranks(types, scratch, always, maybe, 0))
 }
 
-/// What kind of guard admits a value to a `MATCH` or `TRY` arm.
+/// What kind of guard admits a value to a `MATCH` arm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GuardKind {
     /// A type, written as a type expression.
     Type,
     /// A scalar literal.
     Value,
-    /// A variant or error-kind label.
+    /// A variant label.
     Label,
     /// `_`.
     Default,

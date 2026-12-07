@@ -114,14 +114,15 @@ fn nested_of<'graph>(
 
 #[test]
 fn a_call_over_a_for_all_name_against_closed_overloads_waits_on_it() {
-    let source =
-        format!("{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  LET p = (PICK x)\n  p\n)");
+    let source = format!(
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(Number | Str) = #(\n  LET p = (PICK x)\n  p\n)"
+    );
     loaded(&source, |program| {
         let f = quantified(program);
         assert_eq!(waits(program, f, "p"), [unknown(program, f, "Elt")]);
     });
     let closed =
-        format!("{PICK}LET f = (FN :{{x :Number}} -> Any = #(\n  LET p = (PICK x)\n  p\n))");
+        format!("{PICK}LET f = (FN :{{x :Number}} -> Str = #(\n  LET p = (PICK x)\n  p\n))");
     loaded(&closed, |program| {
         let f = body(program, program.shape(), "f");
         assert!(
@@ -135,7 +136,7 @@ fn a_call_over_a_for_all_name_against_closed_overloads_waits_on_it() {
 fn a_path_through_a_module_parameter_waits_on_the_parameter() {
     let source = format!(
         "{COUNTER}EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n\
-         LET step = (FN :{{m :Counter}} -> Any = \
+         LET step = (FN :{{m :Counter}} -> Number = \
          #(LET s = (SAME m.zero AND (m.succ {{x = m.zero}}))))\n"
     );
     loaded(&source, |program| {
@@ -146,8 +147,8 @@ fn a_path_through_a_module_parameter_waits_on_the_parameter() {
 
 #[test]
 fn an_eval_s_declared_type_is_fixed_however_wide() {
-    let source = "LET q = #(1)\nEXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
-                  LET y = (EVAL q -> Any)\n  y\n)";
+    let source = "LET q = #(1)\nEXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Number = #(\n  \
+                  LET y = (EVAL q -> Number)\n  y\n)";
     loaded(source, |program| {
         let f = quantified(program);
         assert!(waits(program, f, "y").is_empty());
@@ -158,7 +159,7 @@ fn an_eval_s_declared_type_is_fixed_however_wide() {
 /// knot, and a knot whose members read only each other waits on nothing.
 #[test]
 fn a_fellow_read_in_a_knot_waits_on_nothing_the_fellow_reads() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :{next :Any, v :Elt} = #(\n  \
                   LET a = {next = b, v = x}\n  LET b = {next = a, v = 1}\n  a\n)";
     loaded(source, |program| {
         let f = quantified(program);
@@ -169,7 +170,7 @@ fn a_fellow_read_in_a_knot_waits_on_nothing_the_fellow_reads() {
         );
         assert_eq!(waits(program, f, "a"), [unknown(program, f, "Elt")]);
     });
-    let fellows = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
+    let fellows = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :{next :Any, v :Number} = #(\n  \
                    LET a = {next = b, v = 1}\n  LET b = {next = a, v = 1}\n  a\n)";
     loaded(fellows, |program| {
         let f = quantified(program);
@@ -183,8 +184,8 @@ fn a_fellow_read_in_a_knot_waits_on_nothing_the_fellow_reads() {
 #[test]
 fn a_fact_in_an_inner_body_over_an_outer_name_waits_on_the_outer_slot() {
     let source = format!(
-        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
-         LET g = (FN :{{}} -> Any = #(\n    LET p = (PICK x)\n    p\n  ))\n  g\n)"
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(FN :{{}} -> :(Number | Str)) = #(\n  \
+         LET g = (FN :{{}} -> :(Number | Str) = #(\n    LET p = (PICK x)\n    p\n  ))\n  g\n)"
     );
     loaded(&source, |program| {
         let f = quantified(program);
@@ -195,8 +196,9 @@ fn a_fact_in_an_inner_body_over_an_outer_name_waits_on_the_outer_slot() {
 
 #[test]
 fn a_body_over_its_own_for_all_name_seams_at_its_entry() {
-    let source =
-        format!("{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  LET p = (PICK x)\n  p\n)");
+    let source = format!(
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(Number | Str) = #(\n  LET p = (PICK x)\n  p\n)"
+    );
     loaded(&source, |program| {
         let f = quantified(program);
         let seamed = seam(program, unit_of(program, f, "p")).expect("`p` waits on `Elt`");
@@ -206,7 +208,7 @@ fn a_body_over_its_own_for_all_name_seams_at_its_entry() {
 
 #[test]
 fn a_fact_over_an_unknown_type_binder_seams_at_the_unit_binding_it() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Type = #(\n  \
                   NEWTYPE Boxed = :{v :Elt}\n  LET t = :(LIST OF Boxed)\n  t\n)";
     loaded(source, |program| {
         let f = quantified(program);
@@ -225,8 +227,8 @@ fn a_fact_over_an_unknown_type_binder_seams_at_the_unit_binding_it() {
 #[test]
 fn an_inner_body_s_facts_seam_where_their_last_member_binds() {
     let source = format!(
-        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  \
-         EXPR FOR ALL #[Key] #(INNER k :Key) -> Any = #(\n    \
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Elt = #(\n  \
+         EXPR FOR ALL #[Key] #(INNER k :Key) -> :(Number | Str) = #(\n    \
          LET p = (PICK x)\n    LET q = [k, x]\n    p\n  )\n  x\n)"
     );
     loaded(&source, |program| {
@@ -265,7 +267,7 @@ fn a_quote_s_hole_seams_at_its_code_s_entry() {
 #[test]
 fn a_fact_over_a_local_module_seams_at_the_unit_binding_it() {
     let source = format!(
-        "{COUNTER}{PICK}LET step = (FN :{{mk :(FN :{{}} -> Counter)}} -> Any = #(\n  \
+        "{COUNTER}{PICK}LET step = (FN :{{mk :(FN :{{}} -> Counter)}} -> :(Number | Str) = #(\n  \
          LET n = (mk {{}})\n  LET s = (PICK n.zero)\n  s\n))"
     );
     loaded(&source, |program| {
@@ -283,7 +285,7 @@ fn a_fact_over_a_local_module_seams_at_the_unit_binding_it() {
 #[test]
 fn a_name_using_surfaces_from_a_parameter_waits_on_the_parameter() {
     let source = format!(
-        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Any = #(\n  \
+        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Number = #(\n  \
          LET s = (USING (m :! Counter) SCOPE (PICK zero))\n  s\n))"
     );
     loaded(&source, |program| {
@@ -301,7 +303,7 @@ fn a_name_using_surfaces_from_a_parameter_waits_on_the_parameter() {
 #[test]
 fn a_quote_s_module_capture_seams_at_its_code_s_entry() {
     let source = format!(
-        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Any = #(\n  \
+        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Expression = #(\n  \
          LET q = #(PICK \\y)\n  LET r = #($m.zero)\n  r\n))"
     );
     loaded(&source, |program| {
@@ -338,7 +340,7 @@ fn a_quote_s_module_capture_seams_at_its_code_s_entry() {
 #[test]
 fn a_dollar_name_in_a_quote_waits_on_the_outer_binder_s_type() {
     let source = format!(
-        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  LET q = #(PICK $x)\n  q\n)"
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Expression = #(\n  LET q = #(PICK $x)\n  q\n)"
     );
     loaded(&source, |program| {
         let f = quantified(program);
@@ -363,9 +365,9 @@ fn a_dollar_name_in_a_quote_waits_on_the_outer_binder_s_type() {
 #[test]
 fn a_callable_in_a_using_block_waits_on_the_name_it_surfaces() {
     let source = format!(
-        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Any = #(\n  \
+        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> :(FN :{{y :Never}} -> Any) = #(\n  \
          LET s = (USING (m :! Counter) SCOPE (\n    \
-         LET g = (FN :{{y :Carrier}} -> Any = #(y))\n    g\n  ))\n  s\n))"
+         LET g = (FN :{{y :Carrier}} -> Carrier = #(y))\n    g\n  ))\n  s\n))"
     );
     loaded(&source, |program| {
         let step = body(program, program.shape(), "step");
@@ -390,7 +392,7 @@ fn a_callable_in_a_using_block_waits_on_the_name_it_surfaces() {
 #[test]
 fn a_blocks_units_keep_their_own_records() {
     let source = format!(
-        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Any = #(\n  \
+        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Str = #(\n  \
          LET s = (USING (m :! Counter) SCOPE (\n    \
          LET a = zero\n    LET b = (PICK a)\n    LET t = Carrier\n    b\n  ))\n  s\n))"
     );
@@ -452,7 +454,7 @@ fn a_chain_of_reads_lays_and_notes_frontiers_linear_in_its_length() {
         for at in 1..=n {
             body += &format!(" (LET v{at} = (v{} :| Counter))", at - 1);
         }
-        format!("{COUNTER}LET f = (FN :{{m :Counter}} -> Any = #({body} (v{n}.zero)))\n")
+        format!("{COUNTER}LET f = (FN :{{m :Counter}} -> Number = #({body} (v{n}.zero)))\n")
     };
     let chains: [(&str, &dyn Fn(usize) -> String); 2] = [("closed", &closed), ("open", &open)];
     for (what, program) in chains {

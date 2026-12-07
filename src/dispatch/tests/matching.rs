@@ -36,23 +36,29 @@ fn arms_of(source: &str, name: &str, check: impl FnOnce(Arms<'_>)) {
 
 #[test]
 fn an_arms_it_is_retyped_to_its_guard() {
-    // A field typed `Any` is no name a binding closes: the arms' union is the load's alone.
-    let f = |guards: &str| {
+    // A field typed by a union is no name a binding closes: the arms' union is the load's alone.
+    let f = |scrutinee: &str, guards: &str| {
         format!(
-            "LET f = (FN :{{b :{{x :Any}}}} -> Any = #((LET m = (MATCH b.x WITH #{{{guards}}})) (m)))"
+            "LET f = (FN :{{b :{{x :{scrutinee}}}}} -> Number = #((LET m = (MATCH b.x WITH #{{{guards}}})) (1)))"
         )
     };
     assert_eq!(
-        in_f(&f("Number: (it), _: (null)"), "m"),
+        in_f(&f("(Number | Str)", "Number: (it), _: (null)"), "m"),
         "[Never, :(Null | Number)]"
     );
     assert_eq!(
-        in_f(&f(":(LIST OF Any): (it), _: (null)"), "m"),
+        in_f(
+            &f(
+                "(Number | :(LIST OF Any))",
+                ":(LIST OF Any): (it), _: (null)"
+            ),
+            "m"
+        ),
         "[Never, :((LIST OF Any) | Null)]",
         "a list guard retypes `it` exactly"
     );
     assert_eq!(
-        in_f(&f("\"a\": (it), _: (null)"), "m"),
+        in_f(&f("(Number | Str)", "\"a\": (it), _: (null)"), "m"),
         "[Never, :(Null | Str)]"
     );
     assert_eq!(top("LET m = (MATCH 1 WITH #{_: (it)})", "m"), "Number");
@@ -80,8 +86,8 @@ fn an_arms_it_is_retyped_to_its_guard() {
 
 #[test]
 fn a_match_spans_the_arms_the_load_keeps() {
-    let f = "LET f = (FN :{x :(Number | Str)} -> Any = #((LET m = (MATCH x WITH \
-             #{Number: (it), Str: (it), Bool: (it)})) (m)))";
+    let f = "LET f = (FN :{x :(Number | Str)} -> Number = #((LET m = (MATCH x WITH \
+             #{Number: (it), Str: (it), Bool: (it)})) (1)))";
     assert_eq!(
         in_f(f, "m"),
         "[Never, :(Number | Str)]",
@@ -92,7 +98,7 @@ fn a_match_spans_the_arms_the_load_keeps() {
         "Str",
         "the arm the load selects is the `MATCH`'s type"
     );
-    let same = "LET f = (FN :{x :(Number | Str)} -> Any = #((LET m = (MATCH x WITH \
+    let same = "LET f = (FN :{x :(Number | Str)} -> Number = #((LET m = (MATCH x WITH \
                 #{Number: (1), Str: (2)})) (m)))";
     assert_eq!(
         in_f(same, "m"),
@@ -121,7 +127,7 @@ fn the_load_keeps_the_arms_a_run_may_take() {
         },
     );
     arms_of(
-        "LET f = (FN :{x :Any} -> Any = #(x))\nLET m = (MATCH (f {x = 1}) WITH #{Number: (1), 0: (2), Any: (3)})",
+        "LET r = ({v = 1} :! :{v :(Number | Str)})\nLET m = (MATCH r.v WITH #{Number: (1), 0: (2), Any: (3)})",
         "m",
         |arms| {
             let kept: Vec<_> = arms
@@ -187,7 +193,7 @@ fn a_match_under_a_union_is_checked_against_it_where_the_load_closes_it() {
 
 #[test]
 fn a_match_whose_scrutinee_never_arrives_is_never() {
-    let f = "LET f = (FN :{x :Never} -> Any = #((LET m = (MATCH x WITH #{Str: (1)})) (m)))";
+    let f = "LET f = (FN :{x :Never} -> Number = #((LET m = (MATCH x WITH #{Str: (1)})) (m)))";
     loaded(f, |program| {
         let typed = interval(program, body(program, program.shape(), "f"), "m");
         assert_eq!(typed, Interval::point(KType::NEVER.into()));
@@ -210,7 +216,7 @@ fn a_match_runs_the_most_specific_admitting_arm() {
     );
     let f = |arms: &str| {
         format!(
-            "LET f = (FN :{{x :Any}} -> Any = #(MATCH x WITH {arms}))\nPRINT (f {{x = 0}})\nPRINT (f {{x = 5}})"
+            "LET f = (FN FOR ALL #[Elt] :{{x :Elt}} -> Str = #(MATCH x WITH {arms}))\nPRINT (f {{x = 0}})\nPRINT (f {{x = 5}})"
         )
     };
     assert_eq!(
@@ -219,7 +225,7 @@ fn a_match_runs_the_most_specific_admitting_arm() {
     );
     assert_eq!(
         run(
-            "LET f = (FN :{x :Any} -> Any = #(MATCH x WITH #{true: (\"yes\"), false: (\"no\")}))\n\
+            "LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Str = #(MATCH x WITH #{true: (\"yes\"), false: (\"no\")}))\n\
              PRINT (f {x = true})\nPRINT (f {x = false})"
         ),
         "yes\nno"
@@ -235,25 +241,27 @@ fn a_match_runs_the_most_specific_admitting_arm() {
 
 #[test]
 fn a_match_no_arm_of_which_admits_at_run_faults() {
-    // A field typed `Any` is no name a binding closes: the run finds no arm.
+    // A field typed by a union is no name a binding closes: the run finds no arm.
     assert_eq!(
         run(
-            "LET f = (FN :{b :{x :Any}} -> Any = #(MATCH b.x WITH #{Str: (1)}))\nPRINT (f {b = {x = 1}})"
+            "LET f = (FN :{b :{x :(Number | Str)}} -> Number = #(MATCH b.x WITH #{Str: (1)}))\nPRINT (f {b = {x = 1}})"
         ),
-        "error: no arm of `MATCH` admits Number\n  in :(FN :{b :{x :Any}} -> Any) (f {b = {x = 1}}) at <test>:2:7"
+        "error: no arm of `MATCH` admits Number\n  in :(FN :{b :{x :(Number | Str)}} -> Number) (f {b = {x = 1}}) at <test>:2:7"
     );
     assert_eq!(
         run(
-            "LET f = (FN :{b :{x :Any}} -> Any = #(MATCH b.x WITH #{:(Number | Str): (1), :(Number | Bool): (2)}))\n\
+            "LET f = (FN :{b :{x :(Number | Str)}} -> Number = #(MATCH b.x WITH #{:(Number | Str): (1), :(Number | Bool): (2)}))\n\
              PRINT (f {b = {x = 1}})"
         ),
-        "error: ambiguous `MATCH`: 2 arms admit Number and none ranks first\n  in :(FN :{b :{x :Any}} -> Any) (f {b = {x = 1}}) at <test>:2:7"
+        "error: ambiguous `MATCH`: 2 arms admit Number and none ranks first\n  in :(FN :{b :{x :(Number | Str)}} -> Number) (f {b = {x = 1}}) at <test>:2:7"
     );
-    // A parameter declared `Any` is the name of the type its value carries, which a call the text
-    // fixes passes it: the load decides the `MATCH` as a fresh load would, and refuses it.
+    // A parameter typed at a `FOR ALL` name is decided at the call that fixes it: the load makes
+    // the call's instance and refuses its `MATCH`, the call beneath.
     assert_eq!(
-        run("LET f = (FN :{x :Any} -> Any = #(MATCH x WITH #{Str: (1)}))\nPRINT (f {x = 1})"),
-        "load: <test>:1:33: no arm of `MATCH` admits Number\n  in (f {x = 1}) at <test>:2:7"
+        run(
+            "LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Number = #(MATCH x WITH #{Str: (1)}))\nPRINT (f {x = 1})"
+        ),
+        "load: <test>:1:51: no arm of `MATCH` admits Number\n  in (f {x = 1}) at <test>:2:7"
     );
 }
 
@@ -289,7 +297,7 @@ fn a_match_under_a_union_unwraps_the_variant() {
 
 #[test]
 fn a_rigid_guard_ranks_at_run() {
-    let f = "EXPR FOR ALL #[Elt] #(WHICH x :Any y :Elt) -> Str = #(MATCH x WITH #{Elt: (\"elt\"), Number: (\"number\"), _: (\"other\")})";
+    let f = "EXPR FOR ALL #[Elt Other] #(WHICH x :Other y :Elt) -> Str = #(MATCH x WITH #{Elt: (\"elt\"), Number: (\"number\"), _: (\"other\")})";
     assert_eq!(run(&format!("{f}\nPRINT (WHICH 1 \"s\")")), "number");
     assert_eq!(run(&format!("{f}\nPRINT (WHICH \"t\" \"s\")")), "elt");
     let repeated = run(&format!("{f}\nPRINT (WHICH 1 2)"));
@@ -316,7 +324,7 @@ fn an_arm_the_scrutinee_s_lower_end_lies_outside_is_dropped() {
 fn a_binding_types_a_match_over_a_for_all_name_exactly() {
     // At the load `Elt` is rigid, so the ascription may hold; the call at `Elt := Number` types the
     // `MATCH` exactly `Number`, which never satisfies `Str`.
-    let f = "EXPR FOR ALL #[Elt] #(ONLY x :Elt) -> Any = #((MATCH x WITH #{Elt: (it)}) :! Str)";
+    let f = "EXPR FOR ALL #[Elt] #(ONLY x :Elt) -> Str = #((MATCH x WITH #{Elt: (it)}) :! Str)";
     assert_eq!(run(&format!("{f}\nPRINT (ONLY \"s\")")), "s");
     let refused = run(&format!("{f}\nPRINT (ONLY 1)"));
     assert!(
@@ -331,7 +339,8 @@ fn a_binding_types_a_match_over_a_for_all_name_exactly() {
 fn a_match_of_more_arms_than_a_table_holds_ranks_them() {
     let values: Vec<String> = (0..70).map(|at| format!("{at}: (\"v{at}\")")).collect();
     let pick = format!(
-        "EXPR #(PICKS x :Any) -> Str = #(MATCH x WITH #{{{}, Number: (\"number\")}})\n",
+        "EXPR FOR ALL #[Elt] #(PICKS x :Elt) -> Str = \
+         #(MATCH x WITH #{{{}, Number: (\"number\")}})\n",
         values.join(", ")
     );
     assert_eq!(run(&format!("{pick}PRINT (PICKS 69)")), "v69");
@@ -360,4 +369,136 @@ fn a_match_of_more_arms_than_a_table_holds_ranks_them() {
     );
     guards.push("Number: (\"number\")".to_string());
     assert_eq!(run(&wide(&guards)), "number");
+}
+
+const OPTION: &str = "UNION (Elem -> Option) = #{Some: Elem, None: Null}";
+
+#[test]
+fn a_bare_family_clause_reads_an_arm_off_an_exact_scrutinee() {
+    let program = "\
+LET o = (Option.Some 2)
+PRINT (MATCH o UNDER Option WITH #{
+  Some: (it + 1)
+  None: (0)
+})";
+    assert_eq!(run(&format!("{OPTION}\n{program}")), "3");
+}
+
+#[test]
+fn a_bare_family_clause_reads_an_arm_under_for_all_names() {
+    let program = "\
+EXPR FOR ALL #[Okay, Bad] #(UNWRAP r :(Result {Ok = Okay, Error = Bad}) OR d :Okay) -> Okay = #(
+  MATCH r UNDER Result WITH #{
+    Ok: (it)
+    Error: (d)
+  })
+PRINT (UNWRAP ([1, 2] 0) OR 9)
+PRINT (UNWRAP ([1, 2] 5) OR 9)";
+    assert_eq!(run(program), "1\n9");
+}
+
+#[test]
+fn a_bare_family_clause_reads_a_reads_result() {
+    let program = "\
+LET xs = [1, 2]
+PRINT (MATCH (xs 0) UNDER Result WITH #{
+  Ok: (it + 1)
+  Error: (0)
+})
+PRINT (MATCH (xs 5) UNDER Result WITH #{
+  Ok: (it + 1)
+  Error: (0)
+})";
+    assert_eq!(run(program), "2\n0");
+}
+
+#[test]
+fn a_bare_family_clause_reads_an_exact_records_payload() {
+    let program = "\
+LET o = (Option.Some {a = 1, b = \"x\"})
+PRINT (MATCH o UNDER Option WITH #{
+  Some: (it.b)
+  None: (\"none\")
+})";
+    assert_eq!(run(&format!("{OPTION}\n{program}")), "x");
+}
+
+#[test]
+fn a_bare_family_clause_over_an_erased_payload_refuses_a_read_of_it() {
+    let bump = |arm: &str| {
+        format!(
+            "\
+EXPR #(BUMP r :Result) -> Number = #(
+  MATCH r UNDER Result WITH #{{
+    Ok: ({arm})
+    Error: (0)
+  }})
+PRINT (BUMP ([1, 2] 0))"
+        )
+    };
+    assert_eq!(
+        run(&bump("it + 1")),
+        "load: <test>:3:9: no overload of `_ + _` admits these arguments:\n  \
+         Any, which can never satisfy Number\n  \
+         `it` at <test>:3:10 is read at a type that hides what it holds"
+    );
+    assert_eq!(
+        run(&bump("it")),
+        "load: <test>:1:37: this body returns Any, which can never satisfy its declared return \
+         Number\n  ` MATCH r UNDER Result WITH #{ Ok: (it) Error: (0) }` at <test>:1:37 is read at \
+         a type that hides what it holds"
+    );
+}
+
+#[test]
+fn an_erased_arms_it_is_held_at_the_run_as_it_carries() {
+    let program = "\
+EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)
+EXPR #(SHOWN r :Result) -> Str = #(
+  MATCH r UNDER Result WITH #{
+    Ok: (PRINT (KEEP it))
+    Error: (\"none\")
+  })
+PRINT (SHOWN ([1, 2] 0))
+PRINT (SHOWN ([(Result.Ok 3)] 0))";
+    assert_eq!(
+        run(program),
+        "1\n1\n:(Ok {Error = Never, Ok = Number})(3)\n:(Ok {Error = Never, Ok = Number})(3)"
+    );
+}
+
+#[test]
+fn a_bare_family_clause_over_an_unknown_scrutinee_reads_the_familys_bounds() {
+    let nested = |some: &str, none: &str| {
+        format!(
+            "\
+{OPTION}
+LET o = (Option.Some (Option.Some 2))
+PRINT (MATCH o UNDER Option WITH #{{
+  None: (0)
+  _: (MATCH it UNDER Option WITH #{{
+    Some: ({some})
+    None: ({none})
+  }})
+}})"
+        )
+    };
+    assert_eq!(
+        run(&nested("it + 1", "0")),
+        "load: <test>:6:11: no overload of `_ + _` admits these arguments:\n  \
+         Any, which can never satisfy Number\n  \
+         `it` at <test>:6:12 is read at a type that hides what it holds"
+    );
+    assert_eq!(run(&nested("\"some\"", "\"none\"")), "some");
+}
+
+#[test]
+fn an_applied_clause_reads_an_arm_at_the_applications_payload() {
+    let program = "\
+LET o = (Option.Some 2)
+PRINT (MATCH o UNDER (Option {Elem = Number}) WITH #{
+  Some: (it + 1)
+  None: (0)
+})";
+    assert_eq!(run(&format!("{OPTION}\n{program}")), "3");
 }

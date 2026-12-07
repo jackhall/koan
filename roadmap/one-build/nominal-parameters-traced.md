@@ -31,8 +31,8 @@ module `USE` takes:
 SIG Holder FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE strs = ((LET zero = "a"))
 EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Holder) -> Any = #(NEEDS m.zero)
-EXPR #(GO rr :{c :Holder}) -> Any = #(USE rr.c)
+EXPR #(USE m :Holder) -> Number = #(NEEDS m.zero)
+EXPR #(GO rr :{c :Holder}) -> Number = #(USE rr.c)
 PRINT "start"
 PRINT (GO {c = strs})
 ```
@@ -47,7 +47,7 @@ refused at load (`no overload of ECHO _ admits this argument`):
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = #(elem.zero)
 MODULE ints = ((LET zero = 0))
-EXPR #(GO rr :{c :Counter}) -> Any = #(ECHO rr.c)
+EXPR #(GO rr :{c :Counter}) -> Number = #(ECHO rr.c)
 PRINT (GO {c = ints})
 ```
 

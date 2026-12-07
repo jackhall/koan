@@ -65,8 +65,8 @@ pub use circular::{Binding, Circular, CodeView, FunctionIdentity, Resolved, bind
 #[cfg(test)]
 pub use crossing::{ADOPTED, COPIED, EXIT_WALKS, PARTS_ENTERED, PARTS_SKIPPED};
 pub use crossing::{
-    COPY_RATIO, adopt_value, copy_beside, copy_severed, cross, cross_here, cross_view,
-    cross_view_against, cross_views, verdict,
+    COPY_RATIO, adopt_value, copy_severed, cross, cross_here, cross_view, cross_view_against,
+    cross_views, verdict,
 };
 #[cfg(debug_assertions)]
 pub use crossing::{check_habitat, check_pinned_habitat};
@@ -89,8 +89,9 @@ pub(crate) use settled::stamp_knot;
 #[cfg(test)]
 pub(crate) use surface::TARGETS;
 pub use surface::{
-    PartPath, PathSegment, Restamping, Retype, Seen, Surface, applications, fit_solution,
-    pinned_at_fit, retype_target, retype_target_as, retyped_to, retypes_by_header, under, unknown,
+    PartPath, PathSegment, Restamping, Retype, Seen, Surface, applications, erasing, fit_solution,
+    held_opaque, pinned_at_fit, retype_target, retype_target_as, retyped_to, retypes_by_header,
+    under, unknown,
 };
 pub use tagged::Tagged;
 #[cfg(test)]

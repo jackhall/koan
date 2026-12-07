@@ -107,7 +107,7 @@ index into it.
 
 [`Program`](record.rs) is what a loaded program's steps read, at `'graph`: the
 top level's shape, the builtin table, the type tiers and the interner, the
-evaluator's step, the output sinks and the builtin image's `Result` and `Error` unions. It rests in program storage beside the table, written through
+evaluator's step, the output sinks, the builtin image's `Result` union and its `Fault` nominal. It rests in program storage beside the table, written through
 `cellgraph`'s [`Storage`](../memory/README.md#two-tiers-and-why-the-boundary-falls-where-it-does)
 writer, so every step names it by a `'graph` borrow that crosses at no price.
 The builtin table is there for the same reason: it is covariant in its cell
@@ -120,8 +120,7 @@ environment.
 step: it is a function the [evaluation stack](#the-evaluation-stack) calls on
 one node in flight, handed the step, the node and what was last delivered to
 it, and it answers with what the node needs next — a part evaluated, a block
-run, a frame it spawned and waits on, a tail, a kept cell read beside, its
-value or a fault. What the node means is the evaluator's; where each piece
+run, a frame it spawned and waits on, a tail, its value or a fault. What the node means is the evaluator's; where each piece
 runs, and what the cell ends with, is this module's. That keeps evaluating an
 expression dispatch's, and everything in this module below it free of
 expression forms. `Program::evaluate` is the door a top-level statement's
@@ -231,8 +230,8 @@ interpreter binary does, re-raising a panic on that thread as its own.
 
 [`run`](body.rs) is the one step every cell runs: the top level, every called
 body, the code every `EVAL` runs, and a top-level statement's evaluation. A
-block — a hoisted operand, a `USING … SCOPE` body, a `MATCH` or `TRY` arm, a
-`TRY` or `CATCH` body — runs inside the step of the cell that reaches it, on
+block — a hoisted operand, a `USING … SCOPE` body, a `MATCH` arm, an `EXCEPT`
+block — runs inside the step of the cell that reaches it, on
 its [evaluation stack](#the-evaluation-stack). Its state is the activation,
 the next unit, and the stage it parked at. It claims nothing ahead, ties and
 binds each unit itself, and no unit has a cell of its own: a cell per unit
@@ -424,9 +423,7 @@ instruction:
   below;
 - **a tail**: the node is in tail position and its call keeps the contract, so
   the cell ends by hopping into the callee's frame, and everything below the
-  node dies with it;
-- **beside**: a `TRY` or `CATCH` reads a kept cell, and the cell is entered
-  again beside it with the stack as it stands.
+  node dies with it.
 
 Every node carries the `Use` it would have been asked with, read relative to the
 cell (`Use::within`): a part asked with `Forwards` by a node bound for the loop
@@ -439,7 +436,7 @@ frame's home, and anything else at the frame's `'here` — while everything the
 evaluation allocates on the way stays at the frame's `'here`.
 
 A fault is delivered down the stack like a value: a node receiving one ends
-with it, a runner stops its block with it, and a `TRY` or `CATCH` catches it.
+with it, and a runner stops its block with it.
 What reaches the bottom ends the cell. Only the bottom owes anything: the
 frame's runner holds its value to the contract, crosses its barrier, adopts
 what leaves a caching body and lays its trace line, so a value or a fault
@@ -614,9 +611,11 @@ through the part closes under what the part holds.
 
 A running program's refusals are **faults**: an evaluation, a frame and a block
 each finish with a value or a fault, and a fault is no koan value. User code
-raises none — a function that can fail returns a `Result` — so nothing in the
-language reads a fault between its raise and where it is caught, and it
-travels as the runtime's own: a [`Fault`](../scope/README.md#faults), one of a
+raises none — a function that can fail returns a `Result` — and nothing in
+the language catches one: a fault stops the program. The one refusal a program
+reads is the one an `EVAL`'s entry makes of its code before any of it runs,
+which an `EXCEPT` block takes as a `Fault` value ([running code](#running-code)).
+A fault travels as the runtime's own: a [`Fault`](../scope/README.md#faults), one of a
 closed set of kinds, each carrying structured fields — types, names, code, or
 a value, which lies in a frame the fault keeps — and no rendered text. A
 refusal the build reaches while the program runs — an `EVAL`'s written
@@ -640,16 +639,13 @@ lies inside it — the fault, a link of the same region, or the kept cell below.
 A tree cell that ends with a fault is not released: its region header holds
 its link, and its consumer is handed a brand-free handle of it; a tenant owns
 no region and is released as ever. So the kept regions hold the fault's
-values and what its trace names, until a `TRY` or a `CATCH`
-[catches](../dispatch/README.md#catching) the fault — copying them into the
-`Error` it builds, then releasing each kept cell — or the host drops the
-uncaught outcome holding it. Only frames live at the raise are kept, and a
+values and what its trace names, until the host drops the uncaught outcome
+holding it. Only frames live at the raise are kept, and a
 [`release`](../../cellgraph/README.md#verbs) outlives its call until the tree
-cells under it dispose, so the catcher releases them in any order, and a tail
-loop's loop cell stays whole and undisposed under its kept hop. A reader walks
-the links through the scheduler's read doors, at a brand of its own — the host
-between steps, a catcher in a step entered beside each kept cell
-([kept cells](../scheduler/README.md#faults)) — and never pins a kept cell: a
+cells under it dispose, so the drop releases them in any order, and a tail
+loop's loop cell stays whole and undisposed under its kept hop. The host walks
+the links through the scheduler's read doors between steps, at a brand of its
+own ([kept cells](../scheduler/README.md#faults)), and never pins a kept cell: a
 pin would fold its region into the reader when released.
 A fault leaving a caching body has its types and its values adopted into the
 region at the exit it leaves by, as a value does ([`Exit`](exit.rs)).
@@ -723,6 +719,13 @@ evaluator checks. The frame owes the type the `EVAL` declares, as a called
 frame owes its return ([frames](#frames-contracts-and-tails)), and reads
 nothing of the scope the `EVAL` is written in but those names, so code fills no
 hole from the frame that runs it ([building code](../scope/README.md#building-code)).
+Each refusal the frame makes of its code at its entry, before any of it runs —
+an unbound or unfilled name, an overlap, a shape's own error — is an **entry
+refusal** (`EntryRefusal`): `unbound` hands it back located at the hole a shape
+first reads (`Shapes::first_read`), and the frame lays it as its outermost link
+(`Inner::Entry`), so an `EVAL … EXCEPT` reads it off its frame's fault in
+place, or `eval` refuses a written quote's synchronously, and builds the
+`Fault` value its block takes ([catching](../dispatch/README.md#catching)).
 
 **Running untraced code.** A call of a function whose body is untraced code
 ([building code](../scope/README.md#building-code)) runs that code as an `EVAL`

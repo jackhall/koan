@@ -52,7 +52,7 @@ LET g = (FN :{x :Number} -> Number = #(f {x = x}))",
 
 const CAPTURING: &str = "\
 LET xs = [1 2]
-LET f = (FN :{x :Number} -> Any = #(xs))
+LET f = (FN :{x :Number} -> :(LIST OF Number) = #(xs))
 LET g = (FN :{x :Number} -> Number = #(x))";
 
 #[test]

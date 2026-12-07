@@ -32,7 +32,7 @@ refuses as "this type expression is not supported", since
   signature. Over a module name a bind site binds, such as a module parameter
   of the enclosing body, it is a type written over that name and answered in
   each `BoundInstance` of its bind site: a body of
-  `EXPR #(KEEP m :Counter) -> Any` reading `LET n :(TYPE OF m) = m` then
+  `EXPR #(KEEP m :Counter) -> Number` reading `LET n :(TYPE OF m) = m` then
   `n.zero` loads, and `KEEP` of a module whose `zero` is `0` returns `0`.
   Elsewhere the load refuses it.
 
@@ -67,7 +67,7 @@ refuses as "this type expression is not supported", since
 - *`TYPE OF` over a parameter whose declared type names a type a run binds —
   decided.* It is that declared type, as the second criterion says, spelled
   through an alias or not. Inside
-  `EXPR FOR ALL #[Outer] #(WRAP x :Outer) -> Any`, a `LET Al = Outer` names
+  `EXPR FOR ALL #[Outer] #(WRAP x :Outer) -> Outer`, a `LET Al = Outer` names
   no binding of its own
   ([which binders are names](../../design/binding-graph.md#which-bind-site-owns-a-question)),
   so `EXPR #(SAME elem :Al) -> :(TYPE OF elem) = #(elem)` returns `Outer` as
@@ -89,16 +89,16 @@ refuses as "this type expression is not supported", since
   `EXPR #(FIXED elem :NumCounter) -> elem.Carrier = #(elem.zero)` reads the
   pin `Number`. A head whose types read a `:Type` parameter of its own is
   quantified, decided by its syntax, and read only at the head of a call
-  ([`Any` is opaque](opaque-any.md)). Settled when this item is planned over
+  ([a `:Type` parameter's variable](../../src/elaborate/README.md#a-head-reading-its-parameters)). Settled when this item is planned over
   the binding graph.
 
 ## Dependencies
 
 Pins over a callable's own variables, which a hidden variable's desugaring
-rests on, have shipped. [`Any` is opaque](opaque-any.md) adds the first
-variable a head's read of its own parameter puts in the head's group, a
-variable a `:Type` parameter's slot binds, and this item's reads join that
-group.
+rests on, have shipped, and so has the first variable a head's read of its
+own parameter puts in the head's group, a variable a `:Type` parameter's slot
+binds ([a head reading its parameters](../../src/elaborate/README.md#a-head-reading-its-parameters));
+this item's reads join that group.
 
 **Requires:** none.
 

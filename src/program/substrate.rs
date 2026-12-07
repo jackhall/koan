@@ -236,8 +236,8 @@ fn below<V>(link: &Link<'_, V>) -> Option<KeptCell> {
     loop {
         match link.inner {
             Inner::Link(inner) => link = inner,
-            Inner::Below { kept, .. } => return Some(kept),
-            Inner::Fault(_) => return None,
+            Inner::Below(kept) => return Some(kept),
+            Inner::Fault(_) | Inner::Entry(_) => return None,
         }
     }
 }
@@ -457,11 +457,7 @@ impl CellSubstrate {
                         walked,
                         builtins,
                         tiers,
-                        (
-                            builtin_image::RESULT,
-                            builtin_image::ERROR,
-                            builtin_image::ERROR_VARIANTS,
-                        ),
+                        (builtin_image::RESULT, builtin_image::FAULT),
                         &owner.symbols,
                         (L::evaluator(), super::compose::composed::<L>),
                         output,

@@ -22,9 +22,9 @@ use crate::memory::BumpVec;
 use crate::memory::Lays;
 use crate::scope::KeyedEntry;
 use crate::scope::{
-    Address, Answer, Arms, BinderAt, BodyShape, Born, Cut, DerivedId, DerivedTerm, Frontier,
-    Holder, Identity, InstanceRead, Mark, Narrowing, Noted, OpenKind, OpenMark, Pick, Points,
-    Posed, Question, Restamp, Route, Segment, ShapeKind, Site, SiteQuestion, Slot, Static,
+    Address, Answer, Arms, BinderAt, BodyShape, Born, Contribution, Cut, DerivedId, DerivedTerm,
+    Frontier, Holder, Identity, InstanceRead, Mark, Narrowing, Noted, OpenKind, OpenMark, Pick,
+    Points, Posed, Question, Restamp, Route, Segment, ShapeKind, Site, SiteQuestion, Slot, Static,
     StaticCallable, StaticInstance, StaticRegistered, StaticType, Store, Traced, Tree, Typed,
     UnitFacts, UnitId, Unknown, UseStatics, in_body_of,
 };
@@ -789,7 +789,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         &mut self,
         level: usize,
         index: usize,
-        contributions: &'o [StaticType<'o>],
+        contributions: &'o [Contribution<'o>],
     ) {
         let tag = self.innermost();
         let at = &mut self.chain[level].uses[index];
@@ -917,7 +917,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         &mut self,
         level: usize,
         site: Site,
-        contributions: &'o [StaticType<'o>],
+        contributions: &'o [Contribution<'o>],
     ) {
         let tag = self.innermost();
         let index = self.chain[level].named.len();
@@ -1215,7 +1215,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Whether a value binder of static type `typed` is a module binder: a signature, an
-    /// application of one, a meet of those, or a variable bounded by either.
+    /// application of one, a meet or a union of those, or a variable bounded by any of them.
     fn holds_module(&self, typed: Interval) -> bool {
         let types = self.types;
         // Only a variable's own node is read as a variable, so a type built over one is no module.
@@ -1240,13 +1240,31 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         .is_some()
                 });
             }
-            _ => node
-                .rigid_bound()
-                .and_then(|bound| match judge::closed_type_node(types, bound) {
-                    TypeNode::Signature { .. } => Some(bound),
-                    TypeNode::SignatureApply { signature, .. } => Some(signature),
-                    _ => None,
-                }),
+            TypeNode::Union { members } => {
+                return members.iter().all(|member| self.declares_schema(member));
+            }
+            _ => {
+                return node
+                    .rigid_bound()
+                    .is_some_and(|bound| self.declares_schema(bound.into()));
+            }
+        };
+        signature
+            .and_then(|signature| schema_of(signature, types))
+            .is_some()
+    }
+
+    /// Whether the closed `ty` is a signature, an application of one or a union of those, each
+    /// with the schema a module binder's reads go through.
+    fn declares_schema(&self, ty: Parametric) -> bool {
+        let types = self.types;
+        let signature = match judge::node_unless_variable(types, ty) {
+            Some(TypeNode::Signature { .. }) => judge::static_of(types, ty),
+            Some(TypeNode::SignatureApply { signature, .. }) => Some(signature),
+            Some(TypeNode::Union { members }) => {
+                return members.iter().all(|member| self.declares_schema(member));
+            }
+            _ => None,
         };
         signature
             .and_then(|signature| schema_of(signature, types))

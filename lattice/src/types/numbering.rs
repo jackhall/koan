@@ -36,15 +36,22 @@ use super::walk::unary::{Visit, visit, visit_free_quantified};
 use crate::symbols::BinderSymbol;
 
 /// The declaration indices of a group bounded by `bounds`, in group order, numbered over
-/// `positions`, the types the scheme binds in the order its doors walk them.
+/// `positions`, the types the scheme binds in the order its doors walk them. A variable a slot
+/// binds (`binding`, by declaration index; empty for none) occurs at that slot, before its type.
 pub(super) fn group_order<'s, 't>(
     types: &TypeChain<'t, impl Habitat<'t>>,
     scratch: BumpAllocator<'s>,
     bounds: &[KType],
+    binding: &[Option<u16>],
     positions: &[Linked<'t>],
 ) -> BumpVec<'s, usize> {
     let mut numbering = Numbering::new(scratch, bounds.len());
-    for position in positions {
+    for (at, position) in positions.iter().enumerate() {
+        for (index, slot) in binding.iter().enumerate() {
+            if slot.is_some_and(|slot| usize::from(slot) == at) {
+                numbering.number(index);
+            }
+        }
         numbering.walk(scratch, position);
     }
     let settled = settle(types, scratch, bounds, positions, numbering);

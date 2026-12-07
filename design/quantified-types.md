@@ -462,8 +462,6 @@ lattice, not an unknown type, so nothing here is checked by consistency.
   — a body returning a value it builds at the name.
 - [What a `FOR ALL` group states of its names](../roadmap/types/group-constraints.md)
   — the constraints a group declares, past one upper bound.
-- [`Any` is opaque](../roadmap/types/opaque-any.md) — a `FOR ALL` name in
-  place of a slot declared `Any`, and a name bound to `Any` opaque.
 - [Unplanned work](../roadmap/types/README.md#unplanned-work) — a head
   projecting a `FOR ALL` name, and a use's candidates checked for coverage at
   load.

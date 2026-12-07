@@ -379,7 +379,7 @@ fn an_opaque_view_keeps_a_pin() {
 const KEYWORDED: &str = "\
 SIG Boxes = #[(EXPR #(BOX _ :Number) -> :(LIST OF Number))]
 SIG Stack FOR ALL #[Elt] = #[(EXPR #(PUSH _ :Elt) -> :(LIST OF Elt))]
-MODULE two = ((EXPR #(BOX x :Number) -> :(LIST OF Number) = #([x])) (EXPR #(BOX x :Any) -> :(LIST OF Number) = #([0])) (EXPR #(BOX x :Str) -> :(LIST OF Str) = #([x])) (EXPR #(UNBOX x :Number) -> Number = #(x)))
+MODULE two = ((EXPR #(BOX x :Number) -> :(LIST OF Number) = #([x])) (EXPR FOR ALL #[Elt] #(BOX x :Elt) -> :(LIST OF Number) = #([0])) (EXPR #(BOX x :Str) -> :(LIST OF Str) = #([x])) (EXPR #(UNBOX x :Number) -> Number = #(x)))
 MODULE one = (EXPR #(PUSH x :Number) -> :(LIST OF Number) = #([x]))";
 
 #[test]
@@ -395,7 +395,7 @@ fn a_view_carries_the_overload_each_keyworded_member_picks() {
             let boxes = declared(fixture, activation, "Boxes");
             let view = ascribe(writer, Value::Knotted(two), boxes, None, types, scratch)
                 .unwrap_or_else(|error| panic!("`two` satisfies `Boxes`: {error:?}"));
-            // `BOX _ :Str` covers no member, `BOX _ :Any` is outranked by `BOX _ :Number`, and
+            // `BOX _ :Str` covers no member, `BOX _ :Elt` is outranked by `BOX _ :Number`, and
             // `UNBOX` sits at another key.
             let carried = layout::registrations(Value::Knotted(view), types, scratch);
             assert_eq!(carried.len(), 1, "the one overload `Boxes` picks");

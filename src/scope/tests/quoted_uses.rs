@@ -133,8 +133,8 @@ fn refusal(source: &str) -> (String, String) {
 
 #[test]
 fn an_unmarked_use_lists_the_builtins_its_codes_registrations_and_its_hole() {
-    let source = "EXPR #(GREET x :Any) -> Any = #(x)
-LET q = #((EXPR #(GREET y :Any) -> Any = #(y)) (GREET 1) (PRINT 2))";
+    let source = "EXPR #(GREET x :Number) -> Number = #(x)
+LET q = #((EXPR #(GREET y :Number) -> Number = #(y)) (GREET 1) (PRINT 2))";
     built(source, |fixture, shape| {
         let code = code(shape, 1);
         let own = code.registrations()[0].slot;
@@ -197,7 +197,7 @@ fn a_hole_a_use_selects_from_alone_is_required() {
 
 #[test]
 fn a_written_use_resolves_where_the_quote_is_written() {
-    let source = "EXPR #(GREET x :Any) -> Any = #(x)
+    let source = "EXPR #(GREET x :Number) -> Number = #(x)
 LET q = #(PRINT $(GREET 1) $(PRINT 2))";
     built(source, |fixture, shape| {
         let registration = shape.registrations()[0].slot;
@@ -223,7 +223,7 @@ LET q = #(PRINT $(GREET 1) $(PRINT 2))";
     for source in [
         "LET q = #(PRINT $(GREET 1))",
         // The code's own registration is not where the quote is written.
-        "LET q = #((EXPR #(GREET y :Any) -> Any = #(y)) (PRINT $(GREET 1)))",
+        "LET q = #((EXPR #(GREET y :Number) -> Number = #(y)) (PRINT $(GREET 1)))",
         // A code that cannot be built still resolves its `$` uses where it is written.
         "LET q = #((LET x = 1) (LET x = 2) (PRINT $(GREET 1)))",
     ] {
@@ -291,12 +291,12 @@ fn a_built_use_is_its_key_offered_where_the_code_is_built() {
 fn a_built_use_lists_its_codes_registrations_beside_its_offered_key() {
     for (source, registered) in [
         (
-            "LET q = #((EXPR #(GREET y :Any) -> Any = #(y)) (PRINT \\(GREET 1)))",
+            "LET q = #((EXPR #(GREET y :Number) -> Number = #(y)) (PRINT \\(GREET 1)))",
             true,
         ),
         // A registration written after the use is not seen by it.
         (
-            "LET q = #((PRINT \\(GREET 1)) (EXPR #(GREET y :Any) -> Any = #(y)))",
+            "LET q = #((PRINT \\(GREET 1)) (EXPR #(GREET y :Number) -> Number = #(y)))",
             false,
         ),
     ] {
@@ -440,7 +440,7 @@ fn a_mark_over_a_hoisting_run_reaches_the_block_the_run_becomes() {
 
 #[test]
 fn the_not_of_an_unequal_pair_is_always_the_builtins() {
-    let source = "EXPR #(NOT x :Any) -> Any = #(x)
+    let source = "EXPR #(NOT x :Number) -> Number = #(x)
 OP #(==) OVER Number = #(left)
 LET r = (1 != 2)
 LET q = #($(a != b))
@@ -471,8 +471,8 @@ LET s = (NOT 1)";
 
 #[test]
 fn an_eval_offers_each_needed_key_as_a_use_written_there_lists_it() {
-    let source = "EXPR #(GREET x :Any) -> Any = #(x)
-LET twice = (FN :{body :(Expression NEEDING #[(GREET _) (PRINT _)])} -> Any = #(EVAL body -> Any))";
+    let source = "EXPR #(GREET x :Number) -> Number = #(x)
+LET twice = (FN :{body :(Expression NEEDING #[(GREET _) (PRINT _)])} -> Number = #(EVAL body -> Number))";
     built(source, |fixture, shape| {
         let lambda = node(&shape.body()[1].parts[3].value);
         let body = shape
@@ -490,8 +490,8 @@ LET twice = (FN :{body :(Expression NEEDING #[(GREET _) (PRINT _)])} -> Any = #(
         assert!(builtin_only(print));
     });
     let (at, message) = refusal(
-        "LET twice = (FN :{body :(Expression NEEDING #[(GREET _)])} -> Any = #(EVAL body -> Any))",
+        "LET twice = (FN :{body :(Expression NEEDING #[(GREET _)])} -> Number = #(EVAL body -> Number))",
     );
     assert_eq!(message, "`GREET _` has no overload visible here");
-    assert_eq!(at, "(EVAL body -> Any)");
+    assert_eq!(at, "(EVAL body -> Number)");
 }

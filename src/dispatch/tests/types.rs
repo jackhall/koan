@@ -190,7 +190,8 @@ fn a_value_position_type_is_closed() {
 
 #[test]
 fn a_for_all_name_is_its_lexical_variable() {
-    let source = "EXPR FOR ALL #[Held Unused] #(FUN x :(LIST OF Held)) -> Any = #(:(LIST OF Held))";
+    let source =
+        "EXPR FOR ALL #[Held Unused] #(FUN x :(LIST OF Held)) -> Type = #(:(LIST OF Held))";
     loaded(source, |program| {
         let (facts, body) = (program.facts(), registered(program));
         let bump = Bump::new();
@@ -261,7 +262,7 @@ fn a_for_all_name_one_slot_reads_is_rigid_in_the_body() {
 #[test]
 fn a_type_parameter_is_a_rigid_variable() {
     loaded(
-        "EXPR #(MAKESET Elt :Type) -> Any = #(:(LIST OF Elt))",
+        "EXPR #(MAKESET Elt :Type) -> Type = #(:(LIST OF Elt))",
         |program| {
             let body = registered(program);
             let bump = Bump::new();
@@ -276,7 +277,7 @@ fn a_type_parameter_is_a_rigid_variable() {
 #[test]
 fn an_outer_for_all_name_keeps_its_level_in_an_inner_body() {
     let source = "EXPR FOR ALL #[Ay] #(FUN x :Ay) -> Ay = \
-                  #(\n  EXPR FOR ALL #[Be] #(GEN y :Be) -> Any = #(:(MAP Ay -> Be))\n  x\n)";
+                  #(\n  EXPR FOR ALL #[Be] #(GEN y :Be) -> Type = #(:(MAP Ay -> Be))\n  x\n)";
     loaded(source, |program| {
         let inner = nested(registered(program), ShapeKind::Callable);
         let bump = Bump::new();
@@ -417,7 +418,7 @@ fn a_dollar_name_crossing_into_code_is_the_encloser_s_name() {
 /// function type over the name reads its lexical variable, and a meet of closed types is closed.
 #[test]
 fn a_meet_over_a_run_bound_name_is_a_derived_name() {
-    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = #(\
+    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Type = #(\
                   (:(Elt & Number)) \
                   (:(FN :{y :Number, z :Elt} -> Number)) \
                   (:(Number & Str)))";
@@ -466,7 +467,7 @@ fn a_meet_over_a_run_bound_name_is_a_derived_name() {
 /// reader of it is rigid over that name, waiting on the name its declaration reads.
 #[test]
 fn a_nominal_over_a_run_bound_type_is_rigid_over_a_derived_name() {
-    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = #(\
+    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Type = #(\
                   (NEWTYPE Boxed = :{v :Elt}) \
                   (:(LIST OF Boxed)))";
     loaded(source, |program| {
@@ -489,7 +490,7 @@ fn a_nominal_over_a_run_bound_type_is_rigid_over_a_derived_name() {
 #[test]
 fn a_callable_and_its_registration_are_typed_at_load() {
     let source = "LET near = FN EXPR #(NEAR x :Number) -> Number = #(x)\n\
-                  EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = #(FN :{y :Elt} -> Elt = #(y))";
+                  EXPR FOR ALL #[Elt] #(FUN x :Elt) -> :(FN :{y :Elt} -> Elt) = #(FN :{y :Elt} -> Elt = #(y))";
     loaded(source, |program| {
         let (facts, shape) = (program.facts(), program.shape());
         let bump = Bump::new();
@@ -573,7 +574,7 @@ fn a_closed_type_that_does_not_elaborate_refuses_the_load() {
     for (source, at) in [
         ("NEWTYPE Bad = :(Number.z)", ":(Number.z)"),
         ("LET t = :(LIST OF Number.z)", "Number.z"),
-        ("LET f = (FN :{} -> Any = #(:(Number.z)))", ":(Number.z)"),
+        ("LET f = (FN :{} -> Type = #(:(Number.z)))", ":(Number.z)"),
     ] {
         let error = refused(source);
         let column = source.find(at).expect("the spelling is in the source") + 1;
@@ -618,7 +619,7 @@ fn a_guard_written_twice_refuses_the_arm_set() {
         "MATCH 1 WITH #{Number: (1), :(Number): (2)}",
         "LET Num = Number\nMATCH 1 WITH #{Num: (1), Number: (2)}",
         "MATCH 1 WITH #{:(Number | Str): (1), :(Str | Number): (2)}",
-        "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = \
+        "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Number = \
          #(MATCH x WITH #{Elt: (1), :(Elt): (2)})",
     ] {
         let error = refused(source);
@@ -634,7 +635,7 @@ fn a_guard_written_twice_refuses_the_arm_set() {
 
 #[test]
 fn an_enclosing_for_all_name_keeps_its_level_along_the_chain() {
-    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = \
+    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> :(FN :{y :Elt} -> Elt) = \
                   #(FN :{y :Elt} -> Elt = #(:(LIST OF Elt)))";
     loaded(source, |program| {
         let facts = program.facts();
@@ -731,8 +732,8 @@ fn a_path_through_a_module_name_is_one_variable_past_every_name_level() {
 #[test]
 fn a_path_through_a_parameter_reads_through_its_declared_application() {
     let source = "SIG Mapper FOR ALL #[Carrier] = #[(VAL seed :Carrier)]\n\
-                  LET f = (FN :{p :Mapper} -> Any = \
-                  #(LET g = (FN :{x :(p.Carrier)} -> Any = #(x))))";
+                  LET f = (FN :{p :Mapper} -> Number = \
+                  #((LET g = (FN :{x :(p.Carrier)} -> Number = #(1))) (0)))";
     loaded(source, |program| {
         let facts = program.facts();
         let body = birth(program, "f");
@@ -762,7 +763,7 @@ fn a_path_through_a_parameter_reads_through_its_declared_application() {
 fn a_path_through_an_annotated_binder_reads_after_the_binders() {
     let source = "SIG Counter FOR ALL #[Carrier] = \
                   #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]\n\
-                  EXPR FOR ALL #[Elt] #(WRAP x :Elt AND mk :(FN :{} -> Counter)) -> Any = #(\n  \
+                  EXPR FOR ALL #[Elt] #(WRAP x :Elt AND mk :(FN :{} -> Counter)) -> Elt = #(\n  \
                   LET Items = :(LIST OF Elt)\n  \
                   LET n :(Counter WITH {Carrier = Items}) = (mk {})\n  \
                   LET Holder = :{b :(n.Carrier)}\n  x\n)";
@@ -831,7 +832,7 @@ fn unknown_at(program: &Program<'_>, shape: &BodyShape<'_>, name: &str) -> Unkno
 
 #[test]
 fn a_cell_over_a_for_all_name_waits_on_its_callable_s_slot() {
-    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = #(:(LIST OF Elt))";
+    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Type = #(:(LIST OF Elt))";
     loaded(source, |program| {
         let body = registered(program);
         assert_eq!(
@@ -846,7 +847,7 @@ fn a_cell_that_reads_no_unknown_is_fixed() {
     loaded("LET t = :(LIST OF Number)", |program| {
         assert!(only_frontier(program.facts(), program.shape()).is_empty());
     });
-    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = #(:(LIST OF Number))";
+    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Type = #(:(LIST OF Number))";
     loaded(source, |program| {
         assert!(only_frontier(program.facts(), registered(program)).is_empty());
     });
@@ -855,7 +856,7 @@ fn a_cell_that_reads_no_unknown_is_fixed() {
 #[test]
 fn an_inner_cell_over_an_outer_name_waits_on_the_outer_slot() {
     let source = "EXPR FOR ALL #[Ay] #(FUN x :Ay) -> Ay = \
-                  #(\n  EXPR FOR ALL #[Be] #(GEN y :Be) -> Any = #(:(MAP Ay -> Be))\n  x\n)";
+                  #(\n  EXPR FOR ALL #[Be] #(GEN y :Be) -> Type = #(:(MAP Ay -> Be))\n  x\n)";
     loaded(source, |program| {
         let facts = program.facts();
         let outer = registered(program);
@@ -876,8 +877,8 @@ fn an_inner_cell_over_an_outer_name_waits_on_the_outer_slot() {
 #[test]
 fn sibling_bodies_numbering_their_names_alike_wait_on_distinct_unknowns() {
     let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Elt = #(\n  \
-                  EXPR FOR ALL #[Ay] #(GEN a :Ay) -> Any = #(:(LIST OF Ay))\n  \
-                  EXPR FOR ALL #[Be] #(HOLD b :Be) -> Any = #(:(LIST OF Be))\n  \
+                  EXPR FOR ALL #[Ay] #(GEN a :Ay) -> Type = #(:(LIST OF Ay))\n  \
+                  EXPR FOR ALL #[Be] #(HOLD b :Be) -> Type = #(:(LIST OF Be))\n  \
                   x\n)";
     loaded(source, |program| {
         let facts = program.facts();
@@ -907,7 +908,7 @@ fn sibling_bodies_numbering_their_names_alike_wait_on_distinct_unknowns() {
 /// binder's own, and its reader waits on both.
 #[test]
 fn a_type_binder_over_a_run_bound_name_waits_on_it_and_its_reader_on_both() {
-    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = #(\
+    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Type = #(\
                   (NEWTYPE Boxed = :{v :Elt}) \
                   (:(LIST OF Boxed)))";
     loaded(source, |program| {
@@ -926,7 +927,7 @@ fn a_type_binder_over_a_run_bound_name_waits_on_it_and_its_reader_on_both() {
 
 #[test]
 fn a_meet_over_a_for_all_name_waits_on_it() {
-    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Any = #(:(Elt & Number))";
+    let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> Type = #(:(Elt & Number))";
     loaded(source, |program| {
         let body = registered(program);
         assert_eq!(

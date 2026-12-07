@@ -79,7 +79,7 @@ fn leaf_binder<'graph>(
 
 #[test]
 fn a_view_over_a_parameter_reads_back_a_leaf_on_the_parameter() {
-    let source = format!("{COUNTER}LET seal = (FN :{{m :Counter}} -> Any = #(m :| Counter))");
+    let source = format!("{COUNTER}LET seal = (FN :{{m :Counter}} -> Counter = #(m :| Counter))");
     loaded(&source, |program| {
         let seal = body(program, program.shape(), "seal");
         let tree = statement_tree(program, seal, 0);
@@ -90,8 +90,8 @@ fn a_view_over_a_parameter_reads_back_a_leaf_on_the_parameter() {
 #[test]
 fn a_view_over_a_capture_reads_back_the_leaf_its_source_is() {
     let source = format!(
-        "{COUNTER}LET outer = (FN :{{m :Counter}} -> Any = #(\
-         (LET inner = (FN :{{}} -> Any = #(m :| Counter))) (inner {{}})))"
+        "{COUNTER}LET outer = (FN :{{m :Counter}} -> Counter = #(\
+         (LET inner = (FN :{{}} -> Counter = #(m :| Counter))) (inner {{}})))"
     );
     loaded(&source, |program| {
         let outer = body(program, program.shape(), "outer");
@@ -104,7 +104,7 @@ fn a_view_over_a_capture_reads_back_the_leaf_its_source_is() {
 #[test]
 fn a_view_over_a_local_reads_back_a_leaf_on_its_let() {
     let source = format!(
-        "{COUNTER}LET f = (FN :{{g :(FN :{{}} -> Any)}} -> Any = #(\
+        "{COUNTER}LET f = (FN :{{g :(FN :{{}} -> Counter)}} -> Counter = #(\
          (LET local = (g {{}})) (local :| Counter)))"
     );
     loaded(&source, |program| {
@@ -116,8 +116,9 @@ fn a_view_over_a_local_reads_back_a_leaf_on_its_let() {
 
 #[test]
 fn a_view_over_an_expression_no_binder_names_reads_back_unnamed() {
-    let source =
-        format!("{COUNTER}LET f = (FN :{{g :(FN :{{}} -> Any)}} -> Any = #((g {{}}) :| Counter))");
+    let source = format!(
+        "{COUNTER}LET f = (FN :{{g :(FN :{{}} -> Counter)}} -> Counter = #((g {{}}) :| Counter))"
+    );
     loaded(&source, |program| {
         let f = body(program, program.shape(), "f");
         let tree = statement_tree(program, f, 0);
@@ -193,7 +194,7 @@ fn view_digest(program: &Program<'_>, name: &str) -> String {
 #[test]
 fn a_call_unfolds_into_the_tree_its_function_builds() {
     let source = format!(
-        "{ORDERED}EXPR #(MAKESET elem :Ordered) -> Module = #(\n  \
+        "{ORDERED}EXPR #(MAKESET elem :Ordered) -> Sample = #(\n  \
          MODULE built OVER #[elem] = (LET sample = (elem.compare)))\n\
          LET a = ((MAKESET asc) :| Sample)\n\
          LET b = ((MAKESET asc) :| Sample)\n\
@@ -221,7 +222,7 @@ fn a_call_unfolds_into_the_tree_its_function_builds() {
 #[test]
 fn a_functor_that_ignores_its_argument_builds_one_tree() {
     let source = format!(
-        "{ORDERED}EXPR #(CONSTANT elem :Ordered) -> Module = #(\n  \
+        "{ORDERED}EXPR #(CONSTANT elem :Ordered) -> Sample = #(\n  \
          MODULE built = (LET sample = 1))\n\
          LET a = ((CONSTANT asc) :| Sample)\n\
          LET b = ((CONSTANT desc) :| Sample)"
@@ -238,7 +239,7 @@ fn a_functor_that_ignores_its_argument_builds_one_tree() {
 #[test]
 fn a_leaf_a_call_binds_is_keyed_on_its_arguments() {
     let source = format!(
-        "{ORDERED}EXPR #(BUILD elem :Ordered) -> Module = #(\n  \
+        "{ORDERED}EXPR #(BUILD elem :Ordered) -> Zeroed = #(\n  \
          (LET start = elem.compare)\n  \
          (MODULE built OVER #[start] = (LET zero = start))\n  \
          (built :| Zeroed))\n\
@@ -260,7 +261,7 @@ fn a_leaf_a_call_binds_is_keyed_on_its_arguments() {
 #[test]
 fn a_recursive_functor_never_unfolds_whichever_is_called_first() {
     let looping = format!(
-        "{ORDERED}EXPR #(LOOP elem :Ordered) -> Module = #(LOOP elem)\n\
+        "{ORDERED}EXPR #(LOOP elem :Ordered) -> Sample = #(LOOP elem)\n\
          LET r = (LOOP asc)\nLET v = (r :| Sample)"
     );
     loaded(&looping, |program| {
@@ -270,8 +271,8 @@ fn a_recursive_functor_never_unfolds_whichever_is_called_first() {
     });
     for first in ["PING", "PONG"] {
         let mutual = format!(
-            "{ORDERED}EXPR #(PING elem :Ordered) -> Module = #(PONG elem)\n\
-             EXPR #(PONG elem :Ordered) -> Module = #(PING elem)\n\
+            "{ORDERED}EXPR #(PING elem :Ordered) -> Sample = #(PONG elem)\n\
+             EXPR #(PONG elem :Ordered) -> Sample = #(PING elem)\n\
              LET r = ({first} asc)\nLET v = (r :| Sample)"
         );
         loaded(&mutual, |program| {
@@ -287,7 +288,7 @@ fn a_recursive_functor_never_unfolds_whichever_is_called_first() {
 #[test]
 fn a_module_capturing_a_local_registration_is_closed_at_the_call() {
     let source = "SIG Ten = #[(VAL ten :Number)]\n\
-                  EXPR #(SCALED factor :Number) -> Module = #(\n  \
+                  EXPR #(SCALED factor :Number) -> Ten = #(\n  \
                   (EXPR #(SCALE x :Number) -> Number = #(x * factor))\n  \
                   MODULE scale OVER #[(SCALE _)] = (LET ten = (SCALE 10)))\n\
                   LET triple = (SCALED 3)\nLET v = (triple :| Ten)";
@@ -299,7 +300,7 @@ fn a_module_capturing_a_local_registration_is_closed_at_the_call() {
 #[test]
 fn a_module_capturing_a_knot_of_closures_is_closed_at_the_run_s_digest() {
     let source = "SIG Hh = #[(VAL h :(FN :{n :Number} -> Number))]\n\
-                  EXPR #(PAIRED base :Number) -> Module = #(\n  \
+                  EXPR #(PAIRED base :Number) -> Hh = #(\n  \
                   (LET f = (FN :{n :Number} -> Number = #(g {n = n})))\n  \
                   (LET g = (FN :{n :Number} -> Number = #(f {n = base})))\n  \
                   MODULE m OVER #[f g] = (LET h = f))\n\
@@ -311,7 +312,7 @@ fn a_module_capturing_a_knot_of_closures_is_closed_at_the_run_s_digest() {
 #[test]
 fn a_call_by_name_unfolds_at_the_run_s_digest() {
     let source = format!(
-        "{ORDERED}LET make = (FN :{{elem :Ordered}} -> Module = #(\n  \
+        "{ORDERED}LET make = (FN :{{elem :Ordered}} -> Sample = #(\n  \
          MODULE built OVER #[elem] = (LET sample = (elem.compare))))\n\
          LET a = ((make {{elem = asc}}) :| Sample)\n\
          LET b = ((make {{elem = asc}}) :| Sample)"
@@ -329,7 +330,7 @@ fn a_call_by_name_unfolds_at_the_run_s_digest() {
 #[test]
 fn a_quantified_functor_unfolds_at_its_solution() {
     let source = format!(
-        "{ORDERED}EXPR FOR ALL #[Elt] #(BOXED x :Elt) -> Module = #(\n  \
+        "{ORDERED}EXPR FOR ALL #[Elt] #(BOXED x :Elt) -> Sample = #(\n  \
          MODULE built OVER #[x Elt] = (LET sample = 1))\n\
          LET a = ((BOXED 1) :| Sample)\n\
          LET b = ((BOXED \"s\") :| Sample)"
@@ -349,10 +350,11 @@ fn a_quantified_functor_unfolds_at_its_solution() {
 #[test]
 fn a_module_body_s_leaf_is_keyed_on_its_captures() {
     let source = format!(
-        "{ORDERED}SIG Picky = #[(VAL pick :(FN :{{}} -> Module))]\n\
-         MODULE first = (LET pick = (FN :{{}} -> Module = #(asc)))\n\
-         MODULE second = (LET pick = (FN :{{}} -> Module = #(desc)))\n\
-         EXPR #(MK elem :Picky) -> Module = #(\n  \
+        "{ORDERED}SIG Picky = #[(VAL pick :(FN :{{}} -> Ordered))]\n\
+         SIG Picked = #[(VAL v :Ordered)]\n\
+         MODULE first = (LET pick = (FN :{{}} -> Ordered = #(asc)))\n\
+         MODULE second = (LET pick = (FN :{{}} -> Ordered = #(desc)))\n\
+         EXPR #(MK elem :Picky) -> Picked = #(\n  \
          MODULE built OVER #[elem] = (LET v = (elem.pick {{}})))\n\
          LET a = ((MK first).v :| Ordered)\n\
          LET b = ((MK first).v :| Ordered)\n\
@@ -373,7 +375,7 @@ fn a_module_body_s_leaf_is_keyed_on_its_captures() {
 fn a_closure_retyped_at_a_parameter_is_closed_at_the_run_s_digest() {
     let source = "SIG Hh = #[(VAL h :(FN :{} -> Any))]\n\
                   LET wide = (FN :{} -> :{x :Number, y :Str} = #({x = 1, y = \"s\"}))\n\
-                  EXPR #(HOLD g :(FN :{} -> :{x :Number})) -> Module = #(\n  \
+                  EXPR #(HOLD g :(FN :{} -> :{x :Number})) -> Hh = #(\n  \
                   MODULE m OVER #[g] = (LET h = g))\n\
                   LET p = (HOLD wide)\nLET v = (p :| Hh)";
     let ((closed, digest), mut substrate) = ran(source, |program| {
@@ -404,7 +406,9 @@ fn a_path_through_a_parameter_lays_its_chain_once() {
     let program = |n: usize| {
         let path = "a.".repeat(n);
         let signatures = nested_signatures(n);
-        format!("{signatures}LET f = (FN :{{p :Sig{n}}} -> Any = #(LET x :(p.{path}Elem) = 1))\n")
+        format!(
+            "{signatures}LET f = (FN :{{p :Sig{n}}} -> Number = #(LET x :(p.{path}Elem) = 1))\n"
+        )
     };
     assert_linear("chain labels", |n| load_counts(&program(n)).chain_labels);
 }
@@ -416,13 +420,13 @@ fn a_substituted_leaf_lays_its_chain_once() {
     let callee = |n: usize| {
         let path = ".a".repeat(n);
         let signatures = nested_signatures(n);
-        format!("{signatures}LET g = (FN :{{p :Sig{n}}} -> Any = #(p{path}))\n")
+        format!("{signatures}LET g = (FN :{{p :Sig{n}}} -> Sig0 = #(p{path}))\n")
     };
     // The call's own labels, past the callee's: its written `r.b` and the chain joined to it.
     assert_linear("chain labels", |n| {
         let call = format!(
             "{}SIG Wrap = #[(VAL b :Sig{n})]\n\
-             LET f = (FN :{{r :Wrap}} -> Any = #(g {{p = r.b}}))\n",
+             LET f = (FN :{{r :Wrap}} -> Sig0 = #(g {{p = r.b}}))\n",
             callee(n)
         );
         load_counts(&call).chain_labels - load_counts(&callee(n)).chain_labels
@@ -524,7 +528,7 @@ fn a_closed_module_trees_identity_is_the_digest_its_value_computes() {
     closed_identities_are_run_digests(COUNTER, &["ints"]);
     closed_identities_are_run_digests(
         &format!(
-            "{ORDERED}EXPR #(MAKESET elem :Ordered) -> Module = #(\n  \
+            "{ORDERED}EXPR #(MAKESET elem :Ordered) -> Sample = #(\n  \
              MODULE built OVER #[elem] = (LET sample = (elem.compare)))\n\
              LET made = (MAKESET asc)"
         ),
@@ -541,7 +545,7 @@ fn a_closed_module_trees_identity_is_the_digest_its_value_computes() {
 #[test]
 fn the_load_finds_every_closed_module_tree_by_its_identity() {
     let source = format!(
-        "{ORDERED}EXPR #(MAKESET elem :Ordered) -> Module = #(\n  \
+        "{ORDERED}EXPR #(MAKESET elem :Ordered) -> Sample = #(\n  \
          MODULE built OVER #[elem] = (LET sample = (elem.compare)))\n\
          LET a = ((MAKESET asc) :| Sample)\n\
          LET c = ((MAKESET desc) :| Sample)"
@@ -569,7 +573,12 @@ fn the_load_finds_every_closed_module_tree_by_its_identity() {
                     .tree_of(digest)
                     .is_some_and(|found| found.same_as(&view))
             );
-            let Tree::Body { captures, .. } = view else {
+            // The call is retyped to its declared signature, over the body its function builds.
+            let mut built = view;
+            while let Tree::Retyped { source, .. } = built {
+                built = *source;
+            }
+            let Tree::Body { captures, .. } = built else {
                 panic!("a call unfolds into the body its function builds: {view:?}");
             };
             for (_, capture) in captures {
@@ -595,10 +604,10 @@ fn a_surfaced_name_s_tree_is_the_member_read_it_names() {
                    SIG Outer = #[(VAL inner :Counter)]\n\
                    MODULE ints = ((LET zero = 0))\n\
                    MODULE outer = ((LET inner = ints))\n\
-                   EXPR #(CHECK m :Counter) -> Any = #(m)\n";
+                   EXPR #(CHECK m :Counter) -> Counter = #(m)\n";
     let trees = |using: &str| {
         let source = format!(
-            "{prelude}EXPR #(VIA o :Outer) -> Any = #(\n  (LET held = (o :! Outer).inner)\n  \
+            "{prelude}EXPR #(VIA o :Outer) -> Counter = #(\n  (LET held = (o :! Outer).inner)\n  \
              {using}\n)\nPRINT (VIA outer)\n"
         );
         opened(&source, |door| {

@@ -28,7 +28,7 @@ fn binder_forms() -> impl Iterator<Item = (&'static BuiltinShape, BinderFacts)> 
 ///
 /// The silent entries are the SIG **declaration** forms — `VAL` and the three bodyless operator
 /// heads, each recording into the decl scope's own collectors rather than into a binding map — plus
-/// the two lambdas and `EVAL`, which have neither a name nor a head to key a bucket on and are
+/// the two lambdas and both `EVAL`s, which have neither a name nor a head to key a bucket on and are
 /// listed only for their type slot. Anything else appearing here means a binder builtin lost its
 /// extractor.
 #[test]
@@ -47,6 +47,7 @@ fn binder_channels_cover_every_installing_form() {
             vec!["OP", "_", "OVER", "_", "->", "_"],
             vec!["UNARY", "OP", "_", "OVER", "_", "->", "_"],
             vec!["EVAL", "_", "->", "_"],
+            vec!["EVAL", "_", "->", "_", "EXCEPT", "_"],
         ],
     );
 }
@@ -434,8 +435,7 @@ fn a_slot_label_is_a_name_a_wildcard_or_a_rank() {
 fn a_needed_key_is_the_run_it_spells() {
     let program = program_storage();
     let symbols = SymbolInterner::new();
-    let source =
-        "LET f = FN (run :(Block NEEDING #[y (LOG _) (_ SEND _ TO _) (_) (LOG x)])) -> Any = #(1)";
+    let source = "LET f = FN (run :(Block NEEDING #[y (LOG _) (_ SEND _ TO _) (_) (LOG x)])) -> Number = #(1)";
     let statements = parse(program.brand(), &symbols, source).expect("the source parses");
     let needing = find_needing(&statements[0]).expect("the source writes a NEEDING list");
     let log = crate::symbols::KeywordSymbol::of("LOG").expect("a keyword token");

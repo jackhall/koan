@@ -12,13 +12,13 @@ the same call bound first:
 
 ```koan
 EXPR #(INNER) -> :{x :Number} = #({x = 1, y = 2})
-EXPR #(OUTER) -> Any = #(INNER)
-EXPR #(KEEPS) -> Any = #(
+EXPR #(OUTER AS Ty :Type) -> Ty = #(INNER)
+EXPR #(KEEPS AS Ty :Type) -> Ty = #(
   LET v = (INNER)
   v
 )
-PRINT (OUTER)
-PRINT (KEEPS)
+PRINT (OUTER AS Any)
+PRINT (KEEPS AS Any)
 ```
 
 prints `{x = 1, y = 2}`, then `{x = 1}`.

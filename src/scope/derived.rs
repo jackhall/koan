@@ -37,7 +37,6 @@ use super::question::{Question, free_variables, rebound};
 use super::record_types::Closed;
 use super::rigid::rigid_answer;
 use super::rule::Rule;
-use super::shape::Segment;
 use super::signed::{Signed, sealed_signature};
 use super::typed::Resolved;
 
@@ -80,12 +79,14 @@ pub enum DerivedTerm<'a> {
         operands: &'a [DeclaredType<Parametric>],
     },
     /// The type the module a binding binds to the module binder `binder`, spelled `name`,
-    /// carries: a signature under `bound`, written over names, at every binding, which no other
-    /// node spells. A `:Module` parameter's bound is the empty signature; a module binder the run
-    /// builds lies under its static type's upper end.
+    /// carries: a signature within `[lower, bound]`, written over names, at every binding, which
+    /// no other node spells. A `:Module` parameter's ends are `Never` and the empty signature; a
+    /// module binder the run builds lies within its static type's ends, so a binding closing both
+    /// to one point gives that point, as a fresh load with the binding declared types the binder.
     Carried {
         binder: Unknown,
         name: Carrier,
+        lower: Parametric,
         bound: Parametric,
     },
     /// The rigid of the name at `name`: whatever the run binds there, where no answer gives the
@@ -99,22 +100,18 @@ pub enum DerivedTerm<'a> {
 }
 
 /// Where a name a rigid or an open variable stands for lies in its base, stable across loads of
-/// one text: a site name by its lexical address, an answered name by its deciding term's id, one
-/// position of an ask whose content held the variable `of`, a callable's result by its body, or
-/// what an answer through a call gives a holder, by the holder.
+/// one text: a site name by its lexical address, an answered name by its deciding term's id, or
+/// one position of an ask whose content held the variable `of`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum NameAddress {
     Site(Unknown),
     Answered(DerivedId),
     Asked { position: u16, of: DerivedId },
-    Returned(Segment),
-    Arrival(Unknown),
 }
 
 impl DerivedTerm<'_> {
     /// Whether this is the type a module binder carries: a [`Carried`](DerivedTerm::Carried) name
-    /// under a signature, so a signature at every binding. One under `Any`, a parameter declared
-    /// `Any`, declares no bound.
+    /// under a signature, so a signature at every binding. One under `Any` declares no bound.
     pub fn carries_a_module(&self) -> bool {
         matches!(*self, DerivedTerm::Carried { bound, .. }
             if bound != Parametric::from(KType::ANY))
@@ -132,12 +129,6 @@ impl NameAddress {
             }
             NameAddress::Asked { position, of } => {
                 hasher.count(2).count(usize::from(position)).feed(of);
-            }
-            NameAddress::Returned(segment) => {
-                hasher.count(3).feed(segment);
-            }
-            NameAddress::Arrival(unknown) => {
-                hasher.count(4).feed(unknown);
             }
         }
     }
@@ -260,8 +251,17 @@ impl<'a> DerivedTerm<'a> {
                     hasher.feed(operand.digest());
                 }
             }
-            DerivedTerm::Carried { binder, bound, .. } => {
-                hasher.count(4).feed(binder).feed(bound.digest());
+            DerivedTerm::Carried {
+                binder,
+                lower,
+                bound,
+                ..
+            } => {
+                hasher
+                    .count(4)
+                    .feed(binder)
+                    .feed(lower.digest())
+                    .feed(bound.digest());
             }
             DerivedTerm::Rigid { name, upper } => {
                 hasher.count(5);
@@ -382,15 +382,20 @@ impl<'a> DerivedTerm<'a> {
             DerivedTerm::Carried {
                 binder,
                 name,
+                lower,
                 bound,
-            } => DerivedTerm::Carried {
-                binder,
-                name,
-                bound: match written(bound.into()) {
-                    DeclaredType::Type(bound) => bound,
-                    DeclaredType::Scheme(_) => unreachable!("a bound is a type"),
-                },
-            },
+            } => {
+                let mut end = |end: Parametric| match written(end.into()) {
+                    DeclaredType::Type(end) => end,
+                    DeclaredType::Scheme(_) => unreachable!("an end is a type"),
+                };
+                DerivedTerm::Carried {
+                    binder,
+                    name,
+                    lower: end(lower),
+                    bound: end(bound),
+                }
+            }
             // A rigid's and an open variable's bound is closed: no binding writes into it.
             DerivedTerm::Rigid { name, upper } => DerivedTerm::Rigid { name, upper },
             DerivedTerm::Open { name, upper } => DerivedTerm::Open { name, upper },
@@ -567,10 +572,12 @@ impl<'a> DerivedTerm<'a> {
             DerivedTerm::Carried {
                 binder,
                 name,
+                lower,
                 bound,
             } => DerivedTerm::Carried {
                 binder,
                 name,
+                lower,
                 bound,
             },
             DerivedTerm::Rigid { name, upper } => DerivedTerm::Rigid { name, upper },
@@ -587,10 +594,6 @@ fn spell_address(f: &mut std::fmt::Formatter<'_>, name: NameAddress) -> std::fmt
         NameAddress::Site(unknown) => write!(f, "{}.{:?}", unknown.segment.index(), unknown.at),
         NameAddress::Answered(id) => write!(f, "{:x}", short(id)),
         NameAddress::Asked { position, of } => write!(f, "{:x}.{position}", short(of)),
-        NameAddress::Returned(segment) => write!(f, "{}.returned", segment.index()),
-        NameAddress::Arrival(unknown) => {
-            write!(f, "{}.{:?}.arrival", unknown.segment.index(), unknown.at)
-        }
     }
 }
 
@@ -667,6 +670,12 @@ pub fn handed<E>(
             Ok(Some(
                 sealed_signature(types, scratch, signed, operands).into(),
             ))
+        }
+        // A module binder closed to one point is that point.
+        DerivedTerm::Carried { lower, bound, .. }
+            if lower == bound && types.concrete(bound).is_some() =>
+        {
+            Ok(Some(bound))
         }
         DerivedTerm::Carried { .. } | DerivedTerm::Rigid { .. } | DerivedTerm::Open { .. } => {
             named(name)

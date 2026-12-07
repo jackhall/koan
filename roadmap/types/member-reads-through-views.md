@@ -25,7 +25,7 @@ EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = #(elem.ze
 SIG Outer = #[(VAL inner :Counter)]
 MODULE outer = ((LET inner = ints))
 
-EXPR #(VIA o :Outer) -> Any = #(
+EXPR #(VIA o :Outer) -> Number = #(
   (LET i = o.inner)
   (ECHO i)
 )

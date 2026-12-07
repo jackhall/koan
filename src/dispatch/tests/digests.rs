@@ -66,7 +66,8 @@ fn equal_values_digest_alike_wherever_they_were_built() {
 #[test]
 fn a_closure_is_its_code_over_what_it_captures() {
     let [a, b, c] = digests(
-        "LET make = (FN :{x :Any} -> Any = #(FN :{y :Number} -> Any = #(x)))\n\
+        "LET make = (FN FOR ALL #[Elt] :{x :Elt} -> :(FN :{y :Number} -> Elt) = \
+         #(FN :{y :Number} -> Elt = #(x)))\n\
          LET a = (make {x = 1})\nLET b = (make {x = 1})\nLET c = (make {x = 2})",
         ["a", "b", "c"],
     );
@@ -80,7 +81,7 @@ fn a_closure_is_its_code_over_what_it_captures() {
 fn a_top_level_capture_is_named_by_its_binding() {
     let read = |value: &str| {
         let [f] = digests(
-            &format!("LET t = {value}\nLET f = (FN :{{}} -> Any = #(t))"),
+            &format!("LET t = {value}\nLET f = (FN :{{}} -> Number = #(t))"),
             ["f"],
         );
         f
@@ -93,7 +94,7 @@ fn functions_that_call_one_another_digest_as_one_knot() {
     let ring = |answer: &str| {
         digests(
             &format!(
-                "LET f = (FN :{{}} -> Any = #(g {{}}))\nLET g = (FN :{{}} -> Any = #({answer}))"
+                "LET f = (FN :{{}} -> Number = #(g {{}}))\nLET g = (FN :{{}} -> Number = #({answer}))"
             ),
             ["f", "g"],
         )
@@ -107,7 +108,9 @@ fn functions_that_call_one_another_digest_as_one_knot() {
 #[test]
 fn a_module_is_its_code_over_what_it_captures() {
     let [a, b, c, d] = digests(
-        "LET mk = (FN :{x :Any, u :Any} -> Any = #(MODULE m OVER #[x u] = (LET v = x)))\n\
+        "SIG Boxed FOR ALL #[Sample] = #[(VAL v :Sample)]\n\
+         LET mk = (FN FOR ALL #[Elt Other] :{x :Elt, u :Other} -> (Boxed WITH {Sample = Elt}) = \
+         #(MODULE m OVER #[x u] = (LET v = x)))\n\
          LET a = (mk {x = 1, u = 1})\nLET b = (mk {x = 1, u = 1})\n\
          LET c = (mk {x = 2, u = 1})\nLET d = (mk {x = 1, u = 2})",
         ["a", "b", "c", "d"],
@@ -142,9 +145,9 @@ fn a_top_level_over_entry_counts_by_its_binding() {
 #[test]
 fn one_text_whose_use_resolves_apart_digests_apart() {
     let [one, two, again] = digests(
-        "EXPR #(HELPER x :Any) -> Any = #(1)\n\
+        "EXPR FOR ALL #[Elt] #(HELPER x :Elt) -> Number = #(1)\n\
          MODULE one = (LET v = (HELPER 1))\n\
-         EXPR #(HELPER x :Number) -> Any = #(2)\n\
+         EXPR #(HELPER x :Number) -> Number = #(2)\n\
          MODULE two = (LET v = (HELPER 1))\n\
          MODULE again = (LET v = (HELPER 1))",
         ["one", "two", "again"],
@@ -182,7 +185,7 @@ LET kept :(view.Carrier) = view.compare
 MODULE lib = (LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))
 UNION Nat = #{Zero: Null, Succ: Nat}
 EXPR #(MOVE 2 TO 1)
-EXPR #(MOVE x :Any TO y :Number) -> Str = #("to a number")
+EXPR FOR ALL #[Elt] #(MOVE x :Elt TO y :Number) -> Str = #("to a number")
 PRINT kept
 PRINT (MOVE 1 TO 1)"##;
     let interned = || {
@@ -310,8 +313,9 @@ fn a_quote_spreading_a_list_digests_apart_from_one_holding_it() {
 #[test]
 fn a_quote_is_its_code_over_the_names_around_it_its_content_composes() {
     let [narrow, again, wide, sum, other] = digests(
-        "EXPR FOR ALL #{Elt: :(Number | Str)} #(KEEP x :Elt) -> Any = #(\n  #(PICK $x)\n)\n\
-         EXPR FOR ALL #{Elt: :(Number | Str)} #(SUM x :Elt) -> Any = #(\n  #(1 + 2)\n)\n\
+        "EXPR FOR ALL #{Elt: :(Number | Str)} #(KEEP x :Elt) -> Expression = #(\n  #(PICK $x)\n)\n\
+         EXPR FOR ALL #{Elt: :(Number | Str)} #(SUM x :Elt) -> Expression = #(
+\n  #(1 + 2)\n)\n\
          LET v :(Number | Str) = 5\n\
          LET narrow = (KEEP 5)\nLET again = (KEEP 5)\nLET wide = (KEEP v)\n\
          LET sum = (SUM 5)\nLET other = (SUM \"s\")",

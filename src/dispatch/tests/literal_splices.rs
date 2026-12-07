@@ -14,7 +14,7 @@ const PARTS: &str = "LET parts = [#(1 + 2)]\n";
 #[test]
 fn a_splice_under_a_literal_composes_as_in_a_paren_group() {
     assert_eq!(
-        run(&format!("{PARTS}EVAL #(PRINT [($..parts)]) -> Any")),
+        run(&format!("{PARTS}EVAL #(PRINT [($..parts)]) -> Str")),
         "[3]"
     );
     assert_eq!(
@@ -24,7 +24,9 @@ fn a_splice_under_a_literal_composes_as_in_a_paren_group() {
         "sum 3"
     );
     assert_eq!(
-        run(&format!("{PARTS}PRINT (EVAL #({{a = ($..parts)}}) -> Any)")),
+        run(&format!(
+            "{PARTS}PRINT (EVAL #({{a = ($..parts)}}) -> :{{a :Number}})"
+        )),
         "{a = 3}"
     );
     assert_eq!(
@@ -40,23 +42,23 @@ fn a_splice_under_a_literal_composes_as_in_a_paren_group() {
 fn every_element_of_a_literal_composes() {
     assert_eq!(
         run(&format!(
-            "{PARTS}PRINT (EVAL #({{($..parts): ($..parts)}}) -> Any)"
+            "{PARTS}PRINT (EVAL #({{($..parts): ($..parts)}}) -> :(MAP Number -> Number))"
         )),
         "{3: 3}"
     );
     assert_eq!(
-        run("LET lists = [#([1 2])]\nPRINT (EVAL #([0 ..($..lists)]) -> Any)"),
+        run("LET lists = [#([1 2])]\nPRINT (EVAL #([0 ..($..lists)]) -> :(LIST OF Number))"),
         "[0, 1, 2]"
     );
     assert_eq!(
         run(&format!(
-            "{PARTS}PRINT #(%\"x %{{$..parts}}\")\nPRINT (EVAL #(%\"x %{{$..parts}}\") -> Any)"
+            "{PARTS}PRINT #(%\"x %{{$..parts}}\")\nPRINT (EVAL #(%\"x %{{$..parts}}\") -> :{{strings :(LIST OF Str) values :(LIST OF Number)}})"
         )),
         "%\"x %{1 + 2}\"\n{strings = [x , ], values = [3]}"
     );
     assert_eq!(
         run(&format!(
-            "{PARTS}PRINT #([[($..parts)]])\nPRINT (EVAL #([[($..parts)]]) -> Any)"
+            "{PARTS}PRINT #([[($..parts)]])\nPRINT (EVAL #([[($..parts)]]) -> :(LIST OF :(LIST OF Number)))"
         )),
         "[[(1 + 2)]]\n[[3]]"
     );
@@ -77,8 +79,8 @@ fn a_splice_under_a_literal_takes_its_level_from_its_parts() {
     // The two faults differ only in the `EVAL` call their trace line names.
     let message = |printed: String| printed.split("\n  in ").next().map(str::to_string);
     assert_eq!(
-        message(run(&format!("{stmts}EVAL #([($..stmts)]) -> Any"))),
-        message(run(&format!("{stmts}EVAL #(PRINT ($..stmts)) -> Any"))),
+        message(run(&format!("{stmts}EVAL #([($..stmts)]) -> Number"))),
+        message(run(&format!("{stmts}EVAL #(PRINT ($..stmts)) -> Number"))),
     );
     assert_eq!(
         run("LET args = [#(a + b), #(c)]\nPRINT #([(f $..args)])"),
@@ -88,10 +90,10 @@ fn a_splice_under_a_literal_takes_its_level_from_its_parts() {
 
 #[test]
 fn a_splice_under_a_literal_keeps_each_elements_bindings() {
-    let parts = "LET mk = (FN :{i :Number} -> Any = #(#($i + 1)))\n\
+    let parts = "LET mk = (FN :{i :Number} -> Expression = #(#($i + 1)))\n\
                  LET parts = [(mk {i = 10})]\nLET i = 1\n";
     assert_eq!(
-        run(&format!("{parts}EVAL #(PRINT [$i ($..parts)]) -> Any")),
+        run(&format!("{parts}EVAL #(PRINT [$i ($..parts)]) -> Str")),
         "[1, 11]"
     );
     assert_eq!(
@@ -137,7 +139,7 @@ fn composing_through_literals_past_the_depth_limit_faults() {
     });
 }
 
-/// A `MATCH` or `TRY` arm in `#{…}` is read as written, so a splice in it composes into the quote
+/// A `MATCH` arm in `#{…}` is read as written, so a splice in it composes into the quote
 /// around it. Neither evaluates yet, so the code is printed, not run.
 #[test]
 fn a_splice_in_a_written_quote_of_a_container_literal_composes_into_the_quote_around_it() {
@@ -149,8 +151,10 @@ fn a_splice_in_a_written_quote_of_a_container_literal_composes_into_the_quote_ar
         "MATCH (42) WITH {#(Number): #(PRINT \"got\")}"
     );
     assert_eq!(
-        run(&format!("{ys}PRINT #(TRY (42) WITH #{{Ok: ($..ys)}})")),
-        "TRY (42) WITH {#(Ok): #(PRINT \"got\")}"
+        run(&format!(
+            "{ys}PRINT #(MATCH x UNDER Result WITH #{{Ok: ($..ys)}})"
+        )),
+        "MATCH x UNDER Result WITH {#(Ok): #(PRINT \"got\")}"
     );
     assert_eq!(
         run("LET xs = [1]\nLET q = #(MATCH (42) WITH #{Number: ($..xs)})"),
@@ -180,7 +184,7 @@ fn a_quote_in_a_literal_beside_a_splice_composes_with_the_quote_around_it() {
 
 #[test]
 fn a_splice_under_a_marked_use_is_refused() {
-    let greet = "EXPR #(GREET x :Any) -> Str = #(\"hi\")\nLET xs = [#(1)]\n";
+    let greet = "EXPR FOR ALL #[Elt] #(GREET x :Elt) -> Str = #(\"hi\")\nLET xs = [#(1)]\n";
     for under in ["($..xs)", "[($..xs)]"] {
         assert_eq!(
             run(&format!("{greet}PRINT #($(GREET {under}))")),

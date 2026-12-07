@@ -295,6 +295,11 @@ impl<'to, L: Lays<'to>> Relay<L> {
                 ShapeError::EvalNeverSatisfied { refused, at }
             }
             ShapeError::Type { error, at } => ShapeError::Type { error, at },
+            ShapeError::Opaque { read, refusal } => ShapeError::Opaque {
+                read,
+                refusal: resident(self.lay, self.error(refusal)),
+            },
+            ShapeError::OpaqueUse { use_, at } => ShapeError::OpaqueUse { use_, at },
             ShapeError::UnderCall { call, refusal } => ShapeError::UnderCall {
                 call,
                 refusal: resident(self.lay, self.error(refusal)),
@@ -316,6 +321,22 @@ impl<'to, L: Lays<'to>> Relay<L> {
                 at,
             },
             ShapeError::Grows { name, at } => ShapeError::Grows { name, at },
+            ShapeError::BindingRead { at } => ShapeError::BindingRead { at },
+            ShapeError::Erasing {
+                written,
+                binder,
+                hint,
+                at,
+            } => ShapeError::Erasing {
+                written,
+                binder,
+                hint,
+                at,
+            },
+            ShapeError::ModuleReturn { binder, at } => ShapeError::ModuleReturn { binder, at },
+            ShapeError::ComputedType { parameter, at } => {
+                ShapeError::ComputedType { parameter, at }
+            }
         }
     }
 }

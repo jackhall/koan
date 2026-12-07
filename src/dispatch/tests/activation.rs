@@ -9,19 +9,19 @@ use super::caching::{Ran, ran_under};
 use super::statics::{loaded, slot};
 use crate::values::BuildBudget;
 
-/// Two overloads of `PICK`, one at `Any` and one at `Str`: the load names no record type.
-const PICK: &str = "EXPR #(PICK x :Any) -> Str = #(\"n\")\n\
+/// Two overloads of `PICK`, one at any type and one at `Str`: the load names no record type.
+const PICK: &str = "EXPR FOR ALL #[Other] #(PICK x :Other) -> Str = #(\"n\")\n\
                     EXPR #(PICK x :Str) -> Number = #(1)\n";
 
 /// `WRAP`, whose `PICK x` waits on `Elt`, and `PAIR`, which hands it a record it builds from its
 /// own argument: a type the run composes.
-const WRAP: &str = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #((LET p = (PICK x)) (p))\n\
-                    EXPR FOR ALL #[Item] #(PAIR y :Item) -> Any = #(WRAP {a = y, b = y})\n";
+const WRAP: &str = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> (Str | Number) = #((LET p = (PICK x)) (p))\n\
+                    EXPR FOR ALL #[Item] #(PAIR y :Item) -> (Str | Number) = #(WRAP {a = y, b = y})\n";
 
-/// `VIA`, handing its argument on to `callee` at `Any`: a call whose solution the load cannot fix,
-/// so its callee composes what it builds at run.
-fn via(callee: &str) -> String {
-    format!("EXPR #(VIA y :Any) -> Any = #({callee} y)\n")
+/// `VIA`, handing its argument on to `callee` and returning `returned`, which reads `Elem`: a call
+/// whose solution the load cannot fix, so its callee composes what it builds at run.
+fn via(callee: &str, returned: &str) -> String {
+    format!("EXPR FOR ALL #[Elem] #(VIA y :Elem) -> {returned} = #({callee} y)\n")
 }
 
 /// Run `source`.
@@ -96,7 +96,10 @@ fn chose(segment: Segment, site: Site, _: crate::source::SourceRef, selected: bo
 fn a_frame_bound_to_run_content_finds_its_dependent_use_selected() {
     // `PAIR`'s record is a type the run composed; `WRAP`'s entry binds `Elt`, under which
     // `PICK x` is selected.
-    let source = format!("{PICK}{WRAP}{}PRINT (VIA 1)\n", via("PAIR"));
+    let source = format!(
+        "{PICK}{WRAP}{}PRINT (VIA 1)\n",
+        via("PAIR", "(Str | Number)")
+    );
     let (segment, site, selected) = wraps_pick(&source);
     assert!(!selected, "the load selects nothing at `PICK x`");
     CHOSEN.with(|chosen| chosen.borrow_mut().clear());
@@ -110,15 +113,15 @@ fn a_frame_bound_to_run_content_finds_its_dependent_use_selected() {
 
 /// `KEEP`, whose annotation names `Elt`, and `BOX`, which hands it a record it builds: a type the
 /// run composes, which `KEEP`'s entry binds.
-const KEEP: &str = "EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Any = #((LET p :(LIST OF Elt) = [x]) (p))\n\
-                    EXPR FOR ALL #[Item] #(BOX y :Item) -> Any = #(KEEP {a = y})\n";
+const KEEP: &str = "EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> :(LIST OF Elt) = #((LET p :(LIST OF Elt) = [x]) (p))\n\
+                    EXPR FOR ALL #[Item] #(BOX y :Item) -> :(LIST OF :{a :Item}) = #(KEEP {a = y})\n";
 
 #[test]
 fn a_type_expression_is_never_elaborated_at_the_run() {
     crate::elaborate::ELABORATED.with(|counts| counts.set((0, 0)));
     let ran = ran(&format!(
         "{KEEP}{}PRINT (VIA 1)\nPRINT (VIA \"s\")\n",
-        via("BOX")
+        via("BOX", ":(LIST OF :{a :Elem})")
     ));
     assert_eq!(ran.printed, "[{a = 1}]\n[{a = s}]");
     let (walked, run) = crate::elaborate::ELABORATED.with(std::cell::Cell::get);
@@ -150,7 +153,7 @@ const MAKE: &str = "EXPR #(MAKE m :Counter link :Link) -> Counter = #(MAKE m (AT
                     EXPR #(MAKE m :Counter end :Null) -> Counter = #(m)\n\
                     EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
                     EXPR #(PICK x :Str) -> Number = #(1)\n\
-                    EXPR #(USE n :Number) -> Any = \
+                    EXPR #(USE n :Number) -> (Str | Number) = \
                     #((LET r = (MAKE ints chain)) (LET p = (PICK r.zero)) (p))\n";
 
 #[test]
@@ -197,11 +200,11 @@ fn a_statement_binding_that_cannot_type_faults_where_the_load_would() {
                  EXPR #(PICK x :Bool) -> Number = #(1)\n";
     let make = MAKE.lines().take(2).collect::<Vec<_>>().join("\n");
     let run = format!(
-        "{make}\n{picks}EXPR #(USE n :Number) -> Any = \
+        "{make}\n{picks}EXPR #(USE n :Number) -> (Str | Number) = \
          #((LET r = (MAKE words chain)) (LET p = (PICK r.zero)) (p))\nPRINT (USE 1)\n"
     );
     let declared = format!(
-        "{make}\n{picks}EXPR #(USE n :Number) -> Any = #((LET p = (PICK words.zero)) (p))\n\
+        "{make}\n{picks}EXPR #(USE n :Number) -> (Str | Number) = #((LET p = (PICK words.zero)) (p))\n\
          PRINT (USE 1)\n"
     );
     let ran = ran_under(2, &run, BuildBudget::default());
@@ -209,7 +212,7 @@ fn a_statement_binding_that_cannot_type_faults_where_the_load_would() {
         .and_then(|printed| printed.split_once("\n  in "))
         .expect("the run faults in `USE`'s frame");
     assert!(
-        trace.starts_with(":(FN :{n :Number} -> Any) (USE 1) at "),
+        trace.starts_with(":(FN :{n :Number} -> :(Number | Str)) (USE 1) at "),
         "{trace}"
     );
     let refused = super::run(&super::caching::program(2, &declared));
@@ -228,9 +231,9 @@ fn a_statement_binding_that_cannot_type_faults_where_the_load_would() {
 fn a_module_body_reads_its_frames_entry_decisions() {
     // `INNER`'s `m` is bound to what `MAKE` returned, so its entry decides `h`'s `PICK m.zero`,
     // which the module body, running inline in `INNER`'s frame, reads.
-    let inner = "EXPR #(INNER m :Counter) -> Any = \
+    let inner = "EXPR #(INNER m :Counter) -> (Str | Number) = \
                  #((MODULE h OVER #[m] = (LET p = (PICK m.zero))) (h.p))\n\
-                 EXPR #(OUTER n :Number) -> Any = #((LET r = (MAKE ints chain)) (INNER r))\n";
+                 EXPR #(OUTER n :Number) -> (Str | Number) = #((LET r = (MAKE ints chain)) (INNER r))\n";
     let make = MAKE.lines().take(4).collect::<Vec<_>>().join("\n");
     let source = format!("{make}\n{inner}PRINT (OUTER 1)\n");
     let (segment, site, selected) = loaded(&super::caching::program(2, &source), |program| {
@@ -315,7 +318,7 @@ fn a_blocks_statement_seam_decides_in_the_block() {
     // `PICK r.zero` there.
     let make = MAKE.lines().take(4).collect::<Vec<_>>().join("\n");
     let source = format!(
-        "{make}\nEXPR #(USE n :Number) -> Any = #(USING empty SCOPE (\n  \
+        "{make}\nEXPR #(USE n :Number) -> (Str | Number) = #(USING empty SCOPE (\n  \
          LET r = (MAKE ints chain)\n  LET p = (PICK r.zero)\n  p\n))\nPRINT (USE 1)\n"
     );
     let (segment, site, selected) = blocks_pick(&source);
@@ -332,7 +335,7 @@ fn a_using_body_over_run_content_decides_where_its_operand_binds() {
     // the block's entry, binding nothing `p` waits on, decides nothing.
     let make = MAKE.lines().take(2).collect::<Vec<_>>().join("\n");
     let source = format!(
-        "{make}\n{PICK}EXPR #(USE n :Number) -> Any = #(\n  LET r = (MAKE ints chain)\n  \
+        "{make}\n{PICK}EXPR #(USE n :Number) -> (Str | Number) = #(\n  LET r = (MAKE ints chain)\n  \
          USING (r :! Counter) SCOPE (\n    LET p = (PICK zero)\n    p\n  )\n)\n\
          PRINT (USE 1)\n"
     );
@@ -351,8 +354,8 @@ fn an_eval_frame_decides_at_its_entry_over_its_dollar_names() {
     let make = MAKE.lines().take(2).collect::<Vec<_>>().join("\n");
     let run = |code: &str| {
         let source = format!(
-            "{make}\nEXPR #(USE n :Number) -> Any = \
-             #((LET r = (MAKE ints chain)) (EVAL #({code}) -> Any))\nPRINT (USE 1)\n"
+            "{make}\nEXPR #(USE n :Number) -> Number = \
+             #((LET r = (MAKE ints chain)) (EVAL #({code}) -> Number))\nPRINT (USE 1)\n"
         );
         ran_choosing(&source).0.printed
     };
@@ -367,8 +370,8 @@ fn a_quote_s_code_refusing_under_a_binding_refuses_only_where_an_eval_runs_it() 
     let subject = |head: &str| {
         format!(
             "EXPR #(OP x :Number) -> Str = #(\"n\")\nEXPR #(OP x :Str) -> Number = #(1)\n\
-             {head}#(SUBJECT x :Elt) -> Any = #(\n  \
-             MATCH x WITH #{{:Number: (EVAL #($(OP $x)) -> Any), _: (1)}}\n)\n"
+             {head}#(SUBJECT x :Elt) -> (Str | Number) = #(\n  \
+             MATCH x WITH #{{:Number: (EVAL #($(OP $x)) -> (Str | Number)), _: (1)}}\n)\n"
         )
     };
     let quantified = subject("EXPR FOR ALL #[Elt] ");
@@ -390,8 +393,8 @@ fn a_quote_s_code_refusing_under_a_binding_refuses_only_where_an_eval_runs_it() 
 fn an_eval_whose_registrations_wait_on_a_dollar_name_checks_their_overlap_in_its_activation() {
     // The load reads `$Elt` through its bounds, so the registration overlaps nothing there; the
     // `EVAL` binds it to `Number`, where it overlaps the builtin `+`, and the frame refuses.
-    let source = "EXPR FOR ALL #[Elt] #(RUN x :Elt) -> Any = \
-                  #(EVAL #((OP #(+) OVER $Elt = #(0)) (1 + 2)) -> Any)\n\
+    let source = "EXPR FOR ALL #[Elt] #(RUN x :Elt) -> Number = \
+                  #(EVAL #((OP #(+) OVER $Elt = #(0)) (1 + 2)) -> Number)\n\
                   PRINT \"loaded\"\nPRINT (RUN 1)\n";
     let refused = ran(source);
     let fault = (refused.printed.strip_prefix("loaded\nerror: "))
@@ -416,7 +419,7 @@ fn a_type_member_of_a_body_s_module_is_checked_at_run_as_a_fresh_load_checks_it(
                 ((LET Tag = c.Carrier) (LET base = c.zero) (LET more = extra))\n  \
                 LET t :(inner.Tag) = \"s\"\n  t\n)\n";
     let bound = format!(
-        "{counter}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Any = {body}\
+        "{counter}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Number = {body}\
          PRINT \"loaded\"\nPRINT (WRAP held 5)\n"
     );
     let refused = ran(&bound);
@@ -427,7 +430,7 @@ fn a_type_member_of_a_body_s_module_is_checked_at_run_as_a_fresh_load_checks_it(
         "{fault}"
     );
     let declared = format!(
-        "{counter}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Any = {}\
+        "{counter}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Number = {}\
          PRINT (WRAP 5)\n",
         body.replace("#[c extra]", "#[extra]")
     );
@@ -467,8 +470,8 @@ fn a_callable_reads_its_enclosers_statement_decisions() {
     // callables born under it; a call of `g` reads that decision through its closure.
     let make = MAKE.lines().take(4).collect::<Vec<_>>().join("\n");
     let source = format!(
-        "{make}\nEXPR #(USE n :Number) -> Any = #(\n  LET r = (MAKE ints chain)\n  \
-         LET g = (FN :{{u :Number}} -> Any = #(PICK r.zero))\n  (g {{u = 1}})\n)\n\
+        "{make}\nEXPR #(USE n :Number) -> (Str | Number) = #(\n  LET r = (MAKE ints chain)\n  \
+         LET g = (FN :{{u :Number}} -> (Str | Number) = #(PICK r.zero))\n  (g {{u = 1}})\n)\n\
          PRINT (USE 1)\n"
     );
     let (segment, site, selected) = gs_pick(&source);
@@ -484,8 +487,8 @@ fn an_escaping_callable_keeps_its_enclosers_decisions() {
     // decided: a call of it after that frame ends reads the copy.
     let make = MAKE.lines().take(4).collect::<Vec<_>>().join("\n");
     let source = format!(
-        "{make}\nEXPR #(MAKE_G n :Number) -> Any = #(\n  LET r = (MAKE ints chain)\n  \
-         (FN :{{u :Number}} -> Any = #(PICK r.zero))\n)\n\
+        "{make}\nEXPR #(MAKE_G n :Number) -> :(FN :{{u :Number}} -> (Str | Number)) = #(\n  LET r = (MAKE ints chain)\n  \
+         (FN :{{u :Number}} -> (Str | Number) = #(PICK r.zero))\n)\n\
          LET g = (MAKE_G 1)\nPRINT (g {{u = 1}})\n"
     );
     let (segment, site, selected) = gs_pick(&source);
@@ -497,7 +500,7 @@ fn an_escaping_callable_keeps_its_enclosers_decisions() {
 
 /// `BOTH`, whose overloads tell a pair of numbers from a pair holding a string.
 const BOTH: &str = "EXPR #(BOTH x :Number AND y :Number) -> Str = #(\"nn\")\n\
-                    EXPR #(BOTH x :Any AND y :Str) -> Number = #(1)\n";
+                    EXPR FOR ALL #[Other] #(BOTH x :Other AND y :Str) -> Number = #(1)\n";
 
 /// The segment and site of `g`'s last statement, a call, and whether the load selected it.
 fn gs_last(source: &str, names: &[&str]) -> (Segment, Site, bool) {
@@ -524,10 +527,10 @@ fn a_callable_bound_to_run_content_decides_over_its_enclosers_decisions() {
     // entry decides over what `r`'s statement decided, standing `USE`'s units without waking one.
     let make = MAKE.lines().take(2).collect::<Vec<_>>().join("\n");
     let source = format!(
-        "{make}\n{BOTH}EXPR #(USE n :Number) -> Any = #(\n  LET r = (MAKE ints chain)\n  \
+        "{make}\n{BOTH}EXPR #(USE n :Number) -> (Str | Number) = #(\n  LET r = (MAKE ints chain)\n  \
          MODULE h OVER #[n] = ((LET zero = n) \
          (LET succ = (FN :{{x :Number}} -> Number = #(x))))\n  \
-         LET g = (FN :{{p :Counter}} -> Any = #(BOTH r.zero AND p.zero))\n  (g {{p = h}})\n)\n\
+         LET g = (FN :{{p :Counter}} -> (Str | Number) = #(BOTH r.zero AND p.zero))\n  (g {{p = h}})\n)\n\
          PRINT (USE 1)\n"
     );
     let (segment, site, selected) = gs_last(&source, &["p"]);
@@ -553,10 +556,11 @@ fn a_module_bound_under_its_parameter_s_header_is_viewed_over_its_bare_member() 
     ] {
         let source = format!(
             "SIG Inner FOR ALL #[Elem Extra] = #[(VAL one :Elem) (VAL two :Extra)]\n\
-             LET mk = (FN :{{s :Str}} -> Any = \
+             SIG Made = #[(VAL one :Number) (VAL two :Str)]\n\
+             LET mk = (FN :{{s :Str}} -> Made = \
              #(MODULE made OVER #[s] = ((LET one = 1) (LET two = s))))\n\
-             LET f = (FN :{{x :{declared}}} -> Any = #((x :| {viewed}).one))\n\
-             PRINT (f {{x = (mk {{s = \"a\"}})}})\n"
+             LET f = (FN :{{x :{declared}}} -> Str = #(PRINT ((x :| {viewed}).one)))\n\
+             f {{x = (mk {{s = \"a\"}})}}\n"
         );
         let ran = ran(&source);
         assert_eq!(ran.printed, printed, "{source}");
@@ -573,9 +577,9 @@ fn a_module_bound_in_an_activation_is_bound_as_a_view_a_view_over_it_reads() {
     // `x` holds `arg` once and `(arg :| First)` once: the view inside `f` reads `one` over each
     // binding.
     let source = format!(
-        "{BOUND_VIEWS}LET f = (FN :{{x :(Inner WITH {{Elem = Any, Extra = Str}})}} -> Any = \
-         #((x :| First).one))\n\
-         PRINT (f {{x = arg}})\nPRINT (f {{x = (arg :| First)}})\n"
+        "{BOUND_VIEWS}LET f = (FN :{{x :(Inner WITH {{Elem = Any, Extra = Str}})}} -> Str = \
+         #(PRINT ((x :| First).one)))\n\
+         f {{x = arg}}\nf {{x = (arg :| First)}}\n"
     );
     let ran = ran(&source);
     assert_eq!(ran.printed, "Elem(1)\nElem(1)", "{source}");
@@ -586,7 +590,7 @@ fn a_view_over_a_module_bound_in_an_activation_is_refused_where_it_shows_what_th
     // The view inside `f` shows `one` at `Any`, which `(arg :| First)` hides: the call of `f`
     // over that binding faults in `f`'s frame.
     let source = format!(
-        "{BOUND_VIEWS}LET f = (FN :{{x :(Inner WITH {{Elem = Any, Extra = Str}})}} -> Any = \
+        "{BOUND_VIEWS}LET f = (FN :{{x :(Inner WITH {{Elem = Any, Extra = Str}})}} -> Str = \
          #((x :| (Inner WITH {{Elem = Any, Extra = Str}})).two))\n"
     );
     assert_eq!(super::run(&format!("{source}PRINT (f {{x = arg}})\n")), "a");
@@ -605,7 +609,7 @@ fn a_view_a_binder_holds_over_a_module_bound_in_an_activation_is_refused_where_i
     // As above, the view bound by a `LET`: the call of `f` over `(arg :| First)` faults in `f`'s
     // frame.
     let source = format!(
-        "{BOUND_VIEWS}LET f = (FN :{{x :(Inner WITH {{Elem = Any, Extra = Str}})}} -> Any = \
+        "{BOUND_VIEWS}LET f = (FN :{{x :(Inner WITH {{Elem = Any, Extra = Str}})}} -> Str = \
          #((LET w = (x :| (Inner WITH {{Elem = Any, Extra = Str}}))) w.two))\n"
     );
     assert_eq!(super::run(&format!("{source}PRINT (f {{x = arg}})\n")), "a");
@@ -620,7 +624,7 @@ fn a_view_a_binder_holds_over_a_module_bound_in_an_activation_is_refused_where_i
 
 #[test]
 fn a_refusal_at_each_of_two_sites_a_binding_refuses_names_its_own_site() {
-    // `TELL` takes a number or a string. `g` hands `show` the modules its `Any` parameters hold,
+    // `TELL` takes a number or a string. `g` hands `show` the modules its `Hold` parameters hold,
     // so each binding decides `TELL m.held` and `TELL k.held`: one holding a list refuses its
     // site's selection, and the load's refusal names that site.
     let source = "SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
@@ -629,12 +633,12 @@ fn a_refusal_at_each_of_two_sites_a_binding_refuses_names_its_own_site() {
                   EXPR #(TELL x :Number) -> Str = #(\"num\")\n\
                   EXPR #(TELL x :Str) -> Str = #(\"str\")\n\
                   LET id = (FN :{x :Hold} -> Hold = #(x))\n\
-                  LET show = (FN :{m :Hold, n :Hold} -> Any = #(\n\
+                  LET show = (FN :{m :Hold, n :Hold} -> Str = #(\n\
                   \x20 PRINT (TELL m.held)\n\
                   \x20 LET k = (id {x = n})\n\
                   \x20 TELL k.held\n\
                   ))\n\
-                  LET g = (FN :{a :Any, b :Any} -> Any = #(show {m = a, n = b}))\n";
+                  LET g = (FN :{a :Hold, b :Hold} -> Str = #(show {m = a, n = b}))\n";
     let ran = |call: &str| super::run(&format!("{source}PRINT ({call})\n"));
     assert_eq!(ran("g {a = ints, b = ints}"), "num\nnum");
     let first = ran("g {a = lists, b = ints}");
@@ -655,8 +659,8 @@ fn a_closure_over_a_statement_bound_name_decides_its_call_where_both_names_bind(
     // selects nothing at `BOTH r.zero AND k.zero`, and `g`'s frame decides it once both bind.
     let make = MAKE.lines().take(2).collect::<Vec<_>>().join("\n");
     let source = format!(
-        "{make}\n{BOTH}EXPR #(USE n :Number) -> Any = #(\n  LET r = (MAKE ints chain)\n  \
-         LET g = (FN :{{k :Counter}} -> Any = #(BOTH r.zero AND k.zero))\n  (g {{k = ints}})\n)\n\
+        "{make}\n{BOTH}EXPR #(USE n :Number) -> (Str | Number) = #(\n  LET r = (MAKE ints chain)\n  \
+         LET g = (FN :{{k :Counter}} -> (Str | Number) = #(BOTH r.zero AND k.zero))\n  (g {{k = ints}})\n)\n\
          PRINT (USE 1)\n"
     );
     let (segment, site, selected) = gs_last(&source, &["k"]);

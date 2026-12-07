@@ -75,6 +75,7 @@ fn interning_and_relations_touch_no_heap() {
             scratch,
             &[elt],
             &[KType::NUMBER],
+            &[],
             &[(x, variable)],
             variable,
         )
@@ -84,6 +85,7 @@ fn interning_and_relations_touch_no_heap() {
             scratch,
             &[elt],
             &[KType::NUMBER],
+            &[],
             &[Keyword(pure), Slot(variable), Slot(variable)],
             &[],
             variable,

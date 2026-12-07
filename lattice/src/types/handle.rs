@@ -698,7 +698,7 @@ fixed_handles! {
     LIST_OF_EXPRESSION = 0x08165380_1efeb93b_e93c08e1_dbd8a138;
     /// `List<Declaration>` — a `SIG` body, or the heads a bodyless `GROUP` declares.
     LIST_OF_DECLARATION = 0x1d49374c_42ceaa3f_eefd92f2_d2a5ad70;
-    /// `Dict<Name, Block>` — a `MATCH … UNDER` or `TRY` arm set, each guard a label.
+    /// `Dict<Name, Block>` — a `MATCH … UNDER` arm set, each guard a label.
     DICT_NAME_BLOCK = 0x162f630b_16626d22_68df48ae_99aab59a;
     /// `TypeCode | Literal` — the code a `MATCH … WITH` guard is written as. Not spellable.
     GUARD_CODE = 0x26744fb4_ee85546c_8b8c1ff9_fc9283f2;

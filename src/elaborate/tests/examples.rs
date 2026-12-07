@@ -253,6 +253,7 @@ LET negate = UNARY OP #(~) OVER Number -> Number = #(operands)";
                 scratch,
                 &[elt],
                 &[KType::ANY],
+                &[],
                 &[(x, quantified)],
                 quantified,
             )
@@ -319,6 +320,7 @@ LET negate = UNARY OP #(~) OVER Number -> Number = #(operands)";
                     scratch,
                     &[elt],
                     &[KType::ANY],
+                    &[],
                     &[
                         keyword("ID", symbols),
                         DispatchTokenElement::Slot(quantified)
@@ -420,6 +422,7 @@ LET negate = UNARY OP #(~) OVER Number -> Number = #(operands)";
                     scratch,
                     &[elt],
                     &[KType::ANY],
+                    &[],
                     &[(x, quantified), (ys, types.list(quantified))],
                     quantified
                 )

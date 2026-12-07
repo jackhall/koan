@@ -185,12 +185,12 @@ fn a_static_type_is_exact_where_the_load_knows_the_carried_type() {
         ("LET n = 1", "n"),
         ("LET xs = [1, 2]", "xs"),
         ("LET q = #(x)", "q"),
-        ("LET f = (FN :{} -> Any = #(1))", "f"),
+        ("LET f = (FN :{} -> Number = #(1))", "f"),
     ] {
         assert!(exact(source, name), "`{source}` is exact");
     }
-    let parameters = "LET f = (FN :{x :(Number | Str)} -> Any = #(x))\n\
-                      LET g = (FN :{x :Number} -> Any = #(x))";
+    let parameters = "LET f = (FN :{x :(Number | Str)} -> :(Number | Str) = #(x))\n\
+                      LET g = (FN :{x :Number} -> Number = #(x))";
     loaded(parameters, |program| {
         let f = body(program, program.shape(), "f");
         assert!(!exact_in(program, f, "x"), "a union is not exact");
@@ -258,9 +258,9 @@ fn a_candidate_over_a_variable_outside_code_is_rigid_in_it() {
     let wrap = |quoted: &str| {
         format!(
             "EXPR FOR ALL #[Elt] #(ONLY x :Elt) -> Elt = #(x)\n\
-             EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Any = #(\n  \
+             EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Outer = #(\n  \
              EXPR #(GREET x :Outer) -> Outer = #(x)\n  \
-             EVAL #({quoted}) -> Any\n\
+             EVAL #({quoted}) -> Outer\n\
              )"
         )
     };
@@ -304,15 +304,10 @@ fn eval_is_its_declared_type() {
         );
     });
     assert_eq!(run(&format!("{named}\nPRINT m")), "4");
-    loaded(
-        "LET q = #(1 + 2)\nLET m = ((EVAL q -> Any) + 1)",
-        |program| {
-            assert_eq!(
-                let_narrowing(program, program.shape(), "m"),
-                "full",
-                "the traced code's `Number` no longer types the `EVAL`"
-            );
-        },
+    assert_eq!(
+        run("LET q = #(1 + 2)\nLET m = ((EVAL q -> Any) + 1)"),
+        "load: <test>:2:21: Any erases what it holds, so no `EVAL` result is declared at it; \
+         declare the type the code returns"
     );
     assert!(exact(
         "LET l = (EVAL #([1]) -> :(LIST OF (Number | Str)))",
@@ -322,7 +317,6 @@ fn eval_is_its_declared_type() {
         !exact("LET u = (EVAL #(1) -> (Number | Str))", "u"),
         "a union is not exact"
     );
-    assert_eq!(top("LET q = #(1)\nLET f = (EVAL q -> Any)", "f"), "Any");
 }
 
 #[test]
@@ -337,9 +331,10 @@ fn a_quantified_candidate_is_selected_where_its_static_solve_is_the_calls() {
     assert_eq!(last_in(&over, "USE"), "selected");
     let unknown = format!("{pair}EXPR #(USE a :Any AND b :Any) -> Str = #(PAIR a WITH b)");
     assert_eq!(
-        last_in(&unknown, "USE"),
-        "full",
-        "an argument at most `Any` contributes its carried type"
+        run(&unknown),
+        "load: <test>:2:15: Any erases what it holds, so no slot is declared at it; declare a \
+         `FOR ALL` name for this slot",
+        "no slot is at most `Any`"
     );
 }
 
@@ -355,7 +350,7 @@ fn a_maybe_an_always_candidate_outranks_is_dropped() {
 #[test]
 fn a_use_with_no_maybe_candidate_is_ranked_at_load() {
     let show = "EXPR #(SHOW x :Number) -> Str = #(\"number\")\n\
-                EXPR #(SHOW x :Any) -> Str = #(\"any\")\n\
+                EXPR #(SHOW x :(Number | Str)) -> Str = #(\"any\")\n\
                 LET s = (SHOW 1)";
     loaded(show, |program| {
         assert_eq!(let_narrowing(program, program.shape(), "s"), "selected");
@@ -377,7 +372,9 @@ fn a_call_admits_only_its_maybe_candidates() {
     let pairs = "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str = #(\"joint\")\n\
                  EXPR FOR ALL #[First Second] #(PAIR x :First WITH y :Second) -> Str = \
                  #(\"apart\")\n";
-    let used = format!("{pairs}EXPR #(USE a :(Number | Str) AND e :Any) -> Str = #(PAIR a WITH e)");
+    let used = format!(
+        "{pairs}EXPR #(USE a :(Number | Str) AND e :(Number | Str | Bool)) -> Str = #(PAIR a WITH e)"
+    );
     // In list order: `apart`'s two variables are each alone in their class, `joint`'s second slot
     // names the variable its first solved, to `Number | Str`.
     assert_eq!(last_in(&used, "USE"), "kept always maybe");
@@ -485,7 +482,7 @@ fn a_generic_return_is_read_through_its_group_s_intervals() {
 fn an_exact_argument_over_a_lexical_variable_is_no_solve_of_the_call_s_own() {
     let source = "EXPR FOR ALL #[Elt] #(TWO f :(FN :{} -> :(LIST OF Elt)) THEN y :Elt) -> Str = \
                   #(\"generic\")\n\
-                  EXPR #(TWO f :Any THEN y :Number) -> Str = #(\"any\")\n\
+                  EXPR #(TWO f :(FN :{} -> :(LIST OF Never)) THEN y :Number) -> Str = #(\"any\")\n\
                   EXPR FOR ALL #{Ll: :(LIST OF Number)} #(OUTER xs :Ll AND ys :Ll) -> Str = #(\n  \
                   LET g = (FN :{} -> Ll = #(xs))\n  \
                   TWO g THEN 1\n\
@@ -496,13 +493,14 @@ fn an_exact_argument_over_a_lexical_variable_is_no_solve_of_the_call_s_own() {
     let by_name = "MODULE lib = (\
                    (LET h = (FN FOR ALL #[Elt] :{f :(FN :{} -> :(LIST OF Elt))} -> \
                    :(FN :{x :Elt} -> Null) = #(FN :{x :Elt} -> Null = #(null)))) \
-                   (EXPR FOR ALL #{Ll: :(LIST OF Number)} #(OUTER xs :Ll AND ys :Ll) -> Any = #(\n  \
+                   (EXPR FOR ALL #{Ll: :(LIST OF Number)} #(OUTER xs :Ll AND ys :Ll) -> Null = #(\n  \
                    LET g = (FN :{} -> Ll = #(xs))\n  \
                    LET k = (h {f = g})\n  \
-                   k\n\
+                   (PRINT k)\n  \
+                   null\n\
                    )) \
-                   (PRINT (OUTER [1] AND [2])) \
-                   (PRINT (OUTER [] AND [])))";
+                   (OUTER [1] AND [2]) \
+                   (OUTER [] AND []))";
     assert_eq!(
         run(by_name),
         ":(FN :{x :Number} -> Null)\n:(FN :{x :Never} -> Null)",
@@ -559,8 +557,9 @@ fn two_arguments_reaching_one_parameter_from_above_bind_the_meet_of_their_types(
 /// `kaa`, over `group`, taking `u` of `slot` and returning its group's solution, called by keyword
 /// and by name over `value`: both outputs, which must agree.
 fn solved(group: &str, slot: &str, value: &str) -> String {
-    let kaa =
-        format!("LET kaa = FN EXPR FOR ALL {group} #(KAA u :{slot}) -> Any = #([Elt, Key])\n");
+    let kaa = format!(
+        "LET kaa = FN EXPR FOR ALL {group} #(KAA u :{slot}) -> :(LIST OF Type) = #([Elt, Key])\n"
+    );
     let keyworded = run(&format!("{kaa}PRINT (KAA {value})"));
     let by_name = run(&format!("{kaa}PRINT (kaa {{u = {value}}})"));
     assert_eq!(
@@ -579,12 +578,13 @@ fn a_union_whose_members_tie_refuses_its_declaration() {
             "{refused}"
         );
     }
-    let function =
-        run("MODULE m = (LET f = (FN FOR ALL #[Elt Key] :{u :(Elt | Key)} -> Any = #(u)))");
+    let function = run(
+        "MODULE m = (LET f = (FN FOR ALL #[Elt Key] :{u :(Elt | Key)} -> :(Elt | Key) = #(u)))",
+    );
     assert!(function.contains("tie in one union"), "{function}");
     // A pin is solved from both sides, so a union inside one ties under a parameter list too.
     let pinned = run("SIG Sig FOR ALL #[Pv] = #[(VAL v :Pv)]\n\
-         EXPR FOR ALL #[Elt Key] #(FF f :(FN :{x :(Sig WITH {Pv = (Elt | Key)})} -> Null)) -> Any \
+         EXPR FOR ALL #[Elt Key] #(FF f :(FN :{x :(Sig WITH {Pv = (Elt | Key)})} -> Null)) -> Type \
          = #(Elt)");
     assert!(pinned.contains("tie in one union"), "{pinned}");
 }
@@ -599,7 +599,7 @@ fn a_quantified_type_too_wide_for_a_stored_solve_refuses_its_declaration() {
             .map(|at| format!("a{at} :Elt"))
             .collect::<Vec<_>>();
         run(&format!(
-            "EXPR FOR ALL #[Elt] #(WIDE {}) -> Any = #(1)
+            "EXPR FOR ALL #[Elt] #(WIDE {}) -> Number = #(1)
 PRINT \"loaded\"",
             slots.join(" ")
         ))
@@ -615,7 +615,7 @@ PRINT \"loaded\"",
             .map(|at| format!("a{at} :Elt"))
             .collect::<Vec<_>>();
         run(&format!(
-            "MODULE m = (LET f = (FN FOR ALL #[Elt] :{{{}}} -> Any = #(1)))
+            "MODULE m = (LET f = (FN FOR ALL #[Elt] :{{{}}} -> Number = #(1)))
 PRINT \"loaded\"",
             params.join(", ")
         ))
@@ -626,7 +626,7 @@ PRINT \"loaded\"",
     let group = |count: usize| {
         let names = (0..count).map(|at| format!("Elt{at}x")).collect::<Vec<_>>();
         run(&format!(
-            "EXPR FOR ALL #[{}] #(WIDE x :Elt0x) -> Any = #(1)
+            "EXPR FOR ALL #[{}] #(WIDE x :Elt0x) -> Number = #(1)
 PRINT \"loaded\"",
             names.join(" ")
         ))
@@ -664,9 +664,9 @@ fn members_no_argument_admits_both_of_or_taken_whole_do_not_tie() {
         solved(
             "#[Elt Key]",
             "(FN :{x :(Elt | Key)} -> Null)",
-            "(FN :{x :Any} -> Null = #(null))"
+            "(FN :{x :(Number | Str)} -> Null = #(null))"
         ),
-        "[Any, Any]",
+        "[:(Number | Str), :(Number | Str)]",
         "a parameter's own parameter takes its union whole"
     );
 }
@@ -711,6 +711,19 @@ fn a_selected_candidates_group_is_solved_once_at_the_load() {
     }
 }
 
+#[test]
+fn a_bare_slot_after_its_variables_first_class_points_nothing() {
+    // Ranked `#(KAA 2 AND 1)`, `y` solves `Elt` first: `{x = "s"}` lies under the union's `:{}`,
+    // so `Elt` stays at its bound, `Any`, and `x` only admits against it: a closed point, never
+    // the type `x`'s argument carries. Unranked, `x` solves it alone, to that carried type.
+    let kaa = "EXPR FOR ALL #[Elt] #(KAA x :Elt AND y :(Elt | :{})) -> Type = #(Elt)\n\
+               LET g = (FN FOR ALL #[Qtype] :{p :(:{}), q :Qtype} -> Type = #(KAA p AND q))\n\
+               PRINT (g {p = {}, q = {x = \"s\"}})";
+    let ranked = format!("EXPR #(KAA 2 AND 1)\n{kaa}");
+    assert_eq!(solving(&ranked), ("Any".to_string(), 0, 1));
+    assert_eq!(solving(kaa), (":{}".to_string(), 0, 1));
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig {
         cases: crate::tests::case_share(1, 4),
@@ -748,7 +761,7 @@ fn an_instance_type_is_read_and_never_instantiated_at_the_run() {
 fn a_solve_over_a_list_bounded_variable_reads_its_element() {
     let source = "EXPR #(NEED n :Number) -> Number = #(n)\n\
                   EXPR FOR ALL #[Elem] #(FIRST xs :(LIST OF Elem)) -> Elem = #(1)\n\
-                  EXPR FOR ALL #{Ll: :(LIST OF Number)} #(HEAD xs :Ll) -> Any = #(\n  \
+                  EXPR FOR ALL #{Ll: :(LIST OF Number)} #(HEAD xs :Ll) -> Number = #(\n  \
                   LET y = (FIRST xs)\n  LET n = (NEED (FIRST xs))\n  y\n)";
     loaded(source, |program| {
         let head = expressed(program, program.shape(), "HEAD");

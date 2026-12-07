@@ -36,7 +36,7 @@ pub fn rigid_answer<'term>(
     }
     match *question {
         Question::Verdict { shape, arguments } => {
-            let judged = judge_signed(types, scratch, shape.ty, arguments);
+            let judged = judge_signed(types, scratch, shape, arguments);
             rigid_verdict(types, question, judged.verdict)
         }
         // A rigid refusal holds at every binding ([`unsatisfiable`]); a fit at the upper end holds
@@ -64,6 +64,11 @@ pub fn rigid_answer<'term>(
         }
         Question::Same { a, b } if a == b => Some(Answer::Bool(true)),
         Question::Same { a, b } => apart(types, scratch, a, b).then_some(Answer::Bool(false)),
+        // A name that is a signature at every binding is of the signature kind, whatever its
+        // bound: a union of signatures is a proper type.
+        Question::Kind { ty } if signature_name(types, terms, ty) => {
+            Some(Answer::Kind(crate::type_lattice::KKind::Signature))
+        }
         Question::Kind { ty } => (!kind_varies(types, ty))
             .then(|| Answer::Kind(bound_above(types, scratch, ty).kind_of(types))),
         Question::Module { ty } => module(types, scratch, terms, ty).map(Answer::Bool),

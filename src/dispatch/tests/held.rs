@@ -19,8 +19,15 @@ EXPR #(SHOW n :Number) -> Str = #("number")
 EXPR #(SHOW s :Str) -> Str = #("string")
 "##;
 
+/// `Sampled`, the signature each program declares for the module its `EVAL` runs: a `sample`
+/// member read at a union the load cannot decide between.
+const SAMPLED: &str = "SIG Sampled = #[(VAL sample :(Number | Str))]\n";
+
+/// [`SAMPLED`] admitting a list of numbers, which the run's `SHOW` has no overload of.
+const SAMPLED_LISTED: &str = "SIG Sampled = #[(VAL sample :(Number | Str | :(LIST OF Number)))]\n";
+
 /// `PICK`, a `BOX` behind a call.
-const PICK: &str = "EXPR #(PICK x :Any) -> Module = #(\n  BOX x\n)\n";
+const PICK: &str = "EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Sampled = #(\n  BOX x\n)\n";
 
 /// `held` with each `(from, to)` of `written` replaced: the spelling writing its holders in place.
 fn in_place(held: &str, written: &[(&str, &str)]) -> String {
@@ -38,15 +45,26 @@ fn in_place(held: &str, written: &[(&str, &str)]) -> String {
 /// carried name too.
 fn ran_alike(prelude: &str, pairs: &[(&str, &str)]) {
     for (held, inline) in pairs {
-        spelled_alike(&[prelude, held].concat(), &[prelude, inline].concat());
+        spelled_alike(
+            &[SAMPLED, prelude, held].concat(),
+            &[SAMPLED, prelude, inline].concat(),
+        );
     }
 }
 
 /// Each `(let, inline)` pair, each after `prelude`, spelled alike and laying alike graphs
 /// ([`laid_alike`]).
 fn alike(prelude: &str, pairs: &[(&str, &str)]) {
+    alike_over(SAMPLED, prelude, pairs);
+}
+
+/// [`alike`] over `sampled`, the signature each program declares in place of [`SAMPLED`].
+fn alike_over(sampled: &str, prelude: &str, pairs: &[(&str, &str)]) {
     for (held, inline) in pairs {
-        let (held, inline) = ([prelude, held].concat(), [prelude, inline].concat());
+        let (held, inline) = (
+            [sampled, prelude, held].concat(),
+            [sampled, prelude, inline].concat(),
+        );
         spelled_alike(&held, &inline);
         laid_alike(&held, &inline);
     }
@@ -61,11 +79,11 @@ PRINT (USE #(MODULE made = (LET sample = 2)) #(MODULE made = (LET sample = 3)))
         BOTH_SHOW,
         &[(
             &[
-                r##"EXPR #(USE left :Any right :Any) -> Str = #(
+                r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET built = (EVAL left -> Module)
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   BOTH first (second.sample)
 )
 "##,
@@ -73,10 +91,10 @@ PRINT (USE #(MODULE made = (LET sample = 2)) #(MODULE made = (LET sample = 3)))
             ]
             .concat(),
             &[
-                r##"EXPR #(USE left :Any right :Any) -> Str = #(
+                r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET first = ((EVAL left -> Module).sample)
-  LET second = (EVAL right -> Module)
+  LET first = ((EVAL left -> Sampled).sample)
+  LET second = (EVAL right -> Sampled)
   BOTH first (second.sample)
 )
 "##,
@@ -89,20 +107,20 @@ PRINT (USE #(MODULE made = (LET sample = 2)) #(MODULE made = (LET sample = 3)))
     alike(
         BOTHS,
         &[(
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET built = (EVAL left -> Module)
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   PRINT "between"
   BOTH first (second.sample)
 )
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET first = ((EVAL left -> Module).sample)
-  LET second = (EVAL right -> Module)
+  LET first = ((EVAL left -> Sampled).sample)
+  LET second = (EVAL right -> Sampled)
   PRINT "between"
   BOTH first (second.sample)
 )
@@ -125,13 +143,13 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
         &[
             (
                 &[
-                    r##"EXPR #(USE left :Any mid :Any right :Any) -> Str = #(
+                    r##"EXPR #(USE left :Expression mid :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET built = (EVAL left -> Module)
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL mid -> Module)
+  LET second = (EVAL mid -> Sampled)
   PRINT "between"
-  LET third = (EVAL right -> Module)
+  LET third = (EVAL right -> Sampled)
   PRINT "after"
   BOTH first (third.sample)
 )
@@ -140,12 +158,12 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
                 ]
                 .concat(),
                 &[
-                    r##"EXPR #(USE left :Any mid :Any right :Any) -> Str = #(
+                    r##"EXPR #(USE left :Expression mid :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET first = ((EVAL left -> Module).sample)
-  LET second = (EVAL mid -> Module)
+  LET first = ((EVAL left -> Sampled).sample)
+  LET second = (EVAL mid -> Sampled)
   PRINT "between"
-  LET third = (EVAL right -> Module)
+  LET third = (EVAL right -> Sampled)
   PRINT "after"
   BOTH first (third.sample)
 )
@@ -156,13 +174,13 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
             ),
             (
                 &[
-                    r##"EXPR #(USE left :Any mid :Any right :Any) -> Str = #(
+                    r##"EXPR #(USE left :Expression mid :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET built = (EVAL left -> Module)
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL mid -> Module)
+  LET second = (EVAL mid -> Sampled)
   PRINT (BOTH first (second.sample))
-  LET third = (EVAL right -> Module)
+  LET third = (EVAL right -> Sampled)
   PRINT "after"
   BOTH first (third.sample)
 )
@@ -171,12 +189,12 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
                 ]
                 .concat(),
                 &[
-                    r##"EXPR #(USE left :Any mid :Any right :Any) -> Str = #(
+                    r##"EXPR #(USE left :Expression mid :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET first = ((EVAL left -> Module).sample)
-  LET second = (EVAL mid -> Module)
+  LET first = ((EVAL left -> Sampled).sample)
+  LET second = (EVAL mid -> Sampled)
   PRINT (BOTH first (second.sample))
-  LET third = (EVAL right -> Module)
+  LET third = (EVAL right -> Sampled)
   PRINT "after"
   BOTH first (third.sample)
 )
@@ -187,12 +205,10 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
             ),
             (
                 &[
-                    r##"EXPR #(GRAB box :{p :Any}) -> Any = #(box.p.z)
-EXPR #(USE left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+                    r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET saved = (TRY (GRAB {p = {x = 1}}) WITH #{NoField: (0)})
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   PRINT "between"
   BOTH first (second.sample)
 )
@@ -201,11 +217,9 @@ EXPR #(USE left :Any right :Any) -> Str = #(
                 ]
                 .concat(),
                 &[
-                    r##"EXPR #(GRAB box :{p :Any}) -> Any = #(box.p.z)
-EXPR #(USE left :Any right :Any) -> Str = #(
-  LET first = ((EVAL left -> Module).sample)
-  LET saved = (TRY (GRAB {p = {x = 1}}) WITH #{NoField: (0)})
-  LET second = (EVAL right -> Module)
+                    r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET first = ((EVAL left -> Sampled).sample)
+  LET second = (EVAL right -> Sampled)
   PRINT "between"
   BOTH first (second.sample)
 )
@@ -224,13 +238,13 @@ fn a_part_held_before_an_arm_or_as_its_scrutinee_reads_as_its_let_spelling() {
         BOTH_SHOW,
         &[
             (
-                r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+                r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
   PRINT "between"
   MATCH n WITH #{
     0: (
-      (LET second = (EVAL right -> Module))
+      (LET second = (EVAL right -> Sampled))
       (PRINT "in arm")
       (BOTH first (second.sample))
     ),
@@ -241,12 +255,12 @@ PRINT (USE 0 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi
 PRINT (USE 1 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
 PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
-                r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
-  LET first = ((EVAL left -> Module).sample)
+                r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
+  LET first = ((EVAL left -> Sampled).sample)
   PRINT "between"
   MATCH n WITH #{
     0: (
-      (LET second = (EVAL right -> Module))
+      (LET second = (EVAL right -> Sampled))
       (PRINT "in arm")
       (BOTH first (second.sample))
     ),
@@ -259,11 +273,16 @@ PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = 
 "##,
             ),
             (
-                r##"EXPR #(USE left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+                r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   MATCH (built.sample) WITH #{
-    Any: (
-      (LET second = (EVAL right -> Module))
+    Number: (
+      (LET second = (EVAL right -> Sampled))
+      (PRINT "between")
+      (BOTH it (second.sample))
+    ),
+    Str: (
+      (LET second = (EVAL right -> Sampled))
       (PRINT "between")
       (BOTH it (second.sample))
     )
@@ -272,10 +291,15 @@ PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = 
 PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
-                r##"EXPR #(USE left :Any right :Any) -> Str = #(
-  MATCH ((EVAL left -> Module).sample) WITH #{
-    Any: (
-      (LET second = (EVAL right -> Module))
+                r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  MATCH ((EVAL left -> Sampled).sample) WITH #{
+    Number: (
+      (LET second = (EVAL right -> Sampled))
+      (PRINT "between")
+      (BOTH it (second.sample))
+    ),
+    Str: (
+      (LET second = (EVAL right -> Sampled))
       (PRINT "between")
       (BOTH it (second.sample))
     )
@@ -294,18 +318,18 @@ fn a_part_held_in_a_tail_recursion_reads_as_its_let_spelling_at_every_hop() {
     alike(
         BOTH_SHOW,
         &[(
-            r##"EXPR #(TURN n :Number code :Any other :Any) -> Str = #(
-  LET built = (EVAL code -> Module)
+            r##"EXPR #(TURN n :Number code :Expression other :Expression) -> Str = #(
+  LET built = (EVAL code -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL other -> Module)
+  LET second = (EVAL other -> Sampled)
   PRINT (BOTH first (second.sample))
   MATCH n WITH #{0: ("done"), Number: (TURN (n - 1) other code)}
 )
 PRINT (TURN 3 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
 "##,
-            r##"EXPR #(TURN n :Number code :Any other :Any) -> Str = #(
-  LET first = ((EVAL code -> Module).sample)
-  LET second = (EVAL other -> Module)
+            r##"EXPR #(TURN n :Number code :Expression other :Expression) -> Str = #(
+  LET first = ((EVAL code -> Sampled).sample)
+  LET second = (EVAL other -> Sampled)
   PRINT (BOTH first (second.sample))
   MATCH n WITH #{0: ("done"), Number: (TURN (n - 1) other code)}
 )
@@ -318,23 +342,25 @@ PRINT (TURN 3 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "h
 #[test]
 fn a_call_held_under_a_generic_call_or_a_recursion_reads_as_its_let_spelling() {
     let boxes = [SHOW_BOX, PICK, BOTHS].concat();
-    let listed = SHOW_BOX.replace("(LET sample = 1)", "(LET sample = [1])");
+    let listed = SHOW_BOX
+        .replace("(LET sample = 1)", "(LET sample = [1])")
+        .replace("Sample = Number", "Sample = :(LIST OF Number)");
     alike(
         &boxes,
         &[
             (
-                r##"EXPR #(USE code :Any) -> Str = #(
-  LET built = (PICK (EVAL code -> Any))
+                r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
+  LET built = (PICK (EVAL code -> Ty))
   SHOW (TRIM (built.sample))
 )
-PRINT (USE #(5))
-PRINT (USE #("a"))
+PRINT (USE #(5) AS Number)
+PRINT (USE #("a") AS Str)
 "##,
-                r##"EXPR #(USE code :Any) -> Str = #(
-  SHOW (TRIM ((PICK (EVAL code -> Any)).sample))
+                r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
+  SHOW (TRIM ((PICK (EVAL code -> Ty)).sample))
 )
-PRINT (USE #(5))
-PRINT (USE #("a"))
+PRINT (USE #(5) AS Number)
+PRINT (USE #("a") AS Str)
 "##,
             ),
             (
@@ -370,49 +396,50 @@ PRINT (USE 0)
         ],
     );
     // A list the run's `SHOW` admits no overload of, refused alike.
-    alike(
+    alike_over(
+        SAMPLED_LISTED,
         &[&listed, PICK, BOTHS].concat(),
         &[(
-            r##"EXPR #(USE code :Any) -> Str = #(
-  LET built = (PICK (EVAL code -> Any))
+            r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
+  LET built = (PICK (EVAL code -> Ty))
   LET shown = (TRIM (built.sample))
   SHOW shown
 )
-PRINT (USE #(5))
+PRINT (USE #(5) AS Number)
 "##,
-            r##"EXPR #(USE code :Any) -> Str = #(
-  LET shown = (TRIM ((PICK (EVAL code -> Any)).sample))
+            r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
+  LET shown = (TRIM ((PICK (EVAL code -> Ty)).sample))
   SHOW shown
 )
-PRINT (USE #(5))
+PRINT (USE #(5) AS Number)
 "##,
         )],
     );
     let ping = r##"EXPR #(BOTH a :Number b :Number) -> Str = #("two numbers")
 EXPR #(BOTH a :Number b :Str) -> Str = #("number, string")
 EXPR #(BOTH a :Str b :Number) -> Str = #("string, number")
-EXPR FOR ALL #[Elem] #(PING x :Elem n :Number) -> Module = #(
+EXPR FOR ALL #[Elem] #(PING x :Elem n :Number) -> Sampled = #(
   MATCH n WITH #{0: (BOX x), Number: (PONG x (n - 1))}
 )
-EXPR FOR ALL #[Elem] #(PONG x :Elem n :Number) -> Module = #(
+EXPR FOR ALL #[Elem] #(PONG x :Elem n :Number) -> Sampled = #(
   MATCH n WITH #{0: (BOX x), Number: (PING x (n - 1))}
 )
 "##;
     alike(
         &[SHOW_BOX, ping].concat(),
         &[(
-            r##"EXPR #(USE code :Any) -> Str = #(
-  LET result = (PING (EVAL code -> Any) 3)
+            r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
+  LET result = (PING (EVAL code -> Ty) 3)
   SHOW (result.sample)
 )
-PRINT (USE #(5))
-PRINT (USE #("a"))
+PRINT (USE #(5) AS Number)
+PRINT (USE #("a") AS Str)
 "##,
-            r##"EXPR #(USE code :Any) -> Str = #(
-  SHOW ((PING (EVAL code -> Any) 3).sample)
+            r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
+  SHOW ((PING (EVAL code -> Ty) 3).sample)
 )
-PRINT (USE #(5))
-PRINT (USE #("a"))
+PRINT (USE #(5) AS Number)
+PRINT (USE #("a") AS Str)
 "##,
         )],
     );
@@ -423,14 +450,14 @@ fn a_part_held_after_a_call_that_prints_or_in_an_operator_run_reads_as_its_let_s
     alike(
         &[SHOW_BOX, BOTHS].concat(),
         &[(
-            r##"EXPR #(USE code :Any) -> Str = #(
-  LET built = (EVAL code -> Module)
+            r##"EXPR #(USE code :Expression) -> Str = #(
+  LET built = (EVAL code -> Sampled)
   BOTH (TRIM 1) (TRIM (built.sample))
 )
 PRINT (USE #(MODULE made = (LET sample = (PRINT "module"))))
 "##,
-            r##"EXPR #(USE code :Any) -> Str = #(
-  BOTH (TRIM 1) (TRIM ((EVAL code -> Module).sample))
+            r##"EXPR #(USE code :Expression) -> Str = #(
+  BOTH (TRIM 1) (TRIM ((EVAL code -> Sampled).sample))
 )
 PRINT (USE #(MODULE made = (LET sample = (PRINT "module"))))
 "##,
@@ -439,17 +466,17 @@ PRINT (USE #(MODULE made = (LET sample = (PRINT "module"))))
     alike(
         "",
         &[(
-            r##"EXPR #(USE code :Any) -> Bool = #(
+            r##"EXPR #(USE code :Expression) -> Bool = #(
   PRINT "start"
-  LET built = (EVAL code -> Module)
+  LET built = (EVAL code -> Sampled)
   0 < (built.sample) < 5
 )
 PRINT (USE #(MODULE made = (LET sample = 1)))
 PRINT (USE #(MODULE made = (LET sample = 7)))
 "##,
-            r##"EXPR #(USE code :Any) -> Bool = #(
+            r##"EXPR #(USE code :Expression) -> Bool = #(
   PRINT "start"
-  0 < ((EVAL code -> Module).sample) < 5
+  0 < ((EVAL code -> Sampled).sample) < 5
 )
 PRINT (USE #(MODULE made = (LET sample = 1)))
 PRINT (USE #(MODULE made = (LET sample = 7)))
@@ -468,15 +495,15 @@ fn a_part_held_at_the_top_level_reads_as_its_let_spelling_in_later_statements() 
     };
     let later = (
         "PRINT \"start\"
-LET built = (EVAL left -> Module)
+LET built = (EVAL left -> Sampled)
 LET first = (built.sample)
-LET second = (EVAL right -> Module)
+LET second = (EVAL right -> Sampled)
 PRINT \"between\"
 PRINT (BOTH first (second.sample))
 ",
         "PRINT \"start\"
-LET first = ((EVAL left -> Module).sample)
-LET second = (EVAL right -> Module)
+LET first = ((EVAL left -> Sampled).sample)
+LET second = (EVAL right -> Sampled)
 PRINT \"between\"
 PRINT (BOTH first (second.sample))
 ",
@@ -489,26 +516,29 @@ PRINT (BOTH first (second.sample))
         &[(
             "PRINT \"start\"
 PRINT \"between\"
-LET first = (EVAL left -> Module)
-LET second = (EVAL right -> Module)
+LET first = (EVAL left -> Sampled)
+LET second = (EVAL right -> Sampled)
 PRINT (BOTH (first.sample) (second.sample))
 ",
             "PRINT \"start\"
 PRINT \"between\"
-PRINT (BOTH ((EVAL left -> Module).sample) ((EVAL right -> Module).sample))
+PRINT (BOTH ((EVAL left -> Sampled).sample) ((EVAL right -> Sampled).sample))
 ",
         )],
     );
     // A refusal at the top level, met where the holder binds: before `TRIM` prints.
-    let listed = SHOW_BOX.replace("(LET sample = 1)", "(LET sample = [1])");
-    alike(
+    let listed = SHOW_BOX
+        .replace("(LET sample = 1)", "(LET sample = [1])")
+        .replace("Sample = Number", "Sample = :(LIST OF Number)");
+    alike_over(
+        SAMPLED_LISTED,
         &[&listed, PICK, BOTHS, "LET code = #(5)\n"].concat(),
         &[(
-            "LET built = (PICK (EVAL code -> Any))
+            "LET built = (PICK (EVAL code -> Number))
 LET shown = (TRIM (built.sample))
 PRINT (SHOW shown)
 ",
-            "LET shown = (TRIM ((PICK (EVAL code -> Any)).sample))
+            "LET shown = (TRIM ((PICK (EVAL code -> Number)).sample))
 PRINT (SHOW shown)
 ",
         )],
@@ -523,28 +553,28 @@ fn a_part_held_in_a_module_body_at_the_top_level_reads_as_its_let_spelling() {
             r##"LET left = #(MODULE made = (LET sample = 1))
 LET right = #(MODULE made = (LET sample = "hi"))
 MODULE pair = (
-  (LET built = (EVAL left -> Module))
+  (LET built = (EVAL left -> Sampled))
   (LET first = (built.sample))
   (PRINT "inside")
-  (LET second = (EVAL right -> Module))
+  (LET second = (EVAL right -> Sampled))
   (LET c = (BOTH first (second.sample)))
 )
 PRINT "between"
 PRINT (pair.c)
-LET third = (EVAL right -> Module)
-LET fourth = (EVAL right -> Module)
+LET third = (EVAL right -> Sampled)
+LET fourth = (EVAL right -> Sampled)
 PRINT (BOTH (third.sample) (fourth.sample))
 "##,
             r##"LET left = #(MODULE made = (LET sample = 1))
 LET right = #(MODULE made = (LET sample = "hi"))
 MODULE pair = (
-  (LET first = ((EVAL left -> Module).sample))
+  (LET first = ((EVAL left -> Sampled).sample))
   (PRINT "inside")
-  (LET c = (BOTH first ((EVAL right -> Module).sample)))
+  (LET c = (BOTH first ((EVAL right -> Sampled).sample)))
 )
 PRINT "between"
 PRINT (pair.c)
-PRINT (BOTH ((EVAL right -> Module).sample) ((EVAL right -> Module).sample))
+PRINT (BOTH ((EVAL right -> Sampled).sample) ((EVAL right -> Sampled).sample))
 "##,
         )],
     );
@@ -559,67 +589,67 @@ PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = 
     let pair = |held: &str, inline: &str| ([held, calls].concat(), [inline, calls].concat());
     let pairs = [
         pair(
-            r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
-  LET first = (EVAL left -> Module)
+            r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
+  LET first = (EVAL left -> Sampled)
   BOTH (first.sample) (MATCH n WITH #{
     0: (
-      (LET second = (EVAL right -> Module))
+      (LET second = (EVAL right -> Sampled))
       (second.sample)
     ),
     Number: 1
   })
 )
 "##,
-            r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
-  BOTH ((EVAL left -> Module).sample) (MATCH n WITH #{
-    0: ((EVAL right -> Module).sample),
+            r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
+  BOTH ((EVAL left -> Sampled).sample) (MATCH n WITH #{
+    0: ((EVAL right -> Sampled).sample),
     Number: 1
   })
 )
 "##,
         ),
         pair(
-            r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   BOTH (MATCH n WITH #{
     0: (
-      (LET built = (EVAL left -> Module))
+      (LET built = (EVAL left -> Sampled))
       (built.sample)
     ),
     Number: 1
   }) (second.sample)
 )
 "##,
-            r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
   PRINT "start"
   BOTH (MATCH n WITH #{
-    0: ((EVAL left -> Module).sample),
+    0: ((EVAL left -> Sampled).sample),
     Number: 1
-  }) ((EVAL right -> Module).sample)
+  }) ((EVAL right -> Sampled).sample)
 )
 "##,
         ),
         pair(
-            r##"EXPR #(USE n :Number code :Any right :Any) -> Str = #(
+            r##"EXPR #(USE n :Number code :Expression right :Expression) -> Str = #(
   LET shown = (MATCH n WITH #{
     0: (
-      (LET built = (EVAL code -> Module))
+      (LET built = (EVAL code -> Sampled))
       (built.sample)
     ),
     Number: (5)
   })
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   PRINT "between"
   BOTH shown (second.sample)
 )
 "##,
-            r##"EXPR #(USE n :Number code :Any right :Any) -> Str = #(
+            r##"EXPR #(USE n :Number code :Expression right :Expression) -> Str = #(
   LET shown = (MATCH n WITH #{
-    0: ((EVAL code -> Module).sample),
+    0: ((EVAL code -> Sampled).sample),
     Number: (5)
   })
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   PRINT "between"
   BOTH shown (second.sample)
 )
@@ -632,55 +662,28 @@ PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = 
 }
 
 #[test]
-fn a_part_held_in_a_try_body_or_a_module_body_reads_as_its_let_spelling() {
+fn a_part_held_in_a_module_body_reads_as_its_let_spelling() {
     let calls = r##"PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##;
     let pair = |held: &str, inline: &str| ([held, calls].concat(), [inline, calls].concat());
     let pairs = [
         pair(
-            r##"EXPR #(GRAB box :{p :Any}) -> Any = #(box.p.z)
-EXPR #(USE left :Any right :Any) -> Str = #(
-  TRY (
-    (LET built = (EVAL left -> Module))
-    (LET first = (built.sample))
-    (LET second = (EVAL right -> Module))
-    (PRINT "between")
-    (PRINT (BOTH first (second.sample)))
-    (GRAB {p = {x = 1}})
-    ("unreached")
-  ) WITH #{NoField: ("caught")}
-)
-"##,
-            r##"EXPR #(GRAB box :{p :Any}) -> Any = #(box.p.z)
-EXPR #(USE left :Any right :Any) -> Str = #(
-  TRY (
-    (LET first = ((EVAL left -> Module).sample))
-    (LET second = (EVAL right -> Module))
-    (PRINT "between")
-    (PRINT (BOTH first (second.sample)))
-    (GRAB {p = {x = 1}})
-    ("unreached")
-  ) WITH #{NoField: ("caught")}
-)
-"##,
-        ),
-        pair(
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   MODULE pair OVER #[left right] = (
-    (LET built = (EVAL left -> Module))
+    (LET built = (EVAL left -> Sampled))
     (LET first = (built.sample))
-    (LET second = (EVAL right -> Module))
+    (LET second = (EVAL right -> Sampled))
     (LET c = (BOTH first (second.sample)))
   )
   PRINT "between"
   pair.c
 )
 "##,
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   MODULE pair OVER #[left right] = (
-    (LET first = ((EVAL left -> Module).sample))
-    (LET second = (EVAL right -> Module))
+    (LET first = ((EVAL left -> Sampled).sample))
+    (LET second = (EVAL right -> Sampled))
     (LET c = (BOTH first (second.sample)))
   )
   PRINT "between"
@@ -689,19 +692,19 @@ EXPR #(USE left :Any right :Any) -> Str = #(
 "##,
         ),
         pair(
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   MODULE pair OVER #[left right] = (
-    (LET first = (EVAL left -> Module))
-    (LET second = (EVAL right -> Module))
+    (LET first = (EVAL left -> Sampled))
+    (LET second = (EVAL right -> Sampled))
     (LET c = (BOTH (first.sample) (second.sample)))
   )
   PRINT "between"
   pair.c
 )
 "##,
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   MODULE pair OVER #[left right] = (
-    (LET c = (BOTH ((EVAL left -> Module).sample) ((EVAL right -> Module).sample)))
+    (LET c = (BOTH ((EVAL left -> Sampled).sample) ((EVAL right -> Sampled).sample)))
   )
   PRINT "between"
   pair.c
@@ -719,30 +722,30 @@ fn a_part_held_in_the_arms_of_a_tail_recursion_reads_as_its_let_spelling() {
     alike(
         BOTH_SHOW,
         &[(
-            r##"EXPR #(LOOP n :Number seen :Any code :Any other :Any) -> Str = #(
+            r##"EXPR #(LOOP n :Number seen :Sampled code :Expression other :Expression) -> Str = #(
   PRINT "turn"
   MATCH n WITH #{
     0: (
-      (LET last = (EVAL code -> Module))
+      (LET last = (EVAL code -> Sampled))
       (BOTH (seen.sample) (last.sample))
     ),
     Number: (
-      (LET next = (EVAL code -> Module))
+      (LET next = (EVAL code -> Sampled))
       (LOOP (n - 1) next other code)
     )
   }
 )
-LET start = (EVAL #(MODULE made = (LET sample = 1)) -> Module)
+LET start = (EVAL #(MODULE made = (LET sample = 1)) -> Sampled)
 PRINT (LOOP 3 start #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
 "##,
-            r##"EXPR #(LOOP n :Number seen :Any code :Any other :Any) -> Str = #(
+            r##"EXPR #(LOOP n :Number seen :Sampled code :Expression other :Expression) -> Str = #(
   PRINT "turn"
   MATCH n WITH #{
-    0: (BOTH (seen.sample) ((EVAL code -> Module).sample)),
-    Number: (LOOP (n - 1) (EVAL code -> Module) other code)
+    0: (BOTH (seen.sample) ((EVAL code -> Sampled).sample)),
+    Number: (LOOP (n - 1) (EVAL code -> Sampled) other code)
   }
 )
-PRINT (LOOP 3 (EVAL #(MODULE made = (LET sample = 1)) -> Module) #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
+PRINT (LOOP 3 (EVAL #(MODULE made = (LET sample = 1)) -> Sampled) #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
 "##,
         )],
     );
@@ -760,11 +763,11 @@ PRINT (USE 1 #(MODULE made = (LET sample = 1)))
     let pair = |held: &str, inline: &str| ([held, calls].concat(), [inline, calls].concat());
     let pairs = [
         pair(
-            r##"EXPR #(USE n :Number code :Any) -> Str = #(
+            r##"EXPR #(USE n :Number code :Expression) -> Str = #(
   PRINT "start"
   LET outer = (PICK (MATCH n WITH #{
     0: (
-      (LET inner = (EVAL code -> Module))
+      (LET inner = (EVAL code -> Sampled))
       (inner.sample)
     ),
     Number: "five"
@@ -772,21 +775,21 @@ PRINT (USE 1 #(MODULE made = (LET sample = 1)))
   SHOW (TRIM (outer.sample))
 )
 "##,
-            r##"EXPR #(USE n :Number code :Any) -> Str = #(
+            r##"EXPR #(USE n :Number code :Expression) -> Str = #(
   PRINT "start"
   SHOW (TRIM ((PICK (MATCH n WITH #{
-    0: ((EVAL code -> Module).sample),
+    0: ((EVAL code -> Sampled).sample),
     Number: "five"
   })).sample))
 )
 "##,
         ),
         pair(
-            r##"EXPR #(USE n :Number code :Any) -> Str = #(
+            r##"EXPR #(USE n :Number code :Expression) -> Str = #(
   PRINT "start"
   SHOW (MATCH n WITH #{
     0: (
-      (LET inner = (EVAL code -> Module))
+      (LET inner = (EVAL code -> Sampled))
       (LET boxed = (PICK (inner.sample)))
       (boxed.sample)
     ),
@@ -794,10 +797,10 @@ PRINT (USE 1 #(MODULE made = (LET sample = 1)))
   })
 )
 "##,
-            r##"EXPR #(USE n :Number code :Any) -> Str = #(
+            r##"EXPR #(USE n :Number code :Expression) -> Str = #(
   PRINT "start"
   SHOW (MATCH n WITH #{
-    0: ((PICK ((EVAL code -> Module).sample)).sample),
+    0: ((PICK ((EVAL code -> Sampled).sample)).sample),
     Number: "five"
   })
 )
@@ -813,13 +816,13 @@ PRINT (USE 1 #(MODULE made = (LET sample = 1)))
             r##"LET code = #(MODULE made = (LET sample = 1))
 LET n = 0
 PRINT "start"
-LET inner = (EVAL code -> Module)
+LET inner = (EVAL code -> Sampled)
 LET outer = (PICK (inner.sample))
 PRINT (SHOW (TRIM (outer.sample)))
 PRINT "between"
 LET picked = (MATCH n WITH #{
   0: (
-    (LET built = (EVAL code -> Module))
+    (LET built = (EVAL code -> Sampled))
     (built.sample)
   ),
   Number: "five"
@@ -830,10 +833,10 @@ PRINT (BOTH picked (last.sample))
             r##"LET code = #(MODULE made = (LET sample = 1))
 LET n = 0
 PRINT "start"
-PRINT (SHOW (TRIM ((PICK ((EVAL code -> Module).sample)).sample)))
+PRINT (SHOW (TRIM ((PICK ((EVAL code -> Sampled).sample)).sample)))
 PRINT "between"
 LET picked = (MATCH n WITH #{
-  0: ((EVAL code -> Module).sample),
+  0: ((EVAL code -> Sampled).sample),
   Number: "five"
 })
 PRINT (BOTH picked ((PICK "s").sample))
@@ -848,10 +851,10 @@ PRINT (BOTH picked ((PICK "s").sample))
 fn a_callable_capturing_a_binder_over_a_held_part_reads_as_its_let_spelling() {
     let pairs: [(&str, &[(&str, &str)]); 8] = [
         (
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   LET go = (FN :{n :Number} -> Str = #(BOTH first (second.sample)))
   PRINT "between"
   go {n = 1}
@@ -860,20 +863,20 @@ PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET built = (EVAL left -> Module)
+                r##"  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
 "##,
-                r##"  LET first = ((EVAL left -> Module).sample)
+                r##"  LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET go = (FN :{code :Any} -> Str = #(
+  LET go = (FN :{code :Expression} -> Str = #(
     PRINT "called"
-    LET second = (EVAL code -> Module)
+    LET second = (EVAL code -> Sampled)
     PRINT "between"
     BOTH first (second.sample)
   ))
@@ -883,18 +886,18 @@ PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET built = (EVAL left -> Module)
+                r##"  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
 "##,
-                r##"  LET first = ((EVAL left -> Module).sample)
+                r##"  LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   LET go = (FN :{n :Number} -> Str = #(
     LET inner = (FN :{m :Number} -> Str = #(BOTH first (second.sample)))
     PRINT "outer"
@@ -907,18 +910,18 @@ PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET built = (EVAL left -> Module)
+                r##"  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
 "##,
-                r##"  LET first = ((EVAL left -> Module).sample)
+                r##"  LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(TURN n :Number code :Any other :Any) -> Str = #(
-  LET built = (EVAL code -> Module)
+            r##"EXPR #(TURN n :Number code :Expression other :Expression) -> Str = #(
+  LET built = (EVAL code -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL other -> Module)
+  LET second = (EVAL other -> Sampled)
   LET go = (FN :{k :Number} -> Str = #(BOTH first (second.sample)))
   PRINT (go {k = n})
   MATCH n WITH #{0: ("done"), Number: (TURN (n - 1) other code)}
@@ -926,18 +929,18 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
 PRINT (TURN 3 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET built = (EVAL code -> Module)
+                r##"  LET built = (EVAL code -> Sampled)
   LET first = (built.sample)
 "##,
-                r##"  LET first = ((EVAL code -> Module).sample)
+                r##"  LET first = ((EVAL code -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   LET go = (FN :{k :Number} -> Str = #(BOTH first (second.sample)))
-  LET second = (EVAL right -> Module)
-  LET built = (EVAL left -> Module)
+  LET second = (EVAL right -> Sampled)
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
   PRINT "between"
   go {k = 1}
@@ -946,20 +949,20 @@ PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET built = (EVAL left -> Module)
+                r##"  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
 "##,
-                r##"  LET first = ((EVAL left -> Module).sample)
+                r##"  LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+            r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
   MATCH n WITH #{
     0: (
-      (LET second = (EVAL right -> Module))
+      (LET second = (EVAL right -> Sampled))
       (LET go = (FN :{k :Number} -> Str = #(BOTH first (second.sample))))
       (PRINT "in arm")
       (go {k = 1})
@@ -972,22 +975,22 @@ PRINT (USE 1 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi
 PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET built = (EVAL left -> Module)
+                r##"  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
 "##,
-                r##"  LET first = ((EVAL left -> Module).sample)
+                r##"  LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
   MATCH n WITH #{
     0: (
-      (LET built = (EVAL left -> Module))
+      (LET built = (EVAL left -> Sampled))
       (LET first = (built.sample))
       (MATCH n WITH #{
         0: (
-          (LET second = (EVAL right -> Module))
+          (LET second = (EVAL right -> Sampled))
           (LET go = (FN :{k :Number} -> Str = #(BOTH first (second.sample))))
           (go {k = 1})
         ),
@@ -1002,20 +1005,20 @@ PRINT (USE 1 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi
 PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"      (LET built = (EVAL left -> Module))
+                r##"      (LET built = (EVAL left -> Sampled))
       (LET first = (built.sample))
 "##,
-                r##"      (LET first = ((EVAL left -> Module).sample))
+                r##"      (LET first = ((EVAL left -> Sampled).sample))
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE n :Number left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+            r##"EXPR #(USE n :Number left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
   MATCH n WITH #{
     0: (
-      (LET other = (EVAL right -> Module))
+      (LET other = (EVAL right -> Sampled))
       (LET second = (other.sample))
       (LET go = (FN :{k :Number} -> Str = #(BOTH first second)))
       (PRINT "in arm")
@@ -1030,17 +1033,17 @@ PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = 
 "##,
             &[
                 (
-                    r##"  LET built = (EVAL left -> Module)
+                    r##"  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
 "##,
-                    r##"  LET first = ((EVAL left -> Module).sample)
+                    r##"  LET first = ((EVAL left -> Sampled).sample)
 "##,
                 ),
                 (
-                    r##"      (LET other = (EVAL right -> Module))
+                    r##"      (LET other = (EVAL right -> Sampled))
       (LET second = (other.sample))
 "##,
-                    r##"      (LET second = ((EVAL right -> Module).sample))
+                    r##"      (LET second = ((EVAL right -> Sampled).sample))
 "##,
                 ),
             ],
@@ -1052,15 +1055,15 @@ PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = 
 }
 
 /// A `MODULE` body reading a binder typed over a held part, and a callable born in a `MODULE` body
-/// or a `TRY` body holding the part, in a frame and at the top level.
+/// holding the part, in a frame and at the top level.
 #[test]
-fn a_module_or_try_body_capturing_a_binder_over_a_held_part_reads_as_its_let_spelling() {
-    let pairs: [(&str, &[(&str, &str)]); 4] = [
+fn a_module_body_capturing_a_binder_over_a_held_part_reads_as_its_let_spelling() {
+    let pairs: [(&str, &[(&str, &str)]); 3] = [
         (
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Sampled)
   MODULE pair OVER #[first second] = (
     (LET a = first)
     (LET b = (second.sample))
@@ -1073,19 +1076,19 @@ PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET built = (EVAL left -> Module)
+                r##"  LET built = (EVAL left -> Sampled)
   LET first = (built.sample)
 "##,
-                r##"  LET first = ((EVAL left -> Module).sample)
+                r##"  LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   MODULE pair OVER #[left right] = (
-    (LET built = (EVAL left -> Module))
+    (LET built = (EVAL left -> Sampled))
     (LET first = (built.sample))
-    (LET second = (EVAL right -> Module))
+    (LET second = (EVAL right -> Sampled))
     (LET go = (FN :{k :Number} -> Str = #(BOTH first (second.sample))))
     (LET c = (go {k = 1}))
   )
@@ -1096,10 +1099,10 @@ PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"    (LET built = (EVAL left -> Module))
+                r##"    (LET built = (EVAL left -> Sampled))
     (LET first = (built.sample))
 "##,
-                r##"    (LET first = ((EVAL left -> Module).sample))
+                r##"    (LET first = ((EVAL left -> Sampled).sample))
 "##,
             )],
         ),
@@ -1107,9 +1110,9 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
             r##"LET left = #(MODULE made = (LET sample = 1))
 LET right = #(MODULE made = (LET sample = "hi"))
 MODULE pair = (
-  (LET built = (EVAL left -> Module))
+  (LET built = (EVAL left -> Sampled))
   (LET first = (built.sample))
-  (LET second = (EVAL right -> Module))
+  (LET second = (EVAL right -> Sampled))
   (LET go = (FN :{k :Number} -> Str = #(BOTH first (second.sample))))
   (LET c = (go {k = 1}))
 )
@@ -1117,34 +1120,10 @@ PRINT "between"
 PRINT (pair.c)
 "##,
             &[(
-                r##"  (LET built = (EVAL left -> Module))
+                r##"  (LET built = (EVAL left -> Sampled))
   (LET first = (built.sample))
 "##,
-                r##"  (LET first = ((EVAL left -> Module).sample))
-"##,
-            )],
-        ),
-        (
-            r##"EXPR #(GRAB box :{p :Any}) -> Any = #(box.p.z)
-EXPR #(USE left :Any right :Any) -> Str = #(
-  TRY (
-    (LET built = (EVAL left -> Module))
-    (LET first = (built.sample))
-    (LET second = (EVAL right -> Module))
-    (LET go = (FN :{k :Number} -> Str = #(BOTH first (second.sample))))
-    (PRINT (go {k = 1}))
-    (GRAB {p = {x = 1}})
-    ("unreached")
-  ) WITH #{NoField: ("caught")}
-)
-PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
-PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
-"##,
-            &[(
-                r##"    (LET built = (EVAL left -> Module))
-    (LET first = (built.sample))
-"##,
-                r##"    (LET first = ((EVAL left -> Module).sample))
+                r##"  (LET first = ((EVAL left -> Sampled).sample))
 "##,
             )],
         ),
@@ -1162,70 +1141,70 @@ fn a_callable_at_the_top_level_capturing_a_binder_over_a_held_part_reads_as_its_
         (
             r##"LET left = #(MODULE made = (LET sample = "yo"))
 LET right = #(MODULE made = (LET sample = "hi"))
-LET built = (EVAL left -> Module)
+LET built = (EVAL left -> Sampled)
 LET first = (built.sample)
-EXPR #(GO code :Any) -> Str = #(
+EXPR #(GO code :Expression) -> Str = #(
   PRINT "called"
-  LET second = (EVAL code -> Module)
+  LET second = (EVAL code -> Sampled)
   PRINT "between"
   BOTH first (second.sample)
 )
 PRINT (GO right)
 "##,
             &[(
-                r##"LET built = (EVAL left -> Module)
+                r##"LET built = (EVAL left -> Sampled)
 LET first = (built.sample)
 "##,
-                r##"LET first = ((EVAL left -> Module).sample)
+                r##"LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(GO code :Any) -> Str = #(
+            r##"EXPR #(GO code :Expression) -> Str = #(
   PRINT "called"
-  LET second = (EVAL code -> Module)
+  LET second = (EVAL code -> Sampled)
   PRINT "between"
   BOTH first (second.sample)
 )
 LET left = #(MODULE made = (LET sample = "yo"))
 LET right = #(MODULE made = (LET sample = "hi"))
-LET built = (EVAL left -> Module)
+LET built = (EVAL left -> Sampled)
 LET first = (built.sample)
 PRINT (GO right)
 "##,
             &[(
-                r##"LET built = (EVAL left -> Module)
+                r##"LET built = (EVAL left -> Sampled)
 LET first = (built.sample)
 "##,
-                r##"LET first = ((EVAL left -> Module).sample)
+                r##"LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
             r##"LET left = #(MODULE made = (LET sample = "yo"))
 LET right = #(MODULE made = (LET sample = "hi"))
-LET built = (EVAL left -> Module)
+LET built = (EVAL left -> Sampled)
 LET first = (built.sample)
 LET a = [first f]
-LET f = (FN :{code :Any} -> Str = #(
-  LET second = (EVAL code -> Module)
+LET f = (FN :{code :Expression} -> Str = #(
+  LET second = (EVAL code -> Sampled)
   PRINT "in f"
   BOTH first (second.sample)
 ))
 PRINT (f {code = right})
 "##,
             &[(
-                r##"LET built = (EVAL left -> Module)
+                r##"LET built = (EVAL left -> Sampled)
 LET first = (built.sample)
 "##,
-                r##"LET first = ((EVAL left -> Module).sample)
+                r##"LET first = ((EVAL left -> Sampled).sample)
 "##,
             )],
         ),
         (
-            r##"EXPR #(USE left :Any right :Any) -> Str = #(
-  LET one = (EVAL left -> Module)
-  LET two = (EVAL right -> Module)
+            r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
+  LET one = (EVAL left -> Sampled)
+  LET two = (EVAL right -> Sampled)
   LET a = {x = (one.sample), y = (two.sample), g = f}
   LET f = (FN :{k :Number} -> Str = #(BOTH (a.x) (a.y)))
   PRINT "between"
@@ -1235,11 +1214,11 @@ PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")
 PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "hi")))
 "##,
             &[(
-                r##"  LET one = (EVAL left -> Module)
-  LET two = (EVAL right -> Module)
+                r##"  LET one = (EVAL left -> Sampled)
+  LET two = (EVAL right -> Sampled)
   LET a = {x = (one.sample), y = (two.sample), g = f}
 "##,
-                r##"  LET a = {x = ((EVAL left -> Module).sample), y = ((EVAL right -> Module).sample), g = f}
+                r##"  LET a = {x = ((EVAL left -> Sampled).sample), y = ((EVAL right -> Sampled).sample), g = f}
 "##,
             )],
         ),
@@ -1255,13 +1234,13 @@ fn a_part_held_among_a_ties_eager_parts_is_evaluated_once() {
     alike(
         "LET code = #(MODULE made = (LET sample = (PRINT \"module\")))\n",
         &[(
-            r##"LET built = (EVAL code -> Module)
+            r##"LET built = (EVAL code -> Sampled)
 LET a = [built f]
-LET f = (FN :{x :Number} -> Any = #(a))
+LET f = (FN :{x :Number} -> :(LIST OF Any) = #(a))
 PRINT "done"
 "##,
-            r##"LET a = [(EVAL code -> Module) f]
-LET f = (FN :{x :Number} -> Any = #(a))
+            r##"LET a = [(EVAL code -> Sampled) f]
+LET f = (FN :{x :Number} -> :(LIST OF Any) = #(a))
 PRINT "done"
 "##,
         )],
@@ -1271,6 +1250,7 @@ PRINT "done"
 /// `Ord`, a signature over its `Carrier`, a module fitting it, and `SAME`, which asks its two
 /// arguments to be of one type.
 const ORD_SAME: &str = r##"SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Zeroed = #[(VAL zero :Any)]
 MODULE ints = (LET zero = 0)
 LET fixed = (ints :| Ord)
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #("same")
@@ -1281,24 +1261,24 @@ EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #("same")
 /// refused at the run where they differ.
 #[test]
 fn a_view_over_a_part_held_in_place_reads_as_its_let_spelling() {
-    let one = r##"EXPR #(CHECK code :Any) -> Str = #(
-  LET built = (EVAL code -> Module)
+    let one = r##"EXPR #(CHECK code :Expression) -> Str = #(
+  LET built = (EVAL code -> Zeroed)
   SAME ((built :| Ord).zero) (fixed.zero)
 )
 PRINT (CHECK #(MODULE made = (LET zero = 0)))
 "##;
-    let two = r##"EXPR #(CHECK left :Any right :Any) -> Str = #(
-  LET first = (EVAL left -> Module)
-  LET second = (EVAL right -> Module)
+    let two = r##"EXPR #(CHECK left :Expression right :Expression) -> Str = #(
+  LET first = (EVAL left -> Zeroed)
+  LET second = (EVAL right -> Zeroed)
   SAME ((first :| Ord).zero) ((second :| Ord).zero)
 )
 PRINT (CHECK #(MODULE made = (LET zero = 0)) #(MODULE made = (LET zero = 0)))
 "##;
-    let bound = r##"EXPR #(CHECK left :Any right :Any) -> Str = #(
+    let bound = r##"EXPR #(CHECK left :Expression right :Expression) -> Str = #(
   PRINT "start"
-  LET first = (EVAL left -> Module)
+  LET first = (EVAL left -> Zeroed)
   LET v = (first :| Ord)
-  LET second = (EVAL right -> Module)
+  LET second = (EVAL right -> Zeroed)
   PRINT "between"
   SAME (v.zero) ((second :| Ord).zero)
 )
@@ -1309,24 +1289,24 @@ PRINT (CHECK #(MODULE made = (LET zero = 0)) #(MODULE made = (LET zero = 1)))
         (
             one,
             &[
-                ("  LET built = (EVAL code -> Module)\n", ""),
-                ("(built :| Ord)", "((EVAL code -> Module) :| Ord)"),
+                ("  LET built = (EVAL code -> Zeroed)\n", ""),
+                ("(built :| Ord)", "((EVAL code -> Zeroed) :| Ord)"),
             ],
         ),
         (
             two,
             &[
-                ("  LET first = (EVAL left -> Module)\n", ""),
-                ("  LET second = (EVAL right -> Module)\n", ""),
-                ("(first :| Ord)", "((EVAL left -> Module) :| Ord)"),
-                ("(second :| Ord)", "((EVAL right -> Module) :| Ord)"),
+                ("  LET first = (EVAL left -> Zeroed)\n", ""),
+                ("  LET second = (EVAL right -> Zeroed)\n", ""),
+                ("(first :| Ord)", "((EVAL left -> Zeroed) :| Ord)"),
+                ("(second :| Ord)", "((EVAL right -> Zeroed) :| Ord)"),
             ],
         ),
         (
             bound,
             &[
-                ("  LET first = (EVAL left -> Module)\n", ""),
-                ("(first :| Ord)", "((EVAL left -> Module) :| Ord)"),
+                ("  LET first = (EVAL left -> Zeroed)\n", ""),
+                ("(first :| Ord)", "((EVAL left -> Zeroed) :| Ord)"),
             ],
         ),
     ];
@@ -1343,7 +1323,7 @@ fn a_quantified_member_read_off_a_part_held_in_place_reads_as_its_let_spelling()
 MODULE nums = ((LET seed = 1) (LET apply = (FN FOR ALL #[Elt] :{x :Number, y :Elt} -> Elt = #(y))))
 EXPR #(LOOSE m :Mapper) -> Mapper = #(m)
 "##;
-    let held = r##"EXPR #(VIA m :Mapper) -> Any = #(
+    let held = r##"EXPR #(VIA m :Mapper) -> Number = #(
   LET held = (LOOSE m)
   LET go :(FN :{x :Number, y :Number} -> Number) = held.apply
   go {x = 1, y = 2}
@@ -1361,21 +1341,21 @@ PRINT (VIA nums)
 fn a_call_whose_overload_a_holder_decides_reads_as_its_let_spelling() {
     let boxes = [
         BOTH_SHOW,
-        "EXPR #(BOX n :Number) -> Module = #(MODULE made = (LET sample = 1))\n",
-        "EXPR #(BOX s :Str) -> Module = #(MODULE made = (LET sample = \"hi\"))\n",
+        "EXPR #(BOX n :Number) -> Sampled = #(MODULE made = (LET sample = 1))\n",
+        "EXPR #(BOX s :Str) -> Sampled = #(MODULE made = (LET sample = \"hi\"))\n",
     ]
     .concat();
     let calls = r##"PRINT (USE #(MODULE made = (LET sample = 1)))
 PRINT (USE #(MODULE made = (LET sample = "hi")))
 "##;
-    let framed = r##"EXPR #(USE left :Any) -> Str = #(
-  LET built = (EVAL left -> Module)
+    let framed = r##"EXPR #(USE left :Expression) -> Str = #(
+  LET built = (EVAL left -> Sampled)
   LET boxed = (BOX (built.sample))
   SHOW (boxed.sample)
 )
 "##;
     let top = r##"LET left = #(MODULE made = (LET sample = 1))
-LET built = (EVAL left -> Module)
+LET built = (EVAL left -> Sampled)
 LET boxed = (BOX (built.sample))
 PRINT (SHOW (boxed.sample))
 "##;
@@ -1405,22 +1385,22 @@ PRINT (SHOW (boxed.sample))
 /// binder over one.
 #[test]
 fn a_part_held_in_place_is_read_from_its_slot_wherever_its_frame_hands_it() {
-    let source = r##"EXPR #(GO n :Number code :Any) -> Any = #(
-  MATCH n WITH #{0: ((EVAL code -> Module).sample), Number: (GO (n - 1) code)}
+    let source = r##"EXPR #(GO n :Number code :Expression) -> (Number | Str) = #(
+  MATCH n WITH #{0: ((EVAL code -> Sampled).sample), Number: (GO (n - 1) code)}
 )
-EXPR #(USE left :Any) -> Any = #(
-  LET first = ((EVAL left -> Module).sample)
-  LET go = (FN :{n :Number} -> Any = #(first))
+EXPR #(USE left :Expression) -> (Number | Str) = #(
+  LET first = ((EVAL left -> Sampled).sample)
+  LET go = (FN :{n :Number} -> (Number | Str) = #(first))
   PRINT (go {n = 1})
-  ((EVAL left -> Module).sample)
+  ((EVAL left -> Sampled).sample)
 )
 LET code = #(MODULE made = (LET sample = 1))
-LET a = [(EVAL code -> Module) f]
-LET f = (FN :{x :Number} -> Any = #(a))
+LET a = [(EVAL code -> Sampled) f]
+LET f = (FN :{x :Number} -> :(LIST OF Any) = #(a))
 PRINT (GO 1 code)
 PRINT (USE #(MODULE made = (LET sample = "hi")))
 "##;
-    assert_eq!(super::run(source), "1\nhi\nhi");
+    assert_eq!(super::run(&[SAMPLED, source].concat()), "1\nhi\nhi");
 }
 
 proptest! {
@@ -1429,7 +1409,7 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    /// A body writing any of its holders in place runs as its `LET` spelling, as [`alike`] asks: at the top level, in a called frame, an arm, a `TRY` body, a
+    /// A body writing any of its holders in place runs as its `LET` spelling, as [`alike`] asks: at the top level, in a called frame, an arm, a
     /// `MODULE` body and a nested callable. It lays alike graphs too, but in a `MODULE` body, where
     /// the `LET` spelling makes each holder a member ([`ran_alike`]).
     #[test]
@@ -1456,7 +1436,7 @@ EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = #(elem.ze
 MODULE ints = ((LET zero = 0))
 ";
     let held = "\
-EXPR #(VIA g :Any) -> Any = #(
+EXPR #(VIA g :Module) -> Number = #(
   PRINT \"in\"
   LET m = (EVAL #($g) -> Counter)
   ECHO m

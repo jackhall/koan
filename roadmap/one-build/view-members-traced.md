@@ -15,8 +15,8 @@ SIG Outer = #[(VAL inner :Counter)]
 MODULE strs = ((LET zero = "a"))
 MODULE outer = ((LET inner = strs))
 EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Any = #(NEEDS m.zero)
-EXPR #(VIA o :Outer) -> Any = #(USE o.inner)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
+EXPR #(VIA o :Outer) -> Number = #(USE o.inner)
 PRINT "start"
 ```
 
@@ -36,7 +36,7 @@ each of these prints `start` and then faults:
   a leaf no binder names:
 
   ```koan
-  EXPR #(BUILD m :Counter) -> Module = #(
+  EXPR #(BUILD m :Counter) -> Outer = #(
     MODULE made OVER #[m] = ((LET inner = m))
   )
   LET built = (BUILD strs)

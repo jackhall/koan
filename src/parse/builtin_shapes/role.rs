@@ -73,13 +73,11 @@ impl Role {
     /// operator claims scan ask, so no position list sits beside the table.
     pub const fn reading(self) -> Reading {
         match self {
-            Role::Body(kind) => {
-                if kind.is_callable() {
-                    Reading::Code
-                } else {
-                    Reading::Bare
-                }
-            }
+            Role::Body(BodyKind::Excepted) => Reading::Quote,
+            Role::Body(kind) => match kind.is_callable() {
+                true => Reading::Code,
+                false => Reading::Bare,
+            },
             Role::Head | Role::Data => Reading::Quote,
             Role::Definition(DefinitionKind::Plain)
             | Role::Name
@@ -128,8 +126,9 @@ pub enum BodyKind {
     Module,
     /// A `USING` body: a block whose parameters are the names its operand surfaces.
     Surfaced,
-    /// A `TRY` or `CATCH` body: a block with no parameters, never in tail position.
-    Caught,
+    /// An `EVAL … EXCEPT` block: a written quote, since it runs only on a refusal, opened as a
+    /// block whose one parameter is `it`, never in tail position.
+    Excepted,
 }
 
 /// What a body slot opens: the kind of body shape the builder makes of it.
@@ -149,7 +148,7 @@ impl BodyKind {
         match self {
             BodyKind::Lambda | BodyKind::Operator | BodyKind::UnaryOperator => Opens::Callable,
             BodyKind::Module => Opens::Module,
-            BodyKind::Surfaced | BodyKind::Caught => Opens::Block,
+            BodyKind::Surfaced | BodyKind::Excepted => Opens::Block,
         }
     }
 
@@ -164,7 +163,7 @@ impl BodyKind {
 pub enum Heads {
     /// A type read where the match runs, or a scalar literal (`MATCH … WITH`).
     Types,
-    /// A variant or error-kind label (`MATCH … UNDER`, `TRY`).
+    /// A variant label (`MATCH … UNDER`).
     Labels,
 }
 

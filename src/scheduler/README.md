@@ -187,8 +187,7 @@ previous step parked, and exposes:
   back free. A step evaluating a node in place uses them to put each value
   where a tenant asked with that `Use` would have put it, and to hold a value
   back to check it before it ends;
-- the ends — `park`, `tail`, `tail_under`, `bounce`, `read_beside`,
-  `finish_fresh`,
+- the ends — `park`, `tail`, `tail_under`, `bounce`, `finish_fresh`,
   `finish_in_home`, `finish`, `fault`, `done`, `leave` and `failed`.
 
 **No step names a place that is not its own.** There is no handle among those
@@ -377,8 +376,7 @@ the cell's write home, and what happens next turns on the cell's kind:
 
 A fault is never pinned, copied or crossed. Its consumer reads it among its
 results, `Received::Fault`, and `results` yields nothing after it. A kept cell
-is handed on beside its fault's kind (`Inner::Below`), so a consumer learns the
-kind without reading the cell.
+is handed on as `Inner::Below`, its brand-free handle alone.
 
 **A fault stops its siblings.** The drain is depth-first, so the requests a
 park asked for after the child that faulted lie unborn on the stack directly
@@ -391,14 +389,10 @@ a brand the read quantifies, beside a type chain reading the graph's tiers and
 the cell's branch, so nothing read there is laid anywhere and no kept cell is
 ever pinned — a pin would fold its region into the reader when it is released.
 Between steps the host reads one through `Graph::read_kept`, `cellgraph`'s
-[`peek`](../../cellgraph/README.md#verbs), to print an uncaught fault. A
-catcher reads one inside a step of its own: it ends with
-`read_beside(kept, work)`, and the drain enters its cell again beside the kept
-cell, through `cellgraph`'s `enter_beside`, running `work`, whose `beside` door
-hands it the link. What the step takes from the link reaches its own region
-only as a copy by value — a value by the deep copy a crossing makes, its types
-adopted from the kept cell's branch — and the drain releases the kept cell once
-that step ends, whatever it ends with. `Graph::release_kept` releases a kept
+[`peek`](../../cellgraph/README.md#verbs), to print an uncaught fault. No step
+reads a kept cell: the one fault a program reads, an `EVAL`'s entry refusal, is
+laid by the `EVAL`'s own tenant frame in the write home it shares with the
+`EVAL`, so the `EVAL` reads it in place among its results. `Graph::release_kept` releases a kept
 cell and its depot borrow; kept cells release in any order, an ancestor's
 release outliving the call until the kept cells under it dispose, so a value a
 fault holds in a cell below stays readable after the cells above it are
@@ -501,7 +495,9 @@ deciding where the successor is born:
   `Fresh` beside its predecessor, under the provenance's loop cell, else its
   parent.
 - **A rebirth** (`bounce`): the same work born again
-  beside the cell, at the placement the cell was born at.
+  beside the cell, at the placement the cell was born at, which the cell's own
+  handle tells — a tree cell or a tenant — and not the scratch lent to it,
+  since a tenant of a tree cell sees its host's.
 
 The steps:
 

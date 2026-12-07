@@ -52,12 +52,12 @@ Read them in order the first time through — each builds on the last.
    record projection.
 8. [Newtypes](08-newtypes.md) — fresh nominal identities over a representation,
    and mutually recursive types.
-9. [Errors](09-errors.md) — errors and their traces, catching with `TRY`,
-   capturing with `CATCH`, and `Result`.
+9. [Errors](09-errors.md) — errors and their traces, values the program holds
+   at `Any` and never reads, and `Result`.
 10. [Quoting and evaluating](10-quoting.md) — capturing an expression as data
     with `#`, running it with `EVAL`, binding its names with `$`, `\` and
-    `USING`, passing code to a function you wrote, and splicing, reading and
-    building code.
+    `USING`, passing code to a function you wrote, splicing, reading and
+    building code, and taking the refusal of code with `EXCEPT`.
 11. [Modules](11-modules.md) — grouping bindings, signatures, and ascription.
 12. [Functors](12-functors.md) — module-returning functions: parameterizing a
     module by another module, what a module captures, and signature

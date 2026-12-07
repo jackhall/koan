@@ -229,7 +229,7 @@ load cannot see into.
 
 ## The load and the run
 
-The load and the run agree
+A verdict the load reaches holds under every binding, a run's among them
 ([gradual typing](gradual-typing.md#the-load-and-the-run-agree)). The load
 reads each module-valued expression as a **content tree** off the program text.
 A tree's nodes are content, the same parts the run digests, and its leaves are
@@ -371,5 +371,3 @@ equal content give two types; koan keys it on content, so they give one.
 
 - [Effects](../roadmap/features/effects.md) — effect rows, composite effects, and
   a module bound from an action as a leaf.
-- [`Any` is opaque](../roadmap/types/opaque-any.md) — a functor declaring its
-  result's signature, and a module passed through a `FOR ALL` slot traced.

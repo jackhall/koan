@@ -64,7 +64,7 @@ pub(crate) mod tests;
 
 pub(crate) use relay::relaid_error;
 pub(crate) use shape::IMPLICIT;
-pub(crate) use signature::{pair_label, traced_quote};
+pub(crate) use signature::{pair_label, read_type_parameters, signature_run, traced_quote};
 pub(crate) use spelling::{PathSpelling, SpelledRoot, path_spelling, tag_projection};
 
 pub use crate::type_lattice::DerivedId;
@@ -83,17 +83,18 @@ pub use facts::{
     Unknown, settle_marks,
 };
 pub use fault::{
-    Bottom, CodeRefused, CodeRefusedDisplay, CoercionRefused, ComposeRefused, ErrorField, Fault,
-    FaultDisplay, FaultKind, Field, Hop, Inner, Line, Link, RefusedConstruction, Trace, Untieable,
-    UntieableDisplay, UsingRefused, refused_construction, ungrouped,
+    Bottom, CodeRefused, CodeRefusedDisplay, CoercionRefused, ComposeRefused, EntryKind,
+    EntryRefusal, Fault, FaultDisplay, Hop, Inner, Line, Link, RefusedConstruction, Trace,
+    Untieable, UntieableDisplay, UsingRefused, refused_construction, ungrouped,
 };
 pub use filled::{FilledSites, filled_sites};
 pub use groups::{BuiltinGroup, GroupFrame, is_equal, is_equality, is_unequal};
 pub use header::{HalfHeader, RegionHeader};
 pub use heads::{
-    applied, applied_union, closed_variant, constructed_upper, declared_field, declared_member,
-    declared_variant, head_params, judge_signed, needing, pinned, shown_view, signature_outside,
-    tag_union, unbuilt, variant_label, variant_named, variants, view_signature,
+    applied, applied_union, applied_variant, bare_family, closed_variant, constructed_upper,
+    declared_field, declared_member, declared_variant, head_params, judge_signed, needing, pinned,
+    shown_view, signature_outside, tag_union, unbuilt, variant_label, variant_named, variants,
+    view_signature,
 };
 pub use keyed::{Keyed, KeyedEntry};
 pub use nominal::{Handed, Nominals, Schema, Showing, sealed_nominals};
@@ -123,7 +124,8 @@ pub use shape::{
     QuotedPart, Ranking, Registration, Repeated, Scalar, Segment, ShapeError, ShapeKind, Shown,
     Site, Sites, Slot, SpelledPath, SurfacedHead, Target, TopLevel, TypeExpression, Unit,
     UnitHolds, UnitIndex, UnitWork, ViewRefused, Which, arm_refused, each_part, follow, in_body_of,
-    part_of, refused_lines, selection_refused, shown_against, source_of, spelled, view_refused,
+    part_of, refused_lines, role_source, selection_refused, shown_against, source_of, spelled,
+    view_refused,
 };
 pub use shapes::{BindSite, CallSite, Code, Origin, Shapes};
 pub use signed::{Signed, Signing, sealed_signature};
@@ -137,11 +139,12 @@ pub use tree::{
     Sealing, Tree, Unfolded, ViewRecord, Within, hides,
 };
 pub use typed::{
-    Arms, AsWritten, BodyClass, Caching, Callable, CandidateRoute, Elaboration, ElaborationDisplay,
-    Elimination, FunctionGroupMap, HandedTo, Handoff, Holding, InstanceRead, Kept, MemberWanted,
-    Narrowing, ParameterBinding, PathEntry, PathName, Pick, Point, Points, Rebounds, Registered,
-    Resolution, Resolved, Root, Route, ShapeGroupMap, Shaped, Spelling, Static, StaticCallable,
-    StaticInstance, StaticRegistered, StaticType, Table, Unresolved, Unwalked, UseStatics,
-    Variable, ViewSlots, WIDEST, Width, written_or,
+    Arms, AsWritten, BodyClass, Caching, Callable, CandidateRoute, Contribution, Elaboration,
+    ElaborationDisplay, Elimination, ErasingBinder, FunctionGroupMap, HandedTo, Handoff, Holding,
+    InstanceRead, Kept, MemberWanted, Narrowing, OpaqueUse, ParameterBinding, PathEntry, PathName,
+    Pick, Pins, Point, Points, Rebounds, Registered, Resolution, Resolved, Root, Route,
+    ShapeGroupMap, Shaped, Spelling, Static, StaticCallable, StaticInstance, StaticRegistered,
+    StaticType, Table, Unresolved, Unwalked, UseStatics, Variable, ViewSlots, WIDEST, Width,
+    written_or,
 };
 pub use writes::Writes;

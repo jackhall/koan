@@ -406,7 +406,7 @@ fn a_cyclic_data_member_refuses_the_barrier() {
     let source = "\
 SIG Bag FOR ALL #[Carrier] = #[(VAL ring :(LIST OF Carrier))]
 MODULE m = ((LET Carrier = Any) (LET ring = [1 spin]) \
-(LET spin = (FN :{} -> Any = #(ring))))";
+(LET spin = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Number)) = #(ring))))";
     with_fixture(|fixture| {
         let lines = fixture.parse(source);
         let scratch = fixture.scratch();

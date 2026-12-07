@@ -257,23 +257,23 @@ fn a_for_all_name_bound_to_a_signature_reads_as_a_fresh_load_does() {
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE ints = ((LET Carrier = Number) (LET zero = 0))
 EXPR #(TAKE c :Counter) -> Str = #(\"counter\")
-EXPR #(TAKE a :Any) -> Str = #(\"any\")
+EXPR FOR ALL #[Other] #(TAKE a :Other) -> Str = #(\"any\")
 ";
-    let generic = |body: &str| {
+    let generic = |body: &str, returned: &str| {
         format!(
-            "{prelude}EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  {body}\n)\n\
+            "{prelude}EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> {returned} = #(\n  {body}\n)\n\
              PRINT (SUBJECT ints)"
         )
     };
-    let declared = |body: &str| {
+    let declared = |body: &str, returned: &str| {
         format!(
-            "{prelude}LET Elt = :Module\nEXPR #(SUBJECT x :Elt) -> Any = #(\n  {body}\n)\n\
+            "{prelude}LET Elt = :Module\nEXPR #(SUBJECT x :Elt) -> {returned} = #(\n  {body}\n)\n\
              PRINT (SUBJECT ints)"
         )
     };
-    let refused = super::run(&generic("x.zero"));
+    let refused = super::run(&generic("x.zero", "Number"));
     assert!(refused.contains("Elt has no field zero"), "{refused}");
-    assert_eq!(super::run(&declared("x.zero")), "0");
-    assert_eq!(super::run(&generic("TAKE x")), "counter");
-    assert_eq!(super::run(&declared("TAKE x")), "counter");
+    assert_eq!(super::run(&declared("x.zero", "Number")), "0");
+    assert_eq!(super::run(&generic("TAKE x", "Str")), "counter");
+    assert_eq!(super::run(&declared("TAKE x", "Str")), "counter");
 }

@@ -166,7 +166,7 @@ fn a_quantified_function_carries_its_quantifier_map() {
 #[test]
 fn a_lambda_capturing_its_binder_is_a_node_of_its_knot() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET a = [(FN :{} -> Any = #(a))]");
+        let lines = fixture.parse("LET a = [(FN :{} -> :(LIST OF :(FN :{} -> Any)) = #(a))]");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let activation = fixture.run(context.writer(), types, &lines, &[]);
@@ -181,9 +181,11 @@ fn a_lambda_capturing_its_binder_is_a_node_of_its_knot() {
                 function.body().segment,
                 body_of(shape, item_lambda(shape, 0, 0)).segment()
             );
-            let any = types.function_type(fixture.scratch(), &[], KType::ANY);
-            assert_eq!(lambda.ktype(), any.into());
-            assert_eq!(list.ktype(), types.list(any));
+            // The lambda returns the list of functions `-> Any` that its captured `a` is.
+            let inner = types.function_type(fixture.scratch(), &[], KType::ANY);
+            let own = types.function_type(fixture.scratch(), &[], types.list(inner));
+            assert_eq!(lambda.ktype(), own.into());
+            assert_eq!(list.ktype(), types.list(own));
             assert!(follow(lambda, function.closure().get(CaptureSlot(0))) == a);
         });
     });
@@ -193,7 +195,7 @@ fn a_lambda_capturing_its_binder_is_a_node_of_its_knot() {
 fn a_lambda_capturing_a_fellow_function_is_a_node_of_the_knot() {
     with_fixture(|fixture| {
         let lines =
-            fixture.parse("LET a = [(FN :{} -> Any = #(f))]\nLET f = (FN :{} -> Any = #(a))");
+            fixture.parse("LET a = [(FN :{} -> :(FN :{} -> Any) = #(f))]\nLET f = (FN :{} -> :(LIST OF :(FN :{} -> Any)) = #(a))");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let activation = fixture.run(context.writer(), types, &lines, &[]);
@@ -213,7 +215,7 @@ fn a_lambda_capturing_a_fellow_function_is_a_node_of_the_knot() {
 #[test]
 fn a_lambda_below_a_nested_constructor_makes_its_path_anonymous() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET a = {inner = [(FN :{} -> Any = #(a))] plain = [1 2]}");
+        let lines = fixture.parse("LET a = {inner = [(FN :{} -> :{inner :(LIST OF :(FN :{} -> Any)) plain :(LIST OF Number)} = #(a))] plain = [1 2]}");
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let activation = fixture.run(context.writer(), types, &lines, &[]);
@@ -242,7 +244,7 @@ fn a_lambda_below_a_nested_constructor_makes_its_path_anonymous() {
 fn a_lambda_part_capturing_no_fellow_is_asked_of_the_caller() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
-            "LET k = 7\nLET a = [(FN :{} -> Number = #(k)) f]\nLET f = (FN :{} -> Any = #(a))",
+            "LET k = 7\nLET a = [(FN :{} -> Number = #(k)) f]\nLET f = (FN :{} -> :(LIST OF :(FN :{} -> Any)) = #(a))",
         );
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);

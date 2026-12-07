@@ -121,6 +121,18 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
         }
     }
 
+    /// Fix each variable `pinned` names (in group order; empty for none) before any class: a
+    /// variable a slot binds, which the call solves to the type that slot's argument names. No
+    /// class solves it, so a slot typed at it reads it.
+    fn seed(&mut self, pinned: &[Option<Linked<'run>>]) {
+        for (variable, pin) in pinned.iter().enumerate() {
+            if let Some(pin) = pin {
+                self.fixed[variable] = Some(*pin);
+                self.first[variable] = None;
+            }
+        }
+    }
+
     /// A collector with every fixed variable pinned to what it reads as.
     fn collector(
         &self,
@@ -216,13 +228,15 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
 }
 
 /// Solve `declared`'s group against one argument type per slot, class by class — what a keyworded
-/// call admits by. The solution in the shape's group order, a variable no slot mentions
-/// reading as its bound; `None` when some class does not admit, when `declared` is not a shape,
-/// or when the arguments are not one per slot.
+/// call admits by — each variable `pinned` names (in group order; empty for none) fixed first. The
+/// solution in the shape's group order, a variable no slot mentions reading as its bound; `None`
+/// when some class does not admit, when `declared` is not a shape, or when the arguments are not
+/// one per slot.
 pub(super) fn admit_by_class<'s, 'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'s>,
     declared: Linked<'run>,
+    pinned: &[Option<Linked<'run>>],
     arguments: &[Linked<'run>],
 ) -> Option<&'s [Linked<'run>]> {
     let declared = Shape::of(declared)?;
@@ -230,14 +244,16 @@ pub(super) fn admit_by_class<'s, 'run>(
     if walk.slots.len() != arguments.len() {
         return None;
     }
+    walk.seed(pinned);
     walk.admit_all(types, scratch, arguments)?;
     Some(scratch.alloc_slice_fill_iter(
         (0..walk.fixed.len()).map(|index| walk.fixed[index].unwrap_or(walk.bounds[index])),
     ))
 }
 
-/// Which slots of `declared` its group's solve reads: slot `i` names a variable whose first class —
-/// the lowest class whose slots name it — is `i`'s own. Empty for anything that is not a shape.
+/// Which slots of `declared` its group's solve reads: slot `i` is typed at a variable whose first
+/// class — the lowest class whose slots are typed at it — is `i`'s own, and no slot binds it. Empty
+/// for anything that is not a shape.
 pub(super) fn solving_slots<'s, 'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'s>,
@@ -247,10 +263,12 @@ pub(super) fn solving_slots<'s, 'run>(
         return &[];
     };
     let walk = ClassWalk::new(types, scratch, ranked);
+    let group = ranked.group();
     scratch.alloc_slice_fill_iter((0..walk.slots.len()).map(|slot| {
         let class = ranked.classes.get(slot);
         (0..walk.first.len()).any(|variable| {
             walk.first[variable] == Some(class)
+                && group.binding_of(variable).is_none()
                 && types.references_quantifier(scratch, walk.slots[slot], variable)
         })
     }))
@@ -358,6 +376,7 @@ pub(super) fn judge_by_class<'s, 'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'s>,
     declared: Linked<'run>,
+    pinned: &[Option<Linked<'run>>],
     arguments: &[Interval<Linked<'run>>],
 ) -> Judged<'s> {
     let unjudged = Judged {
@@ -387,6 +406,14 @@ pub(super) fn judge_by_class<'s, 'run>(
     reached.resize(arity, false);
     let mut solved_types = BumpVec::with_capacity_in(arity, scratch);
     solved_types.extend(bounds.iter().copied());
+    // A variable a slot binds is pinned before every class, to exactly what the call names.
+    walk.seed(pinned);
+    for (variable, pin) in pinned.iter().enumerate() {
+        if let Some(pin) = pin {
+            known[variable] = Some(Interval::point(*pin));
+            solved_types[variable] = *pin;
+        }
+    }
     let never = |reached: &[bool]| Judged {
         verdict: Verdict::Never,
         solve: SolveRecord {

@@ -1,5 +1,5 @@
 //! Calls solved from their arguments' static types: each argument at a slot its class solves from
-//! contributes the upper end of its static type, or its carried type where that is `Any`, read
+//! contributes the upper end of its static type, or its erased type where that is `Any`, read
 //! where the call runs through type captures where it names a lexical variable. A solve over one
 //! is judged as the call's own where a run reproduces it.
 
@@ -26,44 +26,35 @@ fn a_declared_argument_solves_its_slot_from_its_static_type() {
     assert_eq!(last_in(PAIR, "USE"), "selected");
 }
 
+/// An `EVAL` declares its result at a type the load reads: `Any` erases what the code returns, so
+/// no result is declared at it.
 #[test]
-fn an_argument_the_load_knows_nothing_of_contributes_its_carried_type() {
-    let with = |yields: &str, call: &str| {
-        format!(
+fn an_eval_result_declared_any_refuses_the_load() {
+    assert_eq!(
+        run(
             "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Type = #(Elt)\n\
              EXPR #(USE a :(Number | Str) AND q :Code) -> Type = #(\n  \
              LET e = (EVAL q -> Any)\n  \
-             {call}\n\
+             PAIR a WITH e\n\
              )\n\
-             PRINT (USE {yields})"
-        )
-    };
-    assert_eq!(
-        run(&with("1 AND #(\"s\")", "PAIR a WITH e")),
-        ":(Number | Str)"
-    );
-    assert_eq!(
-        run(&with("1 AND #(true)", "PAIR a WITH e")),
-        "error: no overload of `PAIR _ WITH _` admits (Number, Bool)\n  in :(FN :{a :(Number | Str) q :Code} -> Type) (USE 1 AND #(true)) at <test>:6:7"
-    );
-    assert_eq!(
-        run(&with("\"s\" AND #(\"s\")", "PAIR e WITH a")),
-        "Str",
-        "a slot a later class admits reads the carried type"
+             PRINT (USE 1 AND #(\"s\"))"
+        ),
+        "load: <test>:3:22: Any erases what it holds, so no `EVAL` result is declared at it; \
+         declare the type the code returns"
     );
 }
 
 #[test]
 fn a_static_type_that_cannot_fit_its_solving_slot_refuses_the_load() {
     let first = "EXPR FOR ALL #[Elt] #(FIRST xs :(LIST OF Elt)) -> Elt = #(1)\n\
-                 EXPR #(USE m :((LIST OF Number) | Null)) -> Any = #(FIRST m)";
+                 EXPR #(USE m :((LIST OF Number) | Null)) -> Number = #(FIRST m)";
     let refused = run(first);
     assert!(
         refused.starts_with("load:") && refused.contains("no overload of `FIRST _`"),
         "{refused}"
     );
     let only = "EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Elt = #(x)\n\
-                EXPR #(USE a :(Number | Str)) -> Any = #(ONLY a)";
+                EXPR #(USE a :(Number | Str)) -> Number = #(ONLY a)";
     assert!(run(only).starts_with("load:"), "{}", run(only));
 }
 
@@ -130,7 +121,7 @@ fn a_closure_captures_a_type_only_where_a_call_in_it_contributes_it() {
         )
     };
     assert_eq!(run(&make("PAIR a WITH b", "Type")), "false");
-    assert_eq!(run(&make("a", "Any")), "true");
+    assert_eq!(run(&make("a", ":(Number | Str)")), "true");
 }
 
 /// A closure's layout carries every enclosing type name bound when its birth runs — `Elt` and
@@ -140,8 +131,8 @@ fn a_closure_captures_a_type_only_where_a_call_in_it_contributes_it() {
 fn a_closure_carries_every_enclosing_type_name_bound_at_its_birth() {
     use crate::scope::{Coordinate, Target};
     use crate::symbols::{BinderSymbol, TypeSymbol};
-    let source = "EXPR FOR ALL #[Elt Key] #(OUTER x :Elt AND k :Key) -> Any = #(\n  \
-                  LET f = (FN :{} -> Any = #(x))\n  \
+    let source = "EXPR FOR ALL #[Elt Key] #(OUTER x :Elt AND k :Key) -> :(FN :{} -> Elt) = #(\n  \
+                  LET f = (FN :{} -> Elt = #(x))\n  \
                   NEWTYPE Later = :{v :Elt}\n  \
                   f\n)";
     loaded(source, |program| {
@@ -172,10 +163,10 @@ fn a_closure_carries_every_enclosing_type_name_bound_at_its_birth() {
 }
 
 /// `pair` is called by name; `USE` calls it over two parameters declared `Number | Str`.
-fn by_name(ret: &str, body: &str, call: &str) -> String {
+fn by_name(ret: &str, body: &str, call: &str, result: &str) -> String {
     format!(
         "LET pair = FN EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> {ret} = #({body})\n\
-         LET use = FN EXPR #(USE a :(Number | Str) AND b :(Number | Str) WITH e :Any) -> Any = #(\n  \
+         LET use = FN EXPR #(USE a :(Number | Str) AND b :(Number | Str)) -> {result} = #(\n  \
          LET called = ({call})\n  \
          called\n\
          )\n"
@@ -184,21 +175,15 @@ fn by_name(ret: &str, body: &str, call: &str) -> String {
 
 #[test]
 fn a_call_by_name_solves_its_group_from_its_argument_records_static_type() {
-    let source = by_name("Type", "Elt", "pair {x = a, y = b}");
+    let source = by_name("Type", "Elt", "pair {x = a, y = b}", "Type");
     assert_eq!(
-        run(&format!("{source}PRINT (USE 1 AND 2 WITH 3)")),
+        run(&format!("{source}PRINT (USE 1 AND 2)")),
         ":(Number | Str)"
     );
-    let named = by_name("Type", "Elt", "pair {x = a, y = e}");
-    assert_eq!(
-        run(&format!("{named}PRINT (USE 1 AND 2 WITH \"s\")")),
-        ":(Number | Str)",
-        "a field the load knows nothing of contributes its carried type"
-    );
-    let bound = by_name("Type", "Elt", "pair r")
+    let bound = by_name("Type", "Elt", "pair r", "Type")
         .replace("  LET called", "  LET r = {x = a, y = b}\n  LET called");
     assert_eq!(
-        run(&format!("{bound}PRINT (USE 1 AND 2 WITH 3)")),
+        run(&format!("{bound}PRINT (USE 1 AND 2)")),
         ":(Number | Str)",
         "a record bound to a name contributes its fields as a literal does"
     );
@@ -206,7 +191,12 @@ fn a_call_by_name_solves_its_group_from_its_argument_records_static_type() {
 
 #[test]
 fn a_call_by_name_solved_at_load_is_exactly_its_return() {
-    let source = by_name(":(LIST OF Elt)", "[x, y]", "pair {x = a, y = b}");
+    let source = by_name(
+        ":(LIST OF Elt)",
+        "[x, y]",
+        "pair {x = a, y = b}",
+        ":(LIST OF :(Number | Str))",
+    );
     loaded(&source, |program| {
         let used = body(program, program.shape(), "use");
         let list = ":(LIST OF :(Number | Str))".to_string();
@@ -217,7 +207,7 @@ fn a_call_by_name_solved_at_load_is_exactly_its_return() {
 #[test]
 fn a_call_by_name_whose_closed_solve_fails_refuses_the_load() {
     let source = "LET only = FN EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Elt = #(x)\n\
-                  EXPR #(USE a :(Number | Str)) -> Any = #(only {x = a})";
+                  EXPR #(USE a :(Number | Str)) -> Number = #(only {x = a})";
     let refused = run(source);
     assert!(
         refused.starts_with("load:") && refused.contains("which can never satisfy the parameters"),
@@ -253,7 +243,7 @@ fn a_call_by_name_whose_argument_never_fits_below_refuses_the_load_as_its_keywor
     let which = |call: &str| {
         run(&format!(
             "LET which = FN EXPR #(WHICH x :(LIST OF Number)) -> Str = #(\"w\")\n\
-             EXPR #(USE x :(LIST OF Any)) -> Any = #({call})"
+             EXPR #(USE x :(LIST OF Any)) -> Str = #({call})"
         ))
     };
     let by_name = which("which {x = x}");
@@ -293,16 +283,16 @@ fn a_call_by_name_reads_its_argument_at_both_ends() {
     };
     refused(
         "LET f = (FN :{x :Number} -> Number = #(x))\n\
-         EXPR #(USE e :Any) -> Any = #(f {x = 1, z = e})",
+         EXPR FOR ALL #[Elt] #(USE e :Elt) -> Number = #(f {x = 1, z = e})",
     );
-    refused(&format!("{f}EXPR #(USE r :{{y :Str}}) -> Any = #(f r)"));
+    refused(&format!("{f}EXPR #(USE r :{{y :Str}}) -> Str = #(f r)"));
 }
 
 #[test]
 fn a_call_by_name_one_of_whose_fields_never_arrives_never_returns() {
     let source = "EXPR #(DIE) -> Never = #(DIE)\n\
                   LET f = (FN :{x :Str} -> Str = #(x))\n\
-                  LET use = FN EXPR #(USE) -> Any = #(\n  \
+                  LET use = FN EXPR #(USE) -> Never = #(\n  \
                   LET called = (f {x = (DIE)})\n  \
                   called\n\
                   )\n";
@@ -317,7 +307,7 @@ fn a_call_by_name_one_of_whose_fields_never_arrives_never_returns() {
 #[test]
 fn a_call_by_name_of_an_exact_callee_is_exactly_its_return() {
     let source = "LET f = (FN :{x :Number} -> :{r :Number} = #({r = x}))\n\
-                  LET use = FN EXPR #(USE a :(Number | Str)) -> Any = #(\n  \
+                  LET use = FN EXPR #(USE a :(Number | Str)) -> :{r :Number} = #(\n  \
                   LET called = (f {x = a})\n  \
                   called\n\
                   )\n";
@@ -345,7 +335,7 @@ fn a_reproducible_solve_that_fails_over_a_lexical_variable_refuses_the_load() {
          LET h = (FN :{{v :Str}} -> Null = #(null))\n{}",
         wrap(
             "(LIST OF Outer)",
-            "Any",
+            "Str",
             "PUT 1 WITH h AT m",
             "PRINT (WRAP [1])"
         )
@@ -367,7 +357,7 @@ fn a_reproducible_solve_over_a_lexical_variable_admits_every_call() {
          EXPR FOR ALL #[Elt] #(BOTH x :(LIST OF Elt) WITH y :(LIST OF Elt)) -> Type = #(Elt)\n{}",
         wrap(
             "(LIST OF Outer)",
-            "Any",
+            "Type",
             "BOTH m WITH m",
             "PRINT (WRAP [1])"
         )
@@ -404,14 +394,14 @@ fn a_call_by_name_over_a_lexical_variable_is_judged_by_a_reproducible_solve() {
         "{first}{}",
         wrap(
             "((LIST OF Outer) | Null)",
-            "Any",
+            "Type",
             "first {y = m}",
             "PRINT (WRAP null)"
         )
     ));
     assert_eq!(
         refused,
-        "load: <test>:2:69: this argument is :{y :((LIST OF Any) | Null)}, which can never \
+        "load: <test>:2:70: this argument is :{y :((LIST OF Any) | Null)}, which can never \
          satisfy the parameters of :(FN FOR ALL #[Elt] :{y :(LIST OF Elt)} -> Type)"
     );
     let same =
@@ -420,7 +410,7 @@ fn a_call_by_name_over_a_lexical_variable_is_judged_by_a_reproducible_solve() {
         "{same}{}",
         wrap(
             "(LIST OF Outer)",
-            "Any",
+            ":(LIST OF Outer)",
             "LET called = (same {y = m})\n  called",
             "PRINT (WRAP [1])"
         )
@@ -434,31 +424,31 @@ fn a_call_by_name_over_a_lexical_variable_is_judged_by_a_reproducible_solve() {
 }
 
 #[test]
-fn a_member_a_binding_closes_to_any_contributes_the_carried_type() {
+fn a_member_a_binding_closes_to_any_contributes_any() {
     // `m.held` contributes `m`'s `Elt` to `BOX`, which the load reads as a lexical variable and
-    // `(ints :| (Hold WITH {Elt = Any}))` closes to `Any`: there the call solves `BOX`'s `Elt` to
-    // the carried `Number`, as a load reads an upper end of `Any`, and `TELL` sees a list of
-    // numbers whichever way the module reaches `show`.
+    // `(ints :| (Hold WITH {Elt = Any}))` closes to `Any`: there `m.held` is opaque, held at exactly
+    // `Any`, so `BOX` builds a list of `Any` and `TELL` takes its `other` overload, as a load
+    // would where it read `m.held` at `Any`.
     let source = "SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
                   MODULE ints = ((LET held = 1))\n\
                   EXPR FOR ALL #[Elt] #(BOX x :Elt) -> (LIST OF Elt) = #([x])\n\
                   EXPR #(TELL r :(LIST OF Number)) -> Str = #(\"nums\")\n\
-                  EXPR #(TELL r :Any) -> Str = #(\"other\")\n\
-                  LET show = (FN :{m :Hold} -> Any = #(TELL (BOX m.held)))\n\
-                  LET g = (FN :{n :Any} -> Any = #(show {m = n}))\n\
+                  EXPR #(TELL r :(LIST OF Any)) -> Str = #(\"other\")\n\
+                  LET show = (FN :{m :Hold} -> Str = #(TELL (BOX m.held)))\n\
+                  LET g = (FN :{n :Hold} -> Str = #(show {m = n}))\n\
                   PRINT (g {n = ints})\n\
                   PRINT (g {n = (ints :| (Hold WITH {Elt = Any}))})\n\
                   PRINT (show {m = (ints :| (Hold WITH {Elt = Any}))})\n";
-    assert_eq!(run(source), "nums\nnums\nnums");
+    assert_eq!(run(source), "nums\nother\nother");
 }
 
-/// A `MATCH` over a parameter declared `Any` takes a type a question over the parameter's carried
-/// type decides, which a solve reads at its ends, as over `Any`: `s0` contributes `Number | Str`
-/// to `ID`, so `Tee` admits the `1` the run passes.
+/// A `MATCH` over a parameter declared at a `FOR ALL` name takes a type a question over the
+/// parameter's type decides, which a solve reads at its ends: `s0` contributes `Number | Str` to
+/// `ID`, so `Tee` admits the `1` the run passes.
 ///
 /// ```text
 /// EXPR FOR ALL #[Tee] #(ID y :Tee) -> Tee = #(y)
-/// EXPR #(SUBJECT x :Any) -> Any = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(
 ///   LET s0 = (MATCH x WITH #{:Number: (1), _: ("s")})
 ///   LET t0 = (ID s0)
 ///   LET n :Number = t0
@@ -467,9 +457,9 @@ fn a_member_a_binding_closes_to_any_contributes_the_carried_type() {
 /// PRINT (SUBJECT 5)
 /// ```
 #[test]
-fn a_match_over_a_name_declared_any_contributes_every_arm() {
+fn a_match_over_a_for_all_name_contributes_every_arm() {
     let source = "EXPR FOR ALL #[Tee] #(ID y :Tee) -> Tee = #(y)\n\
-                  EXPR #(SUBJECT x :Any) -> Any = #(\n  \
+                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(\n  \
                   LET s0 = (MATCH x WITH #{:Number: (1), _: (\"s\")})\n  \
                   LET t0 = (ID s0)\n  \
                   LET n :Number = t0\n  \

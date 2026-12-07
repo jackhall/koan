@@ -52,7 +52,7 @@ use self::modules::Substituting;
 
 use crate::build::lay::{
     AskId, ClosedKey, GraphAnswers, GraphFacts, GraphKept, GraphTerm, Instances, NameKind,
-    NameVariable, TermId,
+    NameVariable, TermId, TreeReading,
 };
 use crate::memory::{BumpAllocator, BumpVec, resident};
 use crate::scope::{
@@ -646,7 +646,9 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
                 ..
             } => {
                 crate::scope::tree_types(tree, each);
-                each(declared.into());
+                if let Some(declared) = declared {
+                    each(declared.into());
+                }
                 (binders.iter()).for_each(|name| each(self.facts.name(*name).upper.into()));
             }
         });
@@ -688,7 +690,7 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
                 site,
                 declared,
                 binders,
-                carried,
+                reading,
             } => {
                 let mut named = BumpVec::with_capacity_in(binders.len(), self.scratch);
                 for name in binders {
@@ -706,9 +708,12 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
                     declared,
                     &named,
                 );
-                match carried {
-                    true => passed.carried.map(Content::Carried),
-                    false => {
+                match reading {
+                    TreeReading::Carried => passed.carried.map(Content::Carried),
+                    TreeReading::Type => passed
+                        .carried
+                        .map(|carried| Content::Type(DeclaredType::Type(carried.into()))),
+                    TreeReading::Content => {
                         (passed.content).map(|(digest, bare)| Content::Module { digest, bare })
                     }
                 }
@@ -763,14 +768,16 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
 /// binders their contents. Where the binding closes the tree, tree application gives what a frame
 /// binds the callee's parameter to: the type it carries, and its bare member's digest beside its
 /// bare signature and sealing. Where it does not, a leaf read through no member whose binding
-/// gives a carried type alone — a holder's, or a parameter declared `Any` — passes that type,
+/// gives a carried type alone — a holder's — passes that type,
 /// retyped as the run retypes it, and no content. Where the carried type does not fit `declared`,
-/// the callee's parameter's, the run refuses before the call, and nothing passes.
+/// the callee's parameter's, the run refuses before the call, and nothing passes; at a parameter
+/// typed at a bare `FOR ALL` name, `None`, only a module's carried type passes, since the frame
+/// binds no module names over any other.
 fn passed<'g>(
     (types, scratch, naming): (&'g Chain<'_, '_, '_, 'g>, BumpAllocator<'g>, Naming<'_>),
     modules: Modules<'_, 'g>,
     (tree, site): (&'g crate::scope::Tree<'g>, crate::scope::Site),
-    declared: KType,
+    declared: Option<KType>,
     named: &[Named<'g>],
 ) -> Passed<'g> {
     let writes = Writes {
@@ -792,21 +799,21 @@ fn passed<'g>(
             )
         }
     };
+    let fits = |held: KType| match declared {
+        Some(declared) => crate::elaborate::judge::fits(
+            &crate::elaborate::judge::NoMarks,
+            types,
+            scratch,
+            held,
+            declared,
+        ),
+        None => held.kind_of(types) == crate::type_lattice::KKind::Signature,
+    };
     match held {
-        Some(held)
-            if crate::elaborate::judge::fits(
-                &crate::elaborate::judge::NoMarks,
-                types,
-                scratch,
-                held,
-                declared,
-            ) =>
-        {
-            Passed {
-                carried: Some(held),
-                content: module,
-            }
-        }
+        Some(held) if fits(held) => Passed {
+            carried: Some(held),
+            content: module,
+        },
         _ => Passed {
             carried: None,
             content: None,

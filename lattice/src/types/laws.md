@@ -286,19 +286,22 @@ fails exactly where it fails.
 `a_pin_over_a_variable_solves_it_at_the_fit` and
 `an_untied_union_admits_through_one_member_in_any_order`.
 
-## A load-time verdict holds at every run
+## A load-time verdict holds at every binding
 
 **The law.** A static type is an **interval** holding every type a run can
 carry there, and may hold lexical and path variables, each standing for
 whatever a run binds. A value the program erased, read at a type `Value` lies
-under, or built over one, is the one exception: its interval is the point at
+under, is the one exception: its interval is the point at
 the type the program holds it at, and the run judges it there alone, whatever
 it carries beneath
 ([erasing types](../../../design/gradual-typing.md#erasing-types-and-opaque-values)).
 Every rule over static types maps both ends. *Always*
 means every call within the arguments' intervals is admitted, at every binding
 of every lexical and path variable; *never* means none is. Anything else is *maybe*, and the call
-decides.
+decides. A run is one binding: the types it binds, read off what its values carry, lie within
+the load's ends, so the binding graph's
+[monotone law](../../../src/build/README.md#properties) — binding more names only narrows an
+answer — carries every load verdict to it.
 
 **What rests on it.** A candidate judged *never* is dropped, and a use left
 with none refuses the load. A use whose winner the load selects runs it
@@ -340,7 +343,7 @@ static ones and bind each lexical variable as a run does; and
 `a_type_read_below_its_variables_fits_itself_read_above`, which reads one type,
 a nested binder included, at both ends of its variables as the judge does. Debug builds check
 it on every run: a finished value's carried type lies within its node's static
-type, under its upper end alone where that type holds an erasing type, and a call the load decided runs what selection over the full candidate
+type, under its upper end alone where that type's lower end is an erasing type, and a call the load decided runs what selection over the full candidate
 list would.
 
 ## Bypasses

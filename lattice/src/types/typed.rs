@@ -119,15 +119,18 @@ pub fn meet<'ty>(
 }
 
 /// Solve `declared`'s group against one concrete argument per slot, class by class — what a
-/// keyworded call admits by. The solution in the shape's group order; `None` when some class does
-/// not admit, when `declared` is not a shape, or when the arguments are not one per slot.
+/// keyworded call admits by — each variable `pinned` names (in group order; empty for none) fixed
+/// first: a variable a slot binds, at the type that slot's argument names. The solution in the
+/// shape's group order; `None` when some class does not admit, when `declared` is not a shape, or
+/// when the arguments are not one per slot.
 ///
-/// Every contribution is part of a concrete argument and every bound is concrete, so the solution
-/// is.
+/// Every contribution is part of a concrete argument and every bound and pin is concrete, so the
+/// solution is.
 pub fn admit_by_class<'ty, 's>(
     types: &TypeChain<'ty, impl Habitat<'ty>>,
     scratch: BumpAllocator<'s>,
     declared: DeclaredType<KType>,
+    pinned: &[Option<KType>],
     arguments: &[KType],
 ) -> Option<&'s [KType]> {
     let nodes = enter_all(
@@ -135,12 +138,15 @@ pub fn admit_by_class<'ty, 's>(
         scratch,
         arguments.iter().map(|argument| argument.raw()),
     );
-    let solution = ranking::admit_by_class(types, scratch, types.enter(declared.raw()), &nodes)?;
+    let mut pins = BumpVec::with_capacity_in(pinned.len(), scratch);
+    pins.extend(pinned.iter().map(|pin| pin.map(|pin| pin.linked(types))));
+    let solution =
+        ranking::admit_by_class(types, scratch, types.enter(declared.raw()), &pins, &nodes)?;
     Some(scratch.alloc_slice_fill_iter(solution.iter().map(|solved| KType::read(solved))))
 }
 
-/// Which slots of `declared` its group's solve reads: each naming a variable its own priority class
-/// is the first to mention. Empty for anything that is not a shape.
+/// Which slots of `declared` its group's solve reads: each typed at a variable its own priority
+/// class is the first to mention and no slot binds. Empty for anything that is not a shape.
 pub fn solving_slots<'ty, 's>(
     types: &TypeChain<'ty, impl Habitat<'ty>>,
     scratch: BumpAllocator<'s>,
@@ -150,16 +156,21 @@ pub fn solving_slots<'ty, 's>(
 }
 
 /// Judge `declared` against one static type per slot, class by class: *never*, *always* or *maybe*,
-/// beside each variable's interval.
+/// beside each variable's interval. Each variable `pinned` names (in group order; empty for none)
+/// is fixed first, at exactly its pin: a variable a slot binds, at the type that slot's argument
+/// names, closed or rigid.
 pub fn judge_by_class<'ty, 's>(
     types: &TypeChain<'ty, impl Habitat<'ty>>,
     scratch: BumpAllocator<'s>,
     declared: DeclaredType<Parametric>,
+    pinned: &[Option<Parametric>],
     arguments: &[Interval<Parametric>],
 ) -> Judged<'s> {
     let mut nodes = BumpVec::with_capacity_in(arguments.len(), scratch);
     nodes.extend(arguments.iter().map(|argument| argument.linked(types)));
-    ranking::judge_by_class(types, scratch, types.enter(declared.raw()), &nodes)
+    let mut pins = BumpVec::with_capacity_in(pinned.len(), scratch);
+    pins.extend(pinned.iter().map(|pin| pin.map(|pin| pin.linked(types))));
+    ranking::judge_by_class(types, scratch, types.enter(declared.raw()), &pins, &nodes)
 }
 
 /// One priority class's step over the slots a caller knows: each `(slot, argument)` of `slots`

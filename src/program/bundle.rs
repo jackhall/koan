@@ -17,8 +17,8 @@ use crate::memory::{
 };
 use crate::parse::SourceRef;
 use crate::scheduler::{Born, Kept, KeptPart, StepBundle};
+use crate::scope::Named;
 use crate::scope::{CaptureSlot, ComposedRoot, Segment, Site, Slot};
-use crate::scope::{Hop, Named};
 use crate::symbols::{BinderSymbol, Symbol};
 use crate::type_lattice::{DeclaredType, Halves, KType};
 use crate::values::{
@@ -269,23 +269,6 @@ pub enum KState<'graph, 'cell> {
     Runner(Runner<'graph, 'cell>),
     /// An evaluation cell: its whole stack rests in scratch.
     Evaluating,
-}
-
-/// What a `TRY` or `CATCH` has copied out of a caught fault as it walks its links outermost first
-/// ([dispatch/README.md § Catching](../dispatch/README.md#catching)): the arm a `TRY` runs, each
-/// frame record emitted so far, laid in its own region, the innermost at the head, and the trace
-/// line still merging, beside its callee as named.
-#[derive(Clone, Copy)]
-pub struct Catching<'graph, 'cell> {
-    pub arm: Option<u16>,
-    pub frames: Option<&'cell FrameLink<'graph, 'cell>>,
-    pub pending: Option<(Hop, &'cell str)>,
-}
-
-/// One frame record of a caught fault, and the records emitted before it.
-pub struct FrameLink<'graph, 'cell> {
-    pub frame: KValue<'graph, 'cell>,
-    pub next: Option<&'cell FrameLink<'graph, 'cell>>,
 }
 
 /// The family of [`KBirth`].

@@ -283,10 +283,14 @@ handler prints it and reads nothing off it.
 ## The load and the run agree
 
 Gradual typing is sound only under one rule: **a verdict the load reaches
-holds at every run.** The load decides exactly what the declarations decide,
-and never guesses. The rule binds both sides. The run is not a fixed truth the
-load must predict: where a run would answer otherwise, the run is designed to
-reproduce the load's verdict, as a call solving from the upper end of an
+holds under every binding of the names it leaves open.** The load decides
+exactly what the declarations decide, and never guesses, and binding more of a
+program's names only narrows an answer, never reverses it: the binding graph's
+[monotone law](../src/build/README.md#properties). A run is one such binding.
+It binds each name to a type read off what its values carry, which lies within
+the ends the load gave the name, so every verdict the load reached holds there.
+Where what a value carries would bind a name past those ends, the run is
+designed to bind it within them, as a call solving from the upper end of an
 argument's static type does ([where a call runs](#where-a-call-runs)).
 
 - A static type is an interval, and every rule maps both ends. Reading only an
@@ -325,7 +329,7 @@ whether an argument's lower end lies outside a slot, whether an ascription is a
 view — both call one function, so the two cannot drift and no check holds two
 copies equal. Debug builds check the rule itself on every run: a finished
 value's carried type lies within its node's static type, at both ends, a node's
-whose static type holds an erasing type under its upper end alone, and each
+whose static type's lower end is an erasing type under its upper end alone, and each
 argument a call binds carries a type under its slot at the solution. A property
 law holds a narrowed call to selection over the full candidate list
 ([testing](../src/dispatch/README.md#testing)).
@@ -383,6 +387,4 @@ changes what a reader sees and which overload runs.
   — a signature's types reading a type member of its own parameters, and
   `TYPE OF` naming a value's type.
 - [A check over a `FOR ALL` name holds at every binding](../roadmap/types/checks-at-every-binding.md)
-  — a check a binding decides, refused at load.
-- [`Any` is opaque](../roadmap/types/opaque-any.md) — bare `Any` refused on a
-  binder and a return, and a value at `Any` held and handed on.
+  — a check a binding or a union's member decides, refused at load.

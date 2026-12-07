@@ -1,315 +1,336 @@
-//! `TRY` and `CATCH`: what the load types each as and refuses, what a run catches and passes on,
-//! the `Error` it builds and the frames it lists, and that a caught fault's kept cells are released.
+//! `EVAL … EXCEPT`: what its block takes — the refusal its entry makes of its code, before any of
+//! it runs, as a `Fault` — what it passes on, and its static type.
 
-use crate::parse::ExpressionPart;
-use crate::program::{CellSubstrate, Outcome, Program};
-use crate::values::BuildBudget;
-
-use super::caching::{PRELUDE, caching};
-use super::statics::{loaded, slot, top};
+use super::run;
+use super::statics::{ends, interval, loaded};
 use super::tail::peak_of;
-use super::{Koan, output, run};
 
-/// `BOOM`, which reads a field off whatever it is handed: `NoField` at run for a record without
-/// it, and for anything else. It reads through a field typed `Any`, which no binding closes: `p`
-/// itself is the name of the type its value carries, which the frame's binding would refuse.
-const BOOM: &str =
-    "EXPR #(BOOM p :Any) -> Any = #((LET box = ({v = p} :! :{v :Any})) (box.v.field))
+const MISSING: &str = "LET code = #((PRINT \"inside\") (PRINT (4 + missing)))\n";
+
+#[test]
+fn an_except_block_takes_the_codes_own_refusal() {
+    let program = format!(
+        "{MISSING}\
+PRINT (EVAL code -> Str EXCEPT #(it.message))
+PRINT (EVAL code -> Str EXCEPT #(it.kind))
+PRINT (EVAL code -> Str EXCEPT #(it.span))"
+    );
+    assert_eq!(
+        run(&program),
+        "unbound name 'missing'\nUnbound\n{from = 2, path = [1, 1], to = 3}"
+    );
+}
+
+#[test]
+fn a_fault_is_printed_and_names_its_file() {
+    let program = format!(
+        "{MISSING}\
+PRINT (EVAL code -> Str EXCEPT #(it))
+PRINT (EVAL code -> Str EXCEPT #(it.file))
+LET parts = [#(PRINT \"inside\"), #(PRINT (4 + missing))]
+LET composed = #($..parts)
+PRINT (EVAL composed -> Str EXCEPT #(it.file))"
+    );
+    assert_eq!(
+        run(&program),
+        "Fault({file = <test>, kind = Unbound, message = unbound name 'missing', \
+         span = {from = 2, path = [1, 1], to = 3}})\n<test>\n<test>"
+    );
+}
+
+#[test]
+fn a_fault_type_guard_admits_it() {
+    let program = format!(
+        "{MISSING}\
+PRINT (EVAL code -> Str EXCEPT #(MATCH it WITH #{{Fault: (\"a fault\")}}))"
+    );
+    assert_eq!(run(&program), "a fault");
+}
+
+#[test]
+fn a_faults_span_reads_back_the_refused_code() {
+    let program = format!(
+        "{MISSING}\
+PRINT (EVAL code -> Str EXCEPT #(MATCH (code it.span) UNDER Result WITH #{{
+  Ok: (it)
+  Error: (#(none))
+}}))
+PRINT (code {{path = [5], from = 0, to = 1}})"
+    );
+    assert_eq!(
+        run(&program),
+        "missing\n:(Error {Error = Number, Ok = Never})(5)"
+    );
+}
+
+#[test]
+fn a_fault_raised_while_the_code_runs_is_not_caught() {
+    let program = "\
+LET code = #((PRINT \"inside\") (PRINT (4 + \"one\")))
+PRINT (EVAL code -> Str EXCEPT #(\"refused\"))";
+    assert_eq!(
+        run(program),
+        "inside\nerror: no overload of `_ + _` admits (Number, Str)\n  \
+         in `EVAL` (EVAL code -> Str EXCEPT #(\"refused\")) at <test>:2:7"
+    );
+}
+
+#[test]
+fn a_nested_evals_refusal_is_not_the_outer_blocks() {
+    let outer = "\
+LET code = #((PRINT \"ran\") (EVAL $inner -> Str))
+PRINT (EVAL code -> Str EXCEPT #(\"caught\"))";
+    assert_eq!(
+        run(&format!("LET inner = #(missing)\n{outer}")),
+        "ran\nerror: unbound name 'missing'\n  \
+         in `EVAL` (EVAL code -> Str EXCEPT #(\"caught\")) at <test>:3:7"
+    );
+    // Composed, the inner refusal is its own frame's, which owes a line of its own.
+    assert_eq!(
+        run(&format!(
+            "LET parts = [#(missing)]\nLET inner = #($..parts)\n{outer}"
+        )),
+        "ran\nerror: unbound name 'missing'\n  \
+         in `EVAL` (EVAL $inner -> Str) at <test>:3:28\n  \
+         in `EVAL` (EVAL code -> Str EXCEPT #(\"caught\")) at <test>:4:7"
+    );
+}
+
+/// Each kind an entry refuses by, taken and located; its `message` is the uncaught refusal's text
+/// less its leading position.
+#[test]
+fn each_kind_is_taken_and_located() {
+    let taken = |code: &str| {
+        run(&format!(
+            "{code}\n\
+             PRINT (EVAL code -> Str EXCEPT #(JOIN [it.kind \": \" it.message]))\n\
+             PRINT (EVAL code -> Str EXCEPT #(it.span))"
+        ))
+    };
+    let uncaught = |code: &str| run(&format!("{code}\nPRINT (EVAL code -> Str)"));
+    let programs = [
+        (
+            "LET parts = [#(PRINT \"inside\"), #(PRINT (4 + missing))]\nLET code = #($..parts)",
+            "Unbound",
+            "{from = 2, path = [1, 1], to = 3}",
+        ),
+        (
+            "LET code = #((PRINT \"inside\") (PRINT \\x))",
+            "Unbound",
+            "{from = 1, path = [1], to = 2}",
+        ),
+        (
+            "LET code = #((PRINT \"inside\") (PRINT (FROB 1)))",
+            "Unfilled",
+            "{from = 1, path = [1], to = 2}",
+        ),
+        (
+            "LET code = #((PRINT \"inside\") (EXPR #(a :Number + b :Number) -> Number = #(a)))",
+            "Overlap",
+            "{from = 1, path = [], to = 2}",
+        ),
+        (
+            "LET code = #((PRINT \"inside\") (LET x = 1) (LET x = 2))",
+            "Shape",
+            "{from = 2, path = [], to = 3}",
+        ),
+        (
+            "LET parts = [#(PRINT \"inside\"), #(LET x = 1), #(LET x = 2)]\nLET code = #($..parts)",
+            "Shape",
+            "{from = 2, path = [], to = 3}",
+        ),
+        // A typing refusal the entry makes.
+        (
+            "LET code = #((PRINT \"inside\") (LET r = {a = 1}) (PRINT r.b))",
+            "Shape",
+            "{from = 1, path = [2], to = 2}",
+        ),
+        (
+            "LET code = #((PRINT \"inside\") (PRINT (MATCH 1 WITH #{Str: (it)})))",
+            "Shape",
+            "{from = 1, path = [1], to = 2}",
+        ),
+        (
+            "LET code = #((PRINT \"inside\") (LET x :Number = \"s\"))",
+            "Shape",
+            "{from = 1, path = [], to = 2}",
+        ),
+    ];
+    for (code, kind, span) in programs {
+        // The uncaught refusal's first line, less `error: ` and any leading position.
+        let uncaught = uncaught(code);
+        let first = uncaught.lines().next().expect("a refusal");
+        let first = first.strip_prefix("error: ").expect("an error");
+        let message = first.strip_prefix("<test>:").map_or(first, |located| {
+            located.split_once(": ").expect("a line and column").1
+        });
+        assert_eq!(taken(code), format!("{kind}: {message}\n{span}"), "{code}");
+    }
+}
+
+#[test]
+fn a_refusal_in_a_nested_quote_or_a_literal_is_located_at_its_part() {
+    let program = "\
+LET code = #((LET f = (FN :{} -> Number = #(missing))) (PRINT (f {})))
+PRINT (EVAL code -> Str EXCEPT #(it.span))
+LET listed = #((PRINT [1, missing]))
+PRINT (EVAL listed -> Str EXCEPT #(it.span))";
+    assert_eq!(
+        run(program),
+        "{from = 5, path = [0, 3], to = 6}\n{from = 1, path = [0], to = 2}"
+    );
+}
+
+#[test]
+fn an_except_in_a_generic_callable_runs_per_instance() {
+    let program = "\
+EXPR FOR ALL #[Elt] #(RECOVER c :Code OR d :Elt) -> Elt = #(EVAL c -> Elt EXCEPT #(d))
+PRINT (RECOVER #(missing) OR 5)
+PRINT (RECOVER #(3) OR 5)";
+    assert_eq!(run(program), "5\n3");
+}
+
+#[test]
+fn an_except_blocks_binder_is_local_to_it() {
+    let program = "\
+LET code = #(missing)
+PRINT (EVAL code -> Str EXCEPT #((LET note = \"local\") (note)))
+PRINT note";
+    assert_eq!(
+        run(program),
+        "load: <test>:3:7: `note` names no binding visible here"
+    );
+}
+
+#[test]
+fn a_fault_in_an_except_block_is_not_caught() {
+    let program = "\
+EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)
+LET code = #(missing)
+PRINT \"before\"
+PRINT (EVAL code -> Number EXCEPT #(GRAB {p = {x = 1}}))
+PRINT \"after\"";
+    assert_eq!(
+        run(program),
+        "before\nerror: :{x :Number} has no field z\n  \
+         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (GRAB {p = {x = 1}}) at \
+         <test>:4:36"
+    );
+}
+
+#[test]
+fn a_composed_refusals_span_is_where_its_part_lies() {
+    let program = "\
+LET ps = [#(4 + missing)]
+LET grouped = #((PRINT \"inside\") (PRINT $..ps))
+PRINT (EVAL grouped -> Str EXCEPT #(it.span))
+LET part = #(LET x = 1)
+LET parts = [part, part]
+LET twice = #($..parts)
+PRINT (EVAL twice -> Str EXCEPT #(it.span))
+LET reads = [#(PRINT it)]
+LET split = #((MATCH 1 WITH #{Number: ($..reads)}) $..reads)
+PRINT (EVAL split -> Str EXCEPT #(it.span))";
+    // A splice under a group the composing quote wrote; one code value spliced twice, the rebind's
+    // second copy named; and the stated limit: `it` is unbound only in the second copy of `reads`,
+    // and the span names the first, inside the arm set.
+    assert_eq!(
+        run(program),
+        "{from = 2, path = [1, 1], to = 3}\n{from = 1, path = [], to = 2}\n\
+         {from = 3, path = [0], to = 4}"
+    );
+}
+
+/// The modules and the `SHOW` overloads the sites an `EVAL` is singled out at are probed over.
+const SAMPLED: &str = "\
+SIG Sampled FOR ALL #[Sample] = #[(VAL sample :Sample)]
+MODULE made = (LET sample = 1)
+EXPR #(SHOW n :Number) -> Str = #(\"number\")
+EXPR #(SHOW s :Str) -> Str = #(\"string\")
+LET good = #(MODULE built = (LET sample = \"hi\"))
+LET bad = #(MODULE built = (LET sample = missing))
 ";
 
-/// A value of declared type `Any` that holds the string `"s"`, so the load refuses nothing a run
-/// over it faults on.
-const ANY_STR: &str = "LET r = ({v = \"s\"} :! :{v :Any})\n";
-
-/// Whether the load settled the ascription `LET name = <ascription>` in the top level.
-fn settled(program: &Program<'_>, name: &str) -> bool {
-    let shape = program.shape();
-    let Some(ExpressionPart::Expression(node)) = shape.rhs(slot(program, shape, name)) else {
-        panic!("`{name}` is bound to a node");
-    };
-    program.facts().settled(shape, shape.site_of_node(node))
+#[test]
+fn an_except_on_a_lets_right_side_is_typed_as_a_match_is() {
+    let program = format!(
+        "{SAMPLED}\
+LET m = (EVAL good -> Sampled EXCEPT #(made))
+PRINT (SHOW m.sample)
+LET n = (EVAL bad -> Sampled EXCEPT #(made))
+PRINT (SHOW n.sample)"
+    );
+    assert_eq!(run(&program), "string\nnumber");
 }
 
 #[test]
-fn a_try_is_its_body_and_arms_spanned() {
+fn an_except_read_by_a_member_is_typed_in_place() {
+    let program = format!(
+        "{SAMPLED}\
+PRINT (SHOW (EVAL good -> Sampled EXCEPT #(made)).sample)
+PRINT (SHOW (EVAL bad -> Sampled EXCEPT #(made)).sample)"
+    );
+    assert_eq!(run(&program), "string\nnumber");
+}
+
+#[test]
+fn an_except_as_a_slots_argument_selects_at_the_run() {
+    let program = format!(
+        "{SAMPLED}\
+PRINT (SHOW (EVAL #(3) -> Number EXCEPT #(\"none\")))
+PRINT (SHOW (EVAL #(missing) -> Number EXCEPT #(\"none\")))"
+    );
+    assert_eq!(run(&program), "number\nstring");
+}
+
+#[test]
+fn an_except_as_a_callables_last_statement_meets_its_return() {
+    let program = "\
+EXPR #(RUNS c :Code) -> Number = #(EVAL c -> Number EXCEPT #(\"none\"))
+PRINT (RUNS #(3))
+PRINT (RUNS #(missing))";
+    // The block's value is held to the declared return as any last statement's is.
     assert_eq!(
-        top("LET t = (TRY (1) WITH #{_: (\"x\")})", "t"),
-        ":(Number | Str)"
+        run(program),
+        "3\nerror: :(FN :{c :Code} -> Number) returned Str, which does not satisfy Number\n  \
+         in :(FN :{c :Code} -> Number) (RUNS #(missing)) at <test>:3:7"
     );
+}
+
+/// An `EXCEPT` is the `EVAL`'s static type and its block's spanned, the block's `it` exactly
+/// `Fault`.
+#[test]
+fn an_except_is_its_eval_and_its_block_spanned() {
+    let spanned = loaded(
+        "LET v = (EVAL #(1) -> Number EXCEPT #(\"refused\"))",
+        |program| ends(program, interval(program, program.shape(), "v")),
+    );
+    assert_eq!(spanned, "[Never, :(Number | Str)]");
     assert_eq!(
-        top("LET t = (TRY (1) WITH #{NoOverload: (it.message)})", "t"),
-        ":(Number | Str)",
-        "a label's `it` is its variant's payload"
-    );
-    loaded(
-        "LET t = ((TRY (1) WITH #{_: (\"x\")}) :! :(Number | Str))",
-        |_| (),
-    );
-    let refused = run("LET t = ((TRY (1) WITH #{_: (\"x\")}) :! Bool)");
-    assert!(
-        refused.starts_with("load: ") && refused.contains("can never satisfy"),
-        "{refused}"
-    );
-}
-
-#[test]
-fn a_catch_is_a_result_of_its_body_and_error() {
-    loaded(
-        "LET c = ((CATCH (1)) :! :(Result {Ok = Number, Error = Error}))",
-        |program| assert!(settled(program, "c")),
-    );
-}
-
-#[test]
-fn a_try_label_naming_no_kind_refuses_the_load() {
-    let refused = run("TRY (1) WITH #{Bogus: (2)}");
-    assert!(
-        refused.starts_with("load: <test>:1:1: Bogus names no variant of "),
-        "{refused}"
-    );
-}
-
-#[test]
-fn a_try_need_not_name_every_kind() {
-    assert_eq!(
-        top("LET t = (TRY (1) WITH #{NoOverload: (2)})", "t"),
-        "Number"
-    );
-}
-
-#[test]
-fn a_try_whose_body_succeeds_yields_its_value() {
-    assert_eq!(
-        run("PRINT (TRY ((PRINT \"body\") (1)) WITH #{_: (2)})"),
-        "body\n1"
-    );
-}
-
-#[test]
-fn a_try_catches_a_missing_field_with_its_record() {
-    let caught = |arm: &str| {
-        run(&format!(
-            "{BOOM}PRINT (TRY (BOOM {{a = 1}}) WITH #{{NoField: ({arm})}})"
-        ))
-    };
-    assert_eq!(caught("it.field"), "field");
-    assert_eq!(caught("it.message"), ":{a :Number} has no field field");
-    assert_eq!(caught("it.of"), "{a = 1}");
-}
-
-#[test]
-fn a_caught_fault_lists_its_frames_innermost_first() {
-    let source = format!(
-        "{BOOM}EXPR #(INNER) -> Any = #((LET i = (BOOM {{a = 1}})) (i))\n\
-         EXPR #(OUTER) -> Any = #((LET o = (INNER)) (o))\n\
-         PRINT (TRY (OUTER) WITH #{{NoField: (it.frames)}})"
-    );
-    assert_eq!(
-        run(&source),
-        "[{at = <test>:2:35, call = BOOM {a = 1}, callee = :(FN :{p :Any} -> Any), count = 1}, \
-         {at = <test>:3:35, call = INNER, callee = :(FN :{} -> Any), count = 1}, \
-         {at = <test>:4:12, call = OUTER, callee = :(FN :{} -> Any), count = 1}]"
-    );
-    // A tail loop's hops merge into one line, as its trace prints them.
-    let down = format!(
-        "{ANY_STR}EXPR #(DOWN n :Number) -> Number = \
-         #(MATCH (n == 0) WITH #{{true: (1 + r.v), false: (DOWN (n - 1))}})\n\
-         PRINT (TRY (DOWN 1000) WITH #{{NoOverload: (it.frames)}})"
-    );
-    assert_eq!(
-        run(&down),
-        "[{at = <test>:2:84, call = DOWN (n - 1), callee = :(FN :{n :Number} -> Number), \
-         count = 1000}, {at = <test>:3:12, call = DOWN 1000, callee = :(FN :{n :Number} -> Number), \
-         count = 1}]"
-    );
-    // So do a recursion's frames, each kept in a cell of its own.
-    let recursion = format!(
-        "{ANY_STR}EXPR #(REC n :Number) -> Number = \
-         #(MATCH (n == 0) WITH #{{true: (1 + r.v), false: ((LET x = (REC (n - 1))) (x))}})\n\
-         PRINT (TRY (REC 3) WITH #{{_: (it.frames)}})"
-    );
-    assert_eq!(
-        run(&recursion),
-        "[{at = <test>:2:93, call = REC (n - 1), callee = :(FN :{n :Number} -> Number), \
-         count = 3}, {at = <test>:3:12, call = REC 3, callee = :(FN :{n :Number} -> Number), \
-         count = 1}]"
-    );
-}
-
-#[test]
-fn a_kind_no_arm_takes_passes_on() {
-    let inner = format!("{BOOM}EXPR #(INNER) -> Any = #((LET i = (BOOM {{a = 1}})) (i))\n");
-    let trace = |at: &str| {
-        format!(
-            "error: :{{a :Number}} has no field field\n  \
-             in :(FN :{{p :Any}} -> Any) (BOOM {{a = 1}}) at <test>:2:35\n  \
-             in :(FN :{{}} -> Any) (INNER) at <test>:3:{at}"
-        )
-    };
-    assert_eq!(run(&format!("{inner}PRINT (INNER)")), trace("7"));
-    assert_eq!(
-        run(&format!(
-            "{inner}PRINT (TRY (INNER) WITH #{{Incomparable: (1)}})"
-        )),
-        trace("12")
-    );
-}
-
-#[test]
-fn a_label_outranks_default() {
-    assert_eq!(
-        run(&format!(
-            "{BOOM}PRINT (TRY (BOOM 1) WITH #{{NoField: (\"label\"), _: (\"default\")}})"
-        )),
-        "label"
-    );
-}
-
-#[test]
-fn default_catches_every_kind() {
-    for body in ["BOOM 1", "1 + r.v", "MATCH r.v WITH #{Number: (it)}"] {
-        assert_eq!(
-            run(&format!(
-                "{BOOM}{ANY_STR}PRINT (TRY ({body}) WITH #{{_: (\"caught\")}})"
-            )),
-            "caught",
-            "{body}"
-        );
-    }
-}
-
-#[test]
-fn nested_try_passes_an_uncaught_kind_outward() {
-    assert_eq!(
-        run(&format!(
-            "{BOOM}PRINT (TRY (TRY (BOOM 1) WITH #{{Incomparable: (1)}}) \
-             WITH #{{NoField: (\"outer\")}})"
-        )),
-        "outer"
-    );
-}
-
-#[test]
-fn a_fault_in_an_arm_is_not_caught_by_its_try() {
-    assert_eq!(
-        run(&format!(
-            "{BOOM}PRINT (TRY (BOOM 1) WITH #{{NoField: (BOOM 2)}})"
-        )),
-        "error: Number has no field field\n  in :(FN :{p :Any} -> Any) (BOOM 2) at <test>:2:37"
-    );
-}
-
-#[test]
-fn a_try_body_is_a_block() {
-    assert_eq!(
-        run(&format!(
-            "{BOOM}PRINT (TRY ((LET y = 1) (BOOM y)) WITH #{{_: ((LET z = 2) (z))}})"
-        )),
-        "2"
-    );
-    for name in ["y", "z"] {
-        let refused = run(&format!(
-            "{BOOM}TRY ((LET y = 1) (BOOM y)) WITH #{{_: ((LET z = 2) (z))}}\nPRINT {name}"
-        ));
-        assert!(refused.starts_with("load: "), "`{name}` is gone: {refused}");
-    }
-}
-
-#[test]
-fn a_try_body_is_not_a_tail() {
-    // Were `INNER` called in tail position, it would replace `OUTER`'s frame, and its fault would
-    // leave past the `TRY`.
-    assert_eq!(
-        run(&format!(
-            "{BOOM}EXPR #(OUTER) -> Any = #(TRY (INNER) WITH #{{NoField: (\"caught\")}})\n\
-             EXPR #(INNER) -> Any = #(BOOM {{a = 1}})\n\
-             PRINT (OUTER)"
-        )),
-        "caught"
-    );
-}
-
-#[test]
-fn a_tail_try_arm_hops_in_constant_cells() {
-    // Each round's body faults, and its arm, the frame's last statement, hops to the next frame.
-    let down = |depth: u32| {
-        format!(
-            "{BOOM}EXPR #(DOWN n :Number) -> Number = \
-             #(TRY (MATCH (n == 0) WITH #{{true: (0), false: (BOOM n)}}) \
-             WITH #{{NoField: (DOWN (n - 1))}})\n\
-             PRINT (DOWN {depth})"
-        )
-    };
-    assert_eq!(run(&down(4)), "0");
-    let (deep, shallow) = if cfg!(miri) { (3, 2) } else { (256, 8) };
-    assert_eq!(peak_of(&down(deep)), peak_of(&down(shallow)));
-}
-
-#[test]
-fn catch_yields_ok_or_error() {
-    assert_eq!(
-        run("PRINT (CATCH (1))"),
-        ":(Ok {Error = Never, Ok = Number})(1)"
-    );
-    let taken = |body: &str| {
-        run(&format!(
-            "{BOOM}LET c = (CATCH ({body}))\n\
-             PRINT (MATCH c UNDER Result WITH #{{Ok: (\"ok\"), \
-             Error: (MATCH it UNDER Error WITH #{{NoField: (it.field), _: (\"other\")}})}})"
-        ))
-    };
-    assert_eq!(taken("1"), "ok");
-    assert_eq!(taken("BOOM 1"), "field");
-}
-
-#[test]
-fn a_caught_value_outlives_its_released_frames() {
-    // Two records holding a module, built in a frame and compared there: the fault holds both
-    // where they lie, in the frame's kept region, which is released once the `Error` is built.
-    let same = "MODULE m = (LET x = 1)\n\
-                EXPR #(SAME) -> Bool = \
-                #((LET a = ({k = m} :! :{k :Any})) (LET b = ({k = m} :! :{k :Any})) (a == b))\n";
-    assert_eq!(
-        run(&format!(
-            "{same}LET kept = (TRY (SAME) WITH #{{Incomparable: (it.left)}})\nPRINT kept.k.x"
-        )),
+        run("PRINT (EVAL #(1) -> Number EXCEPT #(LENGTH it.span.path))"),
         "1"
     );
-}
-
-#[test]
-fn a_caught_fault_releases_its_frames() {
-    let source = format!(
-        "{BOOM}EXPR #(INNER) -> Any = #((LET i = (BOOM {{a = 1}})) (i))\n\
-         EXPR #(OUTER) -> Any = #((LET o = (INNER)) (o))\n\
-         PRINT (TRY (OUTER) WITH #{{_: (\"caught\")}})\n\
-         PRINT (CATCH (OUTER))"
-    );
-    let mut substrate =
-        CellSubstrate::load::<Koan>(&source, "<test>", 8, BuildBudget::default(), output())
-            .expect("the program loads");
-    substrate.with(|running| {
-        assert!(matches!(running.run(), Ok(Outcome::Completed)));
-        assert!(running.emptied(), "every kept cell was released");
-    });
-}
-
-#[test]
-fn a_try_in_a_caching_body_catches() {
-    // `GUARDED` views the module it is handed, so its body caches; what it catches is built on the
-    // body's chain, and leaves it as any value does.
-    let source = format!(
-        "{BOOM}EXPR #(GUARDED m :Holder) -> Str = \
-         #((LET v = (m :| Holder)) \
-         (LET c = (CATCH (BOOM {{a = 1}}))) \
-         (TRY (BOOM {{a = 1}}) WITH #{{NoField: (MATCH c UNDER Result WITH #{{Ok: (\"ok\"), \
-         Error: (MATCH it UNDER Error WITH #{{NoField: (it.message), _: (\"other\")}})}})}}))\n\
-         MODULE h = (LET held = 1)\n\
-         PRINT (GUARDED h)"
-    );
-    assert_eq!(caching(&source), 1, "`GUARDED` caches");
+    // `it` is exactly `Fault` at load.
     assert_eq!(
-        run(&format!("{PRELUDE}{source}")),
-        ":{a :Number} has no field field"
+        run("LET v = (EVAL #(missing) -> Number EXCEPT #(it + 1))"),
+        "load: <test>:1:44: no overload of `_ + _` admits these arguments:\n  \
+         Fault, which can never satisfy Number"
     );
+}
+
+/// The code a handled `EVAL` runs keeps its tail calls: a recursion through it peaks as one
+/// through a plain `EVAL` does, however deep.
+#[test]
+fn a_handled_evals_code_tails_in_constant_cells() {
+    let (deep, shallow) = if cfg!(miri) { (3, 2) } else { (1000, 10) };
+    let peak = |handled: bool, depth: u32| {
+        let except = if handled { " EXCEPT #(0)" } else { "" };
+        peak_of(&format!(
+            "\
+EXPR #(LOOP n :Number) -> Number = #(MATCH n WITH #{{0: (0), Number: (LOOP (n - 1))}})
+PRINT (EVAL #(LOOP {depth}) -> Number{except})"
+        ))
+    };
+    assert_eq!(peak(true, deep), peak(true, shallow));
+    assert_eq!(peak(true, deep), peak(false, deep));
 }

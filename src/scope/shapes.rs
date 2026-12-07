@@ -11,6 +11,7 @@ use crate::memory::{
     BumpAllocator, BumpBackedMap, BumpVec, ProgramBrand, Writer, bump_table, collect,
 };
 use crate::parse::{ExpressionPart, KEYWORDS, KExpression, Role, quantifier_entries};
+use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, SymbolInterner};
 use crate::values::{Chain, Knotted};
 
@@ -18,8 +19,9 @@ use super::builtins::Builtins;
 use super::facts::{Address, UnitId, Unknown};
 use super::groups::Claims;
 use super::shape::{
-    BodyShape, CaptureChain, CaptureSlot, CaptureSource, ComponentIndex, Coordinate, Lands, PathId,
-    Position, Segment, ShapeError, ShapeKind, Site, Slot, Target, UnitIndex, follow,
+    BodyShape, Candidate, CaptureChain, CaptureSlot, CaptureSource, ComponentIndex, Coordinate,
+    Lands, PathId, Position, Segment, ShapeError, ShapeKind, Site, Slot, Target, UnitIndex,
+    each_part, follow, source_of,
 };
 use super::signature::declare_quantifiers;
 use super::typed::{AsWritten, Handoff, Root, Unwalked, ViewSlots};
@@ -706,6 +708,26 @@ impl<'graph> Table<'_, 'graph> {
     }
 }
 
+/// Where the node at `site` of `shape` is written: its own source. `None` where no statement of
+/// the shape holds it.
+fn node_source(shape: &BodyShape<'_>, site: Site) -> Option<SourceRef> {
+    shape.body().iter().find_map(|statement| {
+        if shape.site_of_node(statement) == site {
+            return Some(statement.source);
+        }
+        let mut found = None;
+        each_part(statement, |part| {
+            if let ExpressionPart::Expression(node) = part
+                && found.is_none()
+                && shape.site_of_node(node) == site
+            {
+                found = Some(node.source);
+            }
+        });
+        found
+    })
+}
+
 impl CaptureChain for Shapes<'_> {
     type At = Segment;
 
@@ -727,6 +749,47 @@ impl Shapes<'_> {
     /// `None` past the chain.
     pub fn follow(&self, segment: Segment, coordinate: Coordinate) -> Option<Lands> {
         follow(self, segment, coordinate, |_, _| ())
+    }
+
+    /// Where the capture `capture` of the code shape at `code` is first read in the code's text —
+    /// by a mention or a keyworded use spreading it, in `code` or a shape nested in it — written
+    /// first: what an `EVAL` names when it refuses that capture unbound. Error path only.
+    pub fn first_read(&self, code: Segment, capture: CaptureSlot) -> Option<SourceRef> {
+        let reads = |lands: Option<Lands>| {
+            matches!(lands,
+                Some(Lands::Hole { at, capture: read }
+                    | Lands::Offered { at, capture: read }
+                    | Lands::Entry { at, capture: read }) if at == code && read == capture)
+        };
+        let mut first: Option<SourceRef> = None;
+        let mut pending = vec![self.shape_at(code)];
+        while let Some(shape) = pending.pop() {
+            pending.extend(shape.nested_shapes().iter().map(|(_, nested)| *nested));
+            let segment = shape.segment();
+            let mentioned = (shape.mentions().iter())
+                .filter(|mention| reads(Some(mention.lands)))
+                .map(|mention| mention.site);
+            let mentioned = mentioned.filter_map(|site| {
+                (shape.body().iter()).find_map(|statement| source_of(shape, statement, site))
+            });
+            // A keyworded use spreading it is located at its node.
+            let lists = shape.candidate_lists();
+            let spread = lists.iter().filter_map(|(site, list)| {
+                (list.candidates.iter())
+                    .any(|candidate| {
+                        matches!(candidate, Candidate::Spread(coordinate)
+                            if reads(self.follow(segment, *coordinate)))
+                    })
+                    .then(|| node_source(shape, *site))
+                    .flatten()
+            });
+            for at in mentioned.chain(spread) {
+                if first.is_none_or(|first| at.span.start < first.span.start) {
+                    first = Some(at);
+                }
+            }
+        }
+        first
     }
 
     /// The source of capture `capture` of `segment`: a builder capture's own, or a type capture

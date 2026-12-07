@@ -48,11 +48,12 @@ fn nodes(source: &str) -> Vec<String> {
 #[test]
 fn report_has_a_node_at_its_entry_and_at_the_module_it_builds_and_none_at_its_first_let() {
     let source = "\
+SIG Holds FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
-EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Any) -> Str = #(
+EXPR FOR ALL #[Elem Src] #(REPORT x :Elem code :Src) -> Str = #(
   LET first = (SHOW x)
-  LET built = (EVAL code -> Module)
+  LET built = (EVAL code -> Holds)
   SHOW (built.sample)
 )
 PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))";
@@ -296,7 +297,7 @@ MODULE ints = (LET zero = 0)
 MODULE other = (LET zero = 1)
 LET fixed = (ints :| Ord)
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #(\"same\")
-EXPR #(CHECK m :Ord) -> Any = #(
+EXPR #(CHECK m :Ord) -> Str = #(
   LET v = (m :| Ord)
   SAME (v.zero) (fixed.zero)
 )
@@ -323,7 +324,7 @@ MODULE ints = (LET zero = 0)
 MODULE other = (LET zero = 1)
 LET fixed = (ints :| Ord)
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #(\"same\")
-EXPR #(CHECK m :Ord) -> Any = #(
+EXPR #(CHECK m :Ord) -> Str = #(
   LET v = (m :| Ord)
   SAME (v.zero) (fixed.zero)
 )
@@ -449,19 +450,18 @@ PRINT (WRAP 5)";
 
 #[test]
 fn a_recursion_building_its_for_all_name_over_itself_is_refused() {
-    let source = "EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Any = #(DEEPEN [y])\nPRINT 1";
+    let source = "EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Item = #(DEEPEN [y])\nPRINT 1";
     assert_eq!(
         refused(source),
-        "<test>:1:50: each turn of the recursion through (DEEPEN [y]) builds the type of `Item` \
+        "<test>:1:51: each turn of the recursion through (DEEPEN [y]) builds the type of `Item` \
          over itself: declare `Item` at a recursive type"
     );
-    // A parameter declared `Any` is the name of the type its value carries, which the call passes
-    // it as it would a `FOR ALL` name.
+    // A parameter declared `Any` erases what it holds, so no slot is declared at it.
     let source = "EXPR #(DEEPEN y :Any) -> Any = #(DEEPEN [y])\nPRINT 1";
     assert_eq!(
         refused(source),
-        "<test>:1:33: each turn of the recursion through (DEEPEN [y]) builds the type of `y` over \
-         itself: declare `y` at a recursive type"
+        "<test>:1:18: Any erases what it holds, so no slot is declared at it; declare a `FOR ALL` \
+         name for this slot"
     );
 }
 
@@ -470,7 +470,7 @@ fn a_recursion_whose_calls_each_repeat_alone_but_grow_composed_is_refused() {
     // `MIX b a` swaps the names and `MIX a [a]` builds `Right` over `Left`: each call alone repeats,
     // and the walk through both builds `Right` over itself.
     let source = "\
-EXPR FOR ALL #[Left Right] #(MIX a :Left b :Right) -> Any = #(
+EXPR FOR ALL #[Left Right] #(MIX a :Left b :Right) -> Left = #(
   LET swapped = (MIX b a)
   MIX a [a]
 )
@@ -493,18 +493,18 @@ PRINT (WRAP 5)";
     // Each turn passes `Nest`, which the text declares, so the recursion repeats.
     let nest = "\
 NEWTYPE Nest = :{inner :Any}
-EXPR FOR ALL #[Item] #(DEEPEN y :Item n :Number) -> Any = #(
-  MATCH n WITH #{0: (y), Number: (DEEPEN (Nest {inner = y}) (n - 1))}
+EXPR FOR ALL #[Item] #(DEEPEN y :Item n :Number) -> Str = #(
+  MATCH n WITH #{0: (\"done\"), Number: (DEEPEN (Nest {inner = y}) (n - 1))}
 )
 PRINT (DEEPEN 1 2)";
     assert_eq!(refused(nest), "loaded");
-    // A parameter declared `Any` passed on as itself.
-    let itself = "EXPR #(DEEPEN y :Any) -> Any = #(DEEPEN y)\nPRINT 1";
+    // A `FOR ALL` name passed on as itself.
+    let itself = "EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Item = #(DEEPEN y)\nPRINT 1";
     assert_eq!(refused(itself), "loaded");
     // A cycle an `EVAL` closes is one the text cannot follow.
     let eval = "\
-EXPR FOR ALL #[Item] #(DEEPEN y :Item n :Number) -> Any = #(
-  MATCH n WITH #{0: (y), Number: (EVAL #(DEEPEN [$y] ($n - 1)) -> Any)}
+EXPR FOR ALL #[Item] #(DEEPEN y :Item n :Number) -> Str = #(
+  MATCH n WITH #{0: (\"done\"), Number: (EVAL #(DEEPEN [$y] ($n - 1)) -> Str)}
 )
 PRINT (DEEPEN 1 2)";
     assert_eq!(refused(eval), "loaded");
@@ -654,11 +654,12 @@ fn statement_owning(source: &str, rule: SiteRule) -> bindgraph::NodeId {
 }
 
 const REPORT: &str = "\
+SIG Holds FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
-EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Any) -> Str = #(
+EXPR FOR ALL #[Elem Src] #(REPORT x :Elem code :Src) -> Str = #(
   LET first = (SHOW x)
-  LET built = (EVAL code -> Module)
+  LET built = (EVAL code -> Holds)
   SHOW (built.sample)
 )
 ";
@@ -688,7 +689,7 @@ PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))
 PRINT (REPORT 5 #(MODULE other = (LET sample = \"yo\")))
 LET q = #(PRINT \"composed\")
 LET qs = [q]
-EVAL #($..qs) -> Any"
+EVAL #($..qs) -> Str"
     );
     let mut substrate =
         CellSubstrate::load::<Koan>(&source, "<test>", 8, BuildBudget::default(), output())
@@ -736,7 +737,7 @@ MODULE ints = (LET zero = 0)
 MODULE other = (LET zero = 1)
 LET fixed = (ints :| Ord)
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #(\"same\")
-EXPR #(CHECK m :Ord) -> Any = #(
+EXPR #(CHECK m :Ord) -> Str = #(
   LET v = (m :| Ord)
   SAME (v.zero) (fixed.zero)
 )
@@ -811,7 +812,7 @@ fn a_type_a_binding_closes_is_closed_once_and_kept() {
     let source = |hops: usize| {
         format!(
             "EXPR FOR ALL #[Elem] #(KEEP x :Elem) -> Elem = #(x)\n\
-             EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> Any = #(\n  \
+             EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> Elem = #(\n  \
              MATCH n WITH #{{0: (x), Number: (SPIN (KEEP x) (n - 1))}}\n)\n\
              PRINT (SPIN 5 {hops})"
         )
@@ -835,12 +836,13 @@ fn a_read_through_a_call_whose_candidates_unfold_waits_on_its_selection_not_its_
     // Each `BUILD` the selection may run has a summary, so `a.Zero` is read off the one `Elt`
     // selects: `a`'s question is `SUBJECT`'s entry's, over `Elt` and the argument `x`.
     let source = "\
-EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
-  EXPR #(BUILD e :Number) -> Module = #(
+SIG Zeroed FOR ALL #[Kind] = #[(LET Zero = Kind)]
+EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(
+  EXPR #(BUILD e :Number) -> (Zeroed WITH {Kind = Number}) = #(
     (MODULE built OVER #[e] = (LET Zero = Number))
     built
   )
-  EXPR #(BUILD e :Str) -> Module = #(
+  EXPR #(BUILD e :Str) -> (Zeroed WITH {Kind = Str}) = #(
     (MODULE built OVER #[e] = (LET Zero = Str))
     built
   )
@@ -853,7 +855,7 @@ PRINT 1";
         nodes(source),
         [
             "entry 0: ",
-            "entry 1: Selection Hold HoldRetype",
+            "entry 1: Selection Hold HoldRetype ReturnCheck",
             "entry 2: ",
             "entry 3: "
         ]
@@ -873,7 +875,7 @@ fn a_read_through_a_call_whose_candidate_recurses_waits_on_its_holder_alone() {
 EXPR #(MAKE m :Counter end :Null) -> Counter = #(m)
 EXPR #(PICK x :Number) -> Str = #(\"n\")
 EXPR #(PICK x :Str) -> Number = #(1)
-EXPR #(USE n :Number) -> Any = #(
+EXPR #(USE n :Number) -> Str = #(
   (LET r = (MAKE ints chain))
   (LET p = (PICK r.zero))
   p
@@ -888,7 +890,7 @@ PRINT (USE 1)
         owners,
         [
             "entry 5: Selection ReturnCheck",
-            "statement 1 0: Selection MemberRetype"
+            "statement 1 0: Selection MemberRetype ReturnCheck"
         ]
     );
     let read = |names: &[&str]| {
@@ -908,14 +910,14 @@ PRINT (USE 1)
 /// `inner` value, held by a plain `LET` or not, are answered where `Elt` is bound.
 #[test]
 fn a_use_of_a_callable_bounded_over_an_encloser_name_reads_that_name() {
-    let keyworded = "EXPR #(INNER y :Any) -> Str = #(\"outer\")\n\
+    let keyworded = "EXPR FOR ALL #[Other] #(INNER y :Other) -> Str = #(\"outer\")\n\
                      EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Str = #(\n  \
                      EXPR FOR ALL #{Tee: Elt} #(INNER y :Tee) -> Str = #(\"inner\")\n  \
                      INNER 5\n)\n\
                      PRINT (OUTER 1)\nPRINT (OUTER \"a\")";
     assert_eq!(super::run(keyworded), "inner\nouter");
     assert_eq!(questions_reading(keyworded, "Selection"), [["Elt Type"]]);
-    let by_name = "EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Any = #(\n  \
+    let by_name = "EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Elt = #(\n  \
                    LET inner = (FN FOR ALL #{Tee: Elt} :{y :Tee} -> Tee = #(y))\n  \
                    LET held = inner\n  \
                    PRINT (inner {y = x})\n  \
@@ -931,7 +933,7 @@ fn a_use_of_a_callable_bounded_over_an_encloser_name_reads_that_name() {
         "{reads:?}"
     );
     // A module member typed so is no lattice node, so the module's signature leaves it unknown.
-    let member = "EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Any = #(\n  \
+    let member = "EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Elt = #(\n  \
                   MODULE holder OVER #[Elt] = \
                   (LET inner = (FN FOR ALL #{Tee: Elt} :{y :Tee} -> Tee = #(y)))\n  \
                   holder.inner {y = x}\n)\n\
@@ -943,7 +945,7 @@ fn a_use_of_a_callable_bounded_over_an_encloser_name_reads_that_name() {
 /// of `Elt` admits none, is refused where `Elt` is bound, as a load declaring it refuses.
 #[test]
 fn an_instance_a_binding_of_a_bound_over_names_admits_none_is_refused() {
-    let source = "EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Number = #(\n  \
                   LET inner :(FN :{y :Number} -> Number) = \
                   (FN FOR ALL #{Tee: Elt} :{y :Tee} -> Tee = #(y))\n  \
                   inner {y = 3}\n)\n";
@@ -961,10 +963,10 @@ fn a_call_of_a_quantified_member_of_an_unseen_module_is_answered_where_the_modul
         format!(
             "EXPR #(SHOW n :Number) -> Str = #(\"number\")\n\
              EXPR #(SHOW s :Str) -> Str = #(\"string\")\n\
-             EXPR #(USE code :Any) -> Any = #(\n  \
-             LET built = (EVAL code -> Module)\n  \
+             EXPR #(USE built :Module) -> Str = #(\n  \
              {call}\n)\n\
-             PRINT (USE #(MODULE made = (LET identity = (FN FOR ALL #[Item] :{{x :Item}} -> Item = #(x)))))"
+             MODULE made = (LET identity = (FN FOR ALL #[Item] :{{x :Item}} -> Item = #(x)))\n\
+             PRINT (USE made)"
         )
     };
     for call in [
@@ -982,9 +984,9 @@ fn a_call_of_a_quantified_member_of_an_unseen_module_is_answered_where_the_modul
     }
 }
 
-/// What `source` prints, its locations, trace frames and when it refuses aside: a module an
-/// `EVAL` builds is bound at the run, which refuses under its binding where a fresh load refuses
-/// at the load, in the same words.
+/// What `source` prints, its locations, trace frames and when it refuses aside: a module a
+/// `:Module` slot holds is bound at the run, which refuses under its binding where a fresh load
+/// refuses at the load, in the same words.
 pub(super) fn printed_unlocated(source: &str) -> String {
     let unlocated = |line: &str| match line.split_once("<test>:") {
         Some((before, after)) => {
@@ -993,8 +995,11 @@ pub(super) fn printed_unlocated(source: &str) -> String {
         }
         None => line.to_string(),
     };
+    // A call beneath an instance's refusal, and the read a load names beneath an opaque value's,
+    // are where the refusal is found, which differs between the two loads.
     (super::run(source).lines())
         .filter(|line| !line.starts_with("  in "))
+        .filter(|line| !line.ends_with("is read at a type that hides what it holds"))
         .map(|line| line.strip_prefix("load: ").unwrap_or(line))
         .map(|line| line.strip_prefix("error: ").unwrap_or(line))
         .map(unlocated)
@@ -1037,17 +1042,14 @@ fn an_unseen_member_at_an_instance_site_answers_as_a_fresh_load() {
             generic,
             "(LET go :(FN :{x :Str} -> Number) = made.identity)\n  (PRINT 1)",
         ),
-        (generic, "(LET go :Any = made.identity)\n  (PRINT 1)"),
         (plain, "(PRINT (APPLY made.identity))"),
         (plain, "(LET f = made.identity)\n  (PRINT (APPLY f))"),
     ];
     for (module, body) in cases {
-        let fresh = format!("{prelude}{module}\nEXPR #(USE) -> Any = #(\n  {body}\n)\nPRINT (USE)");
+        let fresh = format!("{prelude}{module}\nEXPR #(USE) -> Str = #(\n  {body}\n)\nPRINT (USE)");
         let unseen = body.replace("made.", "built.");
-        let code = module.trim_start_matches("MODULE ");
         let instance = format!(
-            "{prelude}EXPR #(USE code :Any) -> Any = #(\n  (LET built = (EVAL code -> Module))\n  \
-             {unseen}\n)\nPRINT (USE #(MODULE {code}))"
+            "{prelude}EXPR #(USE built :Module) -> Str = #(\n  {unseen}\n)\n{module}\nPRINT (USE made)"
         );
         assert_eq!(
             printed_unlocated(&instance),
@@ -1088,7 +1090,7 @@ fn an_unseen_member_argument_takes_the_instance_its_selection_runs() {
                    EXPR #(PAIR k :Number f :(FN :{x :Number} -> Number)) -> Number = #(f {x = k})\n\
                    EXPR #(PAIR k :Str f :(FN :{x :Str} -> Str)) -> Str = #(f {x = k})\n\
                    EXPR #(RANK f :(FN :{x :Number} -> Number)) -> Number = #(f {x = 4})\n\
-                   EXPR #(RANK f :(FN :{x :Number} -> Any)) -> Any = #(f {x = 5})\n";
+                   EXPR #(RANK f :(FN :{x :Number} -> Any)) -> Number = #(f {x = 5})\n";
     let generic = "MODULE made = (LET identity = (FN FOR ALL #[Item] :{x :Item} -> Item = #(x)))";
     let plain = "MODULE made = (LET identity = (FN :{x :Number} -> Number = #(x)))";
     let bodies = [
@@ -1097,17 +1099,15 @@ fn an_unseen_member_argument_takes_the_instance_its_selection_runs() {
         "(PRINT (PAIR 7 made.identity))",
         "(PRINT (APPLY (APPLY made.identity)))",
         "(PRINT (RANK made.identity))",
-        "(LET v :Any = 3)\n  (PRINT (PAIR v made.identity))",
+        "(LET v = 3)\n  (PRINT (PAIR v made.identity))",
     ];
     for module in [generic, plain] {
         for body in bodies {
             let fresh =
-                format!("{prelude}{module}\nEXPR #(USE) -> Any = #(\n  {body}\n)\nPRINT (USE)");
+                format!("{prelude}{module}\nEXPR #(USE) -> Str = #(\n  {body}\n)\nPRINT (USE)");
             let unseen = body.replace("made.", "built.");
-            let code = module.trim_start_matches("MODULE ");
             let instance = format!(
-                "{prelude}EXPR #(USE code :Any) -> Any = #(\n  (LET built = (EVAL code -> Module))\n  \
-                 {unseen}\n)\nPRINT (USE #(MODULE {code}))"
+                "{prelude}EXPR #(USE built :Module) -> Str = #(\n  {unseen}\n)\n{module}\nPRINT (USE made)"
             );
             assert_eq!(
                 printed_unlocated(&instance),
@@ -1123,12 +1123,12 @@ fn an_unseen_member_argument_takes_the_instance_its_selection_runs() {
 /// does: a call by name it can never admit, and an annotation it has no instance under.
 #[test]
 fn a_refusal_under_a_binding_names_the_bound_it_closes() {
-    let inner = "LET inner = (FN FOR ALL #{Tee: :(LIST OF Elt)} :{y :Tee} -> Any = #(y))";
+    let inner = "LET inner = (FN FOR ALL #{Tee: :(LIST OF Elt)} :{y :Tee} -> Tee = #(y))";
     for read in [
         "inner {y = [\"s\"]}",
         "LET g :(FN :{y :(LIST OF Str)} -> Any) = inner\n  g",
     ] {
-        let body = format!("#(OUTER x :Elt) -> Any = #(\n  {inner}\n  {read}\n)\nPRINT (OUTER 1)");
+        let body = format!("#(OUTER x :Elt) -> Elt = #(\n  {inner}\n  {read}\n)\nPRINT (OUTER 1)");
         let instance = format!("EXPR FOR ALL #[Elt] {body}");
         let fresh = format!("LET Elt = Number\nEXPR {body}");
         assert_eq!(
@@ -1152,12 +1152,10 @@ fn a_member_an_unseen_module_lacks_is_refused_as_a_fresh_load() {
         "(LET f :(FN :{x :Number} -> Number) = made.missing)\n  (PRINT \"after\")",
         "(PRINT (made.missing {x = 1}))",
     ] {
-        let fresh = format!("{module}\nEXPR #(USE) -> Any = #(\n  {body}\n)\nPRINT (USE)");
+        let fresh = format!("{module}\nEXPR #(USE) -> Str = #(\n  {body}\n)\nPRINT (USE)");
         let unseen = body.replace("made.", "built.");
-        let code = module.trim_start_matches("MODULE ");
         let instance = format!(
-            "EXPR #(USE code :Any) -> Any = #(\n  (LET built = (EVAL code -> Module))\n  \
-             {unseen}\n)\nPRINT (USE #(MODULE {code}))"
+            "EXPR #(USE built :Module) -> Str = #(\n  {unseen}\n)\n{module}\nPRINT (USE made)"
         );
         assert_eq!(
             printed_unlocated(&instance),
@@ -1181,7 +1179,7 @@ fn a_member_an_unseen_module_lacks_is_refused_as_a_fresh_load() {
 fn an_instance_refuses_with_the_refusal_a_fresh_load_meets_first() {
     let defs = "EXPR #(NEEDS n :Number) -> Number = #(n)\n\
                 EXPR #(WANTS s :Str) -> Str = #(s)\n\
-                EXPR #(PAIR a :Number b :Any) -> Number = #(a)\n\
+                EXPR FOR ALL #[Other] #(PAIR a :Number b :Other) -> Number = #(a)\n\
                 EXPR #(TWO f :(FN :{x :Number} -> Str) n :Number) -> Number = #(n)\n\
                 EXPR #(APPLY f :(FN :{x :Number} -> Number)) -> Number = #(f {x = 4})\n\
                 EXPR #(APPLY n :Number) -> Number = #(n)\n";
@@ -1191,26 +1189,24 @@ fn an_instance_refuses_with_the_refusal_a_fresh_load_meets_first() {
                   (LET apply = (FN FOR ALL #[Elt] :{x :Str, y :Elt} -> Elt = #(y))))\n";
     let made = "MODULE made = ((LET ident = (FN FOR ALL #[Item] :{x :Item} -> Item = #(x))) \
                 (LET word = \"s\") (LET other = true))";
-    let code = made.trim_start_matches("MODULE ");
-    let unseen = |body: &str| {
+    let unseen = |body: &str, ret: &str| {
         format!(
-            "{defs}EXPR #(USE code :Any) -> Any = #(\n  (LET built = (EVAL code -> Module))\n  \
-             {}\n)\nPRINT (USE #(MODULE {code}))",
+            "{defs}EXPR #(USE built :Module) -> {ret} = #(\n  {}\n)\n{made}\nPRINT (USE made)",
             body.replace("made.", "built.")
         )
     };
     let declared = |body: &str| format!("{defs}{made}\n{body}");
     let generic = |body: &str| {
         format!(
-            "{defs}EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Any = #(\n  {body}\n)\nPRINT (OUTER true)"
+            "{defs}EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Elt = #(\n  {body}\n)\nPRINT (OUTER true)"
         )
     };
     let bool_outer = |body: &str| {
-        format!("{defs}EXPR #(OUTER x :Bool) -> Any = #(\n  {body}\n)\nPRINT (OUTER true)")
+        format!("{defs}EXPR #(OUTER x :Bool) -> Bool = #(\n  {body}\n)\nPRINT (OUTER true)")
     };
-    let nested = "(WANTS x)\n  (LET f = (FN :{y :Number} -> Any = #(NEEDS x)))\n  (x)";
+    let nested = "(WANTS x)\n  (LET f = (FN :{y :Number} -> Number = #(NEEDS x)))\n  (x)";
     let run_nested =
-        "(PRINT (NEEDS made.other))\n  (LET f = (FN :{y :Number} -> Any = #(NEEDS made.word)))";
+        "(PRINT (NEEDS made.other))\n  (LET f = (FN :{y :Number} -> Number = #(NEEDS made.word)))";
     // The selection and the return check share a span; the selection is asked first.
     let tied = |declared: &str, head: &str| {
         format!(
@@ -1220,23 +1216,23 @@ fn an_instance_refuses_with_the_refusal_a_fresh_load_meets_first() {
     let pairs = [
         (generic(nested), bool_outer(nested)),
         (
-            unseen(run_nested),
+            unseen(run_nested, ":(FN :{y :Number} -> Number)"),
             declared(
-                "PRINT (NEEDS made.other)\nLET f = (FN :{y :Number} -> Any = #(NEEDS made.word))",
+                "PRINT (NEEDS made.other)\nLET f = (FN :{y :Number} -> Number = #(NEEDS made.word))",
             ),
         ),
         (
-            unseen("(PRINT (TWO made.ident (NEEDS made.word)))"),
+            unseen("(PRINT (TWO made.ident (NEEDS made.word)))", "Str"),
             declared("PRINT (TWO made.ident (NEEDS made.word))"),
         ),
         (
-            unseen("(PRINT (APPLY made.missing))"),
+            unseen("(PRINT (APPLY made.missing))", "Str"),
             declared("PRINT (APPLY made.missing)"),
         ),
         (tied("", "FOR ALL #[Elt] "), tied("LET Elt = Bool\n", "")),
         (
             format!(
-                "{mapper}EXPR #(DIRECT m :Mapper) -> Any = \
+                "{mapper}EXPR #(DIRECT m :Mapper) -> :(FN :{{x :Number, y :Number}} -> Number) = \
                  #(LET go :(FN :{{x :Number, y :Number}} -> Number) = m.apply)\nPRINT (DIRECT strs)"
             ),
             format!("{mapper}LET go :(FN :{{x :Number, y :Number}} -> Number) = strs.apply"),
@@ -1244,15 +1240,15 @@ fn an_instance_refuses_with_the_refusal_a_fresh_load_meets_first() {
     ];
     let siblings = |head: &str, a: &str, b: &str| {
         format!(
-            "{defs}EXPR {head}#(GENA x :{a}) -> Any = #(NEEDS x)\n\
-             EXPR {head}#(GENB x :{b}) -> Any = #(WANTS x)\n\
+            "{defs}EXPR {head}#(GENA x :{a}) -> Number = #(NEEDS x)\n\
+             EXPR {head}#(GENB x :{b}) -> Str = #(WANTS x)\n\
              PRINT (GENA \"s\")\nPRINT (GENB 5)"
         )
     };
     let caller = |head: &str, outer: &str| {
         format!(
-            "{defs}EXPR FOR ALL #[Elt] #(GENA x :Elt) -> Any = #(NEEDS x)\n\
-             EXPR {head}#(OUTER x :{outer}) -> Any = #(\n  (LET a = (GENA x))\n  (WANTS x)\n)\n\
+            "{defs}EXPR FOR ALL #[Elt] #(GENA x :Elt) -> Number = #(NEEDS x)\n\
+             EXPR {head}#(OUTER x :{outer}) -> Str = #(\n  (LET a = (GENA x))\n  (WANTS x)\n)\n\
              PRINT (OUTER true)"
         )
     };
@@ -1272,32 +1268,6 @@ fn an_instance_refuses_with_the_refusal_a_fresh_load_meets_first() {
     }
 }
 
-#[test]
-fn a_name_declared_any_is_answered_at_the_load_where_the_text_fixes_it_and_by_the_run_cell_otherwise()
- {
-    // `TELL 5` gives `x` the content `Number`, so the load makes `TELL`'s instance there. `RUN`
-    // passes `TELL` an `EVAL`'s result, whose type arrives as the program runs: the run cell that
-    // binds `x` makes that instance, or finds the load's.
-    let tell = "\
-EXPR #(SHOW n :Number) -> Str = #(\"number\")
-EXPR #(SHOW s :Str) -> Str = #(\"string\")
-EXPR #(TELL x :Any) -> Str = #(SHOW x)
-EXPR #(RUN code :Any) -> Str = #(TELL (EVAL code -> Any))
-";
-    let told = answered(&format!("{tell}PRINT (TELL 5)"));
-    assert_eq!(told.printed, "number");
-    assert!(told.selected_at_the_load("SHOW x"), "{:?}", told.dispatched);
-    let (printed, _, runs) = instanced(&format!("{tell}PRINT (RUN #(\"a\"))"));
-    assert_eq!(printed, "string");
-    assert!(runs > 0, "the run cell binding `x` makes the instance");
-    let both = answered(&format!("{tell}PRINT (TELL 5)\nPRINT (RUN #(5))"));
-    assert_eq!(both.printed, "number\nnumber");
-    assert!(
-        both.selected_at_the_load("SHOW x"),
-        "the load's instance, found: {:?}",
-        both.dispatched
-    );
-}
 /// How many distinct instances the bind sites at each node held, by node, beside how many times a
 /// bind site there was reached.
 fn distinct(held: &[(bindgraph::NodeId, Vec<u64>)]) -> Vec<(usize, usize)> {
@@ -1324,22 +1294,26 @@ fn held_and_inline(call: &str) -> [String; 2] {
     ]
 }
 
-/// `SHOW`'s two overloads, and `BOX`, a functor whose overloads build a module whose `sample` is
-/// a number or a string.
+/// `SHOW`'s two overloads, `Boxed`, a signature of one `sample`, and `BOX`, a functor whose
+/// overloads build a module whose `sample` is a number or a string.
 pub(super) const SHOW_BOX: &str = "\
+SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
-EXPR #(BOX n :Number) -> Module = #(MODULE made = (LET sample = 1))
-EXPR #(BOX s :Str) -> Module = #(MODULE made = (LET sample = \"hi\"))
+EXPR #(BOX n :Number) -> (Boxed WITH {Sample = Number}) = #(MODULE made = (LET sample = 1))
+EXPR #(BOX s :Str) -> (Boxed WITH {Sample = Str}) = #(MODULE made = (LET sample = \"hi\"))
 ";
 
 #[test]
 fn a_holder_the_text_types_is_answered_at_the_load_and_one_the_run_types_is_shared() {
     // `FIXED`'s call passes `PICK` a number: the answer through the call types the holder, and the
-    // load makes its instance. `USE`'s passes an `EVAL`'s result: the run binds the holder, and
-    // two modules of one carried type share its instance. A `LET` holds `PICK`'s value, or the
-    // call is written in place.
-    let pick = format!("{SHOW_BOX}EXPR #(PICK x :Any) -> Module = #(\n  BOX x\n)\n");
+    // load makes its instance. `USE`'s passes an `EVAL`'s result, typed by the `Ty` its call
+    // passes: two modules of one carried type share its instance. A `LET` holds `PICK`'s value,
+    // or the call is written in place.
+    let pick = format!(
+        "{SHOW_BOX}EXPR FOR ALL #[Elem] #(PICK x :Elem) -> (Boxed WITH {{Sample = Elem}}) = #(\n  \
+         BOX x\n)\n"
+    );
     let shows: [(Spelling, Spelling); 2] = [
         (held_read, |_| "SHOW (result.sample)".to_string()),
         (inline_read, |call| format!("SHOW (({call}).sample)")),
@@ -1357,15 +1331,16 @@ fn a_holder_the_text_types_is_answered_at_the_load_and_one_the_run_types_is_shar
             run.dispatched
         );
         let user = format!(
-            "EXPR #(USE code :Any) -> Str = #(\n{}\n)\n",
-            call("PICK (EVAL code -> Any)")
+            "EXPR #(USE code :Code AS Ty :Type) -> Str = #(\n{}\n)\n",
+            call("PICK (EVAL code -> Ty)")
         );
         let (once, twice) = (
-            answered(&format!("{pick}{user}PRINT (USE #(5))")),
-            answered(&format!("{pick}{user}PRINT (USE #(5))\nPRINT (USE #(6))")),
+            answered(&format!("{pick}{user}PRINT (USE #(5) AS Number)")),
+            answered(&format!(
+                "{pick}{user}PRINT (USE #(5) AS Number)\nPRINT (USE #(6) AS Number)"
+            )),
         );
         assert_eq!(twice.printed, "number\nnumber");
-        assert!(once.runs > 0, "the run binds the holder");
         assert_eq!(
             twice.runs, once.runs,
             "the second module finds the first's instance"
@@ -1398,11 +1373,13 @@ fn inline_read(call: &str) -> String {
 
 #[test]
 fn a_refusal_in_a_holder_the_text_types_refuses_the_build_and_one_the_run_types_faults() {
-    // `BOX`'s number module holds a list, which no `SHOW` admits. `FIXED`'s holder is typed at the
-    // load, so the build is refused; `USE`'s is typed by the run, which faults at its bind site
-    // once `start` prints. The two spellings refuse alike.
-    let boxes = SHOW_BOX.replace("(LET sample = 1)", "(LET sample = [1])");
-    let pick = format!("{boxes}EXPR #(PICK x :Any) -> Module = #(\n  BOX x\n)\n");
+    // `PICK`'s number module holds a list, which no `SHOW` admits. `FIXED`'s holder is typed by
+    // its call's number, and `USE`'s by the `Ty` its call passes to an `EVAL`: the load refuses
+    // both, and the two spellings refuse alike.
+    let pick = format!(
+        "{SHOW_BOX}EXPR #(PICK x :Number) -> (Boxed WITH {{Sample = :(LIST OF Number)}}) = \
+         #(MODULE made = (LET sample = [1]))\n"
+    );
     let mut said = Vec::new();
     for call in [held_read, inline_read] {
         let fixed = format!(
@@ -1412,15 +1389,18 @@ fn a_refusal_in_a_holder_the_text_types_refuses_the_build_and_one_the_run_types_
         let refused = super::run(&format!("{pick}{fixed}"));
         assert!(refused.starts_with("load: "), "{refused}");
         assert!(refused.contains("no overload of `SHOW _`"), "{refused}");
-        assert!(refused.contains("in (FIXED)"), "{refused}");
         let user = format!(
-            "EXPR #(USE code :Any) -> Str = #(\n  PRINT \"start\"\n{}\n)\nPRINT (USE #(5))",
-            call("PICK (EVAL code -> Any)")
+            "EXPR #(USE code :Code AS Ty :Type) -> Str = #(\n  PRINT \"start\"\n{}\n)\n\
+             PRINT (USE #(5) AS Number)",
+            call("PICK (EVAL code -> Ty)")
         );
-        let faulted = super::run(&format!("{pick}{user}"));
-        assert!(faulted.starts_with("start\n"), "{faulted}");
-        assert!(faulted.contains("no overload of `SHOW _`"), "{faulted}");
-        said.push((unplaced(&refused), unplaced(&faulted)));
+        let refused_user = super::run(&format!("{pick}{user}"));
+        assert!(refused_user.starts_with("load: "), "{refused_user}");
+        assert!(
+            refused_user.contains("no overload of `SHOW _`"),
+            "{refused_user}"
+        );
+        said.push((unplaced(&refused), unplaced(&refused_user)));
     }
     assert_eq!(said[0], said[1]);
 }
@@ -1447,9 +1427,9 @@ fn read_at_the_load(prelude: &str, cases: &[(&str, &str)], inline: bool) {
 /// `PICK`, whose last statement selects between `NUMS` and `STRS` by `Elem`, and the calls a
 /// text fixes `Elem` at, beside what each prints.
 const PICK: &str = "\
-EXPR #(NUMS) -> Module = #(MODULE made = (LET sample = 1))
-EXPR #(STRS) -> Module = #(MODULE made = (LET sample = \"hi\"))
-EXPR FOR ALL #[Elem] #(PICK x :Elem) -> Module = #(
+EXPR #(NUMS) -> (Boxed WITH {Sample = Number}) = #(MODULE made = (LET sample = 1))
+EXPR #(STRS) -> (Boxed WITH {Sample = Str}) = #(MODULE made = (LET sample = \"hi\"))
+EXPR FOR ALL #[Elem] #(PICK x :Elem) -> (Boxed WITH {Sample = Elem}) = #(
   MATCH x WITH #{Number: (NUMS), Str: (STRS)}
 )
 ";
@@ -1458,7 +1438,7 @@ const PICKED: [(&str, &str); 2] = [("PICK 5", "number"), ("PICK \"a\"", "string"
 /// `SPIN`, whose result is `BOX x` at the end of the recursion, selected by `Elem`, and the calls
 /// a text fixes `Elem` at, beside what each prints.
 const SPIN: &str = "\
-EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> Module = #(
+EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> (Boxed WITH {Sample = Elem}) = #(
   MATCH n WITH #{0: (BOX x), Number: (SPIN x (n - 1))}
 )
 ";
@@ -1473,7 +1453,7 @@ fn a_member_of_a_functor_selected_by_a_for_all_name_is_answered_at_the_load() {
 fn a_result_reaches_a_holder_through_a_chain_of_calls_and_under_the_caller_s_own_name() {
     // `MID` returns `PICK`'s result; `PASS`'s `LET` holds `PICK`'s result under its own `Item`.
     let chained = "\
-EXPR FOR ALL #[Mid] #(MID z :Mid) -> Module = #(
+EXPR FOR ALL #[Mid] #(MID z :Mid) -> (Boxed WITH {Sample = Mid}) = #(
   PICK z
 )
 ";
@@ -1506,33 +1486,15 @@ fn a_result_bound_at_a_callee_s_holder_is_answered_at_the_load() {
     // `MID`'s result is selected over `first`, a holder of its own: the load reaches `LET first`'s
     // instance from `MID`'s entry, and takes `MID`'s result there.
     let mid = "\
-EXPR #(PICK x :Any) -> Module = #(
+EXPR FOR ALL #[Elem] #(PICK x :Elem) -> (Boxed WITH {Sample = Elem}) = #(
   BOX x
 )
-EXPR #(MID z :Any) -> Module = #(
+EXPR FOR ALL #[Mid] #(MID z :Mid) -> (Boxed WITH {Sample = Mid}) = #(
   LET first = (PICK z)
   BOX (first.sample)
 )
 ";
     read_at_the_load(mid, &[("MID 5", "number"), ("MID \"a\"", "string")], false);
-}
-
-#[test]
-fn a_match_with_an_arm_the_load_cannot_type_leaves_its_holder_to_the_run() {
-    // `OR`'s second arm returns an `EVAL`'s module, which only the run types: the first arm's
-    // result is no answer for `result`, and the run binds it.
-    let or = "\
-EXPR FOR ALL #[Elem] #(OR x :Elem n :Number code :Any) -> Module = #(
-  MATCH n WITH #{0: (BOX x), Number: (EVAL code -> Module)}
-)
-EXPR #(USE) -> Str = #(
-  LET result = (OR 5 1 #(MODULE made = (LET sample = \"hi\")))
-  SHOW (result.sample)
-)
-PRINT (USE)";
-    let run = answered(&format!("{SHOW_BOX}{or}"));
-    assert_eq!(run.printed, "string");
-    assert!(run.runs > 0, "the run binds `result`");
 }
 
 #[test]
@@ -1542,30 +1504,31 @@ fn a_recursion_whose_result_waits_on_itself_written_inline_is_answered_at_the_lo
 
 #[test]
 fn a_refusal_at_each_bind_site_names_its_own_site() {
-    // `x` arrives from an `EVAL`, so the entry's instance refuses `SHOW x`; `built`'s module holds a
-    // list, so the instance at `LET built` refuses `SHOW (built.sample)`.
+    // `x` is a list the load knows, so `REPORT`'s entry refuses `SHOW x` at the load; `built`'s
+    // module holds a list where `Holds` declares a string, so `EVAL` refuses it as the run binds it.
     let report = "\
+SIG Holds = #[(VAL sample :Str)]
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
-EXPR #(REPORT x :Any code :Any) -> Str = #(
+EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Code) -> Str = #(
   LET first = (SHOW x)
-  LET built = (EVAL code -> Module)
+  LET built = (EVAL code -> Holds)
   SHOW (built.sample)
 )
 PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))
 ";
     let at_entry = super::run(&format!(
-        "{report}PRINT (REPORT (EVAL #([1]) -> Any) #(MODULE made = (LET sample = \"hi\")))"
+        "{report}PRINT (REPORT (EVAL #([1]) -> :(LIST OF Number)) #(MODULE made = (LET sample = \"hi\")))"
     ));
     assert!(
-        at_entry.starts_with("string\nerror: <test>:4:15: no overload of `SHOW _`"),
+        at_entry.starts_with("load: <test>:5:15: no overload of `SHOW _`"),
         "{at_entry}"
     );
     let at_built = super::run(&format!(
         "{report}PRINT (REPORT 5 #(MODULE made = (LET sample = [1])))"
     ));
     assert!(
-        at_built.starts_with("string\nerror: <test>:6:3: no overload of `SHOW _`"),
+        at_built.starts_with("string\nerror: `EVAL`'s code returned"),
         "{at_built}"
     );
 }
@@ -1582,9 +1545,10 @@ SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)]
 MODULE ints = (LET held = 1)
 MODULE more = (LET held = 2)
 MODULE strs = (LET held = \"a\")
+NEWTYPE Chain = :{next :(Chain | Null)}
 EXPR #(TELL x :Number) -> Str = #(\"num\")
 EXPR #(TELL x :Str) -> Str = #(\"str\")
-EXPR #(WALK m :Hold other :Hold link :{next :Any}) -> Number = #(
+EXPR #(WALK m :Hold other :Hold link :Chain) -> Number = #(
   LET told = (TELL m.held)
   WALK other m (ATTR link next)
 )
@@ -1593,7 +1557,7 @@ LET c0 = null
 ",
         );
         for at in 1..=depth {
-            source.push_str(&format!("LET c{at} = {{next = c{}}}\n", at - 1));
+            source.push_str(&format!("LET c{at} = (Chain {{next = c{}}})\n", at - 1));
         }
         source.push_str(&format!("PRINT (WALK ints {second} c{depth})"));
         source
@@ -1609,28 +1573,6 @@ LET c0 = null
             runs[0], runs[1],
             "{second}: later hops find their instances filed"
         );
-    }
-}
-
-#[test]
-fn a_loop_through_a_new_type_each_hop_makes_no_instance_once_its_answers_repeat() {
-    // Each hop hands `DEEPEN` a list one level deeper, built by an `EVAL` the text cannot follow:
-    // each new type is answered once, and every answer repeats the first, so one instance serves.
-    let deepen = |depth: u32| {
-        format!(
-            "\
-EXPR #(SHOW l :(LIST OF Any)) -> Str = #(\"list\")
-EXPR #(SHOW n :Number) -> Str = #(\"number\")
-EXPR #(DEEPEN y :Any n :Number) -> Str = #(
-  MATCH n WITH #{{0: (SHOW y), Number: (DEEPEN (EVAL #([$y]) -> Any) (n - 1))}}
-)
-PRINT (DEEPEN [1] {depth})"
-        )
-    };
-    for depth in [4, 8] {
-        let (printed, held, _) = instanced(&deepen(depth));
-        assert_eq!(printed, "list");
-        assert_eq!(distinct(&held), [(1, depth as usize + 1)], "{depth}");
     }
 }
 
@@ -1753,51 +1695,56 @@ EXPR FOR ALL #[Elem] #(TRIM x :Elem) -> Elem = #(
 
 /// `PING` and `PONG`, each a module-valued recursion through the other ending at `BOX`.
 const PING_PONG: &str = "\
-EXPR FOR ALL #[Elem] #(PING x :Elem n :Number) -> Module = #(
+EXPR FOR ALL #[Elem] #(PING x :Elem n :Number) -> (Boxed WITH {Sample = Elem}) = #(
   MATCH n WITH #{0: (BOX x), Number: (PONG x (n - 1))}
 )
-EXPR FOR ALL #[Elem] #(PONG x :Elem n :Number) -> Module = #(
+EXPR FOR ALL #[Elem] #(PONG x :Elem n :Number) -> (Boxed WITH {Sample = Elem}) = #(
   MATCH n WITH #{0: (BOX x), Number: (PING x (n - 1))}
 )
 ";
 
 #[test]
-fn two_holders_of_one_unit_read_by_one_question_refuse_where_the_second_binds() {
-    // `BOTH`'s question reads both holders, and is answered where the second binds, under the
-    // first's binding: refused before `TRIM` prints, at `BOTH`.
+fn two_holders_of_one_unit_read_by_one_question_refuse_at_the_load_alike_spelled_held_or_inline() {
+    // `BOTH`'s question reads both holders, each an `EVAL` typed at a string: the load refuses it
+    // at `BOTH`, whether the holders are held by `LET` or written in place.
     let call =
         "PRINT (USE #(MODULE made = (LET sample = \"yo\")) #(MODULE made = (LET sample = \"hi\")))";
     let held = format!(
-        "{BOTHS}EXPR #(USE left :Any right :Any) -> Str = #(
+        "{SHOW_BOX}{BOTHS}EXPR #(USE left :Code right :Code) -> Str = #(
   PRINT \"start\"
-  LET first = (EVAL left -> Module)
-  LET second = (EVAL right -> Module)
+  LET first = (EVAL left -> (Boxed WITH {{Sample = Str}}))
+  LET second = (EVAL right -> (Boxed WITH {{Sample = Str}}))
   BOTH (first.sample) (TRIM (second.sample))
 )
 {call}"
     );
     let inline = format!(
-        "{BOTHS}EXPR #(USE left :Any right :Any) -> Str = #(
+        "{SHOW_BOX}{BOTHS}EXPR #(USE left :Code right :Code) -> Str = #(
   PRINT \"start\"
-  BOTH ((EVAL left -> Module).sample) (TRIM ((EVAL right -> Module).sample))
+  BOTH ((EVAL left -> (Boxed WITH {{Sample = Str}})).sample) \
+(TRIM ((EVAL right -> (Boxed WITH {{Sample = Str}})).sample))
 )
 {call}"
     );
-    spelled_alike(&held, &inline);
-    let printed = answered(&inline).printed;
+    let (held_refused, inline_refused) = (refused(&held), refused(&inline));
     assert!(
-        printed.starts_with("start\nerror: <test>:10:3: no overload of `BOTH _ _` admits"),
-        "{printed}"
+        inline_refused.contains("no overload of `BOTH _ _` admits"),
+        "{inline_refused}"
     );
+    assert_eq!(unplaced(&inline_refused), unplaced(&held_refused));
 }
 
 #[test]
 fn holders_written_in_place_answer_as_their_let_spellings_do() {
     let numbers =
         "PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = \"hi\")))
-PRINT (USE #(MODULE made = (LET sample = 2)) #(MODULE made = (LET sample = 3)))";
-    let pick = format!("{SHOW_BOX}EXPR #(PICK x :Any) -> Module = #(\n  BOX x\n)\n{BOTHS}");
-    let wrap = "EXPR #(WRAP m :Module) -> Module = #(
+PRINT (USE #(MODULE made = (LET sample = 2)) #(MODULE made = (LET sample = \"yo\")))";
+    let pick = format!(
+        "{SHOW_BOX}EXPR FOR ALL #[Elem] #(PICK x :Elem) -> (Boxed WITH {{Sample = Elem}}) = #(\n  \
+         BOX x\n)\n{BOTHS}"
+    );
+    let wrap = "EXPR FOR ALL #[Elem] #(WRAP m :(Boxed WITH {Sample = Elem})) -> \
+(Boxed WITH {Sample = Elem}) = #(
   MODULE outer OVER #[m] = (LET sample = (m.sample))
 )
 ";
@@ -1805,18 +1752,19 @@ PRINT (USE #(MODULE made = (LET sample = 2)) #(MODULE made = (LET sample = 3)))"
         // Two holders of one unit, each read by one question both read.
         (
             format!(
-                "{BOTHS}EXPR #(USE left :Any right :Any) -> Str = #(
+                "{SHOW_BOX}{BOTHS}EXPR #(USE left :Code right :Code) -> Str = #(
   PRINT \"start\"
-  LET first = (EVAL left -> Module)
-  LET second = (EVAL right -> Module)
+  LET first = (EVAL left -> (Boxed WITH {{Sample = Number}}))
+  LET second = (EVAL right -> (Boxed WITH {{Sample = Str}}))
   BOTH (first.sample) (second.sample)
 )
 {numbers}"
             ),
             format!(
-                "{BOTHS}EXPR #(USE left :Any right :Any) -> Str = #(
+                "{SHOW_BOX}{BOTHS}EXPR #(USE left :Code right :Code) -> Str = #(
   PRINT \"start\"
-  BOTH ((EVAL left -> Module).sample) ((EVAL right -> Module).sample)
+  BOTH ((EVAL left -> (Boxed WITH {{Sample = Number}})).sample) \
+((EVAL right -> (Boxed WITH {{Sample = Str}})).sample)
 )
 {numbers}"
             ),
@@ -1841,38 +1789,38 @@ PRINT (USE)"
         // A unit's value written over a holder, the text typing it and the run.
         (
             format!(
-                "{pick}EXPR #(USE code :Any) -> Str = #(
-  LET built = (PICK (EVAL code -> Any))
+                "{pick}EXPR #(USE code :Code AS Ty :Type) -> Str = #(
+  LET built = (PICK (EVAL code -> Ty))
   LET shown = (TRIM (built.sample))
   SHOW shown
 )
-PRINT (USE #(5))"
+PRINT (USE #(5) AS Number)"
             ),
             format!(
-                "{pick}EXPR #(USE code :Any) -> Str = #(
-  LET shown = (TRIM ((PICK (EVAL code -> Any)).sample))
+                "{pick}EXPR #(USE code :Code AS Ty :Type) -> Str = #(
+  LET shown = (TRIM ((PICK (EVAL code -> Ty)).sample))
   SHOW shown
 )
-PRINT (USE #(5))"
+PRINT (USE #(5) AS Number)"
             ),
         ),
         // A functor applied to a functor's result.
         (
             format!(
-                "{pick}{wrap}EXPR #(USE code :Any) -> Str = #(
-  LET built = (PICK (EVAL code -> Any))
+                "{pick}{wrap}EXPR #(USE code :Code AS Ty :Type) -> Str = #(
+  LET built = (PICK (EVAL code -> Ty))
   LET wrapped = (WRAP built)
   SHOW (wrapped.sample)
 )
-PRINT (USE #(5))
-PRINT (USE #(\"a\"))"
+PRINT (USE #(5) AS Number)
+PRINT (USE #(\"a\") AS Str)"
             ),
             format!(
-                "{pick}{wrap}EXPR #(USE code :Any) -> Str = #(
-  SHOW ((WRAP (PICK (EVAL code -> Any))).sample)
+                "{pick}{wrap}EXPR #(USE code :Code AS Ty :Type) -> Str = #(
+  SHOW ((WRAP (PICK (EVAL code -> Ty))).sample)
 )
-PRINT (USE #(5))
-PRINT (USE #(\"a\"))"
+PRINT (USE #(5) AS Number)
+PRINT (USE #(\"a\") AS Str)"
             ),
         ),
         // Two results of a mutual recursion, the text typing them and the run.
@@ -1894,18 +1842,18 @@ PRINT (USE)"
         ),
         (
             format!(
-                "{SHOW_BOX}{BOTHS}{PING_PONG}EXPR #(USE left :Any right :Any) -> Str = #(
-  LET first = (PING (EVAL left -> Any) 3)
-  LET second = (PONG (EVAL right -> Any) 2)
+                "{SHOW_BOX}{BOTHS}{PING_PONG}EXPR #(USE left :Code AS Lt :Type right :Code AS Rt :Type) -> Str = #(
+  LET first = (PING (EVAL left -> Lt) 3)
+  LET second = (PONG (EVAL right -> Rt) 2)
   BOTH (first.sample) (second.sample)
 )
-PRINT (USE #(5) #(\"a\"))"
+PRINT (USE #(5) AS Number #(\"a\") AS Str)"
             ),
             format!(
-                "{SHOW_BOX}{BOTHS}{PING_PONG}EXPR #(USE left :Any right :Any) -> Str = #(
-  BOTH ((PING (EVAL left -> Any) 3).sample) ((PONG (EVAL right -> Any) 2).sample)
+                "{SHOW_BOX}{BOTHS}{PING_PONG}EXPR #(USE left :Code AS Lt :Type right :Code AS Rt :Type) -> Str = #(
+  BOTH ((PING (EVAL left -> Lt) 3).sample) ((PONG (EVAL right -> Rt) 2).sample)
 )
-PRINT (USE #(5) #(\"a\"))"
+PRINT (USE #(5) AS Number #(\"a\") AS Str)"
             ),
         ),
         // A holder passed on as an argument, and at the top level.
@@ -1943,4 +1891,57 @@ PRINT (USE 0)"
         );
     }
     assert_eq!(answered(&arm).printed, "number");
+}
+
+/// `KEEP box.p` binds `KEEP`'s `Elt` to `Any` whatever `box.p` carries, so a `Number` and a `Str`
+/// make one instance.
+#[test]
+fn an_opaque_argument_over_any_carried_type_makes_one_instance() {
+    let source = "\
+EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)
+EXPR #(RELAY box :{p :Any}) -> Str = #(
+  PRINT (KEEP box.p)
+)
+PRINT (RELAY {p = 1})
+PRINT (RELAY {p = \"s\"})";
+    let (printed, held, _) = instanced(source);
+    assert_eq!(printed, "1\n1\ns\ns");
+    assert_eq!(
+        distinct(&held),
+        [(1, 2)],
+        "one instance, reached by both calls"
+    );
+}
+
+/// Each name a question of `source`'s binding graph asks over, of every rule.
+fn names_asked(source: &str) -> Vec<String> {
+    (SiteRule::ALL.iter())
+        .flat_map(|rule| questions_reading(source, &format!("{rule:?}")))
+        .flatten()
+        .collect()
+}
+
+/// The binding graph lays no question over the type an opaque value carries: the load holds it at
+/// `Any`, so no question reads a name for what `box.p` carries, through `KEEP` or `TELL`.
+#[test]
+fn no_question_reads_the_type_an_opaque_value_carries() {
+    let keep = "\
+EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)
+EXPR #(RELAY box :{p :Any}) -> Str = #(
+  PRINT (KEEP box.p)
+)
+PRINT (RELAY {p = 1})";
+    let show = "\
+EXPR #(SHOW n :Number) -> Str = #(\"number\")
+EXPR #(SHOW s :Str) -> Str = #(\"string\")
+EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #(\"any\")
+EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
+EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
+PRINT (RELAY {p = 1})";
+    for source in [keep, show] {
+        let carried: Vec<String> = (names_asked(source).into_iter())
+            .filter(|name| name.ends_with("Carried"))
+            .collect();
+        assert_eq!(carried, Vec::<String>::new(), "in\n{source}");
+    }
 }

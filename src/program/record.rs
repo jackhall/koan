@@ -18,8 +18,8 @@ use crate::parse::SourceRef;
 use crate::parse::{KExpression, ParseError};
 use crate::scheduler::{ComposedFacts, Composes, Work};
 use crate::scope::{
-    BodyShape, ComposedRoot, ComposedSyntax, Facts, Fault, FaultKind, Hop, Line, LoadFacts,
-    ShapeError, Shapes, Site, Slot, Store, Written,
+    BodyShape, ComposedRoot, ComposedSyntax, Facts, Fault, Hop, Line, LoadFacts, ShapeError,
+    Shapes, Site, Slot, Store, Written,
 };
 use crate::symbols::{BinderSymbol, SymbolInterner};
 use crate::type_lattice::{DeclaredType, KType, TypeNode, satisfied_by, substitute_quantified};
@@ -283,7 +283,7 @@ impl<'graph> Composes<'graph> for Program<'graph> {
 /// A loaded program's facts, laid down in program storage: its shape, its builtin table, the tiers
 /// of the types the load built and the interner its names live in, the evaluator a node in flight
 /// is handed to and the walk a composition's miss runs, the sinks it writes to, the builtin
-/// `Result` and `Error` unions, and how its last run ended. `Copy` and without drop glue, so it
+/// `Result` union and `Fault` nominal, and how its last run ended. `Copy` and without drop glue, so it
 /// rests in program storage beside the table it names; it is the door the graph composes a miss
 /// through.
 #[derive(Clone, Copy)]
@@ -296,9 +296,7 @@ pub struct Program<'graph> {
     compose: Compose<'graph>,
     output: Output,
     result: KType,
-    error: KType,
-    /// Each fault kind's variant of `error`, by [`FaultKind`] index.
-    variants: &'graph [KType],
+    fault: KType,
     /// Set by the top level when a fault reaches it; laid down in program storage.
     ending: &'graph Cell<Ending>,
 }
@@ -309,7 +307,7 @@ impl<'graph> Program<'graph> {
         facts: &'graph LoadFacts<'graph>,
         builtins: &'graph KBuiltins<'graph, 'graph>,
         tiers: TypeTiers<'graph>,
-        (result, error, variants): (KType, KType, &'graph [KType]),
+        (result, fault): (KType, KType),
         symbols: &'graph SymbolInterner,
         (evaluator, compose): (Evaluator<'graph>, Compose<'graph>),
         output: Output,
@@ -324,8 +322,7 @@ impl<'graph> Program<'graph> {
             compose,
             output,
             result,
-            error,
-            variants,
+            fault,
             ending,
         }
     }
@@ -391,14 +388,9 @@ impl<'graph> Program<'graph> {
         self.result
     }
 
-    /// The builtin union `Error`, one variant per fault kind: what a `TRY` or `CATCH` builds.
-    pub fn error_type(&self) -> KType {
-        self.error
-    }
-
-    /// The variant of `Error` a fault of `kind` is caught as.
-    pub fn error_variant(&self, kind: FaultKind) -> KType {
-        self.variants[kind as usize]
+    /// The builtin nominal `Fault`: what an `EVAL … EXCEPT`'s block takes its code's refusal as.
+    pub fn fault_type(&self) -> KType {
+        self.fault
     }
 
     pub(super) fn ending(&self) -> &'graph Cell<Ending> {

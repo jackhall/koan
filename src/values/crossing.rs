@@ -263,41 +263,6 @@ pub fn copy_severed<
     copies
 }
 
-/// Values read beside a step out of a kept cell's region, rebuilt through `writer`, all through one
-/// copy, every type they carry adopted into `types` from that region's branch. The header is the
-/// proof: its brand is the one `enter_beside` alone hands out, quantified with no relation to the
-/// step's, so nothing read there was laid at the writer's brand and this deep copy is the only way
-/// in.
-pub fn copy_beside<
-    'graph,
-    'cell,
-    'beside,
-    'list,
-    XF: KnottedFamily<'graph>,
-    H: Projects<'graph, Projection = BranchCell>,
->(
-    writer: Writer<'cell, '_>,
-    types: &Chain<'cell, 'cell, '_, '_>,
-    header: Active<'graph, 'beside, H>,
-    values: &[Value<'beside, XF::Closed<'beside>>],
-    scratch: BumpAllocator<'list>,
-) -> BumpVec<'list, Value<'cell, XF::Closed<'cell>>>
-where
-    'graph: 'beside,
-{
-    let source = H::project(header.into_value()).get();
-    let copies = rebuilt::<XF, _>(writer, types, source, |copy| {
-        let mut copies = BumpVec::with_capacity_in(values.len(), scratch);
-        copies.extend(values.iter().map(copy));
-        copies
-    });
-    #[cfg(debug_assertions)]
-    for copy in &copies {
-        check_habitat::<XF>(types, copy);
-    }
-    copies
-}
-
 /// `values` rebuilt through `writer`, all through one copy, each type a part carries adopted into
 /// `types` from `home`'s branch, the half they were read in.
 fn copied<

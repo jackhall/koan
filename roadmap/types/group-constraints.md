@@ -14,7 +14,7 @@ Six things a body needs of a name have no bound that says them:
   ([bounded from below](bounds-from-below.md)), needs a type under it. In
 
   ```koan
-  EXPR FOR ALL #[Elt] #(CALLS f :(FN :{x :Elt} -> Elt)) -> Any = #(f {x = 1})
+  EXPR FOR ALL #[Elt] #(CALLS f :(FN :{x :Elt} -> Elt)) -> Elt = #(f {x = 1})
   PRINT (CALLS (FN :{x :Str} -> Str = #(x)))
   ```
 
@@ -28,7 +28,7 @@ Six things a body needs of a name have no bound that says them:
 - **A relation between two names of one group.** A bound names no variable
   ([limits](../../design/quantified-types.md#limits)), so a group says
   neither that `Sub` lies under `Super` nor that `Elt` and `Key` are apart:
-  `EXPR FOR ALL #[Elt Key] #(EITHER x :(Elt | Key)) -> Any = #(x)` is refused
+  `EXPR FOR ALL #[Elt Key] #(EITHER x :(Elt | Key)) -> :(Elt | Key) = #(x)` is refused
   as a tie.
 - **A shape with its pieces left open.** No type lies above every function
   type: `FOR ALL #{Fun: :(FN :{} -> Any)}` does not admit a function over
@@ -37,9 +37,9 @@ Six things a body needs of a name have no bound that says them:
   binding's:
 
   ```koan
-  EXPR FOR ALL #{Elt: :((LIST OF Any) | (MAP Number -> Any))} #(AT xs :Elt) -> Any = #((xs 0))
-  PRINT (AT [5, 6])
-  PRINT (AT {0: "z"})
+  EXPR FOR ALL #{Elt: :((LIST OF Any) | (MAP Number -> Any))} #(AT xs :Elt) -> Str = #(PRINT (xs 0))
+  AT [5, 6]
+  AT {0: "z"}
   ```
 
   loads, and each call reads its element, the read's rule chosen per binding.

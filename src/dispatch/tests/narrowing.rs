@@ -2,8 +2,7 @@
 //! what selection over the use's full candidate list does at the call. Each drawn
 //! [`Dispatched`](super::generate::Dispatched) program is run as loaded and again under
 //! [`unnarrowed`], which leaves every use whole and refuses none. A frame's instance refuses as
-//! the load does under its binding: a parameter declared `Any` is the name of what its value
-//! carries.
+//! the load does under its binding.
 
 use proptest::prelude::*;
 

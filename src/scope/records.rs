@@ -21,7 +21,9 @@ use crate::memory::{BumpAllocator, BumpVec, Lays, Writer, collect, resident};
 use crate::parse::{ExpressionPart, KExpression, copied};
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, Symbol};
-use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Term, TypeDigest, Verdict};
+use crate::type_lattice::{
+    DeclaredType, Interval, KType, Parametric, Term, TypeDigest, TypeNode, Verdict,
+};
 use crate::values::{Chain, ContentDigest, Restamping, Retype, Weight};
 
 use super::build_layer::BuildLayer;
@@ -41,8 +43,8 @@ use super::site::{
 };
 use super::tree::Tree;
 use super::typed::{
-    Arms, BodyClass, Caching, CandidateRoute, Elaboration, Elimination, Handoff, Holding,
-    InstanceRead, Kept, MemberWanted, Narrowing, PathEntry, PathName, Pick, Point, Points,
+    Arms, BodyClass, Caching, CandidateRoute, Contribution, Elaboration, Elimination, Handoff,
+    Holding, InstanceRead, Kept, MemberWanted, Narrowing, PathEntry, PathName, Pick, Point, Points,
     Rebounds, Resolution, Route, Shaped, Static, StaticCallable, StaticInstance, StaticRegistered,
     StaticType, UseStatics, Variable, ViewSlots,
 };
@@ -151,7 +153,7 @@ pub struct Typed<'a> {
     /// Each selected use of a callable body, beside what the site fixes of its callee's names.
     pub traced: Keyed<'a, (Site, Traced<'a>)>,
     /// Each call by name's contributions, by its argument part's site.
-    pub by_name: Keyed<'a, (Site, &'a [StaticType<'a>])>,
+    pub by_name: Keyed<'a, (Site, &'a [Contribution<'a>])>,
     /// Each tail call's route, by its node's site.
     pub routes: Keyed<'a, (Site, Route<'a>)>,
     /// Each `MATCH`'s arms, by its node's site.
@@ -1642,6 +1644,31 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.resolved(types, shape.segment(), callable)
     }
 
+    /// The declared type the callable body `shape`'s frame retypes the argument at its parameter
+    /// `slot` to, where the load closed its type: the closed type, or, at a parameter typed at one
+    /// bare `FOR ALL` name, `Err` of that name's type slot. `None` at any other parametric type.
+    pub fn parameter_declared(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        shape: &BodyShape<'_>,
+        slot: Slot,
+    ) -> Option<Result<KType, Slot>> {
+        let Static::Closed(callable) = self.callable_type(types, shape) else {
+            return None;
+        };
+        let TypeNode::KFunction { params, .. } = callable.ktype.view(types).body else {
+            return None;
+        };
+        let declared = params.get(shape.slot_name(slot).symbol())?;
+        match types.node(declared) {
+            TypeNode::Quantified { index, .. } => {
+                let (name, _) = (callable.quantifier_map.iter()).find(|(_, at)| *at == index)?;
+                Some(Err(shape.type_slot(name)?))
+            }
+            _ => Some(Ok(types.concrete(declared)?)),
+        }
+    }
+
     /// The callable body `shape`'s own `FOR ALL` group as its body reads it, by group order.
     pub fn group_levels(
         &self,
@@ -1900,16 +1927,19 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
             ..record
         };
         let statics = self.resolved_laying(types, scratch, shape.segment(), statics);
-        // A contribution the binding closes to `Any` is the argument's carried type, as the load
-        // reads an upper end of `Any`: the points the load solved from it do not hold, so the call
-        // admits and solves each candidate the load solved, as the load leaves one with no point.
-        let narrowing = match statics.contributions.iter().any(closed_to_any) {
-            true => solved_at_call(scratch, statics.narrowing),
-            false => statics.narrowing,
-        };
+        // A contribution over names the binding closes to unknown — its upper end `Any`, its ends
+        // not one type — is the argument's carried type: the points the load solved from it do
+        // not hold, so the call admits and solves each candidate the load solved, as the load
+        // leaves one with no point. An opaque one, held at exactly `Any`, contributes `Any`.
+        let unknown =
+            (record.contributions.iter().zip(statics.contributions)).any(|(laid, closed)| {
+                matches!((laid, closed), (Static::Rigid { .. }, Static::Unknown))
+            });
         UseStatics {
-            narrowing,
-            contributions: carried_at_any(scratch, statics.contributions),
+            narrowing: match unknown {
+                true => solved_at_call(scratch, statics.narrowing),
+                false => statics.narrowing,
+            },
             ..statics
         }
     }
@@ -1979,11 +2009,14 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         segment: Segment,
         shaped: Shaped<'_>,
     ) -> Shaped<'l> {
-        let bounds = shaped.rebounds.0;
+        let (bounds, pins) = (shaped.rebounds.0, shaped.pins.0);
         let resolved = Shaped {
             ty: self.resolved(types, segment, shaped.ty),
             rebounds: Rebounds(scratch.alloc_slice_fill_iter(
                 (bounds.iter()).map(|(at, bound)| (*at, self.resolved(types, segment, *bound))),
+            )),
+            pins: crate::scope::Pins(scratch.alloc_slice_fill_iter(
+                (pins.iter()).map(|(at, pin)| (*at, self.resolved(types, segment, *pin))),
             )),
         };
         resolved.rebuilt(types, scratch)
@@ -2497,15 +2530,14 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         scratch: BumpAllocator<'l>,
         shape: &BodyShape<'_>,
         site: Site,
-    ) -> &'l [StaticType<'l>]
+    ) -> &'l [Contribution<'l>]
     where
         'a: 'l,
     {
         // The load's record, closed under the frame's binding.
-        let named: &'l [StaticType<'l>] =
+        let named: &'l [Contribution<'l>] =
             (self.at_site(shape, site, |typed| typed.by_name)).unwrap_or(&[]);
-        let named = self.resolved_laying(types, scratch, shape.segment(), named);
-        carried_at_any(scratch, named)
+        self.resolved_laying(types, scratch, shape.segment(), named)
     }
 
     /// The slots `shape` binds at a statement that some unit's frontier holds.
@@ -2799,28 +2831,6 @@ fn answered_points<'l>(
     Some(Points {
         points,
         variables: &[],
-    })
-}
-
-/// Whether `contribution` is closed at `Any`: a rigid one a binding closed so, since the load lays
-/// an argument whose upper end is `Any` as the carried type.
-fn closed_to_any(contribution: &StaticType<'_>) -> bool {
-    matches!(contribution, Static::Closed(closed) if *closed == KType::ANY)
-}
-
-/// `contributions` with each closed `Any` read as the carried type, as the load lays an argument
-/// whose upper end is `Any`: a rigid contribution a binding closes to `Any` leaves its solve to the
-/// call.
-fn carried_at_any<'l>(
-    scratch: BumpAllocator<'l>,
-    contributions: &'l [StaticType<'l>],
-) -> &'l [StaticType<'l>] {
-    if !contributions.iter().any(closed_to_any) {
-        return contributions;
-    }
-    scratch.fill(contributions.len(), |at| match contributions[at] {
-        ref contribution if closed_to_any(contribution) => Static::Unknown,
-        contribution => contribution,
     })
 }
 

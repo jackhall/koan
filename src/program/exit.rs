@@ -69,7 +69,10 @@ impl<'a, 'tier, 'graph, 'here, 'reg> Exit<'a, 'tier, 'here, 'reg> {
             match inner {
                 Inner::Link(next) => inner = next.inner,
                 Inner::Fault(fault) => return fault.values(&mut |value| self.value(value)),
-                Inner::Below { .. } => return,
+                Inner::Entry(refusal) => {
+                    return refusal.fault.values(&mut |value| self.value(value));
+                }
+                Inner::Below(_) => return,
             }
         }
     }
@@ -83,7 +86,7 @@ impl<'a, 'tier, 'graph, 'here, 'reg> Exit<'a, 'tier, 'here, 'reg> {
         self.handle(contract.retype);
         match contract.restamp {
             Some(Retype::Point(kt) | Retype::Computed(kt) | Retype::Fit(kt)) => self.handle(kt),
-            Some(Retype::Keeps) | None => {}
+            Some(Retype::Keeps | Retype::Represented) | None => {}
         }
     }
 }

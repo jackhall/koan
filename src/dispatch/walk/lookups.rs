@@ -9,8 +9,8 @@
 //! ([`Rule::Application`](crate::scope::Rule::Application)); a head typed by a signature's head
 //! parameter or a path stays unknown: a view's carrier lies under `Any` alone. Where only the lower end is a container, the upper end's element, key and
 //! value are `Any`. The argument's lower end decides the refusals: a list or a string refuses one
-//! lying outside `Number | {}`, a record naming a bound outside `Number`, and a record naming
-//! neither bound; a dict refuses a key outside `Str | Number | Bool` or outside its key type, a
+//! lying outside `Number | {}`, a record naming a bound outside `Number`, a record naming
+//! neither bound, and over code a record naming a `path` outside `LIST OF Number`; a dict refuses a key outside `Str | Number | Bool` or outside its key type, a
 //! variable's read at its bound's key, which every binding's lies under. Each refusing check is
 //! laid as a binding's ([`SiteRule::ReadRefusal`](crate::scope::SiteRule::ReadRefusal)). The
 //! read's upper end is `Result {Ok = O, Error = E}`: an index reads the element (`Str` for a
@@ -152,6 +152,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
             _ => None,
         };
+        // A slice record over code may name a `path`, a list of `Number`s.
+        let path = |end: Parametric| match judge::node_unless_variable(types, end)? {
+            TypeNode::Record { fields } => fields.get(bound("path")),
+            _ => None,
+        };
+        let paths = types.list(number);
         // A variable's binding decides whether its bounds refuse ([`Rule::SliceBounds`]).
         let variable = judge::node_unless_variable(types, payload.lower).is_none();
         let operands = [DeclaredType::Type(payload.lower)];
@@ -171,6 +177,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                             || (named.iter().flatten())
                                 .any(|bound| outside(Interval::point(*bound), number))
                     })
+                    || (matches!(shape, Container::Code)
+                        && path(payload.lower)
+                            .is_some_and(|path| outside(Interval::point(path), paths)))
             }
         };
         let refusal = ShapeError::ReadNeverSatisfied {

@@ -126,7 +126,7 @@ fn a_slice_of_code_is_the_node_of_exactly_its_parts_either_way() {
 fn a_read_pins_a_root_owned_mark_it_moves_into_a_quote_value() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
-            "LET x = 3\nLET y = 4\nLET q = #(FN :{a :Number} -> Any = #(PRINT $x))\n\
+            "LET x = 3\nLET y = 4\nLET q = #(FN :{a :Number} -> Str = #(PRINT $x))\n\
              LET p = #(LET r = #(PRINT $y))",
         );
         fixture.in_cell(pin, |context| {

@@ -2,15 +2,16 @@
 //! frontier's cut reads ([`Segment`](crate::scope::Segment)). And the call sites the text lists per
 //! callable, and which bodies lie in a quote's code.
 
-use crate::scope::ShapeKind;
+use crate::scope::{Builtins, CaptureSlot, ShapeKind, Shapes};
+use crate::symbols::BinderSymbol;
 
-use super::with_shapes;
+use super::{builtins, located, value_name, with_fixture, with_shapes};
 
 /// Along every chain segments fall from the root inward, and `Shapes::encloses` agrees with a walk
 /// up the parents for every pair.
 #[test]
 fn a_body_s_segment_exceeds_every_body_it_encloses() {
-    let source = "LET f = (FN :{x :Number} -> Any = #(\n  \
+    let source = "LET f = (FN :{x :Number} -> :(FN :{y :Number} -> Number) = #(\n  \
                   LET g = (FN :{y :Number} -> Number = #(1 < (y) <= 3))\n  \
                   LET q = #(x + 1)\n  g\n))\n\
                   LET z = 2\n1 < (z) <= 3";
@@ -56,8 +57,8 @@ fn the_text_lists_every_call_site_of_a_callable_and_marks_a_quote_s_code() {
                   LET f = (FN :{x :Number} -> Number = #(STEP x))\n\
                   LET g = (FN :{y :Number} -> Number = #((LET a = (f {x = y})) (a)))\n\
                   LET q = #(PRINT $(STEP 1) (FN :{z :Number} -> Number = #(z)))\n\
-                  LET run = (FN :{body :(Expression NEEDING #[f (STEP _)])} -> Any = \
-                  #(EVAL body -> Any))\n\
+                  LET run = (FN :{body :(Expression NEEDING #[f (STEP _)])} -> Number = \
+                  #(EVAL body -> Number))\n\
                   STEP 2";
     with_shapes(source, |shapes, _, _, _| {
         let bodies = shapes.bodies();
@@ -106,4 +107,55 @@ fn the_text_lists_every_call_site_of_a_callable_and_marks_a_quote_s_code() {
                 .any(|body| shapes.in_code(body.segment()) && body.kind() == ShapeKind::Callable)
         );
     });
+}
+
+/// An unbound capture is located where its code first reads it in writing: a hole read in the
+/// code, one read in a callable nested in it, and a keyworded hole spread by its use.
+#[test]
+fn the_first_read_of_a_hole_is_its_written_one() {
+    let cases = [
+        (
+            "LET q = #((PRINT \"inside\") (PRINT (4 + missing)))",
+            "missing",
+            "missing",
+        ),
+        (
+            "LET q = #((LET f = (FN :{} -> Number = #(missing))) (PRINT (f {})))",
+            "missing",
+            "missing",
+        ),
+        ("LET q = #((PRINT (FROB 1)))", "FROB _", "(FROB 1)"),
+    ];
+    for (source, name, read) in cases {
+        with_fixture(|fixture| {
+            let symbols = fixture.symbols;
+            let name = match symbols.key(name) {
+                Some(key) if name.contains('_') => BinderSymbol::Key(key),
+                _ => BinderSymbol::Value(value_name(name, symbols)),
+            };
+            let lines = fixture.parse(source);
+            fixture.in_cell(|writer, _| {
+                let table: &Builtins = builtins(fixture, writer);
+                let shapes = Shapes::of_program(
+                    fixture.program,
+                    &lines,
+                    table,
+                    fixture.types,
+                    symbols,
+                    fixture.scratch(),
+                )
+                .unwrap_or_else(|error| panic!("`{source}` shapes: {error:?}"));
+                let code = (shapes.bodies().iter())
+                    .find(|body| body.kind() == ShapeKind::Code)
+                    .expect("the quote shapes its code");
+                let at = (code.captures().iter())
+                    .position(|capture| capture.name == name)
+                    .unwrap_or_else(|| panic!("`{source}` captures it"));
+                let first = shapes
+                    .first_read(code.segment(), CaptureSlot(at as u32))
+                    .expect("the code reads it");
+                assert_eq!(located(first), read, "{source}");
+            });
+        });
+    }
 }

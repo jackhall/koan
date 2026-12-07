@@ -16,7 +16,8 @@ use super::{WRITTEN, output};
 /// `Holder`, `KEEP`, a callee keyed on the module it views, `Hop`, a chain link beside a module
 /// and a quote, and three quotes written apart.
 const PRELUDE: &str = "SIG Holder FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
-                       EXPR #(KEEP m :Holder) -> Any = #((LET w = (m :| Holder)) (w.held))\n\
+                       EXPR FOR ALL #[Held] #(KEEP m :(Holder WITH {Elt = Held})) -> Held = \
+                       #((LET w = (m :| (Holder WITH {Elt = Held}))) (w.held))\n\
                        NEWTYPE Hop = :{next :Any, m :Any, q :Any}\n\
                        LET q0 = #(1 + 1)\nLET q1 = #(2 + 2)\nLET q2 = #(3 + 3)\n";
 
@@ -61,7 +62,7 @@ fn ran(source: &str, budget: BuildBudget) -> (String, Tiers, usize) {
 /// compositions.
 fn looping(composes: bool) -> String {
     let compose = match composes {
-        true => "(LET qs = [(ATTR h q)]) (EVAL #($..qs) -> Any) ",
+        true => "(LET qs = [(ATTR h q)]) (EVAL #($..qs) -> Number) ",
         false => "",
     };
     format!(
@@ -85,7 +86,7 @@ proptest! {
     ) {
         // One composition's weight sizes the budget, so a loop composing more quotes must evict.
         let (_, _, one) = ran(
-            &program(1, 1, |_| 0, "LET qs = [(ATTR h q)]\nEVAL #($..qs) -> Any\n"),
+            &program(1, 1, |_| 0, "LET qs = [(ATTR h q)]\nEVAL #($..qs) -> Number\n"),
             BuildBudget::default(),
         );
         let budget = BuildBudget {

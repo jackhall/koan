@@ -26,9 +26,8 @@ pub struct SourceRef {
 
 impl SourceRef {
     /// The source text this extent covers, as a single diagnostic line: interior whitespace runs
-    /// collapse to one space. A trace prints one frame per line and a caught error's `frames`
-    /// reaches the program as a `List<Str>`, so an extent spanning a wrapped call must not carry
-    /// the wrap into either.
+    /// collapse to one space. A trace prints one frame per line, so an extent spanning a wrapped
+    /// call must not carry the wrap into it.
     pub fn text(&self) -> String {
         with(self.file, |f| {
             f.text
@@ -38,6 +37,13 @@ impl SourceRef {
                 .collect::<Vec<_>>()
                 .join(" ")
         })
+    }
+}
+
+impl SourceRef {
+    /// The path of the file this extent lies in, as its display spells it.
+    pub fn file_path(&self) -> Rc<str> {
+        with(self.file, |file| file.path.clone())
     }
 }
 

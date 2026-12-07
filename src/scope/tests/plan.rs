@@ -1600,8 +1600,9 @@ struct Renderer<'p> {
 
 /// The source of the program `choices` plans, as the knot suite runs a plan: well-typed, so the
 /// load's walk accepts it:
-/// each callable returns its planned return type joined with `Any`, and each `MATCH` arm after the
-/// first guards its planned head joined with a list type no other arm names. Every planned read
+/// each `MATCH` matches a list of its planned scrutinee, its first arm guarding its planned head
+/// joined with `(LIST OF Any)` and each arm after it its head joined with a list type no other arm
+/// names. Every planned read
 /// stays a mention where it was.
 pub(crate) fn program_source(choices: &[u32]) -> String {
     let mut generator = Generator::new(choices);
@@ -1650,16 +1651,23 @@ impl<'p> Renderer<'p> {
         }
     }
 
-    /// A callable's return type: the planned read, joined with `Any` where the walk is to accept
-    /// whatever the body returns.
+    /// A callable's return type: the planned read, joined with `Null` where the walk types the
+    /// program, whose callable bodies then end in `null` ([`callable_body`](Self::callable_body)),
+    /// so the walk accepts the body whatever its planned statements return.
     fn returns(&mut self, returns: &'p Read) {
         if self.typed {
             self.text("(");
         }
         self.read(returns);
         if self.typed {
-            self.text(" | Any)");
+            self.text(" | Null)");
         }
+    }
+
+    /// A callable's body: its statements, ended by a `null` the return admits where the walk types
+    /// the program.
+    fn callable_body(&mut self, scope: &'p Scope) {
+        self.scoped(scope, self.typed);
     }
 
     fn text(&mut self, text: &str) {
@@ -1698,6 +1706,11 @@ impl<'p> Renderer<'p> {
     }
 
     fn body(&mut self, scope: &'p Scope) {
+        self.scoped(scope, false);
+    }
+
+    /// [`body`](Self::body), its statements ended by a `null` where `null_last`.
+    fn scoped(&mut self, scope: &'p Scope, null_last: bool) {
         let index = self.out.scopes.len();
         self.out.scopes.push(Rendered {
             scope,
@@ -1708,21 +1721,25 @@ impl<'p> Renderer<'p> {
         self.out.tokens.push(Token::Open(index));
         let (scope_was, statement_was) = (self.scope, self.statement);
         self.scope = index;
-        self.statements(scope);
+        self.statements(scope, null_last);
         (self.scope, self.statement) = (scope_was, statement_was);
         self.out.tokens.push(Token::Close);
     }
 
-    /// A body's statements: `(<statement>)` for one, `((<statement>) …)` for more.
-    fn statements(&mut self, scope: &'p Scope) {
+    /// A body's statements: `(<statement>)` for one, `((<statement>) …)` for more, ended by a
+    /// statement `null` where `null_last`.
+    fn statements(&mut self, scope: &'p Scope, null_last: bool) {
         self.text("(");
         match scope.statements.as_slice() {
-            [only] => self.statement(0, only),
+            [only] if !null_last => self.statement(0, only),
             many => {
                 for (index, statement) in many.iter().enumerate() {
                     self.text(if index == 0 { "(" } else { " (" });
                     self.statement(index, statement);
                     self.text(")");
+                }
+                if null_last {
+                    self.text(if many.is_empty() { "(null)" } else { " (null)" });
                 }
             }
         }
@@ -1754,7 +1771,7 @@ impl<'p> Renderer<'p> {
                 self.text("} -> ");
                 self.returns(&callable.returns);
                 self.text(" = #");
-                self.body(&callable.body);
+                self.callable_body(&callable.body);
                 self.text(")");
             }
             BuiltinShape::Union(reads) => {
@@ -1788,7 +1805,7 @@ impl<'p> Renderer<'p> {
                 self.text(") -> ");
                 self.returns(&body.returns);
                 self.text(" = #");
-                self.body(&body.body);
+                self.callable_body(&body.body);
             }
         }
     }
@@ -1903,23 +1920,25 @@ impl<'p> Renderer<'p> {
                 self.text(&format!("{sigil}({key} 1)"));
             }
             Carrier::Arm { scrutinee, arms } => {
-                self.text("(MATCH ");
+                // Typed, the scrutinee is a list of one, so the first arm admits it without
+                // holding `it` at an erasing type, which a nested `MATCH … WITH` would refuse.
+                self.text(if self.typed { "(MATCH [" } else { "(MATCH " });
                 match scrutinee {
                     Some(read) => self.read(read),
                     None => self.text("1"),
                 }
-                self.text(" WITH #{");
+                self.text(if self.typed { "] WITH #{" } else { " WITH #{" });
                 for (index, (head, body)) in arms.iter().enumerate() {
                     if index > 0 {
                         self.text(", ");
                     }
                     // Two arms guarding one type refuse the load, and so does a `MATCH` none of
-                    // whose arms can admit its scrutinee: the first admits anything.
+                    // whose arms can admit its scrutinee: the first admits every list.
                     match (self.typed, index) {
                         (true, 0) => {
                             self.text(":(");
                             self.read(head);
-                            self.text(" | Any)");
+                            self.text(" | (LIST OF Any))");
                         }
                         (true, _) => {
                             self.text(":(");
@@ -1956,7 +1975,7 @@ impl<'p> Renderer<'p> {
         self.text("} -> ");
         self.returns(&callable.returns);
         self.text(" = #");
-        self.body(&callable.body);
+        self.callable_body(&callable.body);
         self.text(")");
     }
 }

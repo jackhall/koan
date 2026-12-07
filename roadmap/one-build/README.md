@@ -22,7 +22,9 @@ Every judgement about a bound name is a question with finitely many answers
 graph the build and the run cells execute.
 
 Over the foundation: [an exhaustive check](exhaustive-check.md) also starts
-from every entry under an opt-in flag, keeping only refusals; a module passed through
+from every entry under an opt-in flag, keeping only refusals;
+[an `EVAL` types its code before it runs](eval-typed-at-entry.md), so a
+refusal its text decides is made at the frame's entry; a module passed through
 [a view](views-traced.md),
 [a member of a view or of a body that captures](view-members-traced.md),
 [a nominal value](nominal-values-traced.md) or
@@ -55,6 +57,7 @@ hand.
 - [A program owns its source](a-program-owns-its-source.md)
 - [What the agent tier keeps](agent-tier-keeps.md)
 - [A callee read by a member path or a call's result](callees-read-by-path.md)
+- [An `EVAL` types its code before it runs](eval-typed-at-entry.md)
 - [An exhaustive check](exhaustive-check.md)
 - [A module passed through a nominal value](nominal-values-traced.md)
 - [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
@@ -93,8 +96,7 @@ here that decides them.
   [partial evaluation](partial-evaluation.md) writes the image and surfaces
   a fault before the program runs. The choices, for partial evaluation: a
   fault the build reaches is a refusal — no image, the program held loaded —
-  or it rests in the image and faults the program run's first step; and a
-  fault a build-stepped `TRY` catches is no fault at all.
+  or it rests in the image and faults the program run's first step.
 - **Edges and wording.** [The build image](build-image.md) requires
   [a refused program stays loaded](refused-programs-stay-loaded.md) for
   program storage held apart from a graph, which that item's direction leaves

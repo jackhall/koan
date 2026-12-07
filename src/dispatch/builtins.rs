@@ -324,9 +324,9 @@ pub(super) fn result_type(builtins: &KBuiltins<'_, '_>) -> KType {
     builtin_type(builtins, "Result")
 }
 
-/// The builtin `Error` the table binds: what a `TRY`'s arms take and a `CATCH` answers.
-pub(super) fn error_type(builtins: &KBuiltins<'_, '_>) -> KType {
-    builtin_type(builtins, "Error")
+/// The builtin `Fault` the table binds: what an `EVAL … EXCEPT`'s block takes.
+pub(super) fn fault_type(builtins: &KBuiltins<'_, '_>) -> KType {
+    builtin_type(builtins, "Fault")
 }
 
 /// The type the builtin table binds `name` to.
@@ -353,8 +353,8 @@ pub(super) fn table<'graph>(
         names.push((symbols.record(name), type_value(handle)));
     }
     names.push((
-        TypeSymbol::declared("Error", symbols).expect("a Type token"),
-        type_value(builtin_image::ERROR),
+        TypeSymbol::declared("Fault", symbols).expect("a Type token"),
+        type_value(builtin_image::FAULT),
     ));
     names.push((
         TypeSymbol::declared("Result", symbols).expect("a Type token"),

@@ -334,7 +334,7 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
                 Content::Type(DeclaredType::Scheme(_)) => return None,
             }
         }
-        // A value declared `Any` carries a type and holds no content.
+        // A value that is no module carries a type and holds no content.
         let ((digest, bare), carried) = match (module, carried?) {
             (Some(module), carried) => (module, carried),
             (None, carried) => return Some(Bound::Carried(carried)),

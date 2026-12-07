@@ -29,7 +29,6 @@ use crate::memory::{
     Active, CellHandle, CrossedOperand, DeliverError, Delivered, Dormant, Erased, Header, Operand,
     Ready, ReattachableOverBoth, Receipt, Stale, StepContext, Writer, resident,
 };
-use crate::scheduler::beside::{Beside, ReadsBeside};
 use crate::scheduler::continuation::{
     BirthAt, Born, Continuation, ContinuationFamily, NativeStep, Provenance, Report, Rested,
     StateAt, StepBundle, Work,
@@ -91,9 +90,6 @@ pub(super) enum Kind<'graph, B: StepBundle<'graph>> {
     /// cell once the successor's first step has run. The successor inherits this cell's provenance
     /// verbatim, so the `Use` its request carries is never read.
     Tail(Asked<'graph, B>, Tailing),
-    /// Parked to be entered again at once beside `kept`, a cell a fault kept, whose region header
-    /// the successor step reads; the drain releases `kept` once that step ends.
-    Beside(KeptCell),
     /// The step ended with a fault, delivered to its consumer. The drain drops what the consumer
     /// asked for and has not yet run, and pushes the consumer; it keeps a tree cell, `kept`, and
     /// its borrow of its depot slot, and releases a tenant as a finish does.
@@ -237,8 +233,6 @@ pub struct Step<
     /// The syntax digest of the composed code the cell's chain rests on, if not the load.
     composed: Option<ContentDigest>,
     spawns: &'a mut Spawns<'graph, B>,
-    /// The kept cell's header, where the drain entered this step beside one.
-    beside: Option<&'a dyn ReadsBeside<'graph>>,
     /// The instances of the binding graph of the base the step runs over — the agent's of the
     /// program's, or its composition's — which the step's frames reach their bind sites' answers
     /// through: none over a base of no graph.
@@ -290,10 +284,7 @@ where
         facts: Facts<'a>,
         provenance: &'a Provenance,
         (depot, composed): (DepotRef, Option<ContentDigest>),
-        (spawns, beside): (
-            &'a mut Spawns<'graph, B>,
-            Option<&'a dyn ReadsBeside<'graph>>,
-        ),
+        spawns: &'a mut Spawns<'graph, B>,
         instances: Option<&'a dyn BaseInstances>,
         state: StateAt<'graph, 'here, B>,
         scratch: Option<ScratchAt<'graph, 'here, 'scratch, B>>,
@@ -307,7 +298,6 @@ where
             depot,
             composed,
             spawns,
-            beside,
             instances,
             state,
             scratch,
@@ -341,7 +331,6 @@ where
             depot,
             composed,
             spawns,
-            beside,
             instances,
             state,
             scratch,
@@ -355,7 +344,6 @@ where
             depot,
             composed,
             spawns,
-            beside,
             instances,
             state: (),
             scratch,
@@ -390,7 +378,6 @@ where
             depot,
             composed,
             spawns,
-            beside,
             instances,
             state,
             scratch,
@@ -404,7 +391,6 @@ where
             depot,
             composed,
             spawns,
-            beside,
             instances,
             state,
             scratch: (),
@@ -551,27 +537,6 @@ where
         }
     }
 
-    /// Whether the drain entered this step beside a kept cell, so it received nothing.
-    pub fn entered_beside(&self) -> bool {
-        self.beside.is_some()
-    }
-
-    /// Read the kept cell this step was entered beside, through `read`, at a brand the read
-    /// quantifies: `None` where the drain entered the step beside none, or the cell holds no link.
-    pub fn beside<R>(
-        &self,
-        read: impl for<'x, 'kept> FnOnce(Beside<'x, 'kept, 'graph>) -> R,
-    ) -> Option<R> {
-        let reader = self.beside?;
-        let (mut read, mut out) = (Some(read), None);
-        reader.read(&mut |beside| {
-            if let Some(read) = read.take() {
-                out = Some(read(beside));
-            }
-        });
-        out
-    }
-
     /// The results of the children this cell parked on, in the order it asked for them: a scratch
     /// fill at `'scratch`, a carrier fill redeemed and crossed to `'here`, its types made to
     /// resolve over the graph's type tiers, or what lies inside a fault, after which nothing is
@@ -651,32 +616,6 @@ where
         Action(Kind::Park)
     }
 
-    /// Park to be entered again at once beside `kept`, a cell a fault kept, running `step` over
-    /// `state`: its [`beside`](Step::beside) door reads `kept`'s link, and the drain releases
-    /// `kept` once that step ends, whatever it ends with. Refused, as a park is, for a step that
-    /// asked for children.
-    pub fn read_beside(
-        self,
-        kept: KeptCell,
-        step: NativeStep<'graph, B>,
-        state: StateAt<'graph, 'here, B>,
-        scratch: Option<ScratchAt<'graph, 'here, 'scratch, B>>,
-    ) -> Action<'graph, B> {
-        if !self.spawns.is_empty() {
-            return self.failed(StepError::Unparked);
-        }
-        self.context.store_successor(Continuation {
-            step,
-            provenance: *self.provenance,
-            depot: self.depot,
-            state: Rested::Awake(state),
-        });
-        if let Some(scratch) = scratch {
-            self.context.store_scratch_state(scratch);
-        }
-        Action(Kind::Beside(kept))
-    }
-
     /// Hand this cell's work to a successor born beside it, under the parent its provenance
     /// names, in a region of its own, which inherits its provenance verbatim. The successor's birth
     /// is handed over at `'here` and put to rest here, as a spawn's is.
@@ -717,11 +656,12 @@ where
         self.tail_lending(placement, work, Lending::Compose(compose), Tailing::Rebirth)
     }
 
-    /// The placement this cell was born at: a tree cell lent its parent's scratch, or a tenant.
+    /// The placement this cell was born at: a tree cell, or a tenant. A tenant of a tree cell sees
+    /// its host's lent scratch, so the cell's own kind decides, not its lend.
     fn placement(&self) -> Placement {
-        match self.context.lent_scratch() {
-            Some(_) => Placement::Fresh,
-            None => Placement::Shares,
+        match self.cell {
+            CellHandle::Tree(_) => Placement::Fresh,
+            CellHandle::Tenant(_) | CellHandle::Slab(_) => Placement::Shares,
         }
     }
 
@@ -1172,7 +1112,7 @@ where
 
     /// End with a fault: `inner`, what lies inside it, beside `line`, the trace line this cell's
     /// frame owes, if any. A tree cell is kept — the link is laid in its region and its header
-    /// takes it — and its consumer is handed a [`KeptCell`] naming it beside the fault's kind, filed in the consumer itself
+    /// takes it — and its consumer is handed a [`KeptCell`] naming it, filed in the consumer itself
     /// so that redeeming it pins nothing below. A tenant owns no region and is released as ever:
     /// its write home is its consumer's, so it hands the link, or with no line `inner` itself,
     /// from there, crossing nothing. Refused for a cell asked for nobody, and for a step that
@@ -1187,7 +1127,6 @@ where
             Err(error) => return self.failed(error),
         };
         let writer = self.writer();
-        let kind = inner.kind();
         let (carrier, kept) = match self.cell {
             CellHandle::Tree(handle) => {
                 let link = resident(writer, Link { line, inner });
@@ -1196,7 +1135,7 @@ where
                 let placed = self.context.alloc_into::<FillFamily, FillFamily>(
                     self.provenance.parent,
                     &[],
-                    |_, _, _| Active::new(Fill::Fault(Inner::Below { kept, kind })),
+                    |_, _, _| Active::new(Fill::Fault(Inner::Below(kept))),
                 );
                 let Ok(placed) = placed else {
                     return self.failed(StepError::Stale);

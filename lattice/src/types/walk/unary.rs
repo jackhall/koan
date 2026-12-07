@@ -358,7 +358,9 @@ fn reassemble<'run>(
         TypeNode::Scheme { group, .. } => {
             let mut bounds = BumpVec::with_capacity_in(group.bounds.len(), scratch);
             bounds.extend(new[1..].iter().map(|bound| KType::read(bound)));
-            types.bind_group(scratch, group.names, &bounds, new[0]).0
+            types
+                .bind_group(scratch, group.names, &bounds, group.binding, new[0])
+                .0
         }
         TypeNode::Union { .. } => types.union_of(scratch, new),
         TypeNode::ConstructorApply { arguments, .. } => {

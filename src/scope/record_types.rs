@@ -16,9 +16,9 @@ use super::shape::{NeverSatisfied, Repeated, ShapeError};
 use super::site::{Passing, Selection};
 use super::tree::{Identity, KnotNode, Leaf, NodeCapture, Tree, Unfolded, ViewRecord, Within};
 use super::typed::{
-    Callable, Elaboration, Holding, InstanceRead, Kept, MemberWanted, Narrowing, PathEntry, Point,
-    Points, Rebounds, Registered, Resolution, Resolved, Static, StaticInstance, StaticType,
-    UseStatics, rebuilt_scheme,
+    Callable, Contribution, Elaboration, Holding, InstanceRead, Kept, MemberWanted, Narrowing,
+    PathEntry, Point, Points, Rebounds, Registered, Resolution, Resolved, Static, StaticInstance,
+    StaticType, UseStatics, rebuilt_scheme,
 };
 
 /// What the visitor hands each type to.
@@ -258,10 +258,6 @@ fn typed_types(typed: &Typed<'_>, each: &mut Each<'_>) {
             match passed {
                 Passing::Fixed(fixed) => fixed.each_type(&mut |kt| each(kt.into())),
                 Passing::Type(ty) => each((*ty).into()),
-                Passing::Carried(typed) => {
-                    each(typed.lower.into());
-                    each(typed.upper.into());
-                }
                 Passing::Module(tree) => tree_types(tree, each),
                 Passing::Point(_) => {}
             }
@@ -270,7 +266,7 @@ fn typed_types(typed: &Typed<'_>, each: &mut Each<'_>) {
     for (_, contributions) in by_name.iter() {
         contributions
             .iter()
-            .for_each(|typed| static_type(typed, each));
+            .for_each(|typed| typed.each_named(each));
     }
     for (_, retype) in retypes.iter() {
         retype.each_named(each);
@@ -560,7 +556,10 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
             }
         }
         ShapeError::Type { error, at: _ } => elaboration_types(&error, each),
-        ShapeError::UnderCall { call: _, refusal } => error_types(refusal, each),
+        ShapeError::UnderCall { call: _, refusal } | ShapeError::Opaque { read: _, refusal } => {
+            error_types(refusal, each)
+        }
+        ShapeError::OpaqueUse { use_: _, at: _ } => {}
         ShapeError::Rebind {
             name: _,
             first: _,
@@ -568,6 +567,18 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
         }
         | ShapeError::ShadowsBuiltin { name: _, at: _ }
         | ShapeError::Grows { name: _, at: _ }
+        | ShapeError::ComputedType {
+            parameter: _,
+            at: _,
+        }
+        | ShapeError::BindingRead { at: _ }
+        | ShapeError::Erasing {
+            written: _,
+            binder: _,
+            hint: _,
+            at: _,
+        }
+        | ShapeError::ModuleReturn { binder: _, at: _ }
         | ShapeError::NotAGuard { at: _ }
         | ShapeError::LoneVariant { name: _, at: _ }
         | ShapeError::Unbound {
@@ -664,6 +675,12 @@ fn elaboration_types(error: &Elaboration, each: &mut Each<'_>) {
         | Elaboration::BoundOverRunBound { site: _ }
         | Elaboration::OpenAtRun { site: _ }
         | Elaboration::Unresolved { site: _, path: _ }
+        | Elaboration::Erasing {
+            written: _,
+            binder: _,
+            site: _,
+        }
+        | Elaboration::ModuleReturn { site: _ }
         | Elaboration::Unbound { name: _, site: _ } => {}
     }
 }
@@ -686,7 +703,7 @@ impl Named for Retype {
             Retype::Point(ktype) | Retype::Computed(ktype) | Retype::Fit(ktype) => {
                 each((*ktype).into())
             }
-            Retype::Keeps => {}
+            Retype::Keeps | Retype::Represented => {}
         }
     }
 }
@@ -1324,6 +1341,40 @@ impl<C, R: CloseInto<Into = C>> Close for Static<'_, C, R> {
     }
 }
 
+/// A contribution over names closes once both its ends do: to its upper end, or to `Unknown`
+/// where that is `Any` and the ends are not one type, which the call reads as the carried type.
+impl Close for Contribution<'_> {
+    fn closed(self, closer: &mut impl Closer) -> Self {
+        let Static::Rigid { value, variables } = self else {
+            return self;
+        };
+        let upper = close_parametric(closer, value.upper);
+        let lower = close_parametric(closer, value.lower);
+        match (lower, upper) {
+            (_, Ok(upper)) if upper != KType::ANY => Static::Closed(upper),
+            (Ok(lower), Ok(upper)) if lower == upper => Static::Closed(upper),
+            (Ok(_), Ok(_)) => Static::Unknown,
+            (lower, upper) => {
+                let either =
+                    |end: Result<KType, Parametric>| end.map_or_else(|end| end, Into::into);
+                Static::Rigid {
+                    value: Interval {
+                        lower: either(lower),
+                        upper: either(upper),
+                    },
+                    variables,
+                }
+            }
+        }
+    }
+}
+
+impl<'l> CloseLaying<'l> for &'l [Contribution<'l>] {
+    fn closed_laying(self, closer: &mut impl Laying<'l>) -> Self {
+        close_slice(closer, self, |each, closer| each.closed(closer))
+    }
+}
+
 impl Close for Point {
     fn closed(self, closer: &mut impl Closer) -> Self {
         match self {
@@ -1542,7 +1593,7 @@ fn closed_error<'l, C: Laying<'l>>(
                 guard: Repeated::Type(guard),
                 ..
             } => *guard = guard.closed(closer),
-            ShapeError::UnderCall { refusal, .. } => {
+            ShapeError::UnderCall { refusal, .. } | ShapeError::Opaque { refusal, .. } => {
                 let before = std::mem::replace(&mut closer.changed, false);
                 let inner = closed_error(**refusal, closer);
                 if closer.changed {

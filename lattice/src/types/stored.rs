@@ -869,6 +869,7 @@ impl<'run> Content<'run> {
                     Group {
                         names: copied(lay, group.names),
                         bounds: copied(lay, group.bounds),
+                        binding: copied(lay, group.binding),
                     },
                 ),
                 body: map(body),

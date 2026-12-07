@@ -194,7 +194,7 @@ fn a_member_a_parameter_s_parametric_signature_lacks_refuses_the_load_uncalled()
                    MODULE ints = ((LET Carrier = Number) (LET zero = 0) (LET extra = \"e\"))\n";
     assert_eq!(
         run(&format!(
-            "{counter}LET peek = (FN :{{m :Counter}} -> Any = #(m.extra))\nPRINT \"start\""
+            "{counter}LET peek = (FN :{{m :Counter}} -> Str = #(m.extra))\nPRINT \"start\""
         )),
         "load: <test>:3:40: SIG FOR ALL #{Carrier: Any} (zero: Carrier) has no member extra"
     );
@@ -202,25 +202,25 @@ fn a_member_a_parameter_s_parametric_signature_lacks_refuses_the_load_uncalled()
     // through a module the load sees whole; and through `:Module`, the argument decides.
     assert_eq!(
         run(&format!(
-            "{counter}LET zero = (FN :{{m :Counter}} -> Any = #(m.zero))\n\
-             LET carrier = (FN :{{m :Counter}} -> Any = #(m.Carrier))\n\
-             LET extra = (FN :{{m :Module}} -> Any = #(m.extra))\n\
-             LET missing = (FN :{{m :Counter}} -> Any = #(m.Missing))\n\
+            "{counter}LET zero = (FN :{{m :Counter}} -> Number = #(m.zero))\n\
+             LET carrier = (FN :{{m :Counter}} -> Type = #(m.Carrier))\n\
+             LET extra = (FN :{{m :Module}} -> Str = #(m.extra))\n\
+             LET missing = (FN :{{m :Counter}} -> Type = #(m.Missing))\n\
              PRINT (zero {{m = ints}})\nPRINT (carrier {{m = ints}})\nPRINT (extra {{m = ints}})\n\
              PRINT (missing {{m = ints}})"
         )),
         "0\nNumber\ne\nerror: SIG FOR ALL #{Carrier: Any} (zero: Carrier) WITH {Carrier = Number} \
          has no member Missing\n  in :(FN :{m :SIG FOR ALL #{Carrier: Any} (zero: Carrier)} -> \
-         Any) (missing {m = ints}) at <test>:10:7"
+         Type) (missing {m = ints}) at <test>:10:7"
     );
     // A type member a `:Module` parameter's module lacks refuses where the argument decides it.
     assert_eq!(
         run(&format!(
-            "{counter}LET missing = (FN :{{m :Module}} -> Any = #(\n  LET Ks = :(m.Missing)\n  1\n))\n\
+            "{counter}LET missing = (FN :{{m :Module}} -> Number = #(\n  LET Ks = :(m.Missing)\n  1\n))\n\
              PRINT (missing {{m = ints}})"
         )),
         "error: SIG (Carrier: Number, zero: Number, extra: Str) has no member Missing\n  \
-         in :(FN :{m :Module} -> Any) (missing {m = ints}) at <test>:7:7"
+         in :(FN :{m :Module} -> Number) (missing {m = ints}) at <test>:7:7"
     );
 }
 
@@ -235,16 +235,16 @@ fn a_module_binder_a_slot_s_signature_asks_more_of_refuses_the_load_uncalled() {
                       MODULE ints = ((LET Carrier = Number) (LET zero = 0) (LET name = \"i\"))\n";
     assert_eq!(
         run(&format!(
-            "{signatures}LET wants = (FN :{{x :Extra}} -> Any = #(x.extra))\n\
-             LET peek = (FN :{{m :Counter}} -> Any = #(wants {{x = m}}))\nPRINT \"start\""
+            "{signatures}LET wants = (FN :{{x :Extra}} -> Str = #(x.extra))\n\
+             LET peek = (FN :{{m :Counter}} -> Str = #(wants {{x = m}}))\nPRINT \"start\""
         )),
         "load: <test>:6:40: this argument is :{x :SIG FOR ALL #{Carrier: Any} (zero: Carrier)}, \
          which can never satisfy the parameters :{x :SIG (extra: Str)} of :(FN :{x :SIG (extra: \
-         Str)} -> Any)"
+         Str)} -> Str)"
     );
     assert_eq!(
         run(&format!(
-            "{signatures}LET peek = (FN :{{m :(Counter & Named)}} -> Any = #(m.extra))\n\
+            "{signatures}LET peek = (FN :{{m :(Counter & Named)}} -> Str = #(m.extra))\n\
              PRINT \"start\""
         )),
         "load: <test>:5:50: SIG (name: Str) & SIG FOR ALL #{Carrier: Any} (zero: Carrier) has no \
@@ -252,13 +252,17 @@ fn a_module_binder_a_slot_s_signature_asks_more_of_refuses_the_load_uncalled() {
     );
     assert_eq!(
         run(&format!(
-            "{signatures}LET both = (FN :{{m :(Counter & Named)}} -> Any = #(m.name))\n\
-             LET zeroed = (FN :{{m :(Counter & Named)}} -> Any = #(m.zero))\n\
+            "{signatures}LET both = (FN :{{m :(Counter & Named)}} -> Str = #(m.name))\n\
+             LET zeroed = (FN :{{m :(Counter & Named)}} -> Number = #(m.zero))\n\
              PRINT (both {{m = ints}})\nPRINT (zeroed {{m = ints}})"
         )),
         "i\n0"
     );
 }
+
+/// `SIG Zeroed`, the signature of the modules `built` builds: a type member `Zero`, pinned by
+/// `Kind`.
+const ZEROED: &str = "SIG Zeroed FOR ALL #[Kind] = #[(LET Zero = Kind)]\n";
 
 /// The module `built` a callee builds, its `Zero` at `zero`.
 fn built(zero: &str) -> String {
@@ -268,7 +272,7 @@ fn built(zero: &str) -> String {
 /// `SUBJECT`, which writes `inner` and then reads `Zero` off the module `MAKE x` builds.
 fn subject(inner: &str) -> String {
     format!(
-        "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(\n  {inner}\
+        "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(\n  {inner}\
          LET a = (MAKE x)\n  LET z :(a.Zero) = \"no\"\n  z\n)\nPRINT \"start\"\n\
          PRINT (SUBJECT 5)"
     )
@@ -280,16 +284,19 @@ fn subject(inner: &str) -> String {
 fn a_call_over_a_name_unfolds_where_the_text_selects_it() {
     let refused = "this value is Str, which can never satisfy its annotation Number";
     let nested = subject(&format!(
-        "EXPR #(MAKE e :Elt) -> Module = #(\n    {}  ",
+        "EXPR #(MAKE e :Elt) -> (Zeroed WITH {{Kind = Number}}) = #(\n    {}  ",
         built("Number")
     ));
-    assert_eq!(run(&nested), format!("load: <test>:7:3: {refused}"));
+    assert_eq!(
+        run(&format!("{ZEROED}{nested}")),
+        format!("load: <test>:8:3: {refused}")
+    );
     let quantified = format!(
-        "EXPR FOR ALL #[Tee] #(MAKE e :Tee) -> Module = #(\n  {}{}",
+        "{ZEROED}EXPR FOR ALL #[Tee] #(MAKE e :Tee) -> (Zeroed WITH {{Kind = Number}}) = #(\n  {}{}",
         built("Number").replace("\n    ", "\n  "),
         subject("")
     );
-    assert_eq!(run(&quantified), format!("load: <test>:7:3: {refused}"));
+    assert_eq!(run(&quantified), format!("load: <test>:8:3: {refused}"));
 }
 
 /// A call only a binding selects reads its result's member under each binding the load lays, so
@@ -298,46 +305,15 @@ fn a_call_over_a_name_unfolds_where_the_text_selects_it() {
 fn a_call_a_binding_selects_refuses_at_load_what_its_result_holds() {
     let refused = "this value is Str, which can never satisfy its annotation Number";
     let overloads = subject(&format!(
-        "EXPR #(BUILD e :Number) -> Module = #(\n    {}  EXPR #(BUILD e :Str) -> Module = #(\n    \
-         {}  ",
+        "EXPR #(BUILD e :Number) -> (Zeroed WITH {{Kind = Number}}) = #(\n    {}  \
+         EXPR #(BUILD e :Str) -> (Zeroed WITH {{Kind = Str}}) = #(\n    {}  ",
         built("Number"),
         built("Str")
     ))
     .replace("(MAKE x)", "(BUILD x)");
     assert_eq!(
-        run(&overloads),
-        format!("load: <test>:11:3: {refused}\n  in (SUBJECT 5) at <test>:15:7")
-    );
-}
-
-#[test]
-fn what_the_load_cannot_see_faults_at_run() {
-    let hide = "EXPR #(HIDE x :Any) -> Any = #(x)\n";
-    assert_eq!(
-        run(&format!(
-            "{hide}MODULE geometry = (LET pi = 3)\nLET g = (HIDE geometry)\nPRINT g.tau"
-        )),
-        "error: SIG (pi: Number) has no member tau"
-    );
-    assert_eq!(
-        run(&format!(
-            "{hide}{LABELS}LET p = (HIDE plain)\nPRINT (p :! HasLabel)"
-        )),
-        "error: SIG (other: Number) does not satisfy its ascription SIG (label: Str)"
-    );
-    assert_eq!(
-        run(&format!(
-            "{hide}MODULE m = (LET pick = (FN FOR ALL #[Elt] :{{x :Elt}} -> Elt = #(x)))\n\
-             LET h = (HIDE m)\nLET g :Any = h.pick\nPRINT \"read\""
-        )),
-        "error: member pick is quantified, and no type was known to instantiate it at"
-    );
-    // A value the load cannot see is no module faults where the view door refuses it.
-    assert_eq!(
-        run(&format!(
-            "{hide}SIG Shape = #[(VAL x :Number)]\nLET y = (HIDE 1)\nPRINT (y :| Shape)"
-        )),
-        "error: Number is no module to ascribe"
+        run(&format!("{ZEROED}{overloads}")),
+        format!("load: <test>:12:3: {refused}\n  in (SUBJECT 5) at <test>:16:7")
     );
 }
 
@@ -360,7 +336,7 @@ fn a_module_binder_is_exactly_the_signature_the_run_ties() {
     });
     assert_eq!(run(&format!("{source}PRINT m")), at_load);
     // A member whose static type is at most another makes the binder at most `Module`.
-    let inexact = "MODULE m = (LET x = (EVAL #(1) -> Any))";
+    let inexact = "MODULE m = (LET x = (EVAL #(1) -> (Number | Str)))";
     loaded(inexact, |program| {
         let typed = interval(program, program.shape(), "m");
         assert!(!typed.is_exact());
@@ -434,7 +410,7 @@ fn a_quantified_member_over_an_unpinned_parameter_is_instantiated_at_its_path() 
     );
     assert_eq!(
         run(&format!(
-            "{MAPPER}EXPR #(USEIT m :Mapper) -> Any = #(({wanted}) (go {{x = m.seed, y = 4}}))\n\
+            "{MAPPER}EXPR #(USEIT m :Mapper) -> Number = #(({wanted}) (go {{x = m.seed, y = 4}}))\n\
              PRINT (USEIT nums)\n\
              PRINT (USEIT (nums :| Mapper))"
         )),
@@ -442,7 +418,7 @@ fn a_quantified_member_over_an_unpinned_parameter_is_instantiated_at_its_path() 
     );
     assert_eq!(
         run(&format!(
-            "{MAPPER}EXPR #(USEIT m :Mapper) -> Any = \
+            "{MAPPER}EXPR #(USEIT m :Mapper) -> Str = \
              #(LET go :(FN :{{x :(m.Carrier), y :Number}} -> Str) = m.apply)"
         )),
         "load: <test>:3:87: :(FN FOR ALL #[Elt] :{x :Carrier y :Elt} -> Elt) has no instance \
@@ -450,7 +426,7 @@ fn a_quantified_member_over_an_unpinned_parameter_is_instantiated_at_its_path() 
     );
     assert_eq!(
         run(&format!(
-            "{MAPPER}EXPR #(USEIT m :Mapper) -> Any = #(m.apply {{x = m.seed, y = 2}})\n\
+            "{MAPPER}EXPR #(USEIT m :Mapper) -> Number = #(m.apply {{x = m.seed, y = 2}})\n\
              PRINT (USEIT nums)"
         )),
         "2"
@@ -507,7 +483,7 @@ fn a_quantified_head_is_called_through_a_view_at_each_type() {
 fn a_using_block_spreads_every_overload_at_a_key() {
     let two = "MODULE two = ((EXPR #(PICK x :Number) -> Str = #(\"number\")) \
                (EXPR #(PICK x :Str) -> Str = #(\"str\")) \
-               (EXPR #(PICK x :Any) -> Str = #(\"any\")))\n";
+               (EXPR FOR ALL #[Elem] #(PICK x :Elem) -> Str = #(\"any\")))\n";
     assert_eq!(
         run(&format!(
             "{two}PRINT (USING two SCOPE (PICK 1))\nPRINT (USING two SCOPE (PICK \"s\"))\n\
@@ -538,7 +514,7 @@ fn a_call_through_an_opaque_view_crosses_its_barrier_both_ways() {
     );
     assert_eq!(run(&source), "Carrier(1)\nCarrier(2)");
     // The load sees the view exactly, so it refuses an argument the view never sealed; through a
-    // field typed `Any`, which no binding closes, the barrier refuses it where it runs.
+    // field typed `Module`, which no binding closes, the barrier refuses it where it runs.
     assert_eq!(
         run(&format!(
             "{COUNTER}LET v = (ints :| Counter)\nPRINT (v.succ {{x = 1}})"
@@ -549,11 +525,11 @@ fn a_call_through_an_opaque_view_crosses_its_barrier_both_ways() {
     );
     assert_eq!(
         run(&format!(
-            "{COUNTER}LET call = (FN :{{b :{{v :Any}}}} -> Any = #(b.v.succ {{x = 1}}))\n\
+            "{COUNTER}LET call = (FN :{{b :{{v :Module}}}} -> Number = #(b.v.succ {{x = 1}}))\n\
              PRINT (call {{b = {{v = (ints :| Counter)}}}})"
         )),
         "error: :(FN :{x :Carrier} -> Carrier) cannot be called with :{x :Number}: it is not \
-         sealed under Carrier\n  in :(FN :{x :Carrier} -> Carrier) (b.v.succ {x = 1}) at <test>:3:41\n  in :(FN :{b :{v :Any}} -> Any) (call {b = {v = (ints :| Counter)}}) at <test>:4:7",
+         sealed under Carrier\n  in :(FN :{x :Carrier} -> Carrier) (b.v.succ {x = 1}) at <test>:3:47\n  in :(FN :{b :{v :Module}} -> Number) (call {b = {v = (ints :| Counter)}}) at <test>:4:7",
         "an argument the view never sealed"
     );
     let stepping = "SIG Stepper FOR ALL #[Carrier] = \
@@ -571,7 +547,7 @@ fn a_call_through_an_opaque_view_crosses_its_barrier_both_ways() {
     assert_eq!(
         run(&format!(
             "{COUNTER}LET v = (ints :| Counter)\n\
-             LET bump = (FN :{{}} -> Any = #(v.succ {{x = v.zero}}))\nPRINT (bump {{}})"
+             LET bump = (FN :{{}} -> (v.Carrier) = #(v.succ {{x = v.zero}}))\nPRINT (bump {{}})"
         )),
         "Carrier(1)"
     );
@@ -591,17 +567,18 @@ fn a_sealed_member_is_opaque_outside_its_view_whatever_its_bound() {
              #[(VAL zero :Carrier) (VAL succ :(FN :{{x :Carrier}} -> Carrier))]\n\
              MODULE ints = ((LET zero = 4) (LET succ = (FN :{{x :Number}} -> Number = #(x + 1))))\n\
              LET c = (ints :| Counter)\n\
-             EXPR #(USE m :Counter) -> Any = #(m.zero + 1)\n\
-             EXPR #(STEP m :Counter) -> Any = #(m.succ {{x = m.zero}})\n\
-             EXPR #(SHOW n :Number) -> Any = #(n)\n\
+             EXPR #(USE m :Counter) -> Number = #(m.zero + 1)\n\
+             EXPR FOR ALL #[Cr] #(STEP m :(Counter WITH {{Carrier = Cr}})) -> Cr = \
+             #(m.succ {{x = m.zero}})\n\
+             EXPR #(SHOW n :Number) -> Number = #(n)\n\
              SIG Plain = #[(VAL zero :Number)]\n\
              EXPR #(TAKE m :Plain) -> Number = #(m.zero + 1)\n\
-             EXPR #(PASS p :Counter) -> Any = #(TAKE p)\n{program}"
+             EXPR #(PASS p :Counter) -> Number = #(TAKE p)\n{program}"
         )
     };
     // `USE c`'s instance at `c`'s closed tree refuses the load, naming the call, worded under
     // its binding as the direct read is.
-    let refused_plus = "load: <test>:4:34: no overload of `_ + _` admits these arguments:\n  \
+    let refused_plus = "load: <test>:4:37: no overload of `_ + _` admits these arguments:\n  \
                         Carrier, which can never satisfy Number\n  in (USE c) at <test>:10:7";
     let refused_take = "no overload of `TAKE _` admits this argument:\n  SIG (Carrier: Carrier, \
                         zero: Carrier, succ: :(FN :{x :Carrier} -> Carrier)), which can never \
@@ -609,7 +586,7 @@ fn a_sealed_member_is_opaque_outside_its_view_whatever_its_bound() {
     let loaded_take = format!("load: <test>:10:7: {refused_take}");
     // Through `p :Counter`, the view is seen at `Counter` pinned at its own carrier; the layer the
     // load lays for `PASS c` refuses the load, naming the call.
-    let passed_take = "load: <test>:9:35: no overload of `TAKE _` admits this argument:\n  SIG FOR \
+    let passed_take = "load: <test>:9:38: no overload of `TAKE _` admits this argument:\n  SIG FOR \
                     ALL #{Carrier: Number} (zero: Carrier, succ: :(FN :{x :Carrier} -> Carrier)) \
                     WITH {Carrier = Carrier}, which can never satisfy SIG (zero: Number)\n  in \
                     (PASS c) at <test>:10:7";
@@ -670,11 +647,12 @@ fn an_opaque_view_of_an_opaque_view_is_built_over_its_underlying() {
     );
     assert_eq!(
         run(&source(
-            "LET call = (FN :{b :{e :Any, z :Any}} -> Any = #(b.e.succ {x = b.z}))\n\
+            "LET call = (FN FOR ALL #[Zt] :{b :{e :Module, z :Zt}} -> Number = \
+             #(b.e.succ {x = b.z}))\n\
              PRINT (call {b = {e = d, z = c.zero}})"
         )),
         "error: :(FN :{x :Carrier} -> Carrier) cannot be called with :{x :Carrier}: it is not \
-         sealed under Carrier\n  in :(FN :{x :Carrier} -> Carrier) (b.e.succ {x = b.z}) at <test>:6:49\n  in :(FN :{b :{e :Any z :Any}} -> Any) (call {b = {e = d, z = c.zero}}) at <test>:7:7"
+         sealed under Carrier\n  in :(FN :{x :Carrier} -> Carrier) (b.e.succ {x = b.z}) at <test>:6:68\n  in :(FN FOR ALL #[Zt] :{b :{e :Module z :Zt}} -> Number) (call {b = {e = d, z = c.zero}}) at <test>:7:7"
     );
 }
 
@@ -724,11 +702,11 @@ fn an_argument_crossing_a_union_slot_inwards_unseals_by_the_member_over_the_carr
     );
     assert_eq!(
         run(&format!(
-            "{source}LET call = (FN :{{b :{{w :Any}}}} -> Any = #(b.w.show {{x = 1}}))\n\
+            "{source}LET call = (FN :{{b :{{w :Module}}}} -> Number = #(b.w.show {{x = 1}}))\n\
              PRINT (call {{b = {{w = v}}}})"
         )),
         "error: :(FN :{x :(Carrier | Str)} -> Str) cannot be called with :{x :Number}: no member \
-         of its union admits it\n  in :(FN :{x :(Carrier | Str)} -> Str) (b.w.show {x = 1}) at <test>:4:41\n  in :(FN :{b :{w :Any}} -> Any) (call {b = {w = v}}) at <test>:5:7"
+         of its union admits it\n  in :(FN :{x :(Carrier | Str)} -> Str) (b.w.show {x = 1}) at <test>:4:47\n  in :(FN :{b :{w :Module}} -> Number) (call {b = {w = v}}) at <test>:5:7"
     );
 }
 
@@ -747,7 +725,7 @@ fn a_module_reading_an_outer_name_lists_it_under_over() {
     // A parameter and a local of the enclosing callable.
     let reads = |over: &str| {
         format!(
-            "EXPR #(MK p :Number) -> Any = #(\n  LET loc = 1\n  \
+            "EXPR #(MK p :Number) -> Number = #(\n  LET loc = 1\n  \
              MODULE m{over} = (LET x = (p + loc))\n  m.x\n)\nPRINT (MK 2)"
         )
     };
@@ -757,7 +735,7 @@ fn a_module_reading_an_outer_name_lists_it_under_over() {
     // A type the enclosing callable binds is listed as a value is.
     let typed = |over: &str| {
         format!(
-            "EXPR FOR ALL #[Elt] #(MK p :Elt) -> Any = #(\n  \
+            "EXPR FOR ALL #[Elt] #(MK p :Elt) -> Elt = #(\n  \
              MODULE m{over} = (LET x :Elt = p)\n  m.x\n)\nPRINT (MK 2)"
         )
     };
@@ -766,7 +744,7 @@ fn a_module_reading_an_outer_name_lists_it_under_over() {
     // A registration, by its key.
     let keyed = |over: &str| {
         format!(
-            "EXPR #(MK p :Number) -> Any = #(\n  \
+            "EXPR #(MK p :Number) -> Number = #(\n  \
              (EXPR #(HELPER z :Number) -> Number = #(z * 10))\n  \
              MODULE m{over} = (LET x = (HELPER p))\n  m.x\n)\nPRINT (MK 2)"
         )
@@ -782,7 +760,7 @@ fn a_module_reading_an_outer_name_lists_it_under_over() {
     // A name only a function nested in the body reads.
     let nested = |over: &str| {
         format!(
-            "EXPR #(MK p :Number) -> Any = #(\n  \
+            "EXPR #(MK p :Number) -> Number = #(\n  \
              MODULE m{over} = (LET f = (FN :{{}} -> Number = #(p)))\n  m.f {{}}\n)\nPRINT (MK 4)"
         )
     };
@@ -812,7 +790,7 @@ fn a_top_level_name_is_read_where_it_lives() {
 fn a_nested_module_and_an_eval_offer_fall_under_the_contract() {
     let nested = |inner: &str| {
         format!(
-            "EXPR #(MK p :Number) -> Any = #(\n  \
+            "EXPR #(MK p :Number) -> Number = #(\n  \
              MODULE outer OVER #[p] = (MODULE inner{inner} = (LET x = p))\n  outer.inner.x\n)\n\
              PRINT (MK 3)"
         )
@@ -821,8 +799,8 @@ fn a_nested_module_and_an_eval_offer_fall_under_the_contract() {
     unlisted(&nested(""), "p");
     let offered = |over: &str| {
         format!(
-            "EXPR #(RUN c :(Expression NEEDING #[y]) y :Number) -> Any = #(\n  \
-             MODULE m{over} = (LET v = (EVAL c -> Any))\n  m.v\n)\n\
+            "EXPR #(RUN c :(Expression NEEDING #[y]) y :Number) -> Number = #(\n  \
+             MODULE m{over} = (LET v = (EVAL c -> Number))\n  m.v\n)\n\
              PRINT (RUN #(\\y + 1) 4)"
         )
     };
@@ -837,7 +815,8 @@ fn a_nested_module_and_an_eval_offer_fall_under_the_contract() {
 fn a_module_in_a_quote_reads_the_code_s_holes_unlisted() {
     let run_made = |code: &str, filled: &str| {
         run(&format!(
-            "LET code = #({code})\nLET made = (EVAL {filled} -> Any)\nPRINT made.x"
+            "SIG Holds = #[(VAL x :Number)]\nLET code = #({code})\n\
+             LET made = (EVAL {filled} -> Holds)\nPRINT made.x"
         ))
     };
     assert_eq!(run_made("MODULE m = (LET x = (1 + 2))", "code"), "3");
@@ -847,7 +826,8 @@ fn a_module_in_a_quote_reads_the_code_s_holes_unlisted() {
     );
     // Code's shapes are built where it runs, so the refusal waits for the `EVAL`.
     assert_eq!(
-        run("LET code = #((LET y = 1) (MODULE m = (LET x = y)))\nEVAL code -> Any"),
+        run("LET code = #((LET y = 1) (MODULE m = (LET x = y)))\n\
+             SIG Holds = #[(VAL x :Number)]\nEVAL code -> Holds"),
         "error: <test>:1:26: `y` is read from outside this module; list it under its `OVER`, \
          as `OVER #[y]`"
     );
@@ -866,7 +846,7 @@ fn a_group_body_lists_what_it_reads_after_its_name() {
     for group in groups {
         let program = |over: &str| {
             format!(
-                "EXPR #(MK k :Number) -> Any = #(\n  {}\n  null\n)\nPRINT (MK 1)",
+                "EXPR #(MK k :Number) -> Null = #(\n  {}\n  null\n)\nPRINT (MK 1)",
                 group.replace("{over}", over)
             )
         };
@@ -882,7 +862,7 @@ fn a_type_a_contribution_reads_is_listed_too() {
     let program = |over: &str| {
         format!(
             "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str = #(\"pair\")\n\
-             EXPR FOR ALL #[Outer] #(MK a :Outer) -> Any = #(\n  \
+             EXPR FOR ALL #[Outer] #(MK a :Outer) -> Str = #(\n  \
              MODULE m OVER #[{over}] = (LET v = (PAIR a WITH a))\n  m.v\n)\nPRINT (MK 1)"
         )
     };
@@ -909,12 +889,13 @@ fn a_carrier_is_keyed_on_content() {
              MODULE other = ((LET zero = 0) \
              (LET succ = (FN :{{x :Number}} -> Number = #(x + 2))))\n\
              LET a = (ints :| Counter)\nLET b = (twin :| Counter)\nLET c = (other :| Counter)\n\
-             LET call = (FN :{{b :{{f :Any, z :Any}}}} -> Any = #(b.f {{x = b.z}}))\n\
+             LET call = (FN FOR ALL #[Zt] :{{b :{{f :(FN :{{x :(a.Carrier)}} -> (a.Carrier)), \
+             z :Zt}}}} -> (a.Carrier) = #(b.f {{x = b.z}}))\n\
              PRINT (a.Carrier == b.Carrier)\nPRINT (a.Carrier == c.Carrier)\n\
              PRINT (call {{b = {{f = a.succ, z = c.zero}}}})"
         )),
         "true\nfalse\nerror: :(FN :{x :Carrier} -> Carrier) cannot be called with \
-         :{x :Carrier}: it is not sealed under Carrier\n  in :(FN :{x :Carrier} -> Carrier) (b.f {x = b.z}) at <test>:8:49\n  in :(FN :{b :{f :Any z :Any}} -> Any) (call {b = {f = a.succ, z = c.zero}}) at <test>:11:7",
+         :{x :Carrier}: it is not sealed under Carrier\n  in :(FN :{x :Carrier} -> Carrier) (b.f {x = b.z}) at <test>:8:104\n  in :(FN FOR ALL #[Zt] :{b :{f :(FN :{x :Carrier} -> Carrier) z :Zt}} -> Carrier) (call {b = {f = a.succ, z = c.zero}}) at <test>:11:7",
         "modules of equal content share a carrier, and of other content do not"
     );
     assert_eq!(
@@ -934,7 +915,7 @@ fn a_functor_s_carrier_follows_what_its_module_captures() {
                   SIG Set FOR ALL #[Elt] = #[(VAL empty :Elt)]\n\
                   MODULE ascending = (LET compare = 1)\n\
                   MODULE descending = (LET compare = 2)\n\
-                  EXPR #(MAKESET elem :Ordered) -> Module = #(\n  \
+                  EXPR #(MAKESET elem :Ordered) -> Set = #(\n  \
                   MODULE built OVER #[elem] = (LET empty = elem.compare)\n  \
                   built :| Set\n)\n\
                   LET up = (MAKESET ascending)\nLET again = (MAKESET ascending)\n\
@@ -942,7 +923,7 @@ fn a_functor_s_carrier_follows_what_its_module_captures() {
                   PRINT (up.Elt == again.Elt)\nPRINT (up.Elt == down.Elt)";
     assert_eq!(run(source), "true\nfalse");
     let unread = "SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
-                  LET mk = (FN :{x :Any, u :Any} -> Any = #(\n  \
+                  LET mk = (FN FOR ALL #[Xt Ut] :{x :Xt, u :Ut} -> Ord = #(\n  \
                   MODULE m OVER #[x u] = (LET zero = x)\n  m :| Ord\n))\n\
                   LET a = (mk {x = 1, u = 1})\nLET b = (mk {x = 1, u = 2})\n\
                   PRINT (a.Carrier == b.Carrier)";
@@ -963,7 +944,7 @@ fn a_functor_s_carrier_follows_what_its_module_captures() {
 #[test]
 fn a_path_through_a_parameter_is_what_its_module_fits_the_declared_type_at() {
     let source = "SIG Mapper FOR ALL #[Carrier] = #[(VAL seed :Carrier)]\n\
-                  LET carrier = (FN :{p :Mapper} -> Any = #(:(p.Carrier)))\n\
+                  LET carrier = (FN :{p :Mapper} -> Type = #(:(p.Carrier)))\n\
                   MODULE plain = (LET seed = 1)\n\
                   MODULE raw = ((LET Carrier = Str) (LET seed = 2))\n\
                   PRINT (carrier {p = (plain :| Mapper)})\n\
@@ -986,9 +967,9 @@ fn a_path_through_a_parameter_reads_the_pin_of_its_declared_application() {
         format!(
             "SIG Mapper FOR ALL #[Carrier] = #[(VAL seed :Carrier)]\n\
              MODULE plain = (LET seed = 1)\n\
-             LET carrier = (FN :{{p :(Mapper WITH {{Carrier = Number}})}} -> Any = #(:(p.Carrier)))\n\
+             LET carrier = (FN :{{p :(Mapper WITH {{Carrier = Number}})}} -> Type = #(:(p.Carrier)))\n\
              PRINT (carrier {{p = plain}})\n\
-             LET keep = (FN :{{p :(Mapper WITH {{Carrier = Number}})}} -> Any = \
+             LET keep = (FN :{{p :(Mapper WITH {{Carrier = Number}})}} -> Str = \
              #((LET x :(p.Carrier) = {value}) (PRINT x)))\n\
              keep {{p = plain}}"
         )
@@ -1011,8 +992,8 @@ fn a_path_reads_through_every_pin_of_its_declared_application() {
                   MODULE two = ((LET make = (FN :{n :Number} -> Number = #(n))) \
                   (EXPR #(STEP x :Number y :Str) -> Number = #(x)) \
                   (EXPR #(STEP x :(Number | Bool) y :Number) -> (Number | Bool) = #(x)))\n\
-                  EXPR #(READER Elt :Type m :Any) -> Any = \
-                  #((LET p :(Mapper WITH {Elt = Elt}) = m) ((FN :{} -> Any = #(:(p.Carrier))) {}))\n\
+                  EXPR #(READER Elt :Type m :Module) -> Type = \
+                  #((LET p :(Mapper WITH {Elt = Elt}) = m) ((FN :{} -> Type = #(:(p.Carrier))) {}))\n\
                   PRINT (READER Number two)\n\
                   PRINT (READER Str two)";
     assert_eq!(run(source), ":(Bool | Number)\nNumber");
@@ -1028,12 +1009,12 @@ fn a_pin_over_a_callables_variable_solves_it() {
                   MODULE two = ((LET make = (FN :{n :Number} -> Number = #(n))) \
                   (EXPR #(STEP x :Number y :Str) -> Number = #(x)) \
                   (EXPR #(STEP x :(Number | Bool) y :Number) -> (Number | Bool) = #(x)))\n\
-                  EXPR FOR ALL #[Elt] #(USE x :Elt p :(Mapper WITH {Elt = Elt})) -> Any = #(Elt)\n\
+                  EXPR FOR ALL #[Elt] #(USE x :Elt p :(Mapper WITH {Elt = Elt})) -> Type = #(Elt)\n\
                   PRINT (USE 1 two)";
     assert_eq!(run(mapper), "Number");
     let source = format!(
         "{ECHO}LET c = (ints :| Counter)\n\
-         EXPR #(VIA m :Any) -> Any = #(ECHO m)\n\
+         EXPR #(VIA m :Module) -> Number = #(ECHO m)\n\
          PRINT (ECHO ints)\nPRINT (ECHO c)\nPRINT (VIA ints)"
     );
     assert_eq!(run(&source), "0\nCarrier(0)\n0");
@@ -1055,14 +1036,15 @@ fn a_value_retyped_by_its_fit_at_a_binder_solves_a_pin_over_a_variable() {
     let source = format!(
         "{ECHO}SIG Outer = #[(VAL inner :Counter)]\n\
          MODULE outer = ((LET inner = ints))\n\
-         EXPR #(HAS h :Counter) -> Any = #(ECHO h)\n\
-         EXPR #(NOTED g :Any) -> Any = #((LET a :Counter = g) (ECHO a))\n\
-         EXPR #(HELD g :Any) -> Any = #((LET m = (g :! Counter)) (ECHO m))\n\
-         EXPR #(INNER o :Outer) -> Any = #(ECHO o.inner)\n\
-         EXPR #(ARM g :Any) -> Any = #(MATCH g WITH #{{Counter: (ECHO it), _: (7)}})\n\
-         EXPR #(MAKE g :Any) -> Counter = #(g)\n\
-         EXPR #(CALLED g :Any) -> Any = #((LET n = (MAKE g)) (ECHO n))\n\
-         EXPR #(EVALED g :Any) -> Any = #((LET e = (EVAL #($g) -> Counter)) (ECHO e))\n\
+         EXPR #(HAS h :Counter) -> Number = #(ECHO h)\n\
+         EXPR #(NOTED g :Module) -> Number = #((LET a :Counter = g) (ECHO a))\n\
+         EXPR #(HELD g :Module) -> Number = #((LET m = (g :! Counter)) (ECHO m))\n\
+         EXPR #(INNER o :Outer) -> Number = #(ECHO o.inner)\n\
+         EXPR FOR ALL #[Elt] #(ARM g :Elt) -> Number = \
+         #(MATCH g WITH #{{Counter: (ECHO it), _: (7)}})\n\
+         EXPR #(MAKE g :Module) -> Counter = #(g)\n\
+         EXPR #(CALLED g :Module) -> Number = #((LET n = (MAKE g)) (ECHO n))\n\
+         EXPR #(EVALED g :Module) -> Number = #((LET e = (EVAL #($g) -> Counter)) (ECHO e))\n\
          PRINT (HAS ints)\nPRINT (NOTED ints)\nPRINT (HELD ints)\nPRINT (INNER outer)\n\
          PRINT (ARM ints)\nPRINT (ARM 1)\nPRINT (CALLED ints)\nPRINT (EVALED ints)"
     );
@@ -1074,9 +1056,9 @@ fn a_value_retyped_by_its_fit_at_a_binder_solves_a_pin_over_a_variable() {
 #[test]
 fn a_binder_pinned_in_its_own_unit_is_read_by_a_later_callable() {
     let source = format!(
-        "{ECHO}EXPR #(HELD g :Any) -> Any = \
-         #((LET m = (g :! Counter)) (LET f = (FN :{{}} -> Any = #(ECHO m))) (f {{}}))\n\
-         EXPR #(TWICE g :Any) -> Any = #((PRINT (HELD g)) (HELD g))\n\
+        "{ECHO}EXPR #(HELD g :Module) -> Number = \
+         #((LET m = (g :! Counter)) (LET f = (FN :{{}} -> Number = #(ECHO m))) (f {{}}))\n\
+         EXPR #(TWICE g :Module) -> Number = #((PRINT (HELD g)) (HELD g))\n\
          PRINT (TWICE ints)"
     );
     assert_eq!(run(&source), "0\n0");
@@ -1088,8 +1070,9 @@ fn a_binder_pinned_in_its_own_unit_is_read_by_a_later_callable() {
 #[test]
 fn a_field_read_stays_at_most_its_signature() {
     for go in [
-        "EXPR #(GO rr :{c :Counter}) -> Any = #(ECHO rr.c)\nPRINT (GO {c = ints})",
-        "EXPR #(GO b :{g :Any}) -> Any = #((LET r = {c = (b.g :! Counter)}) (ECHO r.c))\n\
+        "EXPR #(GO rr :{c :Counter}) -> Number = #(ECHO rr.c)\nPRINT (GO {c = ints})",
+        "EXPR #(GO b :{g :(Module | Number)}) -> Number = \
+         #((LET r = {c = (b.g :! Counter)}) (ECHO r.c))\n\
          PRINT (GO {g = ints})",
     ] {
         let refused = run(&format!("{ECHO}{go}"));
@@ -1101,7 +1084,9 @@ fn a_field_read_stays_at_most_its_signature() {
 /// signature, which can never fit a pin over a variable.
 #[test]
 fn a_value_retyped_in_place_stays_at_most_its_signature() {
-    let source = format!("{ECHO}EXPR #(INLINE g :Any) -> Any = #(ECHO (g :! Counter))");
+    let source = format!(
+        "{ECHO}EXPR #(INLINE b :{{g :(Module | Number)}}) -> Number = #(ECHO (b.g :! Counter))"
+    );
     let refused = run(&source);
     assert!(refused.contains("no overload of `ECHO _`"), "{refused}");
 }
@@ -1112,10 +1097,10 @@ fn a_value_retyped_in_place_stays_at_most_its_signature() {
 #[test]
 fn a_hold_in_place_beside_a_binder_of_its_operand_is_refused_at_the_load() {
     for go in [
-        "EXPR #(MIX b :{g :Any}) -> Any = \
+        "EXPR #(MIX b :{g :(Module | Number)}) -> Number = \
          #((LET g = b.g) (LET x = g) (PRINT (ECHO (g :! Counter))) (ECHO (x :! Counter)))\n\
          PRINT (MIX {g = ints})",
-        "EXPR #(BOTH b :{g :Any}) -> Any = \
+        "EXPR #(BOTH b :{g :(Module | Number)}) -> Number = \
          #((LET g = b.g) (LET m = (g :! Counter)) (PRINT (ECHO m)) (ECHO (g :! Counter)))\n\
          PRINT (BOTH {g = ints})",
     ] {
@@ -1131,7 +1116,7 @@ fn a_pin_and_a_slot_solve_one_variable_jointly() {
     let both = |argument: &str| {
         format!(
             "{ECHO}EXPR #(BOTH 1 WITH 1)\n\
-             EXPR FOR ALL #[Cr] #(BOTH elem :(Counter WITH {{Carrier = Cr}}) WITH x :Cr) -> Any \
+             EXPR FOR ALL #[Cr] #(BOTH elem :(Counter WITH {{Carrier = Cr}}) WITH x :Cr) -> Type \
              = #(Cr)\n\
              PRINT (BOTH ints WITH {argument})"
         )
@@ -1176,8 +1161,8 @@ fn a_view_of_a_view_at_its_own_exposure_is_the_view() {
 fn a_view_of_a_view_is_the_view_of_its_underlying() {
     let source = format!(
         "{VIEWED}LET a = (c :| Counter0)\nLET b = (ints :| Counter0)\n\
-         LET f = (FN :{{x :(b.Carrier)}} -> Any = #(x))\n\
-         LET g = (FN :{{x :(a.Carrier)}} -> Any = #(x))\n\
+         LET f = (FN :{{x :(b.Carrier)}} -> (b.Carrier) = #(x))\n\
+         LET g = (FN :{{x :(a.Carrier)}} -> (a.Carrier) = #(x))\n\
          PRINT (f {{x = a.zero}})\nPRINT (g {{x = b.zero}})"
     );
     assert_eq!(run(&source), "Carrier(4)\nCarrier(4)");
@@ -1208,14 +1193,14 @@ fn a_header_under_a_view_is_forgotten() {
     let over_module = format!(
         "{ord}LET plain = (nums :| Ord)\n\
          LET wide = ((nums :! (Ord WITH {{Carrier = Any}})) :| Ord)\n\
-         LET take = (FN :{{x :(plain.Carrier)}} -> Any = #(x))\n\
+         LET take = (FN :{{x :(plain.Carrier)}} -> (plain.Carrier) = #(x))\n\
          PRINT (take {{x = wide.zero}})"
     );
     assert_eq!(run(&over_module), "Carrier(4)");
     let over_view = format!(
         "{ord}LET c0 = (nums :| Ord)\n\
          LET again = ((c0 :! (Ord WITH {{Carrier = Any}})) :| Ord)\n\
-         LET take = (FN :{{x :(c0.Carrier)}} -> Any = #(x))\n\
+         LET take = (FN :{{x :(c0.Carrier)}} -> (c0.Carrier) = #(x))\n\
          PRINT (take {{x = again.zero}})\nPRINT (again.Carrier == c0.Carrier)"
     );
     assert_eq!(run(&over_view), "Carrier(4)\ntrue");
@@ -1229,7 +1214,7 @@ fn a_widening_through_a_view_is_forgotten_once_hidden_again() {
                   SIG Took FOR ALL #[Elem] = #[(VAL x :Elem)]\n\
                   MODULE nums = ((LET zero = 4) (LET x = 7))\n\
                   LET a = ((nums :| Wide) :| Took)\nLET b = (nums :| Took)\n\
-                  LET take = (FN :{x :(b.Elem)} -> Any = #(x))\n\
+                  LET take = (FN :{x :(b.Elem)} -> (b.Elem) = #(x))\n\
                   PRINT (a.Elem == b.Elem)\nPRINT (take {x = a.x})";
     assert_eq!(run(source), "true\nElem(7)");
 }
@@ -1324,10 +1309,10 @@ fn a_view_of_a_view_showing_what_its_source_hides_is_refused() {
     );
     assert_eq!(
         run(&format!(
-            "{VIEWED}LET f = (FN :{{x :Any}} -> Any = #(x :| Shown))\nPRINT (f {{x = c}}).zero"
+            "{VIEWED}LET f = (FN :{{x :Module}} -> Shown = #(x :| Shown))\nPRINT (f {{x = c}}).zero"
         )),
         "error: this view shows `zero` where its source hides it: a view of a view must hide \
-         again everything its source hides\n  in :(FN :{x :Any} -> Any) (f {x = c}) at <test>:8:7"
+         again everything its source hides\n  in :(FN :{x :Module} -> SIG (zero: Any)) (f {x = c}) at <test>:8:7"
     );
     assert_eq!(run(&format!("{VIEWED}PRINT (ints :| Shown).zero")), "4");
     let swapped = "SIG Shows FOR ALL #[Carrier] = #[(VAL a :Any) (VAL b :Carrier)]\n\
@@ -1352,7 +1337,7 @@ fn a_union_member_hides_again_whatever_its_order() {
                   LET e = (nums :| Either)\n\
                   PRINT ((e :| Either).Carrier == e.Carrier)\n\
                   LET e2 = (e :| Either2)\nLET n2 = (nums :| Either2)\n\
-                  LET take = (FN :{x :(n2.Carrier | Str)} -> Any = #(x))\n\
+                  LET take = (FN :{x :(n2.Carrier | Str)} -> (n2.Carrier | Str) = #(x))\n\
                   PRINT (take {x = e2.zero})\nPRINT (e2.Carrier == n2.Carrier)";
     assert_eq!(run(source), "true\nCarrier(4)\ntrue");
 }
@@ -1374,11 +1359,12 @@ const NESTED: &str = "SIG Inner FOR ALL #[Elem Extra] = #[(VAL one :Elem) (VAL t
 #[test]
 fn a_path_through_an_outer_binder_closes_in_a_nested_callable() {
     let nested = format!(
-        "{NESTED}EXPR #(GO u :Any) -> Any = #(\n  \
+        "{NESTED}LET i0 = v.inner\n\
+         EXPR #(GO u :Module) -> (i0.Extra) = #(\n  \
            (LET i = (u :| Outer).inner)\n  \
            (LET w = (i :| (Inner WITH {{Elem = v.Carrier}})))\n  \
-           (LET f = (FN :{{}} -> Any = #(\n    \
-             (LET take = (FN :{{x :(i.Extra)}} -> Any = #(x)))\n    \
+           (LET f = (FN :{{}} -> (i0.Extra) = #(\n    \
+             (LET take = (FN :{{x :(i.Extra)}} -> (i.Extra) = #(x)))\n    \
              (take {{x = w.two}})\n  \
            )))\n  \
            (f {{}})\n\
@@ -1395,7 +1381,7 @@ fn a_nested_module_member_is_an_opaque_view() {
     assert_eq!(run(&format!("{NESTED}PRINT v.inner.two")), "Extra(s)");
     let again = format!(
         "{NESTED}LET i = v.inner\nLET w = (i :| (Inner WITH {{Elem = v.Carrier}}))\n\
-         LET take = (FN :{{x :(i.Extra)}} -> Any = #(x))\n\
+         LET take = (FN :{{x :(i.Extra)}} -> (i.Extra) = #(x))\n\
          PRINT (w.Extra == i.Extra)\nPRINT (take {{x = w.two}})"
     );
     assert_eq!(run(&again), "true\nExtra(s)");
@@ -1436,25 +1422,25 @@ fn an_inward_re_view_is_its_own_underlying() {
     let source = "SIG Inner FOR ALL #[Elem Extra] = #[(VAL one :Elem) (VAL two :Extra)]\n\
                   SIG Outer FOR ALL #[Carrier] = #[(VAL zero :Carrier) \
                   (VAL inner :(Inner WITH {Elem = Carrier})) \
-                  (VAL first :(FN :{x :(Inner WITH {Elem = Carrier})} -> Any)) \
-                  (VAL pinned :(FN :{x :(Inner WITH {Elem = Carrier})} -> Any))]\n\
+                  (VAL first :(FN :{x :(Inner WITH {Elem = Carrier})} -> Inner)) \
+                  (VAL pinned :(FN :{x :(Inner WITH {Elem = Carrier})} -> Number))]\n\
                   MODULE parts = ((LET one = 1) (LET two = \"s\"))\n\
                   MODULE m = ((LET zero = 0) (LET inner = parts) \
-                  (LET first = (FN :{x :(Inner WITH {Elem = Number})} -> Any = \
-                  #((x :| Inner).one))) \
-                  (LET pinned = (FN :{x :(Inner WITH {Elem = Number})} -> Any = \
+                  (LET first = (FN :{x :(Inner WITH {Elem = Number})} -> Inner = \
+                  #(x :| Inner))) \
+                  (LET pinned = (FN :{x :(Inner WITH {Elem = Number})} -> Number = \
                   #((x :| (Inner WITH {Elem = Number})).one))))\n\
                   LET v = (m :| Outer)\n";
     assert_eq!(
         run(&format!(
-            "{source}PRINT (v.first {{x = v.inner}})\nPRINT (v.pinned {{x = v.inner}})"
+            "{source}PRINT (v.first {{x = v.inner}}).one\nPRINT (v.pinned {{x = v.inner}})"
         )),
         "Elem(1)\n1"
     );
     // A module built from a value the view sealed crosses in unsealed.
     assert_eq!(
         run(&format!(
-            "{source}MODULE mine = ((LET one = v.zero) (LET two = 5))\nPRINT (v.first {{x = mine}})"
+            "{source}MODULE mine = ((LET one = v.zero) (LET two = 5))\nPRINT (v.first {{x = mine}}).one"
         )),
         "Elem(0)"
     );
@@ -1494,7 +1480,7 @@ fn a_pin_over_a_sources_carrier_reads_back_onto_the_underlying() {
     assert_eq!(
         run(&format!(
             "{LISTED}{w}LET w2 = (w :| (Paired WITH {{Elem = (LIST OF v.Carrier)}}))\n\
-             LET take = (FN :{{x :(LIST OF v.Carrier)}} -> Any = #(x))\n\
+             LET take = (FN :{{x :(LIST OF v.Carrier)}} -> :(LIST OF v.Carrier) = #(x))\n\
              PRINT (take {{x = w2.pair}})\nPRINT (take {{x = v.pair}})"
         )),
         "[Carrier(1), Carrier(2)]\n[Carrier(1), Carrier(2)]"
@@ -1508,7 +1494,7 @@ fn a_pin_over_a_sources_carrier_reads_back_onto_the_underlying() {
     );
     assert_eq!(
         run(&format!(
-            "{LISTED}LET f = (FN :{{x :Any}} -> Any = \
+            "{LISTED}LET f = (FN :{{x :Module}} -> :(LIST OF v.Carrier) = \
              #((x :| (Paired WITH {{Elem = (LIST OF v.Carrier)}})).pair))\nPRINT (f {{x = v}})"
         )),
         "[Carrier(1), Carrier(2)]"
@@ -1572,7 +1558,7 @@ fn a_nested_union_pin_over_the_enclosing_carrier_seals_at_its_member() {
                   MODULE parts = ((LET one = 1))\n\
                   MODULE m = ((LET zero = 0) (LET inner = parts))\n\
                   LET v = (m :| Outer)\n\
-                  LET take = (FN :{x :(v.Carrier | Str)} -> Any = #(x))\n\
+                  LET take = (FN :{x :(v.Carrier | Str)} -> (v.Carrier | Str) = #(x))\n\
                   PRINT (take {x = v.inner.one})";
     assert_eq!(run(source), "Carrier(1)");
 }
@@ -1630,7 +1616,7 @@ fn a_member_read_through_a_signature_bound_lies_under_the_bound_s_member() {
     let has = "SIG Has = #[(VAL f :Number)]\nMODULE hm = ((LET f = 1))\nLET h :Has = hm\n";
     let program = |body: &str| {
         format!(
-            "{has}EXPR FOR ALL #{{Elt: Has}} #(GET x :Elt) -> Any = #(\n  {body}\n)\nPRINT (GET h)"
+            "{has}EXPR FOR ALL #{{Elt: Has}} #(GET x :Elt) -> Number = #(\n  {body}\n)\nPRINT (GET h)"
         )
     };
     assert_eq!(

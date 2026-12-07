@@ -139,8 +139,6 @@ const RECORDED_READINGS: &[(BuiltinShapeId, &[(usize, Reading)])] = &[
     ),
     (BuiltinShapeId::Match, &[(3, C)]),
     (BuiltinShapeId::MatchUnder, &[(3, B), (5, C)]),
-    (BuiltinShapeId::Try, &[(1, B), (3, C)]),
-    (BuiltinShapeId::Catch, &[(1, B)]),
     (BuiltinShapeId::UsingScope, &[(3, B)]),
     (BuiltinShapeId::AscribeOpaque, &[(2, B)]),
     (BuiltinShapeId::AscribeTransparent, &[(2, B)]),
@@ -149,6 +147,7 @@ const RECORDED_READINGS: &[(BuiltinShapeId, &[(usize, Reading)])] = &[
     (BuiltinShapeId::Projection, &[]),
     (BuiltinShapeId::Attribute, &[(2, L)]),
     (BuiltinShapeId::Eval, &[(3, B)]),
+    (BuiltinShapeId::EvalExcept, &[(3, B), (5, Q)]),
     (BuiltinShapeId::UsingCode, &[]),
 ];
 

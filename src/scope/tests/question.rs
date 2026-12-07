@@ -291,6 +291,7 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
                     members: 0,
                     agrees: 0,
                     split: None,
+                    opaque: None,
                 },
                 candidates: &[],
             },
@@ -302,6 +303,7 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
                 layout: ArmsLayout {
                     count: 0,
                     arriving: 0,
+                    opaque: None,
                     ranks: 0,
                     ranked: 0,
                 },

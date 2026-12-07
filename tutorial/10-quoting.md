@@ -52,7 +52,8 @@ PRINT (EVAL sum -> Str)
 error: <input>:2:7: this `EVAL`'s code returns Number, which can never satisfy its declared return Str
 ```
 
-Write `-> Any` to declare nothing. The `->` is required, as a function's is.
+Code states no result of its own, so an `EVAL` always declares one: `-> Any`
+is refused, as it is on a function. The `->` is required, as a function's is.
 
 Together, `#` and `EVAL` let you move a piece of unevaluated code through
 positions that would otherwise run it eagerly, and run it where you choose.
@@ -136,11 +137,11 @@ by a [kind of code](#what-kind-of-code-a-quote-is) — `:Expression` takes one
 statement — and is called with a quote:
 
 ```koan
-EXPR #(TWICE body :Expression) -> Any = #(
-  EVAL body -> Any
-  EVAL body -> Any
+EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(
+  EVAL body -> Ty
+  EVAL body -> Ty
 )
-TWICE #(PRINT "hi")
+TWICE #(PRINT "hi") AS Str
 ```
 
 ```text
@@ -148,11 +149,33 @@ hi
 hi
 ```
 
-`body` receives the quoted expression as a value; each `EVAL body -> Any` runs
-it. Any
+`body` receives the quoted expression as a value; each `EVAL body -> Ty` runs
+it, and checks what it returns against the type the call names after `AS`, the
+type `TWICE` returns. Any
 expression that produces a quoted-expression value fills the slot just as well
 — a name bound to a quote, or a call that returns one — because the slot takes
 a value, not a spelling.
+
+Because `TWICE` returns the type its call names, each call is typed where it
+is written: `LET n :Number = (TWICE #(1 + 2) AS Number)` is known to be a
+`Number` before the program runs, and `TWICE #(1 + 2) AS Str` fails at its
+`EVAL`. So the type after `AS` is written as a type — a type name or a `:(…)` —
+never computed by a call, and a function like `TWICE` is only ever called,
+never handed on as a value. To hand it on, wrap it in an `FN` that writes the
+type:
+
+```koan
+EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(
+  EVAL body -> Ty
+  EVAL body -> Ty
+)
+LET numbered = (FN :{body :Expression} -> Number = #(TWICE body AS Number))
+PRINT (numbered {body = #(1 + 2)})
+```
+
+```text
+3
+```
 
 Forget the `#` and the argument is an ordinary group, which would run before
 `TWICE` is ever chosen — and what it produces is the `Str` the print returns,
@@ -160,31 +183,31 @@ not code. Koan sees that when the program loads, and refuses the call before
 anything runs, so `hi` is never printed:
 
 ```koan
-EXPR #(TWICE body :Expression) -> Any = #(
-  EVAL body -> Any
-  EVAL body -> Any
+EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(
+  EVAL body -> Ty
+  EVAL body -> Ty
 )
-TWICE (PRINT "hi")
+TWICE (PRINT "hi") AS Str
 ```
 
 ```text
-error: <input>:5:1: no overload of `TWICE _` admits this argument:
+error: <input>:5:1: no overload of `TWICE _ AS _` admits these arguments:
   Str, which can never satisfy Expression
 ```
 
 The same happens to a name — its value, not its code, reaches the slot:
 
 ```koan
-EXPR #(TWICE body :Expression) -> Any = #(
-  EVAL body -> Any
-  EVAL body -> Any
+EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(
+  EVAL body -> Ty
+  EVAL body -> Ty
 )
 LET greeting = "hi"
-TWICE greeting
+TWICE greeting AS Str
 ```
 
 ```text
-error: <input>:6:1: no overload of `TWICE _` admits this argument:
+error: <input>:6:1: no overload of `TWICE _ AS _` admits these arguments:
   Str, which can never satisfy Expression
 ```
 
@@ -197,7 +220,7 @@ the code itself.
 
 Hence the rule for calling a form that takes code: **quote what must not run.**
 
-`TWICE`'s own names never reach the code it receives. `TWICE #(PRINT x)` is an
+`TWICE`'s own names never reach the code it receives. `TWICE #(PRINT x) AS Str` is an
 unbound-name error whatever `TWICE`'s scope, parameters or body declare, and
 `TWICE #(PRINT $x)` prints the caller's `x`.
 
@@ -209,9 +232,9 @@ names it offers in its type, `:(Expression NEEDING #[it])`, and an `EVAL` of
 that parameter supplies each of them as it stands where the `EVAL` is written:
 
 ```koan
-EXPR #(WITH_FIVE body :(Expression NEEDING #[it])) -> Any = #(
+EXPR #(WITH_FIVE body :(Expression NEEDING #[it])) -> Str = #(
   LET it = 5
-  EVAL body -> Any
+  EVAL body -> Str
 )
 WITH_FIVE #(PRINT \it)
 ```
@@ -284,7 +307,7 @@ supplies only the `\` names its code parameter's type lists, as an
 a function can build functions from code it is given:
 
 ```koan
-EXPR #(LIFT code :Expression) -> Any = #(
+EXPR #(LIFT code :Expression) -> :(FN :{x :Number} -> Number) = #(
   FN :{x :Number} -> Number = code
 )
 LET inc = (LIFT #(x + 1))
@@ -308,11 +331,12 @@ which of its parts run there:
 
 - A part that runs later, conditionally or never is **quoted**: a function's
   body (`FN :{x :Number} -> Number = #(x)`), unless it
-  [names code](#naming-code-as-a-functions-body), an `EXPR` head, and an
-  operator's symbol (`OP #(+) OVER …`).
+  [names code](#naming-code-as-a-functions-body), an `EXPR` head, an
+  operator's symbol (`OP #(+) OVER …`), and an `EVAL`'s
+  [`EXCEPT` block](#when-code-is-refused).
 - A part that declares, or runs once where it is written, is **bare**: the name
-  a `LET` binds, a type expression, and the body of a `MODULE`, a `GROUP`, a
-  `USING … SCOPE`, a `TRY` or a `CATCH`.
+  a `LET` binds, a type expression, and the body of a `MODULE`, a `GROUP` or a
+  `USING … SCOPE`.
 - A part that names things as data is a **container of quotes**: the arms of a
   [`MATCH`](06-pattern-matching.md), the variants of a
   [`UNION`](05-tagged-unions.md), a `FOR ALL` group, the fields `FROM` projects
@@ -378,7 +402,7 @@ LET farewell = #(PRINT "bye")
 LET steps = [greeting, farewell]
 LET both = #($..steps)
 PRINT both
-EVAL both -> Any
+EVAL both -> Str
 ```
 
 ```text
@@ -421,7 +445,7 @@ in a list literal inside the quote:
 ```koan
 LET xs = [1 2]
 LET q = #([0 ..$xs])
-PRINT (EVAL q -> Any)
+PRINT (EVAL q -> :(LIST OF Number))
 ```
 
 ```text
@@ -433,7 +457,7 @@ spliced beside it can rebind it:
 
 ```koan
 LET filled = [(#(PRINT x) USING {x = 1})]
-EVAL #((LET x = 2) $..filled) -> Any
+EVAL #((LET x = 2) $..filled) -> Str
 ```
 
 ```text
@@ -473,7 +497,7 @@ that [asks for names](#asking-for-names-a-quote-needs) takes it only once
 ```koan
 LET stmts = [#(LET x = 4), #(PRINT (x + \y))]
 LET s = #($..stmts)
-LET take = (FN :{c :(Block NEEDING #[y])} -> Any = #((LET y = 2) (EVAL c -> Any)))
+LET take = (FN :{c :(Block NEEDING #[y])} -> Str = #((LET y = 2) (EVAL c -> Str)))
 take {c = (BUILD s)}
 ```
 
@@ -486,6 +510,73 @@ need only `y`. A written quote is built where the program loads, so `BUILD` of
 it, or of code already built, returns it unchanged, and code `USING` returns is
 built too. Building code that has an error in it is not an error: the `EVAL`
 that runs it reports the error.
+
+## When code is refused
+
+An `EVAL` checks its code as it enters it, before any of the code runs. Code
+it refuses there — a name nothing binds, say — stops the program like any
+error. Write `EXCEPT #(<block>)` after the `EVAL`'s type, and the block runs in
+the `EVAL`'s place instead, its `it` the refusal: a value of the built-in
+`Fault`, whose fields you read as any record's:
+
+```koan
+LET code = #((PRINT "inside") (PRINT (4 + missing)))
+PRINT (EVAL code -> Str EXCEPT #(it.message))
+PRINT (EVAL code -> Str EXCEPT #(it.kind))
+PRINT (EVAL code -> Str EXCEPT #(it.span))
+```
+
+```text
+unbound name 'missing'
+Unbound
+{from = 2, path = [1, 1], to = 3}
+```
+
+`inside` is never printed: the block runs only where none of the code has. A
+`Fault` holds four fields:
+
+- `message` — what the refusal prints after `error: ` where nothing takes it,
+  less the position some refusals lead with;
+- `kind` — the refusal's class, one of:
+  - `Unbound` — a name nothing binds, or a `\` name the `EVAL` does not offer;
+  - `Unfilled` — a keyworded hole the code needs that `USING` did not fill;
+  - `Overlap` — definitions in the code that overlap;
+  - `Shape` — code written the wrong way, or typed wrong where the program
+    loaded it;
+- `file` — the source file the refused part was written in;
+- `span` — where the refused part lies in the code: `path` lists the part to
+  read at each level, outermost first and counted from `0`, and `from` and
+  `to` slice the code reached there, `to` excluded.
+
+`span` is a slice record, so the code read by it gives back the part it
+locates, as a `Result`:
+
+```koan
+LET code = #((PRINT "inside") (PRINT (4 + missing)))
+PRINT (EVAL code -> Str EXCEPT #(MATCH (code it.span) UNDER Result WITH #{
+  Ok: (it)
+  Error: (#(none))
+}))
+```
+
+```text
+missing
+```
+
+The `EVAL … EXCEPT` is either what the code returns or what the block does,
+so its type spans both. Once the code starts running, `EXCEPT` takes nothing:
+an error raised as it runs stops the program, as any other does:
+
+```koan
+LET code = #((PRINT "inside") (PRINT (4 + "one")))
+PRINT (EVAL code -> Str EXCEPT #("refused"))
+```
+
+```text
+inside
+error: no overload of `_ + _` admits (Number, Str)
+  in `EVAL` (EVAL code -> Str EXCEPT #("refused")) at <input>:2:7
+```
 
 ## The sigil must be glued
 

@@ -895,7 +895,9 @@ fn three_hundred_slot_shapes_intern_and_rank() {
     // 300 numbers are admitted by each, and the narrower of two ranked shapes ranks above.
     let arguments = vec![KType::NUMBER; 300];
     for declared in [written, ranked] {
-        assert!(typed::admit_by_class(&types, &scratch, declared.into(), &arguments).is_some());
+        assert!(
+            typed::admit_by_class(&types, &scratch, declared.into(), &[], &arguments).is_some()
+        );
     }
     let wide = shape(KType::ANY, &reversed);
     assert_eq!(

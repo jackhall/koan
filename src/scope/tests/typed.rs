@@ -136,7 +136,7 @@ fn the_builder_records_each_path_a_type_spells() {
     let source = "MODULE ints = (LET Carrier = Number)\n\
                   LET Alias = :(ints.Carrier)\n\
                   LET x :(ints.Carrier) = 1\n\
-                  LET f = (FN :{y :(ints.Carrier)} -> Any = #(y))\n\
+                  LET f = (FN :{y :(ints.Carrier)} -> Number = #(y))\n\
                   LET z = ints.Carrier\n\
                   LET Rec = :{v :Number}\n\
                   LET w :(Rec.v) = 1";

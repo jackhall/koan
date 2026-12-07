@@ -520,6 +520,22 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
         },
         E::UnderCall { refusal, .. } => E::UnderCall { call: at, refusal },
         E::Grows { name, .. } => E::Grows { name, at },
+        E::BindingRead { .. } => E::BindingRead { at },
+        E::Erasing {
+            written,
+            binder,
+            hint,
+            ..
+        } => E::Erasing {
+            written,
+            binder,
+            hint,
+            at,
+        },
+        E::ModuleReturn { binder, .. } => E::ModuleReturn { binder, at },
+        E::ComputedType { parameter, .. } => E::ComputedType { parameter, at },
+        E::Opaque { refusal, .. } => E::Opaque { read: at, refusal },
+        E::OpaqueUse { use_, .. } => E::OpaqueUse { use_, at },
     }
 }
 

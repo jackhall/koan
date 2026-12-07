@@ -34,7 +34,6 @@ hand.
 - [A member read through a view](member-reads-through-views.md)
 - [A module pinned at its paths however it is held](module-binder-by-hold.md)
 - [A nested projection](nested-projection.md)
-- [`Any` is opaque](opaque-any.md)
 - [The overlap check over a parametric registration](parametric-overlap.md)
 - [A scheme inside a type over an encloser's names](schemes-inside-types.md)
 - [A solve reports what it could not establish](solve-reports-what-it-could-not-establish.md)

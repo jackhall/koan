@@ -19,11 +19,12 @@ MODULE ints = ((LET zero = 0))
 MODULE strs = ((LET zero = "a"))
 MODULE outer = ((LET inner = strs))
 EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Any = #(NEEDS m.zero)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 EXPR #(ID m :Counter) -> Counter = #(m)
-EXPR #(BOX n :Number) -> Module = #(MODULE made = (LET zero = 1))
-EXPR #(BOX s :Str) -> Module = #(MODULE made = (LET zero = "hi"))
-EXPR #(PICK x :Any) -> Module = #(BOX x)
+SIG Boxed FOR ALL #[Sample] = #[(VAL zero :Sample)]
+EXPR #(BOX n :Number) -> (Boxed WITH {Sample = Number}) = #(MODULE made = (LET zero = 1))
+EXPR #(BOX s :Str) -> (Boxed WITH {Sample = Str}) = #(MODULE made = (LET zero = "hi"))
+EXPR #(PICK x :Str) -> (Boxed WITH {Sample = Str}) = #(BOX x)
 PRINT "start"
 "#;
 
@@ -41,11 +42,11 @@ fn refuses_at(program: &str, call: &str) {
 #[test]
 fn a_module_passed_through_an_alias_refuses_the_load() {
     refuses_at(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  (LET h = g)\n  (USE h)\n)\nPRINT (VIA strs)\n",
+        "EXPR #(VIA g :Counter) -> Number = #(\n  (LET h = g)\n  (USE h)\n)\nPRINT (VIA strs)\n",
         "(USE h)",
     );
     refuses_at(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  (LET h :Counter = g)\n  (USE h)\n)\n\
+        "EXPR #(VIA g :Counter) -> Number = #(\n  (LET h :Counter = g)\n  (USE h)\n)\n\
          PRINT (VIA strs)\n",
         "(USE h)",
     );
@@ -54,13 +55,13 @@ fn a_module_passed_through_an_alias_refuses_the_load() {
 #[test]
 fn a_module_passed_through_a_capture_refuses_the_load_whether_or_not_the_closure_is_called() {
     refuses_at(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  \
-         (LET f = (FN :{k :Number} -> Any = #(USE g)))\n  (f {k = 1})\n)\nPRINT (VIA strs)\n",
+        "EXPR #(VIA g :Counter) -> Number = #(\n  \
+         (LET f = (FN :{k :Number} -> Number = #(USE g)))\n  (f {k = 1})\n)\nPRINT (VIA strs)\n",
         "(USE g)",
     );
     refuses_at(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  \
-         (LET f = (FN :{k :Number} -> Any = #(USE g)))\n  (5)\n)\nPRINT (VIA strs)\n",
+        "EXPR #(VIA g :Counter) -> Number = #(\n  \
+         (LET f = (FN :{k :Number} -> Number = #(USE g)))\n  (5)\n)\nPRINT (VIA strs)\n",
         "(USE g)",
     );
 }
@@ -68,11 +69,11 @@ fn a_module_passed_through_a_capture_refuses_the_load_whether_or_not_the_closure
 #[test]
 fn a_module_passed_through_a_retype_refuses_the_load() {
     refuses_at(
-        "EXPR #(VIA g :Counter) -> Any = #(USE (g :! Counter))\nPRINT (VIA strs)\n",
+        "EXPR #(VIA g :Counter) -> Number = #(USE (g :! Counter))\nPRINT (VIA strs)\n",
         "(USE (g :! Counter))",
     );
     refuses_at(
-        "EXPR #(VIA g :Module) -> Any = #(USE g)\nPRINT (VIA strs)\n",
+        "EXPR #(VIA g :Module) -> Number = #(USE g)\nPRINT (VIA strs)\n",
         "(USE g)",
     );
 }
@@ -80,11 +81,11 @@ fn a_module_passed_through_a_retype_refuses_the_load() {
 #[test]
 fn a_module_passed_through_a_member_read_or_a_surfaced_name_refuses_the_load() {
     refuses_at(
-        "EXPR #(VIA o :Outer) -> Any = #(USE o.inner)\nPRINT (VIA outer)\n",
+        "EXPR #(VIA o :Outer) -> Number = #(USE o.inner)\nPRINT (VIA outer)\n",
         "(USE o.inner)",
     );
     refuses_at(
-        "EXPR #(VIA o :Outer) -> Any = #(USING (o :! Outer) SCOPE (USE inner))\n\
+        "EXPR #(VIA o :Outer) -> Number = #(USING (o :! Outer) SCOPE (USE inner))\n\
          PRINT (VIA outer)\n",
         "(USE inner)",
     );
@@ -93,32 +94,109 @@ fn a_module_passed_through_a_member_read_or_a_surfaced_name_refuses_the_load() {
 #[test]
 fn a_module_passed_through_a_call_that_unfolds_to_its_argument_refuses_the_load() {
     refuses_at(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  (LET h = (ID g))\n  (USE h)\n)\n\
+        "EXPR #(VIA g :Counter) -> Number = #(\n  (LET h = (ID g))\n  (USE h)\n)\n\
          PRINT (VIA strs)\n",
         "(USE h)",
     );
 }
 
-/// A module a binding gives only its carried type — a holder's, or a parameter's declared `Any` —
+/// A module a binding gives only its carried type — a holder's, or a call's declared return —
 /// passes that type, retyped as the run retypes it.
 #[test]
 fn a_module_whose_binding_gives_its_carried_type_alone_refuses_the_load() {
     refuses_at(
-        "EXPR #(MID z :Any) -> Any = #(\n  (LET first = (PICK z))\n  (USE first)\n)\n\
+        "EXPR #(MID z :Str) -> Number = #(\n  (LET first = (PICK z))\n  (USE first)\n)\n\
          PRINT (MID \"a\")\n",
         "(USE first)",
     );
     refuses_at(
-        "EXPR #(MID z :Any) -> Any = #(USE (PICK z))\nPRINT (MID \"a\")\n",
+        "EXPR #(MID z :Str) -> Number = #(USE (PICK z))\nPRINT (MID \"a\")\n",
         "(USE (PICK z))",
     );
+}
+
+/// A module passed through a slot typed at a `FOR ALL` name is traced as one passed through a
+/// signature slot is: a module the call passes there, read whole or held to a signature, a module
+/// parameter passed on into such a slot or out of one, through any number of such slots in turn,
+/// to itself, and by name, each refuses the load.
+#[test]
+fn a_module_passed_through_a_for_all_name_refuses_the_load() {
     refuses_at(
-        "EXPR #(VIA g :Any) -> Any = #(USE g)\nPRINT (VIA strs)\n",
+        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE g)\nPRINT (VIA strs)\n",
         "(USE g)",
     );
     refuses_at(
-        "EXPR #(VIA g :Any) -> Any = #(USE (g :! Counter))\nPRINT (VIA strs)\n",
+        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE (g :! Counter))\n\
+         PRINT (VIA strs)\n",
         "(USE (g :! Counter))",
+    );
+    refuses_at(
+        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE g)\n\
+         EXPR #(GO c :Counter) -> Number = #(VIA c)\nPRINT (GO strs)\n",
+        "(USE g)",
+    );
+    refuses_at(
+        "EXPR FOR ALL #[Other] #(MID p :Other) -> Number = #(USE p)\n\
+         EXPR #(VIA g :Counter) -> Number = #(MID g)\nPRINT (VIA strs)\n",
+        "(USE p)",
+    );
+    let two = "EXPR FOR ALL #[Other] #(MID p :Other) -> Number = #(USE p)\n\
+               EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(MID g)\n";
+    refuses_at(&format!("{two}PRINT (VIA strs)\n"), "(USE p)");
+    refuses_at(
+        &format!(
+            "{two}EXPR FOR ALL #[Third] #(FAR q :Third) -> Number = #(VIA q)\nPRINT (FAR strs)\n"
+        ),
+        "(USE p)",
+    );
+    refuses_at(
+        &format!("{two}EXPR #(GO c :Counter) -> Number = #(VIA c)\nPRINT (GO strs)\n"),
+        "(USE p)",
+    );
+    refuses_at(
+        "EXPR FOR ALL #[Other] #(MID p :Other n :Number) -> Number = #(\n  \
+         MATCH n WITH #{0: (USE p), Number: (MID p (n - 1))}\n)\nPRINT (MID strs 2)\n",
+        "(USE p)",
+    );
+    refuses_at(
+        "LET via = (FN FOR ALL #[Elt] :{o :Elt} -> Number = #(USE o))\nPRINT (via {o = strs})\n",
+        "(USE o)",
+    );
+}
+
+/// A value of any other type through slots typed at `FOR ALL` names in turn binds no module names
+/// there, so the use it reaches is still selected at the load.
+#[test]
+fn a_value_through_for_all_names_in_turn_is_selected_at_the_load() {
+    let ran = answered(&format!(
+        "{REFUSING}EXPR #(USE n :Number) -> Number = #(n)\n\
+         EXPR FOR ALL #[Other] #(MID p :Other) -> Number = #(USE p)\n\
+         EXPR FOR ALL #[Elt] #(VIA o :Elt) -> Number = #(MID o)\nPRINT (VIA 5)\n"
+    ));
+    assert_eq!(ran.printed, "start\n5");
+    assert!(
+        ran.selected_at_the_load("USE p"),
+        "the load makes `MID`'s instance"
+    );
+}
+
+/// A value of any other type passes nothing through a slot typed at a `FOR ALL` name, and a
+/// module passed through one runs where its callee admits it, read whole or returned.
+#[test]
+fn a_value_or_an_admitted_module_through_a_for_all_name_runs() {
+    assert_eq!(
+        super::run(
+            "MODULE strs = ((LET zero = \"a\"))\n\
+             EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)\n\
+             PRINT (KEEP 5)\nLET kept = (KEEP strs)\nPRINT (kept.zero)\n"
+        ),
+        "5\na"
+    );
+    assert_eq!(
+        super::run(&format!(
+            "{REFUSING}EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE g)\nPRINT (VIA ints)\n"
+        )),
+        "start\n0"
     );
 }
 
@@ -132,7 +210,7 @@ LET fixed = (ints :| Counter)
 MODULE outer = ((LET inner = ints))
 MODULE sealed = ((LET inner = fixed))
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #("same")
-EXPR #(CHECK m :Counter) -> Any = #(
+EXPR #(CHECK m :Counter) -> Str = #(
   (LET v = (m :| Counter))
   (SAME (v.zero) (fixed.zero))
 )
@@ -153,8 +231,8 @@ fn instanced_at_the_load(program: &str) {
 #[test]
 fn a_nested_body_passing_its_encloser_s_module_parameter_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  \
-         (LET f = (FN :{k :Number} -> Any = #(CHECK g)))\n  (f {k = 1})\n)\n\
+        "EXPR #(VIA g :Counter) -> Str = #(\n  \
+         (LET f = (FN :{k :Number} -> Str = #(CHECK g)))\n  (f {k = 1})\n)\n\
          PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
 }
@@ -162,14 +240,27 @@ fn a_nested_body_passing_its_encloser_s_module_parameter_is_instanced_at_the_loa
 #[test]
 fn a_parameter_passed_bare_at_another_closed_declared_type_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA g :Module) -> Any = #(CHECK g)\nPRINT (VIA ints)\nPRINT (VIA fixed)\n",
+        "EXPR #(VIA g :Module) -> Str = #(CHECK g)\nPRINT (VIA ints)\nPRINT (VIA fixed)\n",
+    );
+}
+
+#[test]
+fn a_parameter_passed_through_for_all_names_is_instanced_at_the_load() {
+    instanced_at_the_load(
+        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Str = #(CHECK g)\n\
+         PRINT (VIA ints)\nPRINT (VIA fixed)\n",
+    );
+    instanced_at_the_load(
+        "EXPR FOR ALL #[Other] #(MID p :Other) -> Str = #(CHECK p)\n\
+         EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Str = #(MID g)\n\
+         PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
 }
 
 #[test]
 fn a_retype_over_a_parameter_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA g :Counter) -> Any = #(CHECK (g :! Counter))\n\
+        "EXPR #(VIA g :Counter) -> Str = #(CHECK (g :! Counter))\n\
          PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
 }
@@ -177,14 +268,14 @@ fn a_retype_over_a_parameter_is_instanced_at_the_load() {
 #[test]
 fn a_member_read_out_of_a_parameter_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA o :Outer) -> Any = #(CHECK o.inner)\nPRINT (VIA outer)\nPRINT (VIA sealed)\n",
+        "EXPR #(VIA o :Outer) -> Str = #(CHECK o.inner)\nPRINT (VIA outer)\nPRINT (VIA sealed)\n",
     );
 }
 
 #[test]
 fn a_name_a_using_surfaces_from_a_parameter_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA o :Outer) -> Any = #(USING (o :! Outer) SCOPE (CHECK inner))\n\
+        "EXPR #(VIA o :Outer) -> Str = #(USING (o :! Outer) SCOPE (CHECK inner))\n\
          PRINT (VIA outer)\nPRINT (VIA sealed)\n",
     );
 }
@@ -192,7 +283,7 @@ fn a_name_a_using_surfaces_from_a_parameter_is_instanced_at_the_load() {
 #[test]
 fn a_let_bound_to_a_call_that_unfolds_to_its_argument_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  (LET h = (ID g))\n  (CHECK h)\n)\n\
+        "EXPR #(VIA g :Counter) -> Str = #(\n  (LET h = (ID g))\n  (CHECK h)\n)\n\
          PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
 }
@@ -200,7 +291,7 @@ fn a_let_bound_to_a_call_that_unfolds_to_its_argument_is_instanced_at_the_load()
 #[test]
 fn an_alias_of_a_parameter_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA g :Counter) -> Any = #(\n  (LET h = g)\n  (CHECK h)\n)\n\
+        "EXPR #(VIA g :Counter) -> Str = #(\n  (LET h = g)\n  (CHECK h)\n)\n\
          PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
 }
@@ -209,11 +300,11 @@ fn an_alias_of_a_parameter_is_instanced_at_the_load() {
 /// an `Any` member, builds: laying the graph refuses no recursion that grows.
 #[test]
 fn a_recursion_passing_a_member_of_its_parameter_to_itself_builds() {
-    let source = r#"SIG Nest = #[(VAL inner :Any)]
+    let source = r#"SIG Nest = #[(VAL inner :(Module | Number))]
 MODULE bottom = ((LET inner = 0))
 MODULE mid = ((LET inner = bottom))
 MODULE top = ((LET inner = mid))
-EXPR #(DIVE o :Nest n :Number) -> Any = #(
+EXPR #(DIVE o :Nest n :Number) -> Number = #(
   MATCH n WITH #{0: (o.inner), Number: (DIVE o.inner (n - 1))}
 )
 PRINT (DIVE top 2)
@@ -226,12 +317,12 @@ PRINT (DIVE top 2)
 /// parameter's carried and content names.
 #[test]
 fn a_member_read_out_of_a_parameter_is_passed_by_its_tree() {
-    let source = r#"SIG Leaf = #[(VAL inner :Any)]
+    let source = r#"SIG Leaf = #[(VAL inner :(Module | Number))]
 SIG Nest = #[(VAL inner :Leaf)]
 MODULE bottom = ((LET inner = 0))
 MODULE mid = ((LET inner = bottom))
-EXPR #(PEEK o :Leaf) -> Any = #(o.inner)
-EXPR #(DIVE o :Nest) -> Any = #(PEEK o.inner)
+EXPR #(PEEK o :Leaf) -> Number = #(o.inner)
+EXPR #(DIVE o :Nest) -> Number = #(PEEK o.inner)
 PRINT (DIVE mid)
 "#;
     assert_eq!(answered(source).printed, "0");

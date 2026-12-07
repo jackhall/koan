@@ -72,8 +72,8 @@ struct Admitted<'x, 'graph, 'here> {
     position: usize,
 }
 
-/// Select among `candidates`, read through `at`'s view, for operands of the types `arguments`, each
-/// solving slot reading its operand's entry of `contributed` where it holds one: each candidate
+/// Select among `candidates`, read through `at`'s view, for the operands `given` describes, each
+/// solving slot reading its operand's contribution where the load recorded one: each candidate
 /// beside the load's verdict, where an *always* one is taken as admitted. Those that admit are
 /// ranked by `elimination`, which names them by their position among `candidates`, or, where it is
 /// open, by a table of the admitted ones built here.
@@ -82,8 +82,7 @@ pub(super) fn selected<'x, 'graph, 'here>(
     candidates: impl IntoIterator<Item = (Candidate, Verdict)>,
     points: &[Points<'_>],
     elimination: Elimination<'_>,
-    arguments: &[KType],
-    contributed: &[Option<KType>],
+    given: Given<'_>,
     scratch: &'x Bump,
 ) -> Selection<'x, 'graph, 'here> {
     let types = &at.types;
@@ -100,19 +99,18 @@ pub(super) fn selected<'x, 'graph, 'here>(
             (Verdict::Always, DeclaredType::Type(_)) => Some(&[][..]),
             (Verdict::Always, DeclaredType::Scheme(_)) => {
                 let points = points.get(position).unwrap_or(&Points::NONE);
-                match pointed(points, arguments, scratch) {
+                match pointed(points, given.carried, scratch) {
                     Some(solution) => {
-                        debug_assert!(agrees(at, shape, arguments, contributed, solution));
+                        debug_assert!(agrees(at, shape, given, solution));
                         Some(solution)
                     }
-                    None => admitted_at_run(types, scratch, shape, arguments, contributed),
+                    None => admitted_at_run(types, scratch, shape, given),
                 }
             }
             _ => {
                 #[cfg(test)]
                 ADMITTED.with(|admitted| admitted.set(admitted.get() + 1));
-                let solved = solved_from(types, scratch, shape, arguments, contributed);
-                admit_by_class(types, scratch, shape, solved)
+                admitted_at_run(types, scratch, shape, given)
             }
         };
         match solution {
@@ -332,14 +330,13 @@ fn registration<'here>(callee: KValue<'_, 'here>) -> Option<Registered<'here, KT
 }
 
 /// The candidate the load selected, read at `coordinate` through `at`'s view, for operands of the
-/// types `arguments`: run without admitting, a quantified one's group solved by `points`, the
-/// load's, which a debug build checks against admitting it over `arguments` and `contributed`.
+/// operands `given` describes: run without admitting, a quantified one's group solved by `points`,
+/// the load's, which a debug build checks against admitting it over `given`.
 pub(super) fn chosen<'x, 'graph, 'here>(
     at: &Evaluation<'_, 'graph, 'here, '_, '_, '_, '_>,
     coordinate: Coordinate,
     points: &Points<'_>,
-    arguments: &[KType],
-    contributed: &[Option<KType>],
+    given: Given<'_>,
     scratch: &'x Bump,
 ) -> Selection<'x, 'graph, 'here> {
     let callee = at.view.read(coordinate);
@@ -353,18 +350,12 @@ pub(super) fn chosen<'x, 'graph, 'here>(
         .expect("a selected candidate is a builtin or a registration's function");
     let solution = match registered.shape {
         DeclaredType::Type(_) => &[][..],
-        DeclaredType::Scheme(_) => match pointed(points, arguments, scratch) {
+        DeclaredType::Scheme(_) => match pointed(points, given.carried, scratch) {
             Some(solution) => {
-                debug_assert!(agrees(
-                    at,
-                    registered.shape,
-                    arguments,
-                    contributed,
-                    solution
-                ));
+                debug_assert!(agrees(at, registered.shape, given, solution));
                 solution
             }
-            None => admitted_at_run(&at.types, scratch, registered.shape, arguments, contributed)
+            None => admitted_at_run(&at.types, scratch, registered.shape, given)
                 .expect("a selected candidate admits its call's arguments"),
         },
     };
@@ -389,17 +380,48 @@ fn pointed<'x>(points: &Points<'_>, arguments: &[KType], scratch: &'x Bump) -> O
     Some(solved?.leak())
 }
 
-/// `shape`'s group solved by admitting `arguments` where the call runs, as a candidate the load
-/// left to the call is.
+/// `shape`'s group solved by admitting the operands `given` describes where the call runs, as a
+/// candidate the load left to the call is: each variable a slot binds pinned first, at the type
+/// that slot's operand names.
 fn admitted_at_run<'x>(
     types: &Chain<'_, '_, '_, '_>,
     scratch: &'x Bump,
     shape: DeclaredType<KType>,
-    arguments: &[KType],
-    contributed: &[Option<KType>],
+    given: Given<'_>,
 ) -> Option<&'x [KType]> {
-    let solved = solved_from(types, scratch, shape, arguments, contributed);
-    admit_by_class(types, scratch, shape, solved)
+    let solved = solved_from(types, scratch, shape, given.carried, given.contributed);
+    let pins = pins(types, scratch, shape, given.named);
+    admit_by_class(types, scratch, shape, pins, solved)
+}
+
+/// What a keyworded call hands its selection, per operand: the type it carries, the load's
+/// contribution where it recorded one (empty where it recorded none), and the type it names where
+/// it is a type value.
+#[derive(Clone, Copy)]
+pub(super) struct Given<'a> {
+    pub(super) carried: &'a [KType],
+    pub(super) contributed: &'a [Option<KType>],
+    pub(super) named: &'a [Option<KType>],
+}
+
+/// What `shape`'s group is pinned to before any class, in group order: each variable a slot binds,
+/// at the type that slot's operand names (`named`). Empty for a group no slot binds.
+fn pins<'x>(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: &'x Bump,
+    shape: DeclaredType<KType>,
+    named: &[Option<KType>],
+) -> &'x [Option<KType>] {
+    let group = shape.view(types).group;
+    if group.binding.iter().all(Option::is_none) {
+        return &[];
+    }
+    scratch.alloc_slice_fill_iter(
+        group
+            .binding
+            .iter()
+            .map(|slot| slot.and_then(|slot| named.get(usize::from(slot)).copied().flatten())),
+    )
 }
 
 /// The points law's check: whether the solution the load's points give is what admitting `shape`
@@ -408,16 +430,13 @@ fn admitted_at_run<'x>(
 fn agrees(
     at: &Evaluation<'_, '_, '_, '_, '_, '_, '_>,
     shape: DeclaredType<KType>,
-    arguments: &[KType],
-    contributed: &[Option<KType>],
+    given: Given<'_>,
     solution: &[KType],
 ) -> bool {
     #[cfg(test)]
     POINTED.with(|pointed| pointed.set(pointed.get() + 1));
     let (types, scratch) = (&at.types, Bump::new());
-    let carried = scratch.alloc_slice_copy(arguments);
-    let solved = solved_from(types, &scratch, shape, carried, contributed);
-    admit_by_class(types, &scratch, shape, solved) == Some(solution)
+    admitted_at_run(types, &scratch, shape, given) == Some(solution)
 }
 
 #[cfg(test)]
@@ -522,6 +541,13 @@ pub(super) fn arguments<'graph, 'here>(
         }
     }
     for (name, index) in registered.quantifier_map.iter() {
+        // A variable a slot binds is that slot's parameter, which holds the type it names.
+        if fields
+            .iter()
+            .any(|(field, _)| *field == BinderSymbol::Type(name))
+        {
+            continue;
+        }
         let solved = TypeValue::new(writer, solution[index], types);
         fields.push((BinderSymbol::Type(name), Value::Type(solved)));
     }
@@ -531,6 +557,12 @@ pub(super) fn arguments<'graph, 'here>(
     if registered.quantifier_map.is_empty() && !solution.is_empty() {
         let names = registered.shape.view(types).group.names;
         for (name, solved) in names.iter().zip(solution) {
+            if fields
+                .iter()
+                .any(|(field, _)| *field == BinderSymbol::Type(*name))
+            {
+                continue;
+            }
             let solved = TypeValue::new(writer, *solved, types);
             fields.push((BinderSymbol::Type(*name), Value::Type(solved)));
         }

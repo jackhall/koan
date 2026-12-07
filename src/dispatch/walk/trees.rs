@@ -44,7 +44,9 @@
 //! module is the content tree its callee's parameter binds, the argument's retyped to the
 //! parameter's declared type, where the load follows it ([`followed`]): load content, or one leaf
 //! on a binder of a body on the call's lexical chain read through retypes at closed types and a
-//! chain of members.
+//! chain of members. A parameter typed at a bare `FOR ALL` name takes a module at the name's
+//! closed point, or as it is where the name is bound to the type the argument carries
+//! ([`Solved`]); the run binds its module names only where the name is a module's type.
 //! The [binding graph's fold](../../build/README.md#the-binding-graphs-text) reads those records as
 //! its calls' edges.
 //!
@@ -142,6 +144,17 @@ impl Written {
             Written::Part(site) | Written::Node(site) => site,
         }
     }
+}
+
+/// What a candidate solves a `FOR ALL` name of its group to, as [`Pass::passing`] reads it: a
+/// closed point, the type the argument at the name's one slot carries, a point over the run's
+/// names, or anything else.
+#[derive(Clone, Copy)]
+pub(super) enum Solved {
+    Closed(KType),
+    Carried,
+    Rigid(Parametric),
+    Other,
 }
 
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
@@ -978,14 +991,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// What the keyworded use `node` of the shape at `level` passes at the slots of the callable
     /// body its candidate at `coordinate` calls, written over names, where the body's registration
     /// is closed: each `FOR ALL` name's point, by its index in the candidate's group, and each
-    /// parameter's argument ([`fixed_argument`](Self::fixed_argument)), sorted by slot. A slot it
-    /// passes nothing the trace follows at is left out. `None` where it calls no such body.
+    /// parameter's argument ([`fixed_argument`](Self::fixed_argument)), sorted by slot. A parameter
+    /// typed at a bare `FOR ALL` name passes a module at what `solved` says the candidate solves
+    /// the name to ([`solved_argument`](Self::solved_argument)). A slot it passes nothing the
+    /// trace follows at is left out. `None` where it calls no such body.
     pub(super) fn passing(
         &mut self,
         level: usize,
         node: &'graph KExpression<'graph>,
         coordinate: Coordinate,
         site: Site,
+        solved: &dyn Fn(usize) -> Solved,
     ) -> Option<(Segment, BumpVec<'p, (Slot, Passing<'o>)>)> {
         // Content is passed only where the registration is closed.
         let Some((callee, names, quantifier_map, true)) = self.selected_body(level, coordinate)
@@ -1008,15 +1024,82 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let Some((slot, _)) = callee.slot(*name) else {
                 continue;
             };
+            // A type parameter whose slot binds a variable of the group is passed as its point.
+            if passing.iter().any(|(passed, _)| *passed == slot) {
+                continue;
+            }
             // The mapping is the load's alone: it marks nothing.
-            let declared = (params.and_then(|params| params.get(name.symbol())))
-                .and_then(|declared| judge::static_of(self.types, declared));
-            if let Some(passed) = self.fixed_argument(level, part, declared, site) {
+            let Some(declared) = params.and_then(|params| params.get(name.symbol())) else {
+                continue;
+            };
+            let passed = match judge::static_of(self.types, declared) {
+                Some(closed) => self.fixed_argument(level, part, Some(closed), site),
+                None => (self.group_index(callee, quantifier_map, declared))
+                    .and_then(|at| self.solved_argument(level, part, solved(at), site)),
+            };
+            if let Some(passed) = passed {
                 passing.push((slot, passed));
             }
         }
         passing.sort_by_key(|(slot, _)| *slot);
         Some((callee.segment(), passing))
+    }
+
+    /// The index in the candidate's group, by `quantifier_map`, of `declared`, a parameter type of
+    /// `callee`'s that is a bare `FOR ALL` name of its function type's group: `None` for any other
+    /// type.
+    fn group_index(
+        &self,
+        callee: &'graph BodyShape<'graph>,
+        quantifier_map: ShapeGroupMap<'o>,
+        declared: Parametric,
+    ) -> Option<usize> {
+        let TypeNode::Quantified { index, .. } = judge::own_variable(self.types, declared) else {
+            return None;
+        };
+        let Static::Closed(callable) = self.callable_of(callee) else {
+            return None;
+        };
+        let (name, _) = (callable.quantifier_map.iter()).find(|(_, at)| *at == index)?;
+        quantifier_map.get(name)
+    }
+
+    /// What the argument `part`, in a use in the shape at `level` at `site`, passes at a parameter
+    /// typed at a bare `FOR ALL` name the candidate solves as `solved` says: at a closed point, what
+    /// it passes at that declared type ([`fixed_argument`](Self::fixed_argument)); at the type the
+    /// argument carries, or at the caller's own `FOR ALL` name where the argument is a parameter
+    /// typed at that name passed bare, its own tree, which the frame retypes to the type it carries
+    /// already, wherever its static type may be a module's; else nothing. A run binds the
+    /// parameter's module names only where the name is bound to a module's type.
+    fn solved_argument(
+        &mut self,
+        level: usize,
+        part: &'graph ExpressionPart<'graph>,
+        solved: Solved,
+        site: Site,
+    ) -> Option<Passing<'o>> {
+        match solved {
+            Solved::Closed(point) => self.fixed_argument(level, part, Some(point), site),
+            Solved::Carried | Solved::Rigid(_) => {
+                let at = self.chain[level].shape.site(part);
+                let typed = self.part_type(level, at)?;
+                if judge::static_of(self.types, typed.upper)
+                    .is_some_and(|closed| closed.kind_of(self.types) != KKind::Signature)
+                {
+                    return None;
+                }
+                let tree = self.part_tree(level, part).ok()?;
+                if let Solved::Rigid(point) = solved
+                    && (typed.lower != point || typed.upper != point)
+                    && !self.passed_at_own_name(level, tree, point)
+                {
+                    return None;
+                }
+                followed(self.types, self.shapes, tree)
+                    .then(|| Passing::Module(resident(self.lay, tree)))
+            }
+            Solved::Other => None,
+        }
     }
 
     /// Record what the keyworded use `node` of the shape at `level`, which selected `coordinate`
@@ -1030,15 +1113,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         coordinate: Coordinate,
         site: Site,
     ) {
-        let Some((callee, passing)) = self.passing(level, node, coordinate, site) else {
+        let points = self.selection_at(level, site);
+        let solved = |at: usize| match points.and_then(|points| points.points.get(at).copied()) {
+            Some(Point::Closed(point)) => Solved::Closed(point),
+            Some(Point::Carried(_)) => Solved::Carried,
+            Some(Point::Rigid(point)) => Solved::Rigid(point),
+            None => Solved::Other,
+        };
+        let Some((callee, passing)) = self.passing(level, node, coordinate, site, &solved) else {
             return;
         };
-        let points = self.selection_at(level, site);
         let mut passes = BumpVec::with_capacity_in(passing.len(), self.scratch);
         for (slot, passed) in passing.iter() {
             let point = match *passed {
                 Passing::Point(at) => points.and_then(|points| points.points.get(at as usize)),
-                Passing::Fixed(_) | Passing::Type(_) | Passing::Carried(_) | Passing::Module(_) => {
+                Passing::Fixed(_) | Passing::Type(_) | Passing::Module(_) => {
                     passes.push((*slot, *passed));
                     continue;
                 }
@@ -1104,6 +1193,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let scratch = self.scratch;
         let mut passing = BumpVec::new_in(scratch);
+        let mut points = BumpVec::new_in(scratch);
         if let DeclaredType::Scheme(_) = callable.ktype {
             for (name, index) in callable.quantifier_map.iter() {
                 let Some((slot, _)) = callee.slot(BinderSymbol::Type(name)) else {
@@ -1118,6 +1208,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         })
                         .map(|interval| interval.upper),
                 };
+                points.push((index, point));
                 if let Some(at) = point.and_then(|point| self.fixed_point(level, point)) {
                     passing.push((slot, Passing::Fixed(at)));
                 }
@@ -1132,17 +1223,34 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 continue;
             }
             // The trace is the load's alone: it marks nothing.
-            let declared = (params.and_then(|params| params.get(name.symbol())))
-                .and_then(|declared| judge::static_of(self.types, declared));
+            let own = params.and_then(|params| params.get(name.symbol()));
+            let declared = own.and_then(|declared| judge::static_of(self.types, declared));
             // Past a header the frame binds a module once retyped to the type the header shows,
             // and solves a type written over names only then, so only a type the text fixes
             // passes.
             let passes = |at: &Passing<'_>| match at {
                 Passing::Fixed(_) => true,
-                Passing::Type(_) | Passing::Carried(_) | Passing::Module(_) => !headed,
+                Passing::Type(_) | Passing::Module(_) => !headed,
                 Passing::Point(_) => false,
             };
-            if let Some(passed) = self.fixed_argument(level, value, declared, site)
+            // A field typed at a bare `FOR ALL` name passes as its solved point says.
+            let quantified = match own.map(|own| judge::own_variable(self.types, own)) {
+                Some(TypeNode::Quantified { index, .. }) if declared.is_none() => Some(index),
+                _ => None,
+            };
+            let passed = match quantified {
+                Some(index) => {
+                    let point = (points.iter()).find(|(at, _)| *at == index);
+                    let solved = match point.and_then(|(_, point)| *point) {
+                        Some(point) => judge::static_of(self.types, point)
+                            .map_or(Solved::Rigid(point), Solved::Closed),
+                        None => Solved::Other,
+                    };
+                    self.solved_argument(level, value, solved, site)
+                }
+                None => self.fixed_argument(level, value, declared, site),
+            };
+            if let Some(passed) = passed
                 && passes(&passed)
             {
                 passing.push((slot, passed));
@@ -1198,9 +1306,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// What the argument `part`, in a use in the shape at `level` at `site`, passes at a parameter
-    /// of the closed declared type `declared`: at one declared `Any`, the type it carries
-    /// ([`carried_argument`](Self::carried_argument)), or a module's content tree, which its frame
-    /// binds as it is; a `FOR ALL` name or `:Type` parameter of the
+    /// of the closed declared type `declared`: a `FOR ALL` name or `:Type` parameter of the
     /// callable owning the shape, named bare, at that same closed declared type, passed on; a type
     /// value, closed or written over names; or, at a signature, the module's content tree
     /// ([`passed_tree`](Self::passed_tree)). `None` for anything else, and where `declared` is not
@@ -1214,12 +1320,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Option<Passing<'o>> {
         let (types, shape) = (self.types, self.chain[level].shape);
         let declared = declared?;
-        let module = (self.part_type(level, shape.site(part)))
-            .and_then(|typed| judge::static_of(types, typed.upper))
-            .is_some_and(|closed| closed.kind_of(types) == KKind::Signature);
-        if declared == KType::ANY && !module {
-            return self.carried_argument(level, part);
-        }
         if let Some(slot) = self.shapes.passed_parameter(shape, part) {
             let owner = self.shape_at(self.shapes.owner(shape.segment()));
             if let BinderSymbol::Type(_) = owner.slot_name(slot) {
@@ -1234,7 +1334,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Some(Static::Rigid { value, .. }) => return Some(Passing::Type(value)),
             Some(Static::Unknown) | None => {}
         }
-        if declared != KType::ANY && declared.kind_of(types) != KKind::Signature {
+        if declared.kind_of(types) != KKind::Signature {
             return None;
         }
         let tree = self.passed_tree(level, part, declared, site)?;
@@ -1242,8 +1342,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The content tree the module argument `part`, in a use in the shape at `level` at `site`,
-    /// binds its callee's parameter of the closed declared type `declared`, a signature or `Any`,
-    /// to: its own tree — a
+    /// binds its callee's parameter of the closed declared type `declared`, a signature, to: its
+    /// own tree — a
     /// part held in place's, its holder's — retyped to `declared` as the callee's frame retypes
     /// it, where the load follows it ([`followed`]). A parameter of a callable passed bare at its
     /// own declared type is left bare: a retype to the type it is already retyped to is none.
@@ -1285,6 +1385,44 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
     }
 
+    /// Whether `tree`, read in the shape at `level`, is a bare leaf on a parameter of the callable
+    /// owning the shape typed at the bare `FOR ALL` name `point` is: a frame retyping it to `point`
+    /// retypes it to the type its own frame retyped it to.
+    fn passed_at_own_name(&self, level: usize, tree: Tree<'o>, point: Parametric) -> bool {
+        let Some(Fixed::Passed(name_slot)) = self.fixed_point(level, point) else {
+            return false;
+        };
+        let Tree::Leaf(Leaf::Bound {
+            binder:
+                Binder {
+                    body,
+                    at: BinderAt::Slot(slot),
+                },
+            chain: [],
+            within: None,
+            ..
+        }) = tree
+        else {
+            return false;
+        };
+        let owner = self.shape_at(self.shapes.owner(self.chain[level].shape.segment()));
+        if body != owner.segment() || owner.position_of(slot) != Position::PARAMETER {
+            return false;
+        }
+        let Static::Closed(callable) = self.callable_of(owner) else {
+            return false;
+        };
+        let declared = (self.parameter_types(owner))
+            .and_then(|params| params.get(owner.slot_name(slot).symbol()));
+        let Some(TypeNode::Quantified { index, .. }) =
+            declared.map(|declared| judge::own_variable(self.types, declared))
+        else {
+            return false;
+        };
+        (callable.quantifier_map.iter())
+            .any(|(name, at)| at == index && BinderSymbol::Type(name) == owner.slot_name(name_slot))
+    }
+
     /// The closed declared type of the parameter `tree` is a bare leaf on, where its callable's
     /// type is closed.
     fn own_declared(&self, tree: Tree<'o>) -> Option<KType> {
@@ -1313,30 +1451,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         judge::static_of(self.types, own)
     }
 
-    /// What the argument `part`, read in the shape at `level`, passes at a parameter declared
-    /// `Any`, the name of the type its value carries: its static type, closed or written over
-    /// names, which is that type where a binding makes it exact. `None` for a type value or a
-    /// module, whose frame binds no such type: a module's static type is the signature it shows,
-    /// not the type it carries.
-    fn carried_argument(
-        &mut self,
-        level: usize,
-        part: &'graph ExpressionPart<'graph>,
-    ) -> Option<Passing<'o>> {
-        let (types, shape) = (self.types, self.chain[level].shape);
-        if self.type_value(level, part).is_some() {
-            return None;
-        }
-        let typed = self.part_type(level, shape.site(part))?;
-        let module = judge::static_of(types, typed.upper)
-            .is_some_and(|closed| closed.kind_of(types) == KKind::Signature);
-        let type_valued = matches!(judge::own_variable(types, typed.upper), TypeNode::OfKind(_));
-        (!module && !type_valued).then_some(Passing::Carried(typed))
-    }
-
     /// The type the type value `part`, read in the shape at `level`, names, closed or written over
     /// names: `None` for any other part.
-    fn type_value(
+    pub(super) fn type_value(
         &self,
         level: usize,
         part: &'graph ExpressionPart<'graph>,
@@ -1548,22 +1665,26 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
 }
 
 /// Whether the binder at `slot` of `shape` keeps the scheme of the quantified callable it births,
-/// which is then born quantified: a registration, or a `MODULE` or `GROUP` body's plain `LET`.
+/// which is then born quantified: a registration, or a plain `LET` but the last statement of a
+/// callable body, an arm or a quote's code, which is an instance site, as the walk's `bound` reads
+/// it.
 fn keeps_scheme(shape: &BodyShape<'_>, slot: Slot) -> bool {
     if shape.registration(slot).is_some() {
         return true;
     }
-    shape.kind() == ShapeKind::Module
-        && shape
-            .position_of(slot)
-            .statement_index()
-            .is_some_and(|index| {
-                shape.body()[index]
-                    .cache()
-                    .builtin_shape()
-                    .map(|form| form.id)
-                    == Some(crate::parse::BuiltinShapeId::LetValue)
-            })
+    let Some(index) = shape.position_of(slot).statement_index() else {
+        return false;
+    };
+    let plain = shape.body()[index]
+        .cache()
+        .builtin_shape()
+        .map(|form| form.id)
+        == Some(crate::parse::BuiltinShapeId::LetValue);
+    let tail = matches!(
+        shape.kind(),
+        ShapeKind::Callable | ShapeKind::Block | ShapeKind::Code
+    ) && index + 1 == shape.body().len();
+    plain && !tail
 }
 
 /// Whether the load follows `tree`, a module's content tree a call passes: one whose term over the

@@ -10,7 +10,7 @@ but a union the *argument* carries at a contravariant position is tried member
 by member in the order the union stores them, and the first member that admits
 keeps its contributions (`under_carried` in
 [unify.rs](../../lattice/src/types/unify.rs)). Under
-`EXPR FOR ALL #[Elt] #(KAA f :(FN :{x :(LIST OF Elt)} -> Null)) -> Any`, a
+`EXPR FOR ALL #[Elt] #(KAA f :(FN :{x :(LIST OF Elt)} -> Null)) -> Str`, a
 function over `(LIST OF Number) | (LIST OF Str)` solves `Elt` to `Number`, and
 one over `(LIST OF Bool) | (LIST OF Str)` to `Bool`. Each answer is one the call
 admits, but which one a program gets turns on handle order, by keyword and by
@@ -22,7 +22,7 @@ name alike — so on how the program is spelled: with two `NEWTYPE`s `Apple` and
 A pin is solved from both sides, so a declared union inside one ties wherever
 the pin sits, and a binder holding such a tie is refused as `TiedUnion` even
 under a function's parameter list, where a union outside a pin is taken whole:
-`EXPR FOR ALL #[Elt Key] #(F f :(FN :{x :(S WITH {P = (Elt | Key)})} -> Null)) -> Any`
+`EXPR FOR ALL #[Elt Key] #(FF f :(FN :{x :(S WITH {P = (Elt | Key)})} -> Null)) -> Str`
 over `SIG S FOR ALL #[P] = #[(VAL v :P)]` does not declare.
 
 **Acceptance criteria.**

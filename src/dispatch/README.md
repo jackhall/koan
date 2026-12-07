@@ -22,9 +22,9 @@ quotes, splices composed where a quote is born, `EVAL`, `USING` and `BUILD`
 over code — the last two, over composed code, in a one-step frame under its
 composition, where its shape lies — modules —
 a `MODULE` or `GROUP` binder, `:!` and `:|`, a member read and
-`USING … SCOPE` — `MATCH`, `TRY` and `CATCH`, and faults, caught
-([catching](#catching)) or not. A node dispatch has no reading for is a
-fault.
+`USING … SCOPE` — `MATCH`, and faults, which stop the program, save the
+refusal an `EVAL … EXCEPT` hands its block ([catching](#catching)). A node
+dispatch has no reading for is a fault.
 
 ## What a node is
 
@@ -79,7 +79,9 @@ never the parse — as one of:
 - an **`EVAL`** `<code> -> <Type>`: the operand, evaluated, run as code
   ([below](#running-code)) in a frame owing the type its type part denotes —
   read as an ascription's is — as a called frame owes its return. An operand
-  that is no code is a fault;
+  that is no code is a fault. Written `EVAL <code> -> <Type> EXCEPT #(<block>)`,
+  it runs the block in its place where the frame's entry refuses the code,
+  entered on the refusal's `Fault` value ([catching](#catching));
 - a **`USING <module> SCOPE <body>`**: the operand, evaluated, and the body run
   as a block [entered on the module](../knot/module/README.md#entering-a-using--scope-block),
   each surfaced name bound to the member it names and each surfaced key to the
@@ -89,12 +91,6 @@ never the parse — as one of:
   `MATCH <scrutinee> UNDER <union> WITH <arms>`: the scrutinee, evaluated,
   selecting one arm, which runs as a block entered on its `it`
   ([matching](#matching)); its value is the arm's;
-- a **`TRY <body> WITH <arms>`**: the body run as a block; its value is the
-  body's, or, where the body faults with a kind an arm takes, that arm's, run
-  as a block entered on the fault's `Error` record value
-  ([catching](#catching));
-- a **`CATCH <body>`**: the body run as a block; its value is `Result.Ok` of
-  the body's, or `Result.Error` of the `Error` its fault makes;
 - a **bucket declaration**, whose value is `null`;
 - a **keyworded call**: a node the shape holds a candidate list for;
 - an **application** `(head argument)`: a construction when the head is a type —
@@ -114,7 +110,10 @@ never the parse — as one of:
   `Error` holds the first that fails. Code reads as a list of its root's parts
   ([splicing](../scope/README.md#splicing)): an index reads one part as code, a
   group part as the node it wraps, and a slice the node of exactly those parts,
-  each an unbuilt code view.
+  each an unbuilt code view. A slice record naming `path`, a list of indices,
+  reads code at each index in turn, outermost first, and slices what it
+  reaches, so a `Fault`'s `span` reads the code it locates
+  ([catching](#catching)); `Error` holds a `path` index the code lacks.
 
 A part a node needs is read in place when it is a literal, a name or a quote,
 and otherwise asked for: evaluated above the node on the cell's
@@ -272,8 +271,11 @@ candidate or every one is closed. Its winner is selected, and the call runs it
 without admitting or ranking ([`chosen`](select.rs)), a quantified candidate
 reading the **points** the load solved its group to — closed, rigid over the
 run's lexical variables, or an argument's carried type — rather than solving
-again; a use none of whose candidates ranks first refuses the load as an
-ambiguity. Any other call admits its *maybe* candidates, takes each *always*
+again. A variable's point is an argument's carried type only where that
+argument's slot solves it alone: the variable is the slot's whole type, and no
+other slot of its class or an earlier one names it, since admission solves a
+variable jointly at the first class naming it. A use none of whose candidates
+ranks first refuses the load as an ambiguity. Any other call admits its *maybe* candidates, takes each *always*
 one as admitted, its points read as a selected one's are, ranks as above, and
 chooses what selection over the full list would: a law holds every subset of
 a recorded table to the lattice's own elimination. Several rigid candidates are ranked at
@@ -503,8 +505,6 @@ fixed:
   refuses the load as `SIG (pi: Number) has no member tau`;
 - a `MATCH` spans the static types of the arms the load keeps
   ([matching](#matching)), and is `Never` over a scrutinee that is `Never`;
-- a `TRY` spans its body's static type and its kept arms', and a `CATCH` is
-  `Result` applied at its body's and `Error` ([catching](#catching));
 - a call in tail position is typed as any other call: its node never finishes,
   since the frame it tails into returns at the enclosing contract, so no
   carried type is read against it;
@@ -516,6 +516,10 @@ fixed:
   `EXPR #(GET r :{a :Number}) -> :{} = #(#[b] FROM r)` refuses the load. Over a
   list the load cannot read, `FROM` is at most `:{}`, and the run restamps its
   record value at the projection of the record value's carried type;
+- an `EVAL <code> -> <Type> EXCEPT #(<block>)` spans the static type the `EVAL`
+  has without its block and the block's, as a `MATCH` spans its arms', the
+  block typed as a block entered with `it` exactly at `Fault`
+  ([catching](#catching));
 - an `EVAL <code> -> <Type>` is its declared return as a registration's call
   is: exactly `<Type>` where the retype makes it so, since the run retypes its
   value to it, and at most `<Type>` otherwise. An operand whose static type is
@@ -1373,11 +1377,27 @@ load's ranking and the run's both read.
 **`it` is the scrutinee retyped to its guard**, as a parameter is to its
 declared type: at a type guard's type, at a value guard's scalar type, which
 the scrutinee already carries, and under a label the variant's payload retyped
-to the variant's representation. Under `_` it is the scrutinee unchanged —
+to the variant's representation. A clause that is a family with nothing
+applied, as `UNDER Option` is, names the family alone, and the representation
+is read off the application the label reads in the upper end of the
+scrutinee's static type: that end itself, or its member the label names where
+it is a union of applications. `it` is exact only where the lower end is that
+same application, since a lower end bounds the application a scrutinee carries
+and not its payload: over `o` from `LET o = (Option.Some 2)`, at least
+`Some {Elem = Number}` and at most `Option {Elem = Number}`, `Some`'s `it` is
+exactly `Number`, and over
+`r :(Result {Ok = Okay, Error = Bad})` under `FOR ALL` names, `Ok`'s is at
+most `Okay`. A scrutinee whose static type erased the
+payload, as a slot `r :Result` does, or one the load knows nothing of, reads
+it at the family's bounds, [opaque](#erasing-types). A clause written as an
+application types `it` at the application's payload. Under `_` it is the
+scrutinee unchanged —
 under `UNDER`, its payload — at most the union of the representations of the
 variants no label names. The load types each arm as a block entered with its
 `it` at that interval, which it also keeps at the arm's site, and the run
-re-stamps `it` at the type the load closed.
+re-stamps `it` at the type the load closed: under a bare family clause read
+off an application, at the representation of the application the scrutinee
+carries.
 
 **The load narrows the arms** ([`walk/arms.rs`](walk/arms.rs)) against the
 scrutinee's static type, as [static selection](#selection) narrows a keyworded
@@ -1476,7 +1496,8 @@ composition, found by the code's syntax digest; and the facts waiting on a
 `$` name or a `\` mark are decided at the frame's entry, in its activation,
 an overlap among them included. A refusal — an overlap, the code shape's own
 error or its typing refusal, an unbound name or a required keyworded hole —
-is a fault.
+is a fault, raised before any of the code runs, or, under `EXCEPT`, the value
+its block is entered on ([catching](#catching)).
 The frame owes `<Type>` — the type the type part denotes, read as an
 ascription's is — as a called frame owes its return: its value is checked
 against it and retyped to it, and a tail in the code hands the contract on
@@ -1487,9 +1508,10 @@ that is no code is a fault, `` Number is not code for `EVAL` to run ``.
 ## Errors
 
 A refusal while a program runs is a [fault](../program/README.md#faults-and-output):
-one of a closed set of kinds, each carrying the fields its message renders from
-when it is printed or caught, and an uncaught one ends the program with
-`error: <message>` and its trace. The kinds and their wording are
+one of a closed set of kinds, each carrying the fields its message renders
+from, and it ends the program with `error: <message>` and its trace: no
+expression shape catches a fault raised as code runs
+([catching](#catching)). The kinds and their wording are
 [`scope`'s](../scope/README.md#faults), beside the load's refusals; the run
 raises these:
 
@@ -1542,110 +1564,53 @@ to the run there, it refuses.
 
 ## Catching
 
-`TRY <body> WITH <arms>` and `CATCH <body>` are where a fault becomes a koan
-value. Each runs its body as a block of its own, pushed above its node on the
-cell's evaluation stack, so the body's fault reaches the `TRY` or `CATCH` as the block's result rather than
-the enclosing frame: the body is never in tail position
-([three tiers](../scope/README.md#three-tiers)), and no call in it hops out
-past its catcher. A body that yields a value yields it: a `TRY` finishes with
-the value, and a `CATCH` with `Result.Ok` of it.
+`EVAL <code> -> <Type> EXCEPT #(<block>)` is the one place a refusal becomes a
+koan value. What its block takes is the refusal the frame's entry makes of the
+code itself ([running code](#running-code)): an unbound name or a `\` name the
+`EVAL` does not offer, a required keyworded hole left unfilled, an overlap,
+the code shape's own error or its typing refusal. The entry decides it before
+any of the code runs, so a block that runs knows the code printed, bound and
+called nothing. Where the entry refuses nothing, the `EVAL` runs as one
+written without `EXCEPT` does, and a fault raised once its code runs — in the
+code or in a call beneath it — is not the block's: it stops the program as
+any fault does.
 
-**The value is the builtin union `Error`**, one variant per fault kind, each
-named as its [`FaultKind`](../scope/README.md#faults) is, over a record type of
-the kind's fields beside two every variant has: `message`, the `Str` an
-uncaught fault prints after `error: `, and `frames`, the lines its trace prints
-— merged as they print, innermost first — each a record value at
-`{callee :Str, call :Str, at :Str, count :Number}`: the callee as the line
-names it, `` `EVAL` `` for an `EVAL` frame, the call as written, its
-`path:line:col`, and the frames the line counts. A kind's own fields map one
-to one:
+**The value is a `Fault`**, a builtin nominal over the record type
+`:{message :Str, kind :Str, file :Str, span :{path :(LIST OF Number), from :Number, to :Number}}`,
+its fields read as any nominal's over a record type are. `message` is the text
+the refusal prints after `error: ` where no block takes it, less the source
+position some refusals lead with, and `file` is the path of the source file
+the refused part was written in, as that position spells it. `kind` is a `Str`
+naming the refusal's class, one of a small closed set:
 
-- a field naming what a value at the raise carries holds that value, at `Any`,
-  so a read of it is [opaque](#erasing-types): a handler prints it, builds it
-  into a value or hands it on at a `FOR ALL` name, and reads nothing off it;
-- a type the program wrote or declared — an ascription, an annotation, a
-  return, a union clause — is a type value, at `Type`, or at `Type | Null`
-  where it may be absent, `null` there;
-- a name, a key or a node is a `Str`, worded as the message words it, and a
-  count a `Number`;
-- a function type named without its function at hand, a return miss's callee,
-  is a `Str` as a trace line names it, since a quantified type is no type
-  value;
-- a refusal a lower layer reports adds no field, its wording being `message`'s,
-  save a name every one of its kinds carries.
-
-Its variants are not parameterized, so a field whose type varies with the
-refusal, such as a rejected key, is `Any`. Every field declared `Any`, and each
-element of `arguments`, is read opaque. Beside `message` and `frames`:
-
-| Variant | Fields |
+| `kind` | The entry refused |
 |---|---|
-| `NoOverload` | `key :Str`, `arguments :(LIST OF Any)` |
-| `AmbiguousOverloads` | `key :Str`, `arguments :(LIST OF Any)`, `count :Number` |
-| `NoArm` | `scrutinee :Any`, `union :(Type \| Null)` |
-| `AmbiguousArms` | `scrutinee :Any`, `count :Number` |
-| `NoField` | `of :Any`, `field :Str` |
-| `NoMember` | `of :Any`, `member :Str` |
-| `Incomparable` | `left :Any`, `right :Any` |
-| `NotAModule` | `value :Any` |
-| `NotASignature` | `ascribed :Type` |
-| `ViewReveals` | `ascribed :Type`, `member :Str` |
-| `ViewUnread` | `ascribed :Type` |
-| `Coercion` | `name :Str` |
-| `QuantifiedMember` | `name :Str` |
-| `BarrierInstance` | `name :Str` |
-| `Unascribable` | `value :Any`, `ascribed :Type` |
-| `NotCode` | `value :Any` |
-| `Uncomposed` | none |
-| `Unfilled` | none |
-| `NotAKey` | `key :Any` |
-| `NotAList` | `value :Any` |
-| `Unreadable` | `head :Any`, `argument :Any` |
-| `Unevaluable` | `node :Str` |
-| `NotCallable` | `callee :Any` |
-| `Misnamed` | `callee :Any`, `arguments :Any` |
-| `Unfit` | `callee :Any`, `arguments :Any` |
-| `Unsolved` | `callee :Any`, `arguments :Any` |
-| `Returned` | `callee :Str`, `value :Any`, `returns :Type` |
-| `Annotated` | `value :Any`, `annotation :Type` |
-| `CrossedOut` | none |
-| `Unrunnable` | `name :Str` |
-| `Untied` | none |
-| `Unconstructible` | none |
-| `Unelaborated` | none |
-| `Refused` | none |
+| `Unbound` | a name nothing binds, or a `\` name the `EVAL` does not offer |
+| `Unfilled` | a required keyworded hole no `USING` filled |
+| `Overlap` | registrations the entry brings together that overlap |
+| `Shape` | the code shape's own error or its typing refusal |
 
-**A `TRY` selects by kind before it reads.** The kind travels beside the fault
-([faults](../scheduler/README.md#faults)), so the `TRY` selects an arm by it
-as `MATCH … UNDER Error` selects by a variant ([matching](#matching)), reading
-no kept cell: a label names a kind, and `_` takes every kind no label names. A
-kind no arm takes is not caught — the `TRY` ends with the fault as it came,
-having read and released nothing — so a `TRY` names only the kinds it handles.
-`CATCH` takes every kind.
+`span` locates the refusal in the code the `EVAL` was handed, addressed as a
+read addresses code ([what dispatch runs](#what-dispatch-runs)): `path` lists
+the zero-based index to read at each level, outermost first, a group part read
+as the node it wraps, and `from` and `to` slice the code reached, `to`
+excluded. It is a slice record, so the code applied to it reads the code it
+locates: in `#((PRINT "inside") (PRINT (4 + missing)))` the unbound `missing`
+lies at `{path = [1, 1], from = 2, to = 3}`. A read descends groups alone, not
+a list, dict or record literal, a nested quote, a type expression, a marked use
+or a template, so a refusal inside one is located at that part. Where composed
+code splices one code value at two places, `span` names the copy written first
+(for a rebind or a repeated guard, the second). A `Fault` holds no value the refusal met and no trace, since nothing
+ran between the refusal and the `EVAL`.
 
-**The catcher copies the fault out.** What it reads lies in the regions the
-fault passed through: the links in the catcher's own write home, read in
-place, and each kept cell's in that cell, read in a step entered beside it
-([kept cells](../scheduler/README.md#faults)), outermost first. Each step
-copies by value what it needs into its own region — each line, worded through
-the kept cell's chain, and at the innermost the fault's fields, a value by the
-deep copy a crossing makes and a type adopted from the cell's branch — and the
-drain releases the kept cell once the step ends, so once the `Error` is built
-every frame the fault kept is released. A `TRY` then runs its arm as a
-`MATCH` arm runs, `it` the variant's record value, built in the `TRY`'s home and
-kept nowhere else, the arm in tail position, owing the frame's contract, where
-the `TRY` is. A `CATCH` finishes with `Result.Error` of the
-`Error`.
+**The block runs in the `EVAL`'s place**, as a block entered on `it`, a name
+bound in it local to it, and its value is the expression's.
 
-**At load** a `TRY`'s arms are typed as a `MATCH … UNDER Error`'s over a
-scrutinee anywhere under `Error` ([`walk/arms.rs`](walk/arms.rs)): a label's
-arm is *maybe* and `_`'s *always*, `it` under a label the variant's record type
-and under `_` the union of the record types no label names. A label naming no
-kind refuses the load, `NoVariant`, and no coverage is asked. A `TRY` declares no
-result: its static type spans its body's and its kept arms', as a `MATCH`'s
-spans its arms', and a reader who wants one checked ascribes it. A `CATCH` is
-`Result` applied at its body's static upper end and `Error`, over `Never`
-below, as a read's `Result` is built.
+**At load** the block is typed as a block entered with `it` exactly at
+`Fault`, and the expression's static type spans the `EVAL`'s and the block's,
+as a `MATCH`'s spans its arms'. An `EVAL … EXCEPT` declares no result of its
+own beyond the `EVAL`'s `<Type>`; a reader who wants the whole held to one
+type ascribes it.
 
 ## The overlap check
 
@@ -1740,7 +1705,8 @@ quantified candidate selected where its static solve is the call's, a
 *maybe* an *always* outranks dropped, a use ranked at load and one ranked at the
 call, returns read through a group's intervals, by keyword and by name, a
 union in a group's parameter tried most specific member first, a tie refused,
-and a solve over a list-bounded variable reading its element;
+a solve over a list-bounded variable reading its element, and a bare slot
+after its variable's first class pointing nothing;
 [rankings](tests/rankings.rs) — declarations, their idempotence, each
 disagreement site, a ranking as part of the shape type, and a written-order
 module failing a ranked signature member; [programs](tests/programs.rs) — the
@@ -1971,8 +1937,9 @@ entered, a loop passing on a member of a received chain adopting a hop at a
 time, a member of a received value reached through a call's result not entered
 whatever its length, and a loop handing a callee a module built over its link
 each hop, caching and flat, a `Number`-returning callee viewing it
-included, and a `Fresh` loop and a `Shares` loop each catching a fault over new content each hop,
-the region flat, and what the instances over the example programs ask (an
+included, a `Number`- and a `Str`-returning loop excepting an entry refusal
+over new content each hop with its ends flat, and, on the Miri slate, an `EXCEPT`'s `Fault` read after its
+frame's exit, and what the instances over the example programs ask (an
 ignored measurement);
 [tail](tests/tail.rs), a keyworded tail
 recursion holding its cells constant, which is on the
@@ -1980,7 +1947,9 @@ recursion holding its cells constant, which is on the
 the same through tail `MATCH` arms: a recursion holding its cells constant, an
 arm owing its frame's contract whether or not it tails, a tail arm's call
 reading its route, and an arm under a barrier running as a child;
-[matching](tests/matching.rs) — an arm's `it` and a `MATCH` typed at load, the
+[matching](tests/matching.rs) — an arm's `it` and a `MATCH` typed at load, a
+bare family clause's arms read off the scrutinee's static type — exact,
+under `FOR ALL` names, a read's `Result`, erased and unknown — the
 arms the load keeps and chooses, its refusals, a union clause checked where it
 closes and the arm a run
 takes, a value guard and a rigid guard among them, and arms past a table's
@@ -2014,29 +1983,43 @@ the load words it, nothing rested in the agent tier, a composition's own
 binding graph, and a recursion through its own callable building;
 [bounds](tests/bounds.rs) — build memory no frame holds within the budget, and
 what frames hold linear in distinct depot slots, not nesting depth; and
-[faults](tests/faults.rs) — a value of `Error` raising nothing, a part or a
+[faults](tests/faults.rs) — no expression shape catching and no builtin
+`Error` type, `?` no suffix, a fault anywhere stopping the program with its
+trace, a part or a
 tie's eager part that faults stopping the parts after it, an uncaught fault's
 frames kept until its outcome drops (on the Miri slate), the values a fault
 names kept where they lie, and exact traces: two calls deep, outside
 any call, a frame's last statement, a tail arm, an `EVAL` frame, a return
 miss, a tail loop counted at its tail site in constant cells, mutual tail
-recursion and a recursion outside tail position; and
-[catching](tests/catching.rs) — a `TRY` and a `CATCH` typed at load and a
-label naming no kind refused, a body's value passing through, a caught
-`Error`'s fields and frames — merged as the trace merges them, a tail loop's
-and a recursion's included — a kind no arm takes passing on with its trace, a
-label outranking `_`, nested `TRY`s, a fault in an arm not caught by its
-`TRY`, a body that is a block and never a tail, a tail arm hopping in constant
-cells, `CATCH`'s `Result` taken apart, and, on the Miri slate, a caught value
-outliving its released frames, every kept cell released with the graph left
-empty, and a `TRY` and a `CATCH` in a caching body. Every runnable
+recursion and a recursion outside tail position;
+[catching](tests/catching.rs) — an `EVAL … EXCEPT`'s block taking its code's
+entry refusal as a `Fault`, printed, guarded and naming its file, each kind
+taken and located, its `span` reading back the refused code, a refusal in a
+nested quote, a literal or composed code located at its part, a fault raised
+once the code runs, a nested `EVAL`'s refusal and a fault in the block passing
+on uncaught, the block's binder local to it, the expression spanning the
+`EVAL` and its block at each site the walk treats an `EVAL` specially, per
+instance in a generic callable, and the handled code tailing in constant cells;
+[opaque](tests/opaque.rs) — a value read at an erasing type held and never
+read: each use refused at load naming the read that made it opaque, through a
+name and through an instance with the call beneath, each hold printing what it
+carries, a container built over it, a `FOR ALL` candidate taking it, a call
+whose `:Type` parameter is given `Any`, a use left to the call refused at the
+`EVAL`'s entry, and every erasing type opaque inside a type and refused on a
+binder; and
+[type parameters](tests/type_parameters.rs) — a head's return reading its own
+`:Type` parameter, the call typed at the type its argument names by keyword, by
+name and through a signature, a member returning at a name no slot solves
+faulting at its return, such a callable read only at the head of a call, its
+type argument written as a type, and the binding slot part of the scheme.
+Every runnable
 tutorial snippet is checked against its shown output by
 `tools/verify_snippets.py` through the binary.
 
 ## Open work
 
-- [`Any` is opaque](../../roadmap/types/opaque-any.md) — erasing types refused
-  on binders and returns, `-> Ty`, and opaque values held and never read.
+- [An `EVAL` types its code before it runs](../../roadmap/one-build/eval-typed-at-entry.md)
+  — a typing refusal made at the frame's entry, where `EXCEPT` takes it.
 - [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
   — a slot's or a return's type reading a type member of its head's own
   parameters, and `TYPE OF`.
@@ -2052,6 +2035,6 @@ tutorial snippet is checked against its shown output by
 - [A surfaced head reads only the parameters its shape names](../../roadmap/types/surfaced-head-parameters.md)
   — a head over an unpinned parameter it never names, exact at load.
 - [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)
-  — a check a binding decides, refused at load.
+  — a check a binding or a union's member decides, refused at load.
 - [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)
   — a use's candidates checked for coverage at load.

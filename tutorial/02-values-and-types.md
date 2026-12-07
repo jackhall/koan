@@ -317,11 +317,14 @@ The type names you can write in source are:
 | `Value`                       | any ordinary value                  | `42`, `"hi"`, `[1, 2]`         |
 | `Type`                        | any type                            | `Number`, `:(LIST OF Str)`     |
 | `Code`                        | any [quoted](10-quoting.md) code: a `Block`, an `Expression`, a `Name`, … | `#(PRINT "hi")` |
-| `Any`                         | wildcard — accepts any value, type or code | used only in annotations |
+| `Any`                         | any value, type or code             | used only inside other types   |
 
 `Value`, `Type` and `Code` split everything `Any` accepts into three families
-that never overlap: a slot typed `Value` never receives a type or a piece of
-code. You'll also occasionally see `Module` and `Signature` in error messages
+that never overlap: a `Value` is never a type or a piece of code. `Value` and
+`Any` say nothing of what a value is, so they are written only inside another
+type — a list's element, a record field — and never on a parameter, a return
+or a `LET`; a value read at one is held but never
+[read](09-errors.md). You'll also occasionally see `Module` and `Signature` in error messages
 or signatures — these are real types, but you rarely write them by hand. The
 kinds of code under `Code` — `Block`, `Expression`, `Name` and the rest — say
 what a [quoted](10-quoting.md#what-kind-of-code-a-quote-is) piece of code is.

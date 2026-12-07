@@ -5,13 +5,13 @@ signature can fit, refused where it is written.
 
 **Problem.** A member read or a call over a module binder that no instance of
 its declared signature can satisfy is refused at load, called or not: under
-`peek = (FN :{m :Counter} -> Any = #(m.extra))`, `peek` is refused uncalled
+`peek = (FN :{m :Counter} -> Str = #(m.extra))`, `peek` is refused uncalled
 ([`signature_outside`](../../src/scope/heads.rs)). A hold is not:
 
 ```koan
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Extra = #[(VAL extra :Str)]
-LET peek = (FN :{m :Counter} -> Any = #(m :! Extra))
+LET peek = (FN :{m :Counter} -> Extra = #(m :! Extra))
 PRINT "start"
 ```
 

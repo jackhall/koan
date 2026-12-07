@@ -357,3 +357,109 @@ fn using_refuses_registrations_ranked_other_than_the_code_s_own() {
         });
     });
 }
+
+/// The `nth` part or node of `node`, at any depth, written as `text`, counted in written order.
+fn written_at(
+    node: &crate::parse::KExpression<'_>,
+    text: &str,
+    nth: &mut usize,
+) -> Option<crate::parse::SourceRef> {
+    use crate::parse::ExpressionPart;
+    let file = node.source.file;
+    for part in node.parts {
+        if let Some(span) = part.span {
+            let at = crate::parse::SourceRef { span, file };
+            if at.text() == text {
+                match *nth {
+                    0 => return Some(at),
+                    _ => *nth -= 1,
+                }
+            }
+        }
+        let inner = match &part.value {
+            ExpressionPart::Expression(inner) | ExpressionPart::QuotedExpression(inner) => inner,
+            _ => continue,
+        };
+        if let Some(at) = written_at(inner, text, nth) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// A refusal's text is found in the code value as a code read addresses it: a part, a run of parts
+/// the load rebuilt as one node, the part holding it where a read stops, a group, and the whole
+/// root past the code.
+#[test]
+fn a_refusals_text_is_found_where_a_code_read_reaches_it() {
+    // Each quote, the text a refusal lies at, and where a code read reaches it.
+    type Case = (&'static str, &'static str, (&'static [u32], usize, usize));
+    let cases: [Case; 6] = [
+        (
+            "#((PRINT \"inside\") (PRINT (4 + missing)))",
+            "missing",
+            (&[1, 1], 2, 3),
+        ),
+        ("#((PRINT (1 + 2 + missing)))", "missing", (&[0, 1], 4, 5)),
+        ("#((PRINT [1, missing]))", "[1, missing]", (&[0], 1, 2)),
+        (
+            "#((LET f = (FN :{} -> Number = #(missing))) (PRINT (f {})))",
+            "missing",
+            (&[0, 3], 5, 6),
+        ),
+        (
+            "#((PRINT \"inside\") (LET x = 1) (LET x = 2))",
+            "(LET x = 1)",
+            (&[], 1, 2),
+        ),
+        ("#((PRINT 1) (PRINT 2))", "", (&[], 0, 2)),
+    ];
+    for (quote, text, (path, from, to)) in cases {
+        with_fixture(|fixture| {
+            let lines = fixture.parse(&format!("LET q = {quote}"));
+            fixture.in_cell(pin, |context| {
+                let types = &fixture.tiers.of(context);
+                let activation = fixture.run(context.writer(), types, &lines, &[]);
+                let q = code(fixture, activation, "q");
+                let body = q
+                    .code()
+                    .and_then(|node| node.flat())
+                    .expect("flat code")
+                    .body();
+                // Past the code: a span no part holds.
+                let at = written_at(body, text, &mut 0).unwrap_or_else(|| {
+                    let mut nowhere = body.source;
+                    (nowhere.span.start, nowhere.span.end) = (0, 0);
+                    nowhere
+                });
+                let span = crate::knot::code_span(q, at, 0, fixture.scratch());
+                assert_eq!((span.path, span.from, span.to), (path, from, to), "{quote}");
+            });
+        });
+    }
+}
+
+/// A run of parts the load rebuilds as one node — `1 + 2` of `1 + 2 + missing` — is found by its
+/// ends.
+#[test]
+fn a_rebuilt_runs_text_is_found_as_its_parts() {
+    with_fixture(|fixture| {
+        let lines = fixture.parse("LET q = #((PRINT (1 + 2 + missing)))");
+        fixture.in_cell(pin, |context| {
+            let types = &fixture.tiers.of(context);
+            let activation = fixture.run(context.writer(), types, &lines, &[]);
+            let q = code(fixture, activation, "q");
+            let body = q
+                .code()
+                .and_then(|node| node.flat())
+                .expect("flat code")
+                .body();
+            let one = written_at(body, "1", &mut 0).expect("`1` is written");
+            let two = written_at(body, "2", &mut 0).expect("`2` is written");
+            let mut at = one;
+            at.span.end = two.span.end;
+            let span = crate::knot::code_span(q, at, 0, fixture.scratch());
+            assert_eq!((span.path, span.from, span.to), (&[0, 1][..], 0, 3));
+        });
+    });
+}

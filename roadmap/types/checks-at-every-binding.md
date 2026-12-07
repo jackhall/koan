@@ -1,7 +1,7 @@
 # A check over a `FOR ALL` name holds at every binding
 
-A body's check that reads a `FOR ALL` name, settled where the program loads or
-refused there.
+A body's check that reads a `FOR ALL` name or a value held at a union, settled
+where the program loads or refused there.
 
 **Problem.** A check in a quantified body — a declared return, an annotation,
 an ascription, a call by name's argument, an `EVAL`'s operand and result — is
@@ -53,6 +53,31 @@ and fails 74 of the suite's 2,597 tests and one tutorial snippet. Refusing
 only where no derived name is involved fails 50 tests and no snippet, 21 of
 them property laws whose generated programs hold checks a binding decides.
 
+A check over a value held at a union is left to the value the same way, with
+no `FOR ALL` name in sight. `box.p` may hold either record type, so the read
+of `z` loads and is decided as the program runs:
+
+```koan
+EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)
+PRINT "before"
+PRINT (GRAB {p = {x = 1}})
+```
+
+```text
+before
+error: :{x :Number} has no field z
+  in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (GRAB {p = {x = 1}}) at <input>:3:7
+```
+
+Each of these loads, prints `before` and faults alike: a return of `box.n`
+over `box :{n :(Number | Str)}` declared `-> Number`; `SHOW v` over
+`v :(Number | Str)` with `SHOW` declared at `Number` alone; a
+`MATCH v WITH #{Number: (it), Str: (LENGTH it)}` over
+`v :(Number | Str | Bool)`; and `v :! Number` over `v :(Number | Str)`. A
+fault stops the program, and nothing catches one
+([catching](../../src/dispatch/README.md#catching)), so a program learns that
+a member is unhandled from the run that meets it.
+
 **Acceptance criteria.**
 
 - A check that reads a callable's `FOR ALL` name loads only where the load
@@ -102,11 +127,40 @@ them property laws whose generated programs hold checks a binding decides.
     LET v :Ty = y
     v)
   ```
+- A check over a value whose static type is a union loads only where it
+  holds on every member: a field or member read, a declared return, an
+  annotation, an ascription, a call by name's argument, a read's argument, a
+  spread and an `==`. `GRAB` above is refused at load, naming the member that
+  lacks `z`, and prints nothing.
+- A body narrows a union with a `MATCH … WITH` guard and nothing else.
+  `EXPR #(HALF box :{n :(Number | Str)}) -> Number = #(box.n)` is refused at
+  load, and this loads and prints `3`:
+
+  ```koan
+  EXPR #(HALF box :{n :(Number | Str)}) -> Number = #(
+    MATCH box.n WITH #{
+      Number: (it)
+      Str: (LENGTH it)
+    })
+  PRINT (HALF {n = "two"})
+  ```
+
+- A `MATCH … WITH` covers its scrutinee: an arm admits every member of the
+  scrutinee's static type, or the `MATCH` has a `_` arm.
+  `MATCH v WITH #{Number: (it), Str: (LENGTH it)}` over
+  `v :(Number | Str | Bool)` is refused at load, naming `Bool`.
+- A keyworded use over a union loads only where every member has a candidate
+  that admits it. Under `EXPR #(SHOW n :Number) -> Str` alone,
+  `EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(SHOW v)` is refused at load,
+  naming `Str`; with `EXPR #(SHOW s :Str) -> Str` beside it, `DESCRIBE` loads,
+  and the call picks the candidate.
+- An ascription that narrows a union, `v :! Number` over `v :(Number | Str)`,
+  is refused at load.
 - The graph lays no check question that only a `FOR ALL` name's binding
   decides: a test over the programs above counts none.
 - The property laws' generated programs hold every check that reads a
-  `FOR ALL` name by construction, and still draw checks a module binder or a
-  `:Type` parameter decides.
+  `FOR ALL` name or a value held at a union by construction, and still draw
+  checks a module binder or a `:Type` parameter decides.
 
 **Directions.**
 
@@ -114,11 +168,31 @@ them property laws whose generated programs hold checks a binding decides.
   bound, as the rigid rule reads it, with no search over bindings. A check
   that holds at every binding only arm by arm is refused here, and loads under
   [a check settled arm by arm](checks-by-arm.md).
-- *A check a value decides — decided.* Refused where it reads a `FOR ALL`
-  name, though a body over a union, with no `FOR ALL`, loads and leaves the
-  check to the value. The body tests the value with a `MATCH … WITH` guard
-  naming the type.
-- *An ascription — decided.* No exemption as the written request for a check.
+- *A check a value decides — decided.* Refused, where it reads a `FOR ALL`
+  name and where it reads a value held at a union alike: a check holds on
+  every member or the declaration is refused. The body tests the value with a
+  `MATCH … WITH` guard naming the type, the one place a program narrows.
+- *An ascription — decided.* No exemption as the written request for a check,
+  over a `FOR ALL` name or over a union.
+- *A keyworded use over a union — decided.* Covered member by member: each
+  member has a candidate that admits it, and which one runs stays the call's.
+- *Where a union's members are judged — open.* (1) At the site, one judgement
+  per member of the static type. (2) In the instance per member that
+  [a small union split where it is bound](../one-build/small-unions-split.md)
+  makes, which leaves a body past its limit of twelve unjudged. Recommended:
+  (1), so the rule does not wait on the split.
+- *A check a wider value would pass — open.* `v :{x :Number}` handed to a
+  slot `:{x :Number, y :Number}` is decided by the value with no union in
+  sight, since `v` may carry a `y`. Refused as a union's is, so that no check
+  is left to a value, or left to the call. Recommended: refused.
+- *A value the load knows nothing of — open.* A scrutinee of `MATCH … UNDER`
+  or a check's operand whose static type is unknown: refused, a
+  `MATCH … WITH` guard being what tells the load its type, or left to the
+  run. Recommended: refused.
+- *A `:Type` parameter's check over a union — open.* `CAST` above checks
+  `y :(Number | Str)` against `Ty` where `Ty` is bound: at `Ty = Number` it
+  holds on one member alone. Refused at that binding, a fault where a run
+  computes the type, or left to the value there.
 - *Selection — decided.* Left to each binding. A load-time coverage check is
   [unplanned work](README.md#unplanned-work).
 - *A requirement no bound states — decided.* Refused. `FRESH` loads under
@@ -139,12 +213,14 @@ them property laws whose generated programs hold checks a binding decides.
 
 ## Dependencies
 
+The rule over a union reads no `FOR ALL` name, so it needs neither a group's
+constraints nor a solve's report; it ships with this item all the same, as one
+rule about what a check may leave to a value.
+
 **Requires:**
 
 - [What a `FOR ALL` group states of its names](group-constraints.md) — the
   constraints a refusal here asks for.
-- [`Any` is opaque](opaque-any.md) — no name declared `Any` is left for a
-  check to be decided by.
 - [A solve reports what it could not establish](solve-reports-what-it-could-not-establish.md)
   — a solve's solution written over names, which a check through it reads.
 

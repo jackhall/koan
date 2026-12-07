@@ -18,7 +18,7 @@ fn a_function_compares_by_its_code_type_and_captures() {
             "LET k = 1\n\
              LET f = (FN :{x :Number} -> Number = #(k))\n\
              LET g = (FN :{x :Number} -> Number = #(k))\n\
-             LET wide = (FN :{x :Number} -> Any = #(k))",
+             LET wide = (FN :{x :Str} -> Number = #(k))",
         );
         let scratch = fixture.scratch();
         fixture.in_cell(pin, |context| {
@@ -110,7 +110,8 @@ fn two_rings_from_two_programs_are_equal() {
 #[test]
 fn a_list_node_holding_a_function_equals_itself() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET a = [f]\nLET f = (FN :{} -> Any = #(a))");
+        let lines =
+            fixture.parse("LET a = [f]\nLET f = (FN :{} -> :(LIST OF :(FN :{} -> Any)) = #(a))");
         let scratch = fixture.scratch();
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);

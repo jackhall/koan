@@ -273,7 +273,9 @@ pub(super) fn node_digest<'run, C: Naming<'run>>(
                 ret.digest(),
             )
         }
-        TypeNode::Scheme { group, body } => scheme_digest(group.bounds, body.digest()),
+        TypeNode::Scheme { group, body } => {
+            scheme_digest(group.bounds, group.binding, body.digest())
+        }
         TypeNode::Quantified { index, bound } => quantified_digest(*index, bound.digest()),
         TypeNode::Lexical {
             level,
@@ -460,11 +462,27 @@ pub(super) fn shape_digest<'run, H: Naming<'run>>(
 /// A scheme: its group's arity and each variable's bound in group order — never the names, so
 /// alpha-variants are one type — then its body's digest. A variable no position names carries its
 /// bound nowhere but here.
-pub(super) fn scheme_digest(bounds: &[KType], body: TypeDigest) -> TypeDigest {
+pub(super) fn scheme_digest(
+    bounds: &[KType],
+    binding: &[Option<u16>],
+    body: TypeDigest,
+) -> TypeDigest {
     let mut h = DigestHasher::new(TAG_SCHEME);
     h.count(bounds.len());
     for bound in bounds {
         h.digest(bound.digest());
+    }
+    // A variable a slot binds is identity: the same body bound at another slot is another type. A
+    // group no slot binds hashes as it did before slots could bind, so its digest is unchanged.
+    let bound = binding.iter().flatten().count();
+    if bound > 0 {
+        h.count(bound);
+        for (variable, slot) in binding.iter().enumerate() {
+            if let Some(slot) = slot {
+                h.count(variable);
+                h.count(usize::from(*slot));
+            }
+        }
     }
     h.digest(body).finish()
 }

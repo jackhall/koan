@@ -309,7 +309,7 @@ const RING: &str = "\
 NEWTYPE Ring = :{next :Ring}
 LET a = (Ring {next = b})
 LET b = (Ring {next = a})
-LET f = (FN :{} -> Any = #(a))";
+LET f = (FN :{} -> Ring = #(a))";
 
 /// The member `next` of a ring node names: its tagged payload's record node, then that record's
 /// `next` field.
@@ -446,7 +446,7 @@ fn a_copied_list_view_outlives_its_home() {
         let lines = fixture.parse(
             "LET words = [\"alpha\" \"beta\"]\n\
              LET xs = [..zs ..words \"tail\"]\n\
-             LET zs = [(FN :{} -> Any = #(xs)) \"z\"]",
+             LET zs = [(FN :{} -> :(LIST OF Any) = #(xs)) \"z\"]",
         );
         let mut graph: TestGraph<'_> = CellGraph::new(2, copy);
         let home = graph.create(None).unwrap();
@@ -495,8 +495,8 @@ const MODULE: &str = "\
 LET greeting = \"hi\"
 MODULE m = (\
 (LET words = [\"alpha\" \"beta\"]) \
-(LET f = (FN :{} -> Any = #([greeting g]))) \
-(LET g = (FN :{} -> Any = #(f))) \
+(LET f = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Str)) = #([greeting g]))) \
+(LET g = (FN :{} -> :(FN :{} -> Any) = #(f))) \
 (NEWTYPE Dist = Number))";
 
 /// The slot each named member of `m`'s body takes — the body shape lives in program storage, so

@@ -1,5 +1,5 @@
-//! A builtin shape's overloads, interned as lattice handles, and the builtin `Result` and `Error`
-//! unions: the recipe the builtin image is generated from
+//! A builtin shape's overloads, interned as lattice handles, the builtin `Result` union and the
+//! builtin `Fault` nominal: the recipe the builtin image is generated from
 //! ([builtin_image.rs](../builtin_image.rs)), compiled for tests alone. A load builds none of
 //! them; it reads the image's constants.
 //!
@@ -9,14 +9,13 @@
 //! such an entry's handles into [`ExpressionShape`](crate::type_lattice::TypeNode::ExpressionShape)
 //! handles: one per overload, in overload order, each erasing to the entry's own bucket key.
 //!
-//! [`builtin_result`] and [`builtin_error`] each seal what their own declaration would, so a builtin
+//! [`builtin_result`] and [`builtin_fault`] each seal what their own declaration would, so a builtin
 //! and its declared twin are one handle.
 //!
 //! Nothing here reads a name, so nothing here fails.
 
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::parse::{BuiltinShape, ShapeElement};
-use crate::scope::{FaultKind, Field};
 use crate::symbols::{BinderSymbol, StaticName, SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     DispatchTokenElement, KKind, KType, RecursiveGroupWindow, RelativeSchema,
@@ -54,7 +53,7 @@ pub fn builtin_shape_types<'x>(
 static RESULT: StaticName<TypeSymbol> = crate::static_name!(TypeSymbol, "Result");
 static OK: StaticName<TypeSymbol> = crate::static_name!(TypeSymbol, "Ok");
 static ERROR: StaticName<TypeSymbol> = crate::static_name!(TypeSymbol, "Error");
-static MESSAGE: StaticName<ValueSymbol> = crate::static_name!(ValueSymbol, "message");
+static FAULT: StaticName<TypeSymbol> = crate::static_name!(TypeSymbol, "Fault");
 
 /// The builtin `Result`: the union `UNION (Ok Error -> Result) = (Ok :Ok Error :Error)` declares,
 /// sealed through the window that declaration seals through, its names recorded in `symbols`.
@@ -97,53 +96,38 @@ pub fn builtin_result(
         .expect("the last fill seals the union")
 }
 
-/// The builtin `Error`: the union a declaration listing one variant per [`FaultKind`], in
-/// [`FaultKind::ALL`]'s order, each over the kind's fields beside `message` and `frames`, would
-/// seal, sealed through the window that declaration seals through, its names recorded in `symbols`
-/// ([catching](../dispatch/README.md#catching)).
-pub fn builtin_error(
+/// The builtin `Fault`: the nominal `NEWTYPE Fault = :{message :Str, kind :Str, file :Str, span
+/// :{path :(LIST OF Number), from :Number, to :Number}}` declares, sealed through the window that
+/// declaration seals through, its names recorded in `symbols`: the value an `EVAL … EXCEPT`'s
+/// block takes ([catching](../dispatch/README.md#catching)).
+pub fn builtin_fault(
     types: &Chain<'_, '_, '_, '_>,
     symbols: &SymbolInterner,
     scratch: BumpAllocator<'_>,
 ) -> KType {
-    let error = symbols.record(&ERROR);
+    let fault = symbols.record(&FAULT);
     let field = |name| BinderSymbol::Value(ValueSymbol::declared(name, symbols).expect("a name"));
-    let frame = types.record(
+    let span = types.record(
         scratch,
         &[
-            (field("callee"), KType::STR),
-            (field("call"), KType::STR),
-            (field("at"), KType::STR),
-            (field("count"), KType::NUMBER),
+            (field("path"), types.list(KType::NUMBER)),
+            (field("from"), KType::NUMBER),
+            (field("to"), KType::NUMBER),
         ],
     );
-    let frames = types.list(frame);
-    let mut members = BumpVec::with_capacity_in(FaultKind::ALL.len(), scratch);
-    members.extend(FaultKind::ALL.iter().map(|kind| {
-        let label = TypeSymbol::declared(kind.name(), symbols).expect("a kind names a type");
-        (label, Some(error), KKind::NewType)
-    }));
-    let owned: &[usize] = scratch.alloc_slice_fill_iter(0..members.len());
-    let window = RecursiveGroupWindow::for_component(scratch, &members, &[(error, owned)]);
-    let mut sealed = None;
-    for (index, kind) in FaultKind::ALL.into_iter().enumerate() {
-        let mut fields = BumpVec::with_capacity_in(kind.fields().len() + 2, scratch);
-        fields.push((BinderSymbol::Value(symbols.record(&MESSAGE)), KType::STR));
-        fields.push((field("frames"), frames));
-        fields.extend(kind.fields().iter().map(|(name, declared)| {
-            let declared = match declared {
-                Field::Any => KType::ANY,
-                Field::Str => KType::STR,
-                Field::Number => KType::NUMBER,
-                Field::Type => KType::of_kind(KKind::AnyType),
-                Field::ListOfAny => KType::LIST_OF_ANY,
-            };
-            (field(name), declared)
-        }));
-        let payload = types.record(scratch, &fields);
-        sealed = window.fill_member(index, RelativeSchema::NewType(payload), types, scratch);
-    }
-    sealed
-        .and_then(|sealed| sealed.binder_type(error))
-        .expect("the last fill seals the union")
+    let representation = types.record(
+        scratch,
+        &[
+            (field("message"), KType::STR),
+            (field("kind"), KType::STR),
+            (field("file"), KType::STR),
+            (field("span"), span),
+        ],
+    );
+    let window =
+        RecursiveGroupWindow::for_component(scratch, &[(fault, None, KKind::NewType)], &[]);
+    window
+        .fill_member(0, RelativeSchema::NewType(representation), types, scratch)
+        .and_then(|sealed| sealed.member(0))
+        .expect("the one fill seals the nominal")
 }

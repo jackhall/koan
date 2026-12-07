@@ -352,7 +352,7 @@ MODULE pk = (
 "#;
 
 /// `SUBJECT`'s body: a header over `pk` at a meet the lattice cannot spell over `Elt`.
-const MET_HEADER: &str = r#"#(SUBJECT x :Elt) -> Any = #(
+const MET_HEADER: &str = r#"#(SUBJECT x :Elt) -> Str = #(
   USING (pk :! ((Pick WITH {Carrier = Elt}) & Named)) SCOPE (
     PICK x
   )
@@ -363,7 +363,7 @@ const MET_HEADER: &str = r#"#(SUBJECT x :Elt) -> Any = #(
 /// overlaps one: the check asks nothing.
 #[test]
 fn a_registration_whose_bound_misses_the_builtins_asks_nothing() {
-    let source = "EXPR FOR ALL #{Elt: Str} #(SUBJECT x :Elt) -> Any = #(\n  \
+    let source = "EXPR FOR ALL #{Elt: Str} #(SUBJECT x :Elt) -> Elt = #(\n  \
                   OP #(+) OVER Elt = #(x)\n  x\n)";
     let marked = opened(source, |door| {
         (door.load().own_units()).any(|(_, (_, frontier))| {
@@ -384,11 +384,11 @@ fn views_over_two_parameters_refuse_nothing_at_the_load() {
         "{COUNTER}MODULE ints = ((LET Carrier = Number) (LET zero = 0) \
          (LET succ = (FN :{{x :Number}} -> Number = #(x))))\n\
          LET stamped :Counter = ints\n\
-         EXPR #(OUTER m :Counter AND n :Counter) -> Any = #(\n  LET w = (m :| Counter)\n  \
-         LET v = (n :| Counter)\n  LET mixed :(v.Carrier) = w.zero\n  mixed\n)\n\
+         EXPR #(OUTER m :Counter AND n :Counter) -> :{{c :Any}} = #(\n  LET w = (m :| Counter)\n  \
+         LET v = (n :| Counter)\n  LET mixed :(v.Carrier) = w.zero\n  {{c = mixed}}\n)\n\
          PRINT (OUTER stamped AND ints)\n"
     );
-    assert_eq!(super::run(&source), "Carrier(0)");
+    assert_eq!(super::run(&source), "{c = Carrier(0)}");
 }
 
 /// A scheme over two names two layers bind: `h`'s type names `Elt`, which `f`'s frame binds, and
@@ -396,8 +396,8 @@ fn views_over_two_parameters_refuse_nothing_at_the_load() {
 /// keeps the other, so no rigid fact reaches the run.
 #[test]
 fn a_scheme_over_two_layers_names_reaches_the_run_closed() {
-    let source = "MODULE lib = (LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Any = #(\n  \
-                  MODULE mid OVER #[Elt x] = (LET g = (FN FOR ALL #[Key] :{k :Key} -> Any = #(\n    \
+    let source = "MODULE lib = (LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Number = #(\n  \
+                  MODULE mid OVER #[Elt x] = (LET g = (FN FOR ALL #[Key] :{k :Key} -> Number = #(\n    \
                   MODULE inner OVER #[Elt Key] = \
                   (LET h = (FN FOR ALL #[Tee] :{t :Tee, u :Elt, v :Key} -> Tee = #(t)))\n    \
                   (inner.h {t = 1, u = x, v = k})\n  )))\n  \
@@ -417,7 +417,7 @@ fn a_field_read_through_a_guaranteeing_bound_names_its_variable() {
     let marks = |group: &str| {
         let source = format!(
             "SIG Has = #[(VAL f :Number)]\n\
-             EXPR FOR ALL {group} #(GET x :Elt) -> Any = #(\n  LET y = x.f\n  y\n)"
+             EXPR FOR ALL {group} #(GET x :Elt) -> Number = #(\n  LET y = x.f\n  y\n)"
         );
         opened(&source, |door| {
             let f = quantified(door);
@@ -431,8 +431,9 @@ fn a_field_read_through_a_guaranteeing_bound_names_its_variable() {
         signed.contains(&Some(crate::scope::OpenKind::Spells)),
         "{signed:?}"
     );
-    let refusal =
-        super::run("EXPR FOR ALL #{Elt: Module} #(GET x :Elt) -> Any = #(\n  LET y = x.f\n  y\n)");
+    let refusal = super::run(
+        "EXPR FOR ALL #{Elt: Module} #(GET x :Elt) -> Number = #(\n  LET y = x.f\n  y\n)",
+    );
     assert!(
         refusal.contains("Elt has no field f: its bound Module declares none"),
         "{refusal}"
@@ -443,8 +444,9 @@ fn a_field_read_through_a_guaranteeing_bound_names_its_variable() {
 /// call of a registration building a module over a record literal.
 #[test]
 fn a_module_built_over_a_record_literal_holds_a_leaf_no_binder_names() {
-    let source = r#"EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Any = #(
-  EXPR #(MKB r :{x :Number}) -> Module = #(
+    let source = r#"SIG Built = #[(VAL zero :Number)]
+EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
+  EXPR #(MKB r :{x :Number}) -> Built = #(
     (MODULE built OVER #[r] = ((LET Zero = Number) (LET zero = r.x)))
     built
   )
@@ -522,13 +524,9 @@ pub(super) fn ends<'a, S: RecordSource<'a>>(
 }
 
 /// What a fresh load of `restart`, a program with a binding written as a declaration, reads by
-/// `read`: where it declares a name `Any`, each parameter declared at that name is plain `Any`, as
-/// a frame whose binding makes a `FOR ALL` name `Any` reads it ([`unnamed_any`]).
+/// `read`.
 pub(super) fn restarted_by<R>(restart: &str, read: impl FnOnce(&Door<'_, '_>) -> R) -> R {
-    match restart.contains(" = :Any\n") {
-        true => crate::dispatch::walk::unnamed_any(|| opened(restart, read)),
-        false => opened(restart, read),
-    }
+    opened(restart, read)
 }
 
 /// Two overloads of `PICK`, one at `Number` and one at `Str`.
@@ -539,8 +537,9 @@ const PICK: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
 /// `Elt` makes: the `Number` overload, which returns `Str`.
 #[test]
 fn binding_a_for_all_name_selects_the_overload_at_its_type() {
-    let source =
-        format!("{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Any = #(\n  LET p = (PICK x)\n  p\n)");
+    let source = format!(
+        "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(Number | Str) = #(\n  LET p = (PICK x)\n  p\n)"
+    );
     let (load, under) = opened(&source, |door| {
         let f = quantified(door);
         let elt = unknown(door.symbols(), f, "Elt");
@@ -557,15 +556,15 @@ const FIRSTS: &str = "EXPR FOR ALL #[Elt] #(FIRST r :{x :Elt}) -> Elt = #(r.x)\n
                       EXPR #(FIRST n :Number) -> Number = #(n)\n";
 
 /// `SUBJECT`'s body: `s` calls `FIRST` over `y :Item`, and `t` reads `s` alone.
-const SELECTS: &str = "#(SUBJECT y :Item) -> Any = #(\n  LET s = (FIRST y)\n  LET t = s\n  t\n)";
+const SELECTS: &str =
+    "#(SUBJECT y :Item) -> :(Number | Str) = #(\n  LET s = (FIRST y)\n  LET t = s\n  t\n)";
 
 /// A call keeping two candidates over `y :Item` is typed by which runs: the instance a binding of
 /// `Item` makes gives `s` and `t` what a fresh load with `Item` declared selects — the record
-/// overload under a record, the `Number` one under `Number`, and both at most under `Any`, where
-/// the call reads the carried type.
+/// overload under a record and the `Number` one under `Number`.
 #[test]
 fn a_call_s_type_under_a_binding_is_what_a_fresh_load_selects() {
-    for declared in [":{x :Str}", ":Number", ":Any"] {
+    for declared in [":{x :Str}", ":Number"] {
         let source = format!("LET Bound = {declared}\n{FIRSTS}EXPR FOR ALL #[Item] {SELECTS}");
         let under = opened(&source, |door| {
             let f = subject(door.root());
@@ -703,17 +702,21 @@ pub(super) mod laws {
 
     /// A refusal's message, its location dropped, and the place a repeated guard names its first
     /// written at: a restart writes its binding as statements of its own, which move every place
-    /// past them.
+    /// past them. The read a load names beneath an opaque value's refusal is dropped too: a load
+    /// that writes the binding names the read that made the value opaque, which a question laid
+    /// before the binding cannot.
     pub(in super::super) fn unlocated(message: &str) -> String {
         let message = match message.split_once(": ") {
             Some((at, rest)) if at.starts_with('<') => rest,
             _ => message,
         };
-        canonical(
-            message
-                .split_once("; first at ")
-                .map_or(message, |(repeat, _)| repeat),
-        )
+        let message = message
+            .split_once("; first at ")
+            .map_or(message, |(repeat, _)| repeat);
+        let kept: Vec<&str> = (message.lines())
+            .filter(|line| !line.ends_with("is read at a type that hides what it holds"))
+            .collect();
+        canonical(&kept.join("\n"))
     }
 
     /// `line` with each record type's fields, `:{x :Number y :Str}`, in name order, and each
@@ -923,7 +926,7 @@ pub(super) mod laws {
     }
 
     /// The stored laws draw a `:Module` parameter, and one declared at a meet, that a binding
-    /// binds and a statement reads: on a fixed seed, one of 128 cases does, for each.
+    /// binds and a statement reads: on a fixed seed, one of 512 cases does, for each.
     #[test]
     fn the_stored_laws_draw_a_bound_module_parameter() {
         use super::super::generate::ModuleAt;
@@ -935,7 +938,7 @@ pub(super) mod laws {
                 TestRng::deterministic_rng(RngAlgorithm::ChaCha),
             );
             let strategy = super::super::generate::resumable();
-            let drawn = (0..128).any(|_| {
+            let drawn = (0..512).any(|_| {
                 let case = strategy.new_tree(&mut runner).expect("a case").current();
                 let rendered = case.render();
                 case.module_at == at
@@ -953,7 +956,7 @@ pub(super) mod laws {
 
     /// The stored laws draw each module a call passes on — through an alias, a capture, a retype,
     /// a member read and a surfaced name — under a binding of the module: on a fixed seed, one of
-    /// 256 cases does, for each.
+    /// 1024 cases does, for each.
     #[test]
     fn the_stored_laws_draw_a_bound_module_passed_on() {
         use proptest::strategy::ValueTree;
@@ -963,7 +966,7 @@ pub(super) mod laws {
             TestRng::deterministic_rng(RngAlgorithm::ChaCha),
         );
         let strategy = super::super::generate::resumable();
-        let cases: Vec<_> = (0..256)
+        let cases: Vec<_> = (0..1024)
             .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
             .collect();
         for (pass, bound) in [

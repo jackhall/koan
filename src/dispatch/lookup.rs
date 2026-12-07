@@ -3,8 +3,10 @@
 //! zero-based index, and applied to a slice record — one naming `from` or `to` — slices it; a dict
 //! applied to a key looks the key up. Code's part is a group part's node, or a one-part node of any
 //! other part, and its slice the node of exactly those parts: each a code view, unbuilt
-//! ([knot/view.rs](../knot/view.rs)). Every read answers the builtin `Result`: `Ok` of what it read, or `Error` of the
-//! index, the first bound or the key that failed.
+//! ([knot/view.rs](../knot/view.rs)). A slice record over code may name a `path` too, a list of
+//! `Number`s: the read descends to part `path[0]`, then that part's part `path[1]`, and so on, then
+//! slices what it reached; beside any other head a `path` is ignored. Every read answers the builtin
+//! `Result`: `Ok` of what it read, or `Error` of the index, the first bound or the key that failed.
 //!
 //! A slice is half-open and zero-based. With `to` below `from`, or at -1, it runs backward from
 //! `from` to just past `to`, -1 ≤ `to` ≤ `from` ≤ len - 1; otherwise forward, 0 ≤ `from` ≤ `to` ≤
@@ -20,7 +22,7 @@
 
 use crate::knot::KFault;
 use crate::knot::{KValue, Knotted, code_length, code_part, code_slice};
-use crate::memory::{BumpAllocator, Writer};
+use crate::memory::{BumpAllocator, BumpVec, Writer};
 use crate::program::Program;
 use crate::scope::Fault;
 use crate::symbols::{Symbol, TypeSymbol, ValueSymbol};
@@ -66,18 +68,23 @@ pub(super) fn readable(value: KValue<'_, '_>) -> bool {
 }
 
 /// How a read takes its argument: as a dict's key, an index, or a slice's bounds, each an open end
-/// where `None`. Decided by the argument alone, so it is asked before the read is built in its
-/// home, and handed to the build as plain data.
+/// where `None`, beside whether code is first descended by the record's `path`. Decided by the
+/// argument alone, so it is asked before the read is built in its home, and handed to the build as
+/// plain data.
 #[derive(Clone, Copy)]
 pub(super) enum Reading {
     Key,
     Index(f64),
-    Slice(Option<f64>, Option<f64>),
+    Slice {
+        path: bool,
+        from: Option<f64>,
+        to: Option<f64>,
+    },
 }
 
 /// How `container`, a [`readable`] value, reads `argument` — or the fault the read raises: a dict
-/// read by what no key can be, or another head read by neither a `Number` nor a slice record
-/// naming `from` or `to` as `Number`s.
+/// read by what no key can be, another head read by neither a `Number` nor a slice record naming
+/// `from` or `to` as `Number`s, or code by a slice record whose `path` is no list of `Number`s.
 pub(super) fn reading<'graph, 'cell>(
     container: KValue<'graph, 'cell>,
     argument: KValue<'graph, 'cell>,
@@ -102,13 +109,46 @@ pub(super) fn reading<'graph, 'cell>(
         Some(_) => Err(()),
     };
     let (from, to) = (named("from"), named("to"));
-    match (number(from), number(to)) {
-        (Ok(from), Ok(to)) if from.is_some() || to.is_some() => Ok(Reading::Slice(from, to)),
+    let path = match shape {
+        Head::Code(_) => path_of(argument, types, scratch),
+        _ => Ok(None),
+    };
+    match (number(from), number(to), path) {
+        (Ok(from), Ok(to), Ok(path)) if from.is_some() || to.is_some() => Ok(Reading::Slice {
+            path: path.is_some(),
+            from,
+            to,
+        }),
         _ => Err(Fault::Unreadable {
             head: container,
             argument,
         }),
     }
+}
+
+/// The indices the slice record `argument`'s `path` names, in order: `None` where it names no
+/// `path`, and `Err` where its `path` is no list of `Number`s.
+fn path_of<'list>(
+    argument: KValue<'_, '_>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'list>,
+) -> Result<Option<BumpVec<'list, f64>>, ()> {
+    let Some(path) = Seen::of(argument).field(bound("path"), types, scratch) else {
+        return Ok(None);
+    };
+    let path = path.value();
+    let Some(Head::List) = head(path) else {
+        return Err(());
+    };
+    let items = path.surface(types, scratch).expect("a list opens");
+    let mut indices = BumpVec::with_capacity_in(items.len(), scratch);
+    for at in 0..items.len() {
+        match items.child(at, types, scratch).value() {
+            Value::Number(index) => indices.push(index),
+            _ => return Err(()),
+        }
+    }
+    Ok(Some(indices))
 }
 
 /// `head`, a [`readable`] value, read by `argument` as `reading` says, in `writer`'s region: the
@@ -131,7 +171,7 @@ pub(super) fn read<'graph, 'cell>(
             .expect("a `Result` variant wraps any value");
         Value::Tagged(Tagged::hold(writer, value, identity, types))
     };
-    let shape = head(container).expect("a read's head is readable");
+    let mut shape = head(container).expect("a read's head is readable");
     let (from, to) = match reading {
         Reading::Key => {
             let key = Key::of(&argument, writer).expect("a key the reading admitted");
@@ -160,7 +200,24 @@ pub(super) fn read<'graph, 'cell>(
                 None => answer("Error", argument),
             };
         }
-        Reading::Slice(from, to) => (from, to),
+        Reading::Slice { path, from, to } => {
+            // Code is descended by its `path` first, one part per index.
+            if let (true, Head::Code(mut code)) = (path, shape) {
+                let indices = path_of(argument, types, scratch)
+                    .ok()
+                    .flatten()
+                    .expect("a path the reading admitted");
+                for index in indices {
+                    let at = whole(index).and_then(|at| usize::try_from(at).ok());
+                    match at.and_then(|at| code_part(writer, code, at, types)) {
+                        Some(part) => code = part,
+                        None => return answer("Error", Value::Number(index)),
+                    }
+                }
+                shape = Head::Code(code);
+            }
+            (from, to)
+        }
     };
     // A string is counted, and its crumbs laid, in the one scan its slice needs.
     let anchored = match shape {

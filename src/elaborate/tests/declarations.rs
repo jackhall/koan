@@ -1068,6 +1068,7 @@ fn a_function_type_inside_a_quantified_head_reads_the_heads_variable() {
                     scratch,
                     &[program.type_name("Elt")],
                     &[KType::ANY],
+                    &[],
                     &[
                         keyword("APPLY"),
                         DispatchTokenElement::Slot(inner),

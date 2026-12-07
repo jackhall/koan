@@ -51,32 +51,8 @@ trait RawSchemes {
         bounds: &[KType],
         params: &[(BinderSymbol, Handle)],
         ret: Handle,
-    ) -> (Handle, &'s [usize]);
-
-    fn shape_scheme_raw<'s>(
-        &self,
-        scratch: BumpAllocator<'s>,
-        quantifiers: &[TypeSymbol],
-        bounds: &[KType],
-        elements: &[DispatchTokenElement],
-        classes: &[u16],
-        ret: Handle,
-    ) -> (Handle, &'s [usize]);
-}
-
-impl<'run, H: Habitat<'run>> RawSchemes for TypeChain<'run, H> {
-    fn function_scheme_raw<'s>(
-        &self,
-        scratch: BumpAllocator<'s>,
-        quantifiers: &[TypeSymbol],
-        bounds: &[KType],
-        params: &[(BinderSymbol, Handle)],
-        ret: Handle,
     ) -> (Handle, &'s [usize]) {
-        let params: Vec<(BinderSymbol, Parametric)> =
-            params.iter().map(|(name, kt)| (*name, wrap(*kt))).collect();
-        let minted = self.function_scheme(scratch, quantifiers, bounds, &params, wrap(ret));
-        (minted.handle.raw(), minted.quantifier_map)
+        self.function_scheme_binding_raw(scratch, quantifiers, bounds, &[], params, ret)
     }
 
     fn shape_scheme_raw<'s>(
@@ -88,6 +64,61 @@ impl<'run, H: Habitat<'run>> RawSchemes for TypeChain<'run, H> {
         classes: &[u16],
         ret: Handle,
     ) -> (Handle, &'s [usize]) {
+        self.shape_scheme_binding_raw(scratch, quantifiers, bounds, &[], elements, classes, ret)
+    }
+
+    /// [`function_scheme_raw`](Self::function_scheme_raw) with each variable's binding slot.
+    fn function_scheme_binding_raw<'s>(
+        &self,
+        scratch: BumpAllocator<'s>,
+        quantifiers: &[TypeSymbol],
+        bounds: &[KType],
+        binding: &[Option<u16>],
+        params: &[(BinderSymbol, Handle)],
+        ret: Handle,
+    ) -> (Handle, &'s [usize]);
+
+    /// [`shape_scheme_raw`](Self::shape_scheme_raw) with each variable's binding slot.
+    #[allow(clippy::too_many_arguments)]
+    fn shape_scheme_binding_raw<'s>(
+        &self,
+        scratch: BumpAllocator<'s>,
+        quantifiers: &[TypeSymbol],
+        bounds: &[KType],
+        binding: &[Option<u16>],
+        elements: &[DispatchTokenElement],
+        classes: &[u16],
+        ret: Handle,
+    ) -> (Handle, &'s [usize]);
+}
+
+impl<'run, H: Habitat<'run>> RawSchemes for TypeChain<'run, H> {
+    fn function_scheme_binding_raw<'s>(
+        &self,
+        scratch: BumpAllocator<'s>,
+        quantifiers: &[TypeSymbol],
+        bounds: &[KType],
+        binding: &[Option<u16>],
+        params: &[(BinderSymbol, Handle)],
+        ret: Handle,
+    ) -> (Handle, &'s [usize]) {
+        let params: Vec<(BinderSymbol, Parametric)> =
+            params.iter().map(|(name, kt)| (*name, wrap(*kt))).collect();
+        let minted =
+            self.function_scheme(scratch, quantifiers, bounds, binding, &params, wrap(ret));
+        (minted.handle.raw(), minted.quantifier_map)
+    }
+
+    fn shape_scheme_binding_raw<'s>(
+        &self,
+        scratch: BumpAllocator<'s>,
+        quantifiers: &[TypeSymbol],
+        bounds: &[KType],
+        binding: &[Option<u16>],
+        elements: &[DispatchTokenElement],
+        classes: &[u16],
+        ret: Handle,
+    ) -> (Handle, &'s [usize]) {
         let elements: Vec<DispatchTokenElement<Parametric>> = elements
             .iter()
             .map(|element| match *element {
@@ -95,7 +126,15 @@ impl<'run, H: Habitat<'run>> RawSchemes for TypeChain<'run, H> {
                 DispatchTokenElement::Slot(slot) => DispatchTokenElement::Slot(wrap(slot)),
             })
             .collect();
-        let minted = self.shape_scheme(scratch, quantifiers, bounds, &elements, classes, wrap(ret));
+        let minted = self.shape_scheme(
+            scratch,
+            quantifiers,
+            bounds,
+            binding,
+            &elements,
+            classes,
+            wrap(ret),
+        );
         (minted.handle.raw(), minted.quantifier_map)
     }
 }

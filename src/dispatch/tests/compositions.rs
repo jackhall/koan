@@ -34,8 +34,8 @@ fn an_eval_of_composed_code_runs_as_its_written_quote_does() {
     let (printed, tiers, live) = composed(
         "LET x = 1
 LET q = #((LET y = 2) (PRINT (y + $x)))\nLET qs = [q]
-EVAL q -> Any
-EVAL #($..qs) -> Any",
+EVAL q -> Str
+EVAL #($..qs) -> Str",
     );
     assert_eq!(printed, "3\n3");
     assert_eq!((tiers.composed, live), (1, 1));
@@ -47,9 +47,9 @@ fn a_second_eval_of_equal_composed_code_hits_its_composition() {
         "LET x = 1
 LET q = #(PRINT (2 + $x))\nLET qs = [q]
 LET p = #(PRINT (2 + $x))\nLET ps = [p]
-EVAL #($..qs) -> Any
-EVAL #($..qs) -> Any
-EVAL #($..ps) -> Any",
+EVAL #($..qs) -> Str
+EVAL #($..qs) -> Str
+EVAL #($..ps) -> Str",
     );
     assert_eq!(printed, "3\n3\n3");
     // Two quotes written apart are one syntax, so one composition.
@@ -102,7 +102,7 @@ fn a_loop_composing_code_each_hop_holds_o1_compositions() {
     // misses, evicting the least recently used.
     let quotes = "LET q = #(1 + 1)\nLET qs = [q]\nLET r = #(2 + 2)\nLET rs = [r]\nLET s = #(3 + 3)\nLET ss = [s]\n";
     let one = looped(
-        &format!("{quotes}EVAL #($..qs) -> Any"),
+        &format!("{quotes}EVAL #($..qs) -> Number"),
         BuildBudget::default(),
     );
     let budget = BuildBudget {
@@ -113,8 +113,8 @@ fn a_loop_composing_code_each_hop_holds_o1_compositions() {
             &program(
                 depth,
                 &format!(
-                    "{quotes}EXPR #(LOOP link :Link) -> Number = #((EVAL #($..qs) -> Any) \
-                     (EVAL #($..rs) -> Any) (EVAL #($..ss) -> Any) (LOOP (ATTR link next)))
+                    "{quotes}EXPR #(LOOP link :Link) -> Number = #((EVAL #($..qs) -> Number) \
+                     (EVAL #($..rs) -> Number) (EVAL #($..ss) -> Number) (LOOP (ATTR link next)))
 EXPR #(LOOP end :Null) -> Number = #(7)
 PRINT (LOOP chain)"
                 ),
@@ -148,9 +148,9 @@ fn composed_code_that_does_not_type_refuses_at_its_eval_worded_as_the_load() {
         "#((LET y = \"a\") (PRINT (y + 1)))",
         "#(PRINT \\w)",
     ] {
-        let written = run(&format!("LET q = {code}\nEVAL q -> Any"));
+        let written = run(&format!("LET q = {code}\nEVAL q -> Str"));
         let composed = run(&format!(
-            "LET q = {code}\nLET qs = [q]\nEVAL #($..qs) -> Any"
+            "LET q = {code}\nLET qs = [q]\nEVAL #($..qs) -> Str"
         ));
         assert!(written.starts_with("error: "), "`{code}`: {written}");
         // Each fault's trace names its own `EVAL`.
@@ -166,7 +166,7 @@ fn a_composition_rests_nothing_in_the_agent_tier() {
 LET Alias = Number
 LET q = #((LET r = {a = $x}) (NEWTYPE Boxed = :(LIST OF $Alias)) \
          (LET f = (FN :{n :($Alias)} -> Number = #(n + 1))) (PRINT [r (Boxed [1]) (f {n = 2})]))\nLET qs = [q]
-EVAL #($..qs) -> Any",
+EVAL #($..qs) -> Str",
     );
     assert_eq!(printed, "[{a = 1}, Boxed([1]), 3]");
     assert_eq!(tiers.agent, 0);
@@ -178,7 +178,7 @@ fn a_composed_invariant_site_rests_nothing_in_the_agent_tier() {
         "LET q = #((SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)]) (MODULE m = ((LET held = 1))) \
          (LET peek = (FN :{m :Hold} -> Str = #((LET v = (m :| Hold)) (\"x\")))) \
          (PRINT (peek {m = m})) (PRINT (peek {m = m})))\nLET qs = [q]
-EVAL #($..qs) -> Any",
+EVAL #($..qs) -> Str",
     );
     assert_eq!(printed, "x\nx");
     assert_eq!(tiers.agent, 0);
@@ -191,7 +191,7 @@ const OUTER: &str = "EXPR #(OUTER m :Holder) -> Number = #((LET w = (m :| Holder
 fn a_composed_asker_calling_a_written_keyed_operator_settles_it() {
     let (printed, _, _) = composed(&format!(
         "{PRELUDE}{OUTER}LET q = #((MODULE m = ((LET held = 1))) (PRINT $(OUTER m)))\nLET qs = [q]
-EVAL #($..qs) -> Any"
+EVAL #($..qs) -> Str"
     ));
     assert_eq!(printed, "7");
 }
@@ -202,7 +202,7 @@ fn a_written_callee_under_the_root_bound_to_a_composed_module_lays_nothing_in_th
         "{PRELUDE}{OUTER}LET f = (FN :{{n :Number}} -> Number = #(n))
 LET x = (f {{n = 1}})
 LET q = #((MODULE m = ((LET held = $x))) (PRINT $(OUTER m)))\nLET qs = [q]
-EVAL #($..qs) -> Any"
+EVAL #($..qs) -> Str"
     ));
     assert_eq!(printed, "7");
     assert_eq!(tiers.agent, 0);
@@ -213,7 +213,7 @@ fn a_derived_type_under_a_composition_is_minted_once_per_binding_event() {
     let minted = |evals: usize| {
         let source = format!(
             "LET x = 1\nLET q = #((LET r = {{a = $x}}) (PRINT r))\nLET qs = [q]\n{}",
-            "EVAL #($..qs) -> Any\n".repeat(evals)
+            "EVAL #($..qs) -> Str\n".repeat(evals)
         );
         let laid = ADOPT_LAID.with(Cell::get);
         let (_, tiers, _) = composed(&source);
@@ -233,12 +233,12 @@ fn lazily(unused: usize, calls: usize) -> (usize, usize) {
     let mut code = String::from("#(");
     for at in 0..unused {
         code.push_str(&format!(
-            "(LET u{at} = (FN :{{s :Str}} -> Any = #((LET r :{{a{at} :($Alias)}} = {{a{at} = 1}}) (r)))) "
+            "(LET u{at} = (FN :{{s :Str}} -> :{{a{at} :($Alias)}} = #((LET r :{{a{at} :($Alias)}} = {{a{at} = 1}}) (r)))) "
         ));
     }
-    code.push_str("(FN :{n :Number} -> Any = #((LET r :{b :($Alias)} = {b = n}) (r))))");
+    code.push_str("(FN :{n :Number} -> :{b :($Alias)} = #((LET r :{b :($Alias)} = {b = n}) (r))))");
     let source = format!(
-        "LET Alias = Number\nLET q = {code}\nLET qs = [q]\nLET f = (EVAL #($..qs) -> Any)\n{}",
+        "LET Alias = Number\nLET q = {code}\nLET qs = [q]\nLET f = (EVAL #($..qs) -> :(FN :{{n :Number}} -> :{{b :Number}}))\n{}",
         "PRINT (f {n = 1})\n".repeat(calls)
     );
     crate::scope::TERM_PROBES.with(|probes| probes.set(0));
@@ -281,11 +281,11 @@ fn a_composition_evicted_and_rebuilt_gives_its_functions_the_same_identity() {
     let (printed, tiers) = smallest(
         "LET q = #(FN :{n :Number} -> Number = #(n + 1))\nLET qs = [q]
 LET p = #(PRINT 0)\nLET ps = [p]
-LET f = (EVAL #($..qs) -> Any)
-EVAL #($..ps) -> Any
-LET g = (EVAL #($..qs) -> Any)
+LET f = (EVAL #($..qs) -> :(FN :{n :Number} -> Number))
+EVAL #($..ps) -> Str
+LET g = (EVAL #($..qs) -> :(FN :{n :Number} -> Number))
 PRINT (f == g)
-EVAL #($..ps) -> Any
+EVAL #($..ps) -> Str
 PRINT (f {n = 1})",
     );
     // `p`'s miss evicts `q`'s composition, which `g`'s rebuilds; then `p`'s evicts it again, and
@@ -300,10 +300,10 @@ fn build_after_an_eviction_rebuilds_the_composition() {
         "LET a = [#(PRINT 1)]
 LET b = [#(PRINT 0)]
 LET built = (BUILD #($..a))
-EVAL #($..b) -> Any
+EVAL #($..b) -> Str
 LET again = (BUILD #($..a))
 PRINT (built == again)
-EVAL again -> Any",
+EVAL again -> Str",
     );
     // `b`'s miss evicts the composition `a`'s first `BUILD` built, which the second rebuilds and
     // the `EVAL` finds.
@@ -314,11 +314,11 @@ EVAL again -> Any",
 #[test]
 fn a_quote_born_of_composed_code_runs_under_its_composition() {
     let (printed, tiers) = smallest(
-        "LET q = #((LET inner = #(PRINT 5)) (EVAL inner -> Any) (inner))\nLET qs = [q]
+        "LET q = #((LET inner = #(PRINT 5)) (EVAL inner -> Str) (inner))\nLET qs = [q]
 LET p = #(PRINT 0)\nLET ps = [p]
-LET i = (EVAL #($..qs) -> Any)
-EVAL #($..ps) -> Any
-EVAL i -> Any
+LET i = (EVAL #($..qs) -> Expression)
+EVAL #($..ps) -> Str
+EVAL i -> Str
 PRINT i",
     );
     // The quote keeps its syntax inside its root's, so it outlives its composition.
@@ -332,10 +332,10 @@ fn a_using_over_a_quote_born_of_composed_code_fills_its_holes() {
         format!(
             "LET q = #((LET inner = #(PRINT (x + 1))) (inner))\nLET qs = [q]
 LET p = #(PRINT 0)\nLET ps = [p]
-LET i = ({eval} -> Any)
-EVAL #($..ps) -> Any
+LET i = ({eval} -> Expression)
+EVAL #($..ps) -> Str
 LET j = (i USING {{x = 4}})
-EVAL j -> Any"
+EVAL j -> Str"
         )
     };
     let (printed, tiers) = smallest(&source("EVAL #($..qs)"));
@@ -351,7 +351,7 @@ EVAL j -> Any"
 fn a_module_born_of_composed_code_reads_as_one_written() {
     let source = |eval: &str| {
         format!(
-            "LET q = #((MODULE m = ((LET x = 1) (LET y = 2))) (m))\nLET qs = [q]\nLET m = ({eval} -> Any)\nPRINT m.y"
+            "SIG Holds = #[(VAL y :Number)]\nLET q = #((MODULE m = ((LET x = 1) (LET y = 2))) (m))\nLET qs = [q]\nLET m = ({eval} -> Holds)\nPRINT m.y"
         )
     };
     assert_eq!(run(&source("EVAL q")), "2");
@@ -363,7 +363,7 @@ fn a_call_of_a_function_born_of_composed_code_reads_its_compositions_types() {
     let (printed, tiers, _) = composed(
         "LET Alias = Number
 LET q = #((LET g = (FN :{n :($Alias)} -> Number = #(n + 1))) (g))\nLET qs = [q]
-LET f = (EVAL #($..qs) -> Any)
+LET f = (EVAL #($..qs) -> :(FN :{n :Number} -> Number))
 PRINT (f {n = 1})
 PRINT (f {n = 2})",
     );
@@ -377,7 +377,7 @@ PRINT (f {n = 2})",
 fn a_composed_declared_nominal_is_minted_at_its_declaring_statement() {
     let source = |eval: &str| {
         format!(
-            "LET Alias = Number\nLET q = #((NEWTYPE Boxed = :(LIST OF $Alias)) (PRINT (Boxed [1, 2])))\nLET qs = [q]\n{eval} -> Any"
+            "LET Alias = Number\nLET q = #((NEWTYPE Boxed = :(LIST OF $Alias)) (PRINT (Boxed [1, 2])))\nLET qs = [q]\n{eval} -> Str"
         )
     };
     let (composed, tiers, _) = composed(&source("EVAL #($..qs)"));
@@ -401,19 +401,22 @@ fn ran_budget(source: &str, budget: BuildBudget) -> (String, Tiers) {
 
 /// `PEEK`'s code: a `SIG` and a function viewing a module as one.
 const PEEK: &str = "(SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)]) \
-                    (LET peek = (FN :{m :Hold} -> Any = #((LET v = (m :| Hold)) ({h = v.held}))))";
+                    (LET peek = (FN :{m :Module} -> :{h :Any} = #((LET v = (m :| Hold)) ({h = v.held}))))";
+
+/// A signature over what a module holds, which [`FRESH`] views its module as.
+const HOLDER: &str = "SIG Holder FOR ALL #[Elt] = #[(VAL held :Elt)]\n";
 
 /// A module whose `MODULE` is composed where it is born, its body spliced in: no shape the load
-/// builds holds it, so only its composition computes its tree.
+/// builds holds it, so only its composition computes its tree. It needs [`HOLDER`] before it.
 const FRESH: &str = "LET body = [#(((LET held = 1)))]\n\
-                     LET m = (EVAL #((MODULE m = $..body) (m)) -> Any)\n";
+                     LET m = (EVAL #((MODULE m = $..body) (m)) -> (Holder WITH {Elt = Number}))\n";
 
 #[test]
 fn a_callable_born_in_composed_code_runs_under_its_composition() {
     let (printed, _) = ran_budget(
         &format!(
             "LET q = #({PEEK} (MODULE m = ((LET held = 1))) (PRINT (peek {{m = m}})) \
-             (PRINT (peek {{m = m}})))\nLET qs = [q]\nEVAL #($..qs) -> Any"
+             (PRINT (peek {{m = m}})))\nLET qs = [q]\nEVAL #($..qs) -> Str"
         ),
         BuildBudget::default(),
     );
@@ -425,7 +428,7 @@ fn a_call_under_a_composition_rests_nothing_in_the_agent_tier() {
     let source = |eval: &str| {
         format!(
             "LET q = #({PEEK} (MODULE m = ((LET held = 1))) (PRINT (peek {{m = m}})))\nLET qs = [q]\n\
-             {eval} -> Any"
+             {eval} -> Str"
         )
     };
     let (printed, tiers) = ran_budget(&source("EVAL #($..qs)"), BuildBudget::default());
@@ -437,7 +440,7 @@ fn a_call_under_a_composition_rests_nothing_in_the_agent_tier() {
 fn a_call_binding_a_module_another_composition_computed_runs_under_its_own() {
     let (printed, tiers) = ran_budget(
         &format!(
-            "{FRESH}LET q = #({PEEK} (peek))\nLET qs = [q]\nLET peek = (EVAL #($..qs) -> Any)\n\
+            "{HOLDER}{FRESH}LET q = #({PEEK} (peek))\nLET qs = [q]\nLET peek = (EVAL #($..qs) -> :(FN :{{m :Module}} -> :{{h :Any}}))\n\
              PRINT (peek {{m = m}})\nPRINT (peek {{m = m}})"
         ),
         BuildBudget::default(),
@@ -450,9 +453,9 @@ fn a_call_binding_a_module_another_composition_computed_runs_under_its_own() {
 fn compositions_evicted_under_the_smallest_budget_are_rebuilt_from_a_bounce() {
     let (printed, tiers) = ran_budget(
         &format!(
-            "{FRESH}LET q = #({PEEK} (peek))\nLET qs = [q]\nLET peek = (EVAL #($..qs) -> Any)\n\
+            "{HOLDER}{FRESH}LET q = #({PEEK} (peek))\nLET qs = [q]\nLET peek = (EVAL #($..qs) -> :(FN :{{m :Module}} -> :{{h :Any}}))\n\
              PRINT (peek {{m = m}})\nPRINT (peek {{m = m}})\nLET p = #(PRINT 0)\nLET ps = [p]\n\
-             EVAL #($..ps) -> Any"
+             EVAL #($..ps) -> Str"
         ),
         SMALLEST,
     );
@@ -476,11 +479,11 @@ fn composed_code_gets_a_binding_graph_of_its_own_and_refused_code_none() {
     let (_, tiers, _) = composed(
         "LET x = 1
 LET q = #((LET y = 2) (PRINT (y + $x)))\nLET qs = [q]
-EVAL #($..qs) -> Any",
+EVAL #($..qs) -> Str",
     );
     assert_eq!((tiers.composed, tiers.graphs), (1, 1));
     let (printed, tiers, _) =
-        composed("LET q = #((LET x = 1) (LET x = 2))\nLET qs = [q]\nEVAL #($..qs) -> Any");
+        composed("LET q = #((LET x = 1) (LET x = 2))\nLET qs = [q]\nEVAL #($..qs) -> Str");
     assert!(printed.starts_with("error: "), "{printed}");
     assert_eq!((tiers.composed, tiers.graphs), (1, 0));
 }
@@ -492,14 +495,14 @@ fn a_recursion_through_composed_code_s_own_callable_is_a_cycle_through_a_value_a
     let (printed, tiers, _) = composed(
         "\
 LET q = #(
-  EXPR #(OUTER) -> Any = #(
-    EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Any = #(DEEPEN [y])
+  EXPR #(OUTER) -> Number = #(
+    EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Number = #(DEEPEN [y])
     1
   )
   PRINT 1
 )
 LET qs = [q]
-EVAL #($..qs) -> Any",
+EVAL #($..qs) -> Str",
     );
     assert_eq!(printed, "1");
     assert_eq!((tiers.composed, tiers.graphs), (1, 1));
@@ -525,21 +528,21 @@ fn a_loop_in_composed_code_finds_its_instance_after_the_first_hop() {
     // hop's entry makes the instance of the composition's graph there, and every later hop finds
     // it filed, so the answer functions run as often over four hops as over sixteen.
     let source = |depth: u32| {
-        let mut source = String::from("LET c0 = null\n");
-        for at in 1..=depth {
-            source.push_str(&format!("LET c{at} = {{next = c{}}}\n", at - 1));
+        let mut chain = String::from("null");
+        for _ in 0..depth {
+            chain = format!("(Chain {{next = {chain}}})");
         }
-        source.push_str(&format!(
-            "LET q = #(\n  (SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)])\n  \
+        format!(
+            "LET q = #(\n  (NEWTYPE Chain = :{{next :(Chain | Null)}})\n  \
+             (SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)])\n  \
              (MODULE ints = ((LET held = 1)))\n  \
              (EXPR #(TELL x :Number) -> Str = #(\"num\"))\n  \
              (EXPR #(TELL x :Str) -> Str = #(\"str\"))\n  \
-             (EXPR #(WALK m :Hold link :{{next :Any}}) -> Number = \
+             (EXPR #(WALK m :Hold link :Chain) -> Number = \
              #((PRINT (TELL m.held)) (WALK m (ATTR link next))))\n  \
              (EXPR #(WALK m :Hold end :Null) -> Number = #(7))\n  \
-             (WALK ints $c{depth}))\nLET qs = [q]\nEVAL #($..qs) -> Any"
-        ));
-        source
+             (WALK ints {chain}))\nLET qs = [q]\nEVAL #($..qs) -> Number"
+        )
     };
     let [(few, few_runs), (many, many_runs)] = [4, 16].map(|depth| composed_runs(&source(depth)));
     assert_eq!(few, ["num"; 4].join("\n"));

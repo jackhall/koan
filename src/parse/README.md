@@ -298,19 +298,20 @@ elements with their types dropped, which is what `BuiltinShape::matches` walks.
 **The role says the reading; the type says the syntax.** A slot's role says how
 the shape builder reads its part (`Role::reading`), one of five ways: as a written
 **quote**, for a part that runs later, conditionally or never — an `EXPR` head
-(`Role::Head`), an `OP` symbol or a `PAIRWISE` combiner (`Data`); as **code**,
+(`Role::Head`), an `OP` symbol or a `PAIRWISE` combiner (`Data`), and an `EVAL`'s `EXCEPT`
+block (`BodyKind::Excepted`), which runs only on a refusal; as **code**,
 for a callable's body, which runs later — a written quote, or any other part,
 evaluated to code where the callable is born
 ([building code](../scope/README.md#building-code)); as **bare** syntax, for a
-part that declares or runs where it is written, once — a binder name, an in-place `MODULE`, `GROUP`,
-`USING`, `TRY` or `CATCH` body, `NEWTYPE`'s representation, a type expression
+part that declares or runs where it is written, once — a binder name, an in-place `MODULE`,
+`GROUP` or `USING` body, `NEWTYPE`'s representation, a type expression
 (`Role::TypeExpression`); as a **container** of quotes, for a part
 that names things as data — an arm set, a union's variants, a `FOR ALL` group, and a `SIG`
 body or the heads a bodyless `GROUP` declares (`DefinitionKind::Members`); or
 **evaluated**. `ATTR`'s label (`Role::Field`) is the one hybrid: a bare name is
 the label itself (`Role::label_reads`), and any other part is evaluated. A body slot's
 `BodyKind` says what the builder opens for it (`BodyKind::opens`): a callable's body, a module's
-or a block — a `USING` body's (`Surfaced`) or a `TRY` or `CATCH` body's (`Caught`). The slot's type says what
+or a block — a `USING` body's (`Surfaced`) or an `EXCEPT` block's (`Excepted`). The slot's type says what
 syntax fills it — a code kind, or a container of code kinds, for a part read as
 written, and a value type for one evaluated — and no slot keeps a part raw. A
 type expression is the exception: it is bare, but its slot type is the value it
@@ -343,7 +344,7 @@ the seed lacks fails there.
   (`roles_agree_with_code_types`): a body `Block`, a head `Expression`, a symbol
   `Keyword`, a label `Name`, an arm set `Dict(TypeCode | Literal, Block)` under
   type and value guards (`MATCH … WITH`) and `Dict(Name, Block)` under labels
-  (`MATCH … UNDER`, `TRY`), a union's variants `Dict(Name, TypeCode)`, a member
+  (`MATCH … UNDER`), a union's variants `Dict(Name, TypeCode)`, a member
   list `List(Declaration)`, `NEWTYPE`'s representation `TypeCode`, a `FOR ALL` group
   the union `List(Name) | Dict(Name, TypeCode)`, and a binder name a code kind within
   `Expression`; and an `Rhs` slot is `Any`, since a binding's right-hand side is

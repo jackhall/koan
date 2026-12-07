@@ -25,17 +25,17 @@ use crate::knot::{KActivationView, KInner, KValue};
 use crate::memory::{Bump, BumpVec, resident};
 use crate::scheduler::{Action, Held, Received, Slot as Asked, Step, StepError, Taken, Use, Work};
 use crate::scope::{Link, Segment, Site};
-use crate::values::{Chain, DepotRef, KeptCell, Value};
+use crate::values::{Chain, DepotRef, Value};
 
 use super::body::{Runner, Stopped, Turn, Woken, ended, entered_body, run, stop, turn};
-use super::bundle::{Catching, Entered, KBirth, KBundle, KScratch, KState, Within};
+use super::bundle::{Entered, KBirth, KBundle, KScratch, KState, Within};
 use super::exit::Exit;
 use super::record::{Evaluated, Owed, Program};
 
 /// A node in flight: what it evaluates and the view it reads names through, what it owes a frame
 /// it finishes and what it runs within, the [`Use`] its value is placed by, relative to the cell
-/// ([`Use::within`]), and how far it got — the evaluator's stage, the parts delivered to it so
-/// far, one slot each in the order asked, and what a `TRY` or `CATCH` has copied out of a fault.
+/// ([`Use::within`]), and how far it got — the evaluator's stage and the parts delivered to it so
+/// far, one slot each in the order asked.
 #[derive(Clone, Copy)]
 pub struct Node<'graph, 'here, 'scratch> {
     pub program: &'graph Program<'graph>,
@@ -47,7 +47,6 @@ pub struct Node<'graph, 'here, 'scratch> {
     pub stage: u32,
     /// Laid through the cell's scratch writer at the first part asked; empty until then.
     pub received: &'scratch [Cell<Option<Held<'graph, 'here>>>],
-    pub caught: Option<Catching<'graph, 'here>>,
 }
 
 impl<'graph, 'here> Node<'graph, 'here, '_> {
@@ -69,7 +68,6 @@ impl<'graph, 'here> Node<'graph, 'here, '_> {
             use_,
             stage: 0,
             received: &[],
-            caught: None,
         }
     }
 }
@@ -85,8 +83,7 @@ pub enum Delivered<'graph, 'here> {
 pub enum Next<'graph, 'here> {
     /// The value of the part at `site`, asked with `use_`, relative to this node.
     Part { site: Site, use_: Use },
-    /// A block run: a hoisted operand, a `USING` body, a `MATCH` or `TRY` arm, or a `TRY` or
-    /// `CATCH` body.
+    /// A block run: a hoisted operand, a `USING` body or a `MATCH` arm.
     Block(BlockEntry<'graph, 'here>),
     /// The node spawned a frame — a call's, an `EVAL`'s, or a `USING` or `BUILD` over composed
     /// code — and waits on it.
@@ -98,8 +95,6 @@ pub enum Next<'graph, 'here> {
     /// The node is in tail position and its call keeps the contract: the cell hops into the
     /// call's frame, which runs under the depot slot beside it.
     Tail(Work<'graph, 'here, KBundle>, DepotRef),
-    /// A `TRY` or `CATCH` reads the kept cell beside, and the node resumes beside it.
-    Beside(KeptCell),
     /// The machinery's own failure.
     Failed(StepError),
 }
@@ -346,15 +341,11 @@ fn within_of<'graph, 'here>(task: &Task<'graph, 'here, '_>) -> Within<'graph, 'h
     }
 }
 
-/// What the frame a woken cell's top node spawned delivered: nothing for a step entered beside a
-/// kept cell.
+/// What the frame a woken cell's top node spawned delivered.
 fn received<'graph, 'here, 'scratch>(
     step: &mut Taking<'_, 'graph, '_, 'here, 'scratch, '_>,
     types: &Chain<'_, 'here, '_, '_>,
 ) -> Result<Option<Outcome<'graph, 'here, 'scratch>>, StepError> {
-    if step.entered_beside() {
-        return Ok(None);
-    }
     match step.results_with(types).next() {
         Some(Ok(Received::Here(held))) => Ok(Some(Outcome::Value(held))),
         Some(Ok(Received::Fault(inner))) => Ok(Some(Outcome::Fault(inner))),
@@ -446,10 +437,6 @@ fn ran<'graph, 'here, 'scratch>(
                     // A node in tail position: everything below it only hands its value on, so it
                     // dies with the cell.
                     Next::Tail(work, under) => return step.tail_under(work, under),
-                    Next::Beside(kept) => {
-                        let (state, scratch) = stack.parked(&step);
-                        return step.read_beside(kept, run, state, scratch);
-                    }
                     Next::Failed(error) => return step.failed(error),
                 }
             }

@@ -36,9 +36,10 @@ breaks without it.
    the slots are read in, nor on the order a declared union stores its members.
    It yields a pair of ends per variable and takes a
    point, the least instance, only where a call needs one.
-6. **A load-time verdict holds at every run.** A static type is an interval,
-   every rule maps both of its ends, and *always* and *never* survive whatever
-   a run binds a lexical or path variable to.
+6. **A load-time verdict holds at every binding.** A static type is an
+   interval, every rule maps both of its ends, and *always* and *never*
+   survive whatever a binding, a run's among them, binds a lexical or path
+   variable to.
 7. **One type, one handle.** Identity is the content digest, so every canonical
    shape — a union's, a record type's field order, a quantifier group's
    numbering — is part of identity.
