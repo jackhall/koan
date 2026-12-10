@@ -89,4 +89,6 @@ It faults alike with the view held by a `LET`, and over a view of a view.
 
 **Requires:** none — the tree term the view tree node joins is laid.
 
-**Unblocks:** none — a leaf.
+**Unblocks:**
+
+- [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.

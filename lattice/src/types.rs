@@ -124,7 +124,10 @@ pub use typed::{
     substitute_derived, substitute_levels, substitute_parameters, substitute_paths,
     substitute_quantified, tied_members,
 };
-pub use unify::{Collector, Interval, Solution, SolveRecord, UnifyFailure, admits_with};
+pub use unify::{
+    Collector, Condition, Interval, MeetOver, Reasons, Report, Reported, Solution, SolveRecord,
+    UnifyFailure, admits_with,
+};
 pub use verdicts::MemoKind;
 pub use walk::Variance;
 pub use window::{RecursiveGroupWindow, RelativeSchema, SealedGroup};

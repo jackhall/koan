@@ -104,8 +104,9 @@ subtree.
 - **`Projection`** — one piece of whatever a lexical variable is bound to, at
   a [`Step`](node.rs): a record's field, a list's element, a dict's key or
   value, each a covariant child of its container. Its one child is its
-  **base**, a `Lexical` or another projection, so `(FIELD g OF (FIELD f OF Elt))`
-  is a chain. It is a rigid variable of its own: it carries two ends, the
+  **base**, a `Lexical`, a `Derived` or another projection, so
+  `(FIELD g OF (FIELD f OF Elt))` is a chain. It is a rigid variable of its
+  own: it carries two ends, the
   piece of its base's lower end and the piece of its base's bound, and shares
   the rigid rule through them, so its identity is its base and step alone.
   [`TypeChain::projection`](chain.rs) is its one door, and builds one only
@@ -114,8 +115,12 @@ subtree.
   elsewhere. Its canonical shapes are part of identity: over a concrete base
   it answers the piece, over a union the union of the members' pieces, where
   its two ends meet that type, and where its bound's piece is `Never`, `Never`.
-  So substituting its base rebuilds it through the door into the binding's
-  piece, which exists since a binding lies under the bound. A type member is
+  A rebuild never descends to its base, though a visit does: only a reading
+  through intervals replaces a base, and it reads the projection whole, as the
+  door's piece of what the base reads as, or as the projection's own end where
+  that type lacks the piece
+  ([reading through intervals](solving.md#substitute-then-ask)). So a run
+  reading its binding in reads the binding's piece. A type member is
   no step: a module's own type need not name one, which its fit against a
   declared signature supplies, so a member read is a
   [path](../../../src/dispatch/README.md#paths). It renders as

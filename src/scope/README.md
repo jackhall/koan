@@ -850,7 +850,7 @@ fact rests, through its store's `lay`, so nothing is copied out after it.
 
 ## Names that arrive at run time
 
-Two forms introduce names no shape can see.
+Two expression shapes introduce names no block shape can see.
 
 - **`EVAL`** runs the shape built for its code from that code alone
   ([quotes](#quotes)): a name binds to a binder in the
@@ -888,7 +888,9 @@ Two forms introduce names no shape can see.
   builder walks the operand's spine back to a declaration that states its
   members: a `MODULE` or `GROUP` binder's body, the `SIG` an ascription at the
   site names — its head parameters and its members — a `LET` rooted at either,
-  a value or type alias, and a `WITH` pin, which changes no name. The same walk reads the
+  a value or type alias, a `WITH` pin, which changes no name, and a meet of
+  signatures, `&`, each of whose operands it walks, a chained meet's too, so a
+  name two operands declare surfaces once. The same walk reads the
   [operator groups](#operator-groups) the operand surfaces — a `GROUP` binder's
   group, or a `SIG`'s bodyless `GROUP` heads — which the body then holds, so an
   operator run of their members may be written in it. The walk is fuel-bounded,
@@ -897,7 +899,9 @@ Two forms introduce names no shape can see.
   itself is walked as an ordinary eager argument by the mention pass. An operand
   that says nothing statically — a parameter, which may hold a module wider than
   its signature, a call, a member read — is refused `Unsurfaced`, naming the
-  ascription the site needs.
+  ascription the site needs (`` `USING` cannot tell which names this module
+  surfaces ``), and so is an ascription joining signatures by any connector
+  but `WITH` and `&`, a union among them, as `(pk :! (Named | Pick))`.
 
 ## Quotes
 
@@ -1653,5 +1657,7 @@ type outside the one error that lists names, and on a retired lifetime name.
   ([visibility](#visibility)).
 - [Dict defaults](../../roadmap/features/dict-defaults.md) — a value dict's `_`
   default, which lifts the dict-default refusal.
+- [A `USING` header at a meet of signatures](../../roadmap/types/bugfix-omnibus.md#a-using-header-at-a-meet-of-signatures)
+  — the block-shape reader walking each operand of `&`, and refusing a union.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — `CLOSE
   OVER`, and a warning for an unmarked keyworded use in a quote.

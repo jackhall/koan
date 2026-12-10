@@ -34,10 +34,9 @@ candidate whatever `Item` is, yet the program loads.
 
 - *Opt-in — decided.* The default load does no work a run may never use, and
   CI runs the flag.
-- *Where the flag is named — open.* A flag of the interpreter, or a
-  declaration in the program's text. Recommended: a
-  flag, since it prices a load and says nothing about what the program
-  means.
+- *Where the flag is named — decided.* A flag of the interpreter, since it
+  prices a load and says nothing about what the program means: a declaration
+  in the program's text would have every load of that text pay.
 
 ## Dependencies
 

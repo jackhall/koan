@@ -33,6 +33,12 @@ use super::heads::{
 };
 use super::typed::rebuilt_scheme;
 
+#[cfg(test)]
+thread_local! {
+    /// `test`-only: how many runs of a stored solve's closed rule were made.
+    pub static STORED_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A typing rule over operands written over names. Each variant names what it reads off its
 /// operands and how many types it hands back.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -214,6 +220,17 @@ impl Rule {
         scratch: BumpAllocator<'x>,
         operands: &[DeclaredType<KType>],
     ) -> Option<&'x [KType]> {
+        #[cfg(test)]
+        if matches!(
+            self,
+            Rule::Solved { .. }
+                | Rule::Judged { .. }
+                | Rule::InstanceAt { .. }
+                | Rule::Constructed
+                | Rule::Construction { .. }
+        ) {
+            STORED_RUNS.with(|runs| runs.set(runs.get() + 1));
+        }
         match (*self, operands) {
             (Rule::Fill { filled }, _) => {
                 return fill_closed(types, scratch, operands, filled as usize);

@@ -156,6 +156,9 @@ a member is unhandled from the run that meets it.
   and the call picks the candidate.
 - An ascription that narrows a union, `v :! Number` over `v :(Number | Str)`,
   is refused at load.
+- A check only a wider value would pass is refused at load: `v :{x :Number}`
+  handed to a slot `:{x :Number, y :Number}`, which `v` satisfies only where
+  it carries a `y`.
 - The graph lays no check question that only a `FOR ALL` name's binding
   decides: a test over the programs above counts none.
 - The property laws' generated programs hold every check that reads a
@@ -176,23 +179,23 @@ a member is unhandled from the run that meets it.
   over a `FOR ALL` name or over a union.
 - *A keyworded use over a union — decided.* Covered member by member: each
   member has a candidate that admits it, and which one runs stays the call's.
-- *Where a union's members are judged — open.* (1) At the site, one judgement
-  per member of the static type. (2) In the instance per member that
-  [a small union split where it is bound](../one-build/small-unions-split.md)
-  makes, which leaves a body past its limit of twelve unjudged. Recommended:
-  (1), so the rule does not wait on the split.
-- *A check a wider value would pass — open.* `v :{x :Number}` handed to a
-  slot `:{x :Number, y :Number}` is decided by the value with no union in
-  sight, since `v` may carry a `y`. Refused as a union's is, so that no check
-  is left to a value, or left to the call. Recommended: refused.
+- *Where a union's members are judged — decided.* At the site, one judgement
+  per member of the static type, so the rule does not wait on
+  [a small union split where it is bound](../one-build/small-unions-split.md),
+  whose instances would leave a body past its limit of twelve unjudged.
+- *A check a wider value would pass — decided.* Refused, as a union's is, so
+  that no check is left to a value: `v :{x :Number}` handed to a slot
+  `:{x :Number, y :Number}` is decided by the value with no union in sight,
+  since `v` may carry a `y`.
 - *A value the load knows nothing of — open.* A scrutinee of `MATCH … UNDER`
   or a check's operand whose static type is unknown: refused, a
   `MATCH … WITH` guard being what tells the load its type, or left to the
   run. Recommended: refused.
-- *A `:Type` parameter's check over a union — open.* `CAST` above checks
-  `y :(Number | Str)` against `Ty` where `Ty` is bound: at `Ty = Number` it
-  holds on one member alone. Refused at that binding, a fault where a run
-  computes the type, or left to the value there.
+- *A `:Type` parameter's check over a union — decided.* Judged where `Ty` is
+  bound, on every member, and never left to the value there. `CAST` above
+  checks `y :(Number | Str)` against `Ty`: at `Ty = Number` it holds on one
+  member alone, so that binding is refused, at load where the load makes its
+  instance and as a fault where a run computes the type.
 - *Selection — decided.* Left to each binding. A load-time coverage check is
   [unplanned work](README.md#unplanned-work).
 - *A requirement no bound states — decided.* Refused. `FRESH` loads under
@@ -203,13 +206,13 @@ a member is unhandled from the run that meets it.
 - *Which bound licenses applying a value — open.* Whether a bound that is a
   union of lists, dicts and function types licenses `(x 0)`, ruled with
   [what a group states of its names](group-constraints.md).
-- *How the load reads a derived name from above — open.* (1) Each rule that
+- *How the load reads a derived name from above — decided.* Each rule that
   types a derived name gives, beside its closed ends, an upper end written
   over names — `RETYPED TO Elt` at most `Elt`, a decided name at most the
   union of the types on its answers — and the rigid answer of a check reads
-  it. (2) The load judges a check under each answer its questions can take,
-  which also settles a check arm by arm. Recommended: (1), which leaves each
-  rule's closed function alone.
+  it, which leaves each rule's closed function alone. Judging a check under
+  each answer its questions can take would settle a check arm by arm, which
+  is [a check settled arm by arm](checks-by-arm.md)'s.
 
 ## Dependencies
 
@@ -221,8 +224,6 @@ rule about what a check may leave to a value.
 
 - [What a `FOR ALL` group states of its names](group-constraints.md) — the
   constraints a refusal here asks for.
-- [A solve reports what it could not establish](solve-reports-what-it-could-not-establish.md)
-  — a solve's solution written over names, which a check through it reads.
 
 **Unblocks:**
 
@@ -230,3 +231,4 @@ rule about what a check may leave to a value.
   though it holds at every binding.
 - [A `FOR ALL` name bounded from below](bounds-from-below.md) — a requirement
   this item refuses for want of a bound.
+- [A view hides by type alone](views-hide-by-type.md) — a view's barrier made of its types alone.

@@ -69,14 +69,18 @@ PRINT ((MAKER ints) {k = strs})
 
 **Directions.**
 
-- *Where a built callee's body is recorded — open.* On what the load knows
+- *Where a built callee's body is recorded — decided.* On what the load knows
   of the value the builder returns — a module's closed content tree, a
-  returned function's — so every reader of it sees the body; or the member
-  read and the in-place result are holders, whose arrival names the body
-  ([the binding graph's text](../../src/build/README.md#the-binding-graphs-text)).
+  returned function's — so every reader of it sees the body: the call's head
+  is read through its content tree, by a member chain or a call that unfolds,
+  as a head held by a `LET` is. A holder
+  ([the binding graph's text](../../src/build/README.md#the-binding-graphs-text))
+  stands only where the load does not unfold the call.
 
 ## Dependencies
 
 **Requires:** none.
 
-**Unblocks:** none.
+**Unblocks:**
+
+- [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.

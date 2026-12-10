@@ -533,8 +533,8 @@ pub fn signature_lacks(types: &Chain<'_, '_, '_, '_>, ty: Parametric, name: Bind
 /// *never* also where some argument's lower
 /// end lies outside its closed slot by the names a signature declares ([`signature_outside`]),
 /// which no binding changes. Every load-time verdict over arguments reads it.
-pub fn judge_signed<'x>(
-    types: &Chain<'_, '_, '_, '_>,
+pub fn judge_signed<'x, 'tier: 'x>(
+    types: &Chain<'tier, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
     shaped: crate::scope::Shaped<'_>,
     arguments: &[Interval],
@@ -564,7 +564,7 @@ pub fn judge_signed<'x>(
             solve: SolveRecord {
                 solved: None,
                 reached: &[],
-                reproducible: true,
+                report: None,
             },
         },
         false => judged,

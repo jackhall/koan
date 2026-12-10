@@ -39,6 +39,12 @@ reference does not say which tier holds it.
 
 ## Dependencies
 
+No type rests in the agent tier until
+[what the agent tier keeps](../one-build/agent-tier-keeps.md) ships. Once it
+holds the types a binding closes over load content, a verdict over a load
+type and an agent type is the agent's, so placement tells an agent type from
+a region type, and this item is planned after that one.
+
 **Requires:** none.
 
 **Unblocks:** none.

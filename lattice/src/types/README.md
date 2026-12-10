@@ -33,7 +33,8 @@ breaks without it.
 4. ***Fits* is a preorder containing the order, and nothing is built from it.**
    Every question reads it; no union, overload set or cache key does.
 5. **A solve collects, then solves.** Its answer does not depend on the order
-   the slots are read in, nor on the order a declared union stores its members.
+   the slots are read in, nor on the order a union, declared or carried, stores
+   its members.
    It yields a pair of ends per variable and takes a
    point, the least instance, only where a call needs one.
 6. **A load-time verdict holds at every binding.** A static type is an
@@ -117,7 +118,11 @@ handle.
   composite re-interns through the chain's ordinary doors, a union through
   the canonicalizing one. A signature and a sealed member are leaves to
   both unary drivers: one is closed content, the other content-addressed by its
-  component. Substitution and sibling rewriting are this. Three rules enter a
+  component. A projection is a leaf to a rebuild, which never replaces its
+  base, though a visit descends to it: only a reading through intervals
+  replaces a base, and it answers the projection whole
+  ([solving](solving.md#substitute-then-ask)). Substitution and sibling
+  rewriting are this. Three rules enter a
   signature or an application by handing it to `signature_mapped` or its
   read-only twin `signature_handles`: the seal's two sibling walks and the
   carrier substitution. Each stops at a node whose stored flag says nothing it
@@ -164,12 +169,10 @@ never a bundle — the lattice knows about types and symbols and nothing else.
 - [Recursion over run-time types](../../../roadmap/performance/recursion-over-run-time-types.md)
   — every structural walk, relation and rendering over types as deep as a
   run-time value's carried type.
-- [A carried union at a contravariant position](../../../roadmap/types/contravariant-union-solve.md)
+- [A carried union at a contravariant position](../../../roadmap/types/bugfix-omnibus.md#a-carried-union-at-a-contravariant-position)
   — a solve over an argument's union blind to its member order.
-- [A solve reports what it could not establish](../../../roadmap/types/solve-reports-what-it-could-not-establish.md)
-  — a solve that is not reproducible handed back with its reason.
-- [A slot type no value inhabits](../../../roadmap/types/uninhabited-slot-types.md)
-  — `{x :Never}` at a slot read as the `Never` it is in the class walk.
+- [A slot type no value inhabits](../../../roadmap/types/bugfix-omnibus.md#a-slot-type-no-value-inhabits)
+  — a slot type no value inhabits, such as `{x :Never}`, left out of the class walk as `Never` is.
 - [The types project's unplanned work](../../../roadmap/types/README.md#unplanned-work)
   — anonymous structural recursion in types, and a singleton static type for
   a type value.

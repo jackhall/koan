@@ -73,6 +73,8 @@ second.
 
 **Requires:**
 
-- [A member read through a view](../types/member-reads-through-views.md) — tree application's step through a view's tree.
+- [A member read through a view](../types/bugfix-omnibus.md#a-member-read-through-a-view) — tree application's step through a view's tree.
 
-**Unblocks:** none — a leaf.
+**Unblocks:**
+
+- [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.

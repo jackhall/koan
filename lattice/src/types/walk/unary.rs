@@ -381,7 +381,8 @@ fn reassemble<'run>(
         TypeNode::Parameter { name, .. } => types.parameter(name, new[0]),
         // The rebuilt base may be a binding, so the door reduces the projection to its piece. A
         // binding outside the base's bound would lack it: a runtime check no handle type yet
-        // enforces (roadmap/types/README.md § Unplanned work).
+        // enforces (roadmap/types/bugfix-omnibus.md § A projection's base rebuilt outside its
+        // bound).
         TypeNode::Projection { step, .. } => types
             .projection_node(scratch, new[0], step)
             .expect("every type a projection's base is rebuilt to has its piece"),

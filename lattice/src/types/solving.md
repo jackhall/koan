@@ -6,22 +6,24 @@ admitted, ranked and judged by. Part of [the type lattice](README.md)'s design.
 ## Substitute, then ask
 
 [substitute.rs](substitute.rs) holds substitution — of a binder's own
-variables (instantiation and erasure), of lexical levels, and of a signature's
-head parameters by name ([`substitute_parameters`](substitute.rs)) — and the
-reads that replace a variable by one of its ends. No second structural descent
-exists for any of them. Interning is insert-if-absent on a content-addressed
+variables (instantiation and erasure), of path variables by class, and of a
+signature's head parameters by name ([`substitute_parameters`](substitute.rs)) —
+and the reads that replace a variable by one of its ends. No second structural
+descent exists for any of them. Interning is insert-if-absent on a content-addressed
 table and a substitution that binds nothing returns its input handle, so a
 substitution costs one intern per changed composite. A signature is closed
 content, so no substitution enters one; a head parameter a pin names is reached
 through the application's pins.
 
-A load-time type is read where it runs by replacing each lexical variable with
-the binding at its level ([`substitute_levels`](substitute.rs)), a level the
-binding leaves unbound keeping its variable under a scheme as anywhere; and a type the
-load fixed over paths is read through what their classes resolved to by
-replacing each path variable by class ([`substitute_paths`](substitute.rs)). No
-binder captures a lexical or a path variable, so neither substitution asks a
-binder depth.
+A load-time type, plain or a scheme, is read where it runs through point
+intervals ([`read_through`](substitute.rs), below): each lexical variable,
+derived name and path variable the run's binding answers reads as that answer,
+and one it leaves unanswered is kept. A scheme's own variables lie under its
+binder, so the read keeps them, and a scheme reads as a scheme. A type the load
+fixed over paths is read through what their classes resolved to by replacing
+each path variable by class ([`substitute_paths`](substitute.rs)). No binder
+captures a lexical, derived or path variable, so each reads alike under a
+scheme.
 
 A type over an opaque view's carriers is read onto the module the view is
 built over by replacing each carrier a caller answers for with the type it
@@ -46,11 +48,16 @@ A type is **read through intervals** ([`read_through`](substitute.rs)). Each
 variable stands for some type between a lower and an upper end, which
 [`Variable`](node.rs) — the view of the five variable nodes — reads off it: a
 lexical variable's and a projection's own, `[Never, bound]` for the others. A
-projection is read through its base: the base takes the end its position asks
-for, and the projection rebuilds over that end to its piece, the same end of
-the projection, since every step is covariant. Where a reader answers its base
-with a type lacking the piece, which no binding is, the projection reads as
-its own end at that side, which lies around every binding's piece. Read from
+projection is read whole, through its own range: its base takes the end its
+position asks for, and the projection is built over that end through its door,
+which answers the end's piece, the same end of the projection, since every step
+is covariant. Where the reader answers the base with a type lacking the piece,
+as a type outside the base's bound may, the projection falls back to its own
+end at that side, which lies around every binding's piece. So a run reading its
+binding in reads a projection as the binding's piece wherever the binding has
+one, and nothing needs to say that a binding lies under its bound. This read
+alone replaces a projection's base: a rebuild never descends to one
+([writing a new walk](README.md#writing-a-new-walk)). Read from
 above, a variable takes its upper end at a covariant position and its lower end
 at a contravariant one, which gives the type above every instance; read from
 below, the reverse, which gives the type below every instance. A signature is
@@ -97,24 +104,49 @@ and a `FN :{x :(Number | Bool)} -> Null` binds `LIST OF (FN :{x :Elt} -> Null)`'
 it to `Never`: a function no argument may be passed to. A same-type check across
 slots is what [priority classes](#priority-classes) are for.
 
+Wherever a solve tries a union's members — a declared union at a covariant
+position, a carried one at a contravariant position, a union inside a pin —
+every most specific member that admits keeps its contributions and the rest are
+rolled back, so no member order enters.
+
 A **declared union** at a covariant position admits a carried member through
-one of its own members ([`most_determined_first`](unify.rs)): one equal to it
-first, then the members that bind nothing, then those that bind, the more
-specific before the less. A member is at least as specific as another where the
+its own members ([`most_determined_first`](unify.rs)): one equal to it, else
+the first member that binds nothing and admits, since such a member contributes
+nothing; else the members that bind, each tried alone, of which every admitting
+member that no other admitting member is more specific than keeps its
+contributions. A member is at least as specific as another where the
 other admits it with its own variables rigid ([`member_at_least`](unify.rs)), as
 [`class_at_least`](#priority-classes) compares two shapes' slots, so
 `(Elt | (LIST OF Key))` admitting `[1]` binds `Key` to `Number`, and under
 `#{Elt: Number, Key: Any}`, `(Elt | Key)` admitting `1` binds `Elt`. Where two or
 more members bind, one whose read from above the carried member does not fit is
-never tried: no binding of it admits. Two binding members **tie**
-([`tied_members`](unify.rs)) where each is at least as specific as the other, or
-neither is and their reads from above meet above `Never`: an argument both admit
-would then bind the group by whichever member the union stores first. The
-elaborator refuses a binder holding a tie at a covariant position of a
-parameter, slot or representation, or inside a pin at any position, since a
-pin is solved from both sides
-([`TiedUnion`](../../../src/elaborate/README.md#refusals)), so the member admitted never
-turns on storage order. A contravariant position takes its union whole.
+never tried: no binding of it admits. Over a carried member holding a rigid
+variable, a binding may change that, so the drop is a member choice the
+solve's report names, unless the carried member's lower end, read below its
+variables, does not fit the member's read from above either: then no binding
+fits it. Two binding members neither of which is more specific may both admit
+one argument, and both then keep their contributions: `(Elt | Key)` admitting
+`1` binds both `Elt` and `Key` to `Number`, whichever order the union is
+written in, and `(:{a :Elt} | :{b :Key})` admitting `{a = 1, b = "s"}` binds
+`Elt` to `Number` and `Key` to `Str`. The answer is no least instance — either
+member alone admits the argument — so a call whose other slots bound one of the
+two below the argument is refused, though binding the other alone would admit
+it. A union inside a pin is admitted the same way, from both sides, so under
+`SIG Holder FOR ALL #[Item] = #[(VAL v :Item)]`,
+`Holder WITH {Item = (Elt | Key)}` over `Holder WITH {Item = Number}` solves
+both `Elt` and `Key` to `Number`, whichever order the union is written in. A
+contravariant position takes a declared union whole.
+
+A **carried union** at a contravariant position is tried by the same rule
+([`under_carried`](unify.rs)): each declared member must lie under some carried
+member, and every carried member it lies under keeps its contributions, so the
+union contributes the meet of every admitting member's contributions. A declared
+bare variable takes the carried union whole. So under
+`EXPR FOR ALL #[Elt] #(KAA f :(FN :{x :(LIST OF Elt)} -> Null)) -> Type`, with
+`Apple` and `Pear` two `NEWTYPE`s, a function over
+`(LIST OF Apple) | (LIST OF Pear)` bounds `Elt` by `Apple` and by `Pear`, and
+`Elt` solves to `Never`, however the union is written, as upper contributions
+from two functions meet.
 
 A **declared signature application** pinning a head parameter to a type that
 names the call's variable, as `elem :(Counter WITH {Carrier = Cr})` does, is
@@ -177,31 +209,66 @@ type; one over static types, which may hold lexical variables, is parametric.
 
 A parametric solve is **reproducible** where a run, binding each lexical
 variable its contributions name, solves to the static solution so bound, and
-fails exactly where the static solve fails ([`Collector::reproducible`](unify.rs)).
-A contribution handed whole to a variable's cell binds member by member, a join
-keeps a variable beside the rest, and a verdict that holds over a variable holds
-at every binding, so the collector disqualifies only three things: an admission
-that read a variable through its ends (a carried rigid variable filling a
-position through its bound, a bound split across a declared union's members, a
-declared union's member chosen for a carried variable, or for a sibling of a
-carried member holding one, which its binding may change — `Never` reaches
-every member, a union splits across them, a member under a sibling is
-absorbed — or a verdict over one that fails), a variable answered by a meet over a
-contribution holding one, and a solve failing at a verdict over one. So
-`LIST OF Elt` over `LIST OF Outer` solves `Elt` to `LIST OF Outer`
-reproducibly, and so does `LIST OF Elt` over an `Outer` bounded by
-`LIST OF Number`, to `(ELEMENT OF Outer)`; a carried variable filling a position
-through its bound instead solves to the bound's piece, `Number`, which a run
-binding `Outer` below its bound does not reproduce. The report is one flag for the whole collector, exact where it says
-reproducible and conservative elsewhere; a closed solve always is.
+fails exactly where the static solve fails. A contribution handed whole to a
+variable's cell binds member by member, a join keeps a variable beside the
+rest, and a verdict that holds over a variable holds at every binding. A check
+fails at every binding where the join's lower end, read below its variables,
+lies outside the ceiling's upper end (`lower_end_outside`, the never check's
+own test). So a solve is reproducible except where its **report**
+([`Report`](unify.rs)) names what it could not establish, in types written
+over names:
+
+- **Reasons.** An admission read a variable through its ends: a carried rigid
+  variable filling a position through its bound, or a bound split across a
+  declared union's members. Or it chose a declared union's member by one: a
+  member chosen for a carried variable, or for a sibling of a carried member
+  holding one, or dropped because the carried member, read from above, does
+  not fit it though its lower end does. Its binding may change the choice — `Never` reaches every member, a
+  union splits across them, and a member under a sibling is absorbed. Or an
+  admission failed a fit over one. A fit that fails during admission is no
+  condition: inside a union the walk tries the other members, so the fit chooses
+  which solution there is rather than holding of one.
+- **Conditions.** Each check that a variable's join could not be shown to fit,
+  an upper contribution or the bound, written over names: `a` must fit `b`.
+  They are sorted by handle pair, so no slot order enters. Under
+  `EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Elt` over `a :Outer`, `Elt`'s
+  join `Outer` against its bound `Number` is the one condition.
+- **Meets.** Each variable answered by a meet over a contribution holding a
+  name, beside the meet's operands as the solve folds them: the bound, then
+  the upper contributions in handle order. A meet one operand of which lies
+  under every other by the rigid rule is that operand at every binding, and so
+  no meet here.
+
+Beside them, the report holds the **conditional solution**, the solution where
+every condition holds, each meet left as the solve answered it, and its
+intervals. Where every condition holds at a binding, the conditional solution
+with that binding written in is the solve under it. Where one fails, the run's
+solve fails. A solve whose admission gave a reason has no conditional
+solution. A solve whose admission gave no reason and with a check that fails
+at every binding has no report: it is a failure a run reproduces. So `LIST OF Elt` over `LIST OF Outer` solves `Elt`
+to `LIST OF Outer` reproducibly, and so does `LIST OF Elt` over an `Outer`
+bounded by `LIST OF Number`, to `(ELEMENT OF Outer)`. A carried variable
+filling a position through its bound instead solves to the bound's piece,
+`Number`, which a run binding `Outer` below its bound does not reproduce, and
+the report gives that reason. The solve stops at a variable's first failing
+check; the report lists every one. A collector that no contribution holding a
+name reached and no admission read one through is reproducible without that
+pass. A caller names each meet and decides the solution on the conditions, so
+it writes the whole solve over names
+([where a solve is decided](../../../design/binding-graph.md#where-a-solve-is-decided)).
 
 Every door that runs a solve hands it back as one **solve record**: the
 solution, each variable's interval (below), which variables a contribution
-reached, and whether the solve is reproducible.
+reached, and the solve's report where it has one.
 [`judge_by_class`](ranking.rs) returns its verdict beside the solve record,
 [`instance_under`](sig_relations.rs) returns its instance's, and the door that
 admits one [priority class](#priority-classes) returns that class's. A verdict
 is one of three answers and names no type; the solve record holds the types.
+Across priority classes, a class that fails only on conditions leaves the
+later classes to read its variables at their bounds, as any failed class does,
+and lends the record its conditional solution. A later class that solves a
+variable from a slot typed at a variable answered by a condition or a meet
+marks its own variables **downstream**: a run solves them again.
 
 **A binding does not grow with its arguments; an interval does.** Beside the
 pair, the unifier reports an **interval** per variable
@@ -223,7 +290,9 @@ own, as [dispatch](../../../src/dispatch/README.md#static-types) types an argume
   point may name a lexical variable, as an exact `LIST OF Outer` argument does;
   the run reads it at its binding. A solve that reads a carried rigid variable
   through its bound is no such solve, since a run binds it to one type under
-  that bound.
+  that bound. A conditional solution whose report gives no reason is such a
+  solve wherever its conditions hold, so over exact arguments its intervals
+  are points too.
 
 An end bounds what a call can bind; it is not itself a binding.
 
@@ -252,9 +321,9 @@ jointly.
 A later class holds the solution as a **pin** in its collector, and a pin
 refuses a contribution on its wrong side where it arrives — above it at a
 covariant position, below it at a contravariant one — rather than when the
-class's solve is read. So a union whose walk reaches a pinned variable takes a
-member the pin allows, and a later contribution cannot contradict an earlier
-class's solution through a member it happened to choose.
+class's solve is read. So a member of a union whose walk reaches a pinned
+variable admits only where the pin allows, and a later contribution cannot
+contradict an earlier class's solution through any member.
 [`solving_slots`](ranking.rs) names the slots a solve reads: each one typed at
 a variable whose first class is its own. In written order `PAIR`'s `x` solves and
 its `y` only admits, so dispatch hands the solve an argument's static type at
@@ -279,9 +348,14 @@ in written order, `FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt)` does not fit
 `#(PAIR x :(Number | Str) WITH y :(Number | Str))`, which admits
 `PAIR 1 WITH "s"`, while `FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Null) TO y :Elt)`
 fits `#(APPLY f :(FN :{x :Number} -> Null) TO y :Number)`, since a call
-binds `Elt` at or above `Number`. A slot type `Never` stands for no call, so
-the walk leaves its slot out: it solves no variable, and the next class
-mentioning one solves it. `class_at_least` leaves it out alike.
+binds `Elt` at or above `Number`. A slot type no value inhabits — `Never`, a
+record type with a field no value inhabits, or a union of such types
+([`TypeChain::uninhabited`](chain.rs)) — stands for no call, so the walk leaves
+its slot out: it solves no variable, and the next class mentioning one solves
+it. `class_at_least` leaves it out alike. A list or dict type holds its empty
+value, so it is inhabited whatever its element. Such a type keeps its shape:
+`{x :Number} & {x :Str}` is `{x :Never}`, not `Never`, since a lower end like
+`{a :Never}` tells the load that the binding is a record type with field `a`.
 
 The classes order **ranking**. [`class_at_least`](ranking.rs) is the verdict
 "`a` is at least as specific as `b` at class `c`": `b`'s slots in class `c`

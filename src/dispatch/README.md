@@ -394,9 +394,15 @@ fixed:
   `SIG Boxes = #[(EXPR FOR ALL #[Elt] #(BOX _ :Elt) -> :(LIST OF Elt))]`, in
   `USING (m :! Boxes) SCOPE (…)`, `BOX 1` is exactly `LIST OF Number` and
   `BOX "s"` exactly `LIST OF Str`, each use solving the head's `Elt` afresh.
-  Where the header or view leaves a head parameter unpinned, the call is at
-  most the head's return, though the run retypes it there too
-  ([a surfaced head reads only the parameters its shape names](../../roadmap/types/surfaced-head-parameters.md)).
+  The head's entry reads only the head parameters its registered shape names,
+  each at its pin or, unpinned, at the block's own type name, which a run
+  binds. So a head is closed where its shape names no head parameter the
+  header or view leaves unpinned: under
+  `SIG Viewed FOR ALL #[Carrier] = #[(VAL zero :Carrier) (EXPR FOR ALL #[Elt] #(GET x :Elt) -> :{x :Elt})]`,
+  `ATTR (GET 1) y` in `USING (g :! Viewed) SCOPE (…)` refuses the load as
+  `:{x :Number} has no field y`, over `:|` as over `:!`. Where the shape names
+  an unpinned head parameter, the call is at most the head's return, though
+  the run retypes it there too.
   A surfaced key is a spread over every function the module offers there, so
   its verdict is at most *maybe*, and *never* only where one body definition or
   one closed signature head is the whole of the key;
@@ -506,8 +512,8 @@ fixed:
 - a `MATCH` spans the static types of the arms the load keeps
   ([matching](#matching)), and is `Never` over a scrutinee that is `Never`;
 - a call in tail position is typed as any other call: its node never finishes,
-  since the frame it tails into returns at the enclosing contract, so no
-  carried type is read against it;
+  since the frame it tails into returns in place of the frame holding it, so
+  no carried type is read against it;
 - `FROM` over a written field list is the projection of its record value's
   static type, read at each end: the record type of the listed fields at the
   upper end's types, `Any` where it names none, above, and the same over the
@@ -548,15 +554,20 @@ module fits, which is what the path binds. So over `h :Counter`, `h` is exactly
 where its own retype makes it so), and `ECHO h` under
 `EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr` is
 `h.Carrier` too; over `LET m = (g :! Counter)`, `m.zero`, `ECHO m` and a
-written `:(m.Carrier)` are one type. A binder the binding binds is exactly the
+written `:(m.Carrier)` are one type. A member read off a binder exact at a
+pinned application — a `:!` hold, an annotated `LET`, a call's result at a
+signature — reads its class off that application, as a written path does, and
+is no bind site of its own: under `SIG Outer = #[(VAL inner :Counter)]`, over
+`LET o = (g :! Outer)`, `ECHO o.inner` and a written `:(o.inner.Carrier)` are
+one type, as over a parameter `o :Outer`, and so they are inside a callable
+that captures `o`. A binder the binding binds is exactly the
 module it carries, so its paths pin nothing. A value retyped in place has no
 binder through which every walk reaches its path's class, so it stays at most
 the signature type, and `ECHO (rr.c :! Counter)` over a parameter
 `rr :{c :Module}` is refused at load.
 A read through a record's field stays at most its type too, since the run
-reads a path through module members alone, and so does a value whose path's
-class is out of reach, as `o.inner` over `LET o = (g :! Outer)`, whose class is
-a retyped module's member. A meet of applications stays at most itself.
+reads a path through module members alone. A meet of applications stays at
+most itself.
 
 "At most" leaves the lower end at `Never`. A static type whose upper end is
 `Number`, `Str`, `Bool` or `Null` is exact, since no value carries a type
@@ -686,8 +697,15 @@ in the body of `EXPR FOR ALL #[Outer] #(WRAP xs :(LIST OF Outer)) -> :(LIST OF O
 naming a lexical variable as above, and so does one under
 `#{Outer: :(LIST OF Number)}` with `xs :Outer` and `y :(LIST OF Elt)`, at
 `Elt = (ELEMENT OF Outer)`, the projection a run binding `Outer` reduces to
-that binding's element. Where a run does not, the solve is stored whole at the
-bind site that owns it — a stored solve names each slot and pinned variable
+that binding's element. Where a run does not, the load reads the solve's
+[report](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind).
+A solve that fails only at conditions asks each condition's `Fits` question at
+the bind site that owns it, and its solution is written over the variable on
+those answers. So with `APPLY`'s `Elt` bounded by `Number`, `APPLY pick TO a`
+over `a :Outer` asks whether `Outer` fits `Number` and instantiates `pick` at
+`Elt = Outer`. A variable answered by a meet over a name is the
+[derived name](../build/README.md#derived-names) of that meet. Any other such
+solve is stored whole at the bind site that owns it — a stored solve names each slot and pinned variable
 by a bit, so a quantified type holds at most 63 of each
 ([`TooWide`](../elaborate/README.md#refusals)) — and `Elt` is a
 [derived name](../build/README.md#derived-names) whose term is that solve
@@ -1187,7 +1205,11 @@ tree** of the module its root names, walked through its member chain:
   is [pinned at](#static-types), one type with `m.zero`;
 - otherwise a **class**: the paths read at the same label, through the same
   declared application, off trees
-  [`same_as`](../scope/README.md#load-time-types) its own. A class's variable
+  [`same_as`](../scope/README.md#load-time-types) its own. The declared
+  application is the root's declared type walked through the member chain: a
+  parameter's, an annotated binder's, or the pinned application an
+  unannotated binder is exact at, so over `LET o = (g :! Outer)` a written
+  `:(o.inner.Carrier)` is the class `ECHO o.inner` solves against. A class's variable
   is a lattice variable of its own kind, named by a digest of that content, so
   every walk names a class alike whatever it resolved before; a path whose tree
   holds a leaf no binder names is read through its root binder, in the class
@@ -1258,8 +1280,10 @@ The walk adds no capture for a path. A class is **reachable** from a shape by it
 content alone, whatever order the walk resolved its paths in: where a binder
 the shape reaches through its blocks and builder captures holds a module of
 the class's tree — the leaf binder the tree reads through, a module binder
-whose content tree it is, or a member of a module body one holds, however
-deep the bodies nest, as the body's unit records hold its members' trees. The
+whose content tree it is, or a value member of a module body or of a retyped
+module one holds, however deep they nest, as the body's unit records hold its
+members' trees and the retyped module's signature declares its members'
+types. The
 binders read are the shape's own text's, out to the first callable or module
 around it, then what that one captures, so what a callable reaches is fixed by
 its text. Each is found by the class's identity, never by a scan of a body's
@@ -1449,23 +1473,33 @@ value finishes the `MATCH`'s evaluation.
 An evaluation in a frame's [tail position](../program/README.md#frames-contracts-and-tails)
 owes the frame's [`Contract`](../program/record.rs). When it selects a
 registration whose declared return, substituted by the call's solution,
-satisfies the contract — or calls an unquantified function by name whose return
-does, the one answer [`Contract::kept_by`](../program/record.rs) gives both — the
-frame's cell tails into the callee's frame rather than spawning it, handing the frame the contract it owes — with the hop table that counts
-the frame this hop replaces, for the trace a fault prints
-([`Owed`](../program/README.md#frames-contracts-and-tails)) — so a keyworded
-self-call in tail position holds a constant number of cells however deep it
-recurses, and a chain of tail hops returns at the outermost declared return. A tail `MATCH` arm's last
+satisfies the contract and drops no retype — it is one type with the frame's
+return, or the frame's return re-stamps nothing — or calls an unquantified
+function by name whose return does so, the one answer
+[`Contract::kept_by`](../program/record.rs) gives both, the frame's cell tails
+into the callee's frame rather than spawning it, handing it the hop table that
+counts the frame this hop replaces, for the trace a fault prints
+([`Owed`](../program/README.md#frames-contracts-and-tails)). The callee's
+frame owes its own contract, so a call in tail position yields what the same
+call bound to a name and returned yields, and since the returns around a
+recursion's loop are one type, a keyworded self-call in tail position holds a
+constant number of cells however deep it recurses. A frame called through a
+type showing a return other than its own never tails, since it owes that
+return's retype at its end. A tail `MATCH` arm's last
 statement is one of its callable's tail statements: the arm's block runs in
 tail position, owing the frame's contract, and the arm's tail call hops as the
 callable's own would, its route recorded and its return read off the callable that owns it.
 The load records each
 callable's tail call's **route**: per candidate, whether it keeps the frame's
-contract, where the frame's return and the candidate are closed, and whether
+contract, where the frame's return and the candidate are closed and the load's
+static types decide each part of the rule — the return's fit (`Fits`), the two
+returns one type (`Same`), and the frame's return re-stamping nothing, read off
+its recorded restamp — and whether
 the call hops into the frame's own body, a self tail edge of a body whose name
-does not escape. The run reads the route, and decides at the call only what the load
-left open: a builtin, a surfaced or retyped head, a spread or a rigid
-candidate.
+does not escape. The run reads the route only in a frame that may tail at
+all, and decides at the call only what the load left open: a builtin, a surfaced or
+retyped head, a spread or a rigid candidate, or a part of the rule its static
+types do not decide.
 
 Every call lays a [skeleton](../program/README.md#frames-contracts-and-tails)
 beside its birth, naming each argument held beside a kept part and the callee
@@ -1480,7 +1514,8 @@ what the frame built and hands on is built in the loop's cell, and a tail
 marks those arguments threaded in the skeleton. Any other value it finishes
 with is delivered to the frame's runner, which holds it to the contract at the
 frame's end: checked against the callee's own return, a miss naming it, and
-retyped to the contract's outermost return. A call through
+retyped to it, then, where the frame was called through a wider type than its
+own, retyped to the return that type shows. A call through
 a view's barrier never tails: its value crosses the barrier where its frame
 ends.
 
@@ -1500,8 +1535,8 @@ is a fault, raised before any of the code runs, or, under `EXCEPT`, the value
 its block is entered on ([catching](#catching)).
 The frame owes `<Type>` — the type the type part denotes, read as an
 ascription's is — as a called frame owes its return: its value is checked
-against it and retyped to it, and a tail in the code hands the contract on
-([tails](#tails-under-a-contract)). A miss is a fault naming the code,
+against it and retyped to it, and a tail in the code hops as a called frame's
+does ([tails](#tails-under-a-contract)). A miss is a fault naming the code,
 `` `EVAL`'s code returned Str, which does not satisfy Number ``. An operand
 that is no code is a fault, `` Number is not code for `EVAL` to run ``.
 
@@ -1624,11 +1659,17 @@ that runs it to report; composed code's is its composition's, and one a `$`
 name's binding closes is checked in the `EVAL` frame's activation. It reads each
 registration's
 [load-time](../elaborate/README.md#the-type-channel-at-load) expression shape: a
-closed, unquantified one at a key with builtin overloads — whatever declared
+closed one at a key with builtin overloads — whatever declared
 types its signature names, so an alias of `Number` is checked as `Number` is —
 overlaps a builtin overload whose operands are not all `Any` when every slot pair
 meets above `Never`, which refuses the shape (`ShapeError::Overlaps`). A
-registration whose shape is quantified or unknown is never checked, nor is a
+quantified one is checked too, instantiated at its group's bounds, a binding
+within them at which the builtin would win every call the two share: beside
+the builtin `+`, `EXPR FOR ALL #[Elt] #(x :Elt + y :Elt) -> Str` refuses the
+load, while `EXPR FOR ALL #{Elt: Str} #(x :Elt - y :Elt) -> Str` loads beside
+the builtin `-` over `Number`. A registration that still holds a lexical
+variable there stores its question as a rigid one does. A registration whose
+shape is unknown is never checked, nor is a
 `USING … SCOPE` block's surfaced head, which births no callable: the definition
 answering it is the module's own, checked where the module is built. A
 registration a builtin beats at some operand type is simply never selected there — nothing reports it, since
@@ -1704,7 +1745,8 @@ the encloser's names, a candidate over a variable outside code rigid in it, an
 quantified candidate selected where its static solve is the call's, a
 *maybe* an *always* outranks dropped, a use ranked at load and one ranked at the
 call, returns read through a group's intervals, by keyword and by name, a
-union in a group's parameter tried most specific member first, a tie refused,
+union in a group's parameter tried most specific member first, two tied members
+both binding,
 a solve over a list-bounded variable reading its element, and a bare slot
 after its variable's first class pointing nothing;
 [rankings](tests/rankings.rs) — declarations, their idempotence, each
@@ -1724,8 +1766,9 @@ declaring none, unmarked uses, `USING` fills, both marks and `NEEDING` keys, a
 refused code handing nothing to the next body drafted;
 [ascription](tests/ascription.rs) — `:!` retyping member by member, a tagged
 value, a cyclic value, a miss and a module operand at run, a declared parameter
-retyping by keyword and by name with the solution substituted, a tail chain
-returning at the outermost contract, an `EVAL`'s value held to its declared
+retyping by keyword and by name with the solution substituted, a call in tail
+position retyped to its callee's return and then to its frame's, an `EVAL`'s
+value held to its declared
 return — retyped, a miss, a tail out of its code, a non-code operand and a
 `FOR ALL` name's return — and at load an ascription's and a
 container or nominal parameter's exact type, a union's kept at most, a settled
@@ -1765,7 +1808,11 @@ over its argument's lower end as its keyworded twin is, its argument read at
 both ends, `Never` where a field never arrives, and judged by a
 reproducible solve over a lexical variable — refused, exact at its return — as
 a keyworded call over one is: refused where it fails, selected where it admits,
-and a later slot reading an earlier lexical solution at its ends;
+and a later slot reading an earlier lexical solution at its ends; and a solve
+over a lexical variable that its report writes over names — a condition asked
+as a `Fits` question at the solve and at an instance, a meet as its derived
+name, a check or instance its ends refute refused at load, and a union member
+dropped over a lexical variable chosen where the call runs;
 [rules](tests/rules.rs) — the law every native's type rule obeys over drawn
 argument intervals and names, and what `FROM`'s and `ATTR`'s rules make
 the load type and refuse and the run carry;
@@ -1939,8 +1986,8 @@ whatever its length, and a loop handing a callee a module built over its link
 each hop, caching and flat, a `Number`-returning callee viewing it
 included, a `Number`- and a `Str`-returning loop excepting an entry refusal
 over new content each hop with its ends flat, and, on the Miri slate, an `EXCEPT`'s `Fault` read after its
-frame's exit, and what the instances over the example programs ask (an
-ignored measurement);
+frame's exit, and what the instances over the example programs ask and which
+solves the load stores whole there, by reason (ignored measurements);
 [tail](tests/tail.rs), a keyworded tail
 recursion holding its cells constant, which is on the
 [Miri slate](../../observe/miri_slate.md), a tail call reading its route, and
@@ -2025,15 +2072,17 @@ tutorial snippet is checked against its shown output by
   parameters, and `TYPE OF`.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
-- [A module pinned at its paths however it is held](../../roadmap/types/module-binder-by-hold.md)
+- [A module pinned at its paths however it is held](../../roadmap/types/bugfix-omnibus.md#a-module-pinned-at-its-paths-however-it-is-held)
   — a retyped binder's member solving a pin over a callable's own variable
   as its `LET` spelling does.
-- [A member read through a view](../../roadmap/types/member-reads-through-views.md)
+- [A member read through a view](../../roadmap/types/bugfix-omnibus.md#a-member-read-through-a-view)
   — a path through a view's nested module member, typed at load.
-- [The overlap check over a parametric registration](../../roadmap/types/parametric-overlap.md)
+- [The overlap check over a parametric registration](../../roadmap/types/bugfix-omnibus.md#the-overlap-check-over-a-parametric-registration)
   — a quantified registration checked at load.
-- [A surfaced head reads only the parameters its shape names](../../roadmap/types/surfaced-head-parameters.md)
+- [A surfaced head reads only the parameters its shape names](../../roadmap/types/bugfix-omnibus.md#a-surfaced-head-reads-only-the-parameters-its-shape-names)
   — a head over an unpinned parameter it never names, exact at load.
+- [A tail call keeps every retype](../../roadmap/types/bugfix-omnibus.md#a-tail-call-keeps-every-retype)
+  — a tail call's route asking whether the hop drops a retype.
 - [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)
   — a check a binding or a union's member decides, refused at load.
 - [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)

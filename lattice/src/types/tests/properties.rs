@@ -51,9 +51,9 @@ use crate::types::window::{RecursiveGroupWindow, RelativeSchema};
 use bumpstorage::{Bump, BumpAllocator, BumpVec};
 
 use super::generators::{
-    Groups, Placement, Vocabulary, World, arb_admitted_pair, arb_any, arb_any_with,
-    arb_argument_pair, arb_arguments, arb_bounded_head_chain, arb_chain, arb_concrete,
-    arb_fits_chain, arb_function_type, arb_instance_chain, arb_lexical, arb_opaque,
+    Groups, Placement, Vocabulary, World, admitted_pair_with, arb_admitted_pair, arb_any,
+    arb_any_with, arb_argument_pair, arb_arguments, arb_bounded_head_chain, arb_chain,
+    arb_concrete, arb_fits_chain, arb_function_type, arb_instance_chain, arb_lexical, arb_opaque,
     arb_ordered_pair, arb_over_head_parameter, arb_own_instance, arb_pinnable, arb_placement,
     arb_projection, arb_sealed_member, arb_shape_below, arb_shape_pair, arb_shape_type,
     arb_signature, arb_signature_type, arb_wanted_instance, placed, under_with, with_scratch,
@@ -135,6 +135,17 @@ fn binary() -> ProptestConfig {
         cases: crate::tests::case_share(1, 1),
         max_global_rejects: crate::tests::case_share(1, 1),
         ..ProptestConfig::default()
+    }
+}
+
+/// [`binary`] for the laws whose precondition only an eighth to a seventh of their draws meet,
+/// built as near as a generator can: a solve resting on a condition, which needs a group bound a
+/// binding may break, an admission that reads no end, and a binding where every condition holds.
+/// Twice the rejections a seventh needs, so the routine tier's few cases do not run short.
+fn sparse() -> ProptestConfig {
+    ProptestConfig {
+        max_global_rejects: crate::tests::case_share(16, 1),
+        ..binary()
     }
 }
 
@@ -1750,6 +1761,23 @@ fn draw() -> impl Strategy<Value = Draw> {
     draw_from(prop_oneof![4 => Just(0u8), 2 => Just(1u8), 1 => Just(2u8)])
 }
 
+/// A candidate shape binding a group beside arguments it admits by construction, each lexical
+/// variable among them up to `Any`, above its slot variable's bound: what the laws over a solve's
+/// conditions draw, since a solve rests on a condition only where a binding may break its bound.
+fn conditioned_pair() -> BoxedStrategy<(DeclaredType<Parametric>, DeclaredType<Parametric>)> {
+    let grouped = Vocabulary {
+        variables: true,
+        groups: Groups::Always,
+    };
+    admitted_pair_with(world(), 3, grouped, true)
+}
+
+/// A [`Draw`] for the laws over a solve's conditions: the argument shape's slots, where the
+/// widened lexical variables sit, drawn four times as often as the candidate's own.
+fn conditioned_draw() -> impl Strategy<Value = Draw> {
+    draw_from(prop_oneof![1 => Just(0u8), 4 => Just(1u8)])
+}
+
 /// A [`Draw`] for the laws that need a call to be admitted: a static type from the pool is almost
 /// never admitted, so only the candidate's own slots and the argument shape's are drawn from.
 fn admitted_draw() -> impl Strategy<Value = Draw> {
@@ -2040,7 +2068,7 @@ proptest! {
             types.contains_rigid(a) || uppers.iter().any(|upper| types.contains_rigid(*upper))
         );
         let statics = step_jointly(&types, scratch, a, &uppers, false);
-        prop_assume!(statics.reproducible);
+        prop_assume!(statics.reproducible());
         let statics = statics.solved.map(|solved| solved.types);
         let bound: Vec<Handle> = uppers
             .iter()
@@ -2079,7 +2107,7 @@ proptest! {
             .collect();
         let run = judge_by_class(&types, scratch, bind(a), &bound);
         if let (true, Some(load), Some(run)) =
-            (judged.solve.reproducible, judged.solve.intervals(), run.solve.intervals())
+            (judged.solve.reproducible(), judged.solve.intervals(), run.solve.intervals())
         {
             for (load, run) in load.iter().zip(run) {
                 prop_assert_eq!(bind(load.lower.raw()), run.lower.raw(), "a lower end moved");
@@ -2115,7 +2143,7 @@ proptest! {
             _ => bound.raw(),
         });
         let statics = step_pinned(&types, scratch, a, &uppers, first, false);
-        prop_assume!(statics.reproducible);
+        prop_assume!(statics.reproducible());
         let bound: Vec<Handle> = uppers
             .iter()
             .map(|upper| instance(&types, scratch, *upper, &draw))
@@ -2398,7 +2426,7 @@ proptest! {
                     .is_ok(),
                 "a position every binding fills refused the variable",
             );
-            prop_assert!(collector.reproducible(&types));
+            prop_assert!(collector.solve_reporting(&types, true).report.is_none());
             let solution = collector.solve(&types).expect("a solve over pieces succeeds");
             for (solved, piece) in solution.iter().zip(&pieces) {
                 prop_assert_eq!(*solved, piece.raw());
@@ -2813,6 +2841,109 @@ proptest! {
             DeclaredType::Type(kt) => {
                 prop_assert_eq!(lifted, world.types.concrete(kt).map(DeclaredType::Type));
             }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(sparse())]
+
+    /// A conditional solve commutes with binding: where a static solve's report gives no reason
+    /// and has a conditional solution, binding each lexical variable as a run does and then solving
+    /// succeeds exactly where every condition, bound, holds; and there each meet variable is the
+    /// meet of its operands bound, and every other variable the conditional solution bound.
+    #[test]
+    fn a_conditional_solve_commutes_with_binding(
+        (a, b) in conditioned_pair(),
+        draw in conditioned_draw(),
+    ) {
+        let (a, b) = (a.raw(), b.raw());
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let (arguments, _) = static_and_carried(&types, scratch, a, b, &draw);
+        let uppers: Vec<Handle> = arguments.iter().map(|argument| argument.upper).collect();
+        let statics = step_jointly(&types, scratch, a, &uppers, false);
+        let report = statics.report.filter(|report| report.reasons.is_empty());
+        prop_assume!(report.is_some_and(|report| report.conditional.is_some()));
+        let report = report.expect("assumed");
+        let conditional = report.conditional.expect("assumed");
+        let bind = |kt: Handle| instance(&types, scratch, kt, &draw);
+        let bound: Vec<Handle> = uppers.iter().map(|upper| bind(*upper)).collect();
+        let run = solve_jointly(&types, scratch, bind(a), &bound);
+        let holds = (report.conditions.iter())
+            .all(|condition| order::fits(&types, scratch, bind(condition.a.raw()), bind(condition.b.raw())));
+        prop_assert_eq!(run.is_some(), holds, "a run failed where every condition held, or the other way");
+        let Some(run) = run else {
+            return Ok(());
+        };
+        for (variable, ran) in run.iter().enumerate() {
+            match report.meets.iter().find(|meet| usize::from(meet.variable) == variable) {
+                Some(meet) => {
+                    let mut operands: Vec<Handle> =
+                        meet.operands[1..].iter().map(|operand| bind(operand.raw())).collect();
+                    operands.sort_unstable();
+                    operands.dedup();
+                    let met = operands.iter().fold(meet.operands[0].raw(), |met, operand| {
+                        lattice::meet_through_variables(&types, scratch, met, *operand)
+                    });
+                    prop_assert_eq!(met, *ran, "a run's meet is not the meet of its operands bound");
+                }
+                None => prop_assert_eq!(
+                    bind(conditional.types[variable].raw()),
+                    *ran,
+                    "a run's solution is not the conditional one bound",
+                ),
+            }
+        }
+    }
+
+    /// A conditional judged solve commutes with binding: where a candidate's report gives no reason
+    /// and has a conditional solution, and every condition holds at a binding, judging the
+    /// candidate bound over its arguments bound solves, save where a later class may refuse, and
+    /// reaches the conditional intervals bound for each variable no later class solves again and
+    /// no meet answers.
+    #[test]
+    fn a_conditional_judged_solve_commutes_with_binding(
+        (a, b) in conditioned_pair(),
+        draw in conditioned_draw(),
+    ) {
+        let (a, b) = (a.raw(), b.raw());
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let (arguments, _) = static_and_carried(&types, scratch, a, b, &draw);
+        let judged = judge_by_class(&types, scratch, a, &arguments);
+        let report = judged.solve.report.filter(|report| report.reasons.is_empty());
+        prop_assume!(report.is_some_and(|report| report.conditional.is_some()));
+        let report = report.expect("assumed");
+        let conditional = report.conditional.expect("assumed");
+        let bind = |kt: Handle| instance(&types, scratch, kt, &draw);
+        prop_assume!(report.conditions.iter().all(|condition| {
+            order::fits(&types, scratch, bind(condition.a.raw()), bind(condition.b.raw()))
+        }));
+        let bound: Vec<Interval<Handle>> = (arguments.iter())
+            .map(|argument| Interval { lower: bind(argument.lower), upper: bind(argument.upper) })
+            .collect();
+        let run = judge_by_class(&types, scratch, bind(a), &bound);
+        // A later class, which the load judged against a failed class's variables at their
+        // bounds or against a meet, may refuse at a binding, as a verdict of *maybe* allows. A
+        // shape of one class has none: where every condition holds, its run solves.
+        let Some(run) = run.solve.intervals() else {
+            let classes = shape_classes(a, &types);
+            prop_assert!(
+                classes.iter().any(|class| class != classes.get(0)),
+                "a run of one class did not solve where every condition held"
+            );
+            return Ok(());
+        };
+        for (variable, (load, run)) in conditional.intervals.iter().zip(run).enumerate() {
+            let met = report.meets.iter().any(|meet| usize::from(meet.variable) == variable);
+            if met || report.downstream & (1 << variable) != 0 {
+                continue;
+            }
+            prop_assert_eq!(bind(load.lower.raw()), run.lower.raw(), "a lower end moved");
+            prop_assert_eq!(bind(load.upper.raw()), run.upper.raw(), "an upper end moved");
         }
     }
 }

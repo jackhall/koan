@@ -23,10 +23,9 @@ from a build has to describe and lay its text again.
 
 **Directions.**
 
-- *Who writes a `Term` and a `NameQuestion` — open.* The crate takes a writer
-  and a reader for them from the facts, or the export hands back the values
-  for the embedder to write. Recommended: the export hands them back, which keeps
-  the crate free of a format.
+- *Who writes a `Term` and a `NameQuestion` — decided.* The export hands the
+  values back for the embedder to write, which keeps the crate free of a
+  format.
 - *Whether import re-checks — open.* Import can re-run the read, edge and
   growth checks over the imported data, or trust data the build wrote.
   Recommended: trust it, since the build image already refuses an image whose

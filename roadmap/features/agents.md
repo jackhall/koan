@@ -40,13 +40,12 @@ lends, and every region is one thread's.
   value, or the runtime, one per entry point. Nothing is ruled.
 - *How a value crosses — open.* A result at a join, a message at the spawn,
   or a channel value. Nothing is ruled.
-- *Per-agent rebuild — open.* An agent always makes its own compositions
-  and the instances its run cells reach, or seeds them from another agent's
-  through the [build image](../one-build/build-image.md); an instance the
-  load made is frozen with it
-  ([where facts are decided](../../src/build/README.md#where-facts-are-decided))
-  and shared as the frozen load is. Recommended: always made anew, so no
-  books are shared.
+- *Per-agent rebuild — decided.* An agent always makes its own compositions
+  and the instances its run cells reach, and takes none from a live agent,
+  so no books are shared. What a loaded
+  [build image](../one-build/build-image.md) holds, its warm layer included,
+  is frozen load to every agent, as an instance the load made is
+  ([where facts are decided](../../src/build/README.md#where-facts-are-decided)).
 - *What is shared — decided.* The frozen load alone, by construction
   ([build storage](../../design/build-storage.md#the-frozen-load)).
 

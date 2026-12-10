@@ -243,22 +243,34 @@ impl World {
 
     /// `binding` within `bound`, for the `index`th variable of a group: its type, or where `lexical`
     /// the lexical variable over that type — an inhabited one, since a variable over `Never` would
-    /// be its point. The drawn name is shifted by `index`, so a group's lexical bindings are named
-    /// apart: a scope binds a name once at a level.
+    /// be its point — or, where `widened`, the one from that type up to `Any`, above `bound`, which
+    /// a binding at its lower end fits. The drawn name is shifted by `index`, so a group's lexical
+    /// bindings are named apart: a scope binds a name once at a level.
     fn bind_within(
         &self,
         scratch: BumpAllocator<'_>,
         bound: KType,
         index: usize,
         binding: &Binding,
-        lexical: bool,
+        (lexical, widened): (bool, bool),
     ) -> Handle {
         let within = self.binding_within(scratch, bound, binding.within, lexical);
         if !lexical {
             return within.raw();
         }
         let name = self.type_names[(binding.name + index) % self.type_names.len()];
-        lexical_over(self, scratch, binding.level, name, within, binding.lower).raw()
+        match widened {
+            true => {
+                // A lower end lies strictly under its bound.
+                let lower = if within == KType::ANY {
+                    KType::NEVER
+                } else {
+                    within
+                };
+                lexical_between(self, scratch, (binding.level, name), lower, KType::ANY).raw()
+            }
+            false => lexical_over(self, scratch, binding.level, name, within, binding.lower).raw(),
+        }
     }
 
     /// The index of the ground spanning two members among [`grounds`](World::grounds).
@@ -789,6 +801,19 @@ fn lexical_over(
             .expect("a union has two members"),
         _ => KType::NEVER,
     };
+    lexical_between(world, scratch, (level, name), lower, bound)
+}
+
+/// The lexical variable at `level` named `name` between `lower` and `bound`, or at the last rigid
+/// level the derived name standing for one.
+fn lexical_between(
+    world: &World,
+    scratch: BumpAllocator<'_>,
+    (level, name): (usize, TypeSymbol),
+    lower: KType,
+    bound: KType,
+) -> Parametric {
+    let types = &world.types;
     match level + 1 == RIGID_LEVELS {
         true => types.derived(scratch, DerivedId([7, 0]), name, lower, bound),
         false => types.lexical_between(scratch, level, name, lower, bound),
@@ -1560,7 +1585,12 @@ pub fn arb_argument_pair(
             let world = world.clone();
             move |(a, b)| (world.declared(a), world.declared(b))
         });
-    prop_oneof![3 => arb_admitted_pair(world, depth, candidate), 1 => unrelated].boxed()
+    prop_oneof![
+        3 => arb_admitted_pair(world.clone(), depth, candidate),
+        1 => admitted_pair_with(world, depth, candidate, true),
+        1 => unrelated,
+    ]
+    .boxed()
 }
 
 /// A candidate shape drawn under `candidate` and a shape over its key and ranking, binding no
@@ -1574,6 +1604,17 @@ pub fn arb_admitted_pair(
     world: World,
     depth: u32,
     candidate: Vocabulary,
+) -> BoxedStrategy<(DeclaredType<Parametric>, DeclaredType<Parametric>)> {
+    admitted_pair_with(world, depth, candidate, false)
+}
+
+/// [`arb_admitted_pair`], each lexical variable over `Any` where `widened`: above its slot
+/// variable's bound, so a solve over it rests on whether the binding fits that bound.
+pub fn admitted_pair_with(
+    world: World,
+    depth: u32,
+    candidate: Vocabulary,
+    widened: bool,
 ) -> BoxedStrategy<(DeclaredType<Parametric>, DeclaredType<Parametric>)> {
     let pool = world.argument_pool();
     let (shapes, pools) = (world.clone(), pool.len());
@@ -1613,7 +1654,7 @@ pub fn arb_admitted_pair(
                         .zip(&picks)
                         .enumerate()
                         .map(|(index, (bound, pick))| {
-                            world.bind_within(scratch, *bound, index, pick, lexical)
+                            world.bind_within(scratch, *bound, index, pick, (lexical, widened))
                         })
                         .collect()
                 };
@@ -1782,7 +1823,7 @@ pub fn arb_own_instance(
                     .zip(&picks)
                     .enumerate()
                     .map(|(index, (bound, pick))| {
-                        world.bind_within(scratch, *bound, index, pick, wanted.variables)
+                        world.bind_within(scratch, *bound, index, pick, (wanted.variables, false))
                     })
                     .collect();
                 let instance = instantiate_quantified(types, scratch, scheme, &bindings).raw();

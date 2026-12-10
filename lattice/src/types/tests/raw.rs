@@ -179,7 +179,7 @@ pub(super) mod ranking {
         Some(scratch.alloc_slice_fill_iter(solution.iter().map(|solved| solved.handle())))
     }
 
-    pub(in crate::types::tests) fn judge_by_class<'ty, 's>(
+    pub(in crate::types::tests) fn judge_by_class<'ty: 's, 's>(
         types: &TypeChain<'ty, impl Habitat<'ty>>,
         scratch: BumpAllocator<'s>,
         declared: Handle,
@@ -470,7 +470,7 @@ pub(super) mod unify {
         declared: &[Handle],
         carried: Handle,
     ) -> BumpVec<'s, Handle> {
-        let order = crate::types::unify::most_determined_first(
+        let (order, _) = crate::types::unify::most_determined_first(
             types,
             scratch,
             &enter_all(types, declared),

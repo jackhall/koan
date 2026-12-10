@@ -769,12 +769,6 @@ never a guess:
 - `CycleWithoutNominal` — a type declaration that names itself through
   signatures and aliases alone ([above](#one-window-per-component)), at the
   member the door refuses. It names that member;
-- `TiedUnion` — a `FN`, an `EXPR` head, an expression shape or a parameterized
-  union's variant whose parameter, slot or representation holds, at a covariant
-  position, a union two of whose members naming its own group
-  [tie](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind): an
-  argument both admit would solve the group by whichever member the union stores
-  first. It names the two members;
 - `TooWide` — a quantified function type or expression shape whose `FOR ALL`
   group holds 64 or more names, or with 64 or more parameters or slots: a call's
   stored solve names each slot and pinned variable by a bit
@@ -860,7 +854,7 @@ fitting the signature stating it.
 family per variant, the builtin `Result` and `Error` each equal to the declared one, a union head
 applied per variant, constructions through a variant ordered against
 applications and the bare family, a recursive family and a ring of two, and
-each family refusal, a payload union whose members tie included.
+each family refusal, and a payload union whose members tie binding both.
 [`tests/builtin.rs`](tests/builtin.rs) holds the door's own laws: each
 overload erases to the entry it came from, a bucket interns one handle per
 overload and a reserved bucket none, and the one union a builtin slot names
@@ -891,8 +885,6 @@ every fact through its `TypeContext`.
 - [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
   — [a head reading its parameters](#a-head-reading-its-parameters), `TYPE OF`,
   and the `ParameterChain`, `ParameterCycle` and `InexactOperand` refusals.
-- [A parameterized union's variant takes only the parameters its payload names](../../roadmap/types/variant-parameters.md)
-  — `Result.Error` a family over `Error` alone.
 - [Families as parameters](../../roadmap/features/families-as-parameters.md) —
   higher-kinded head parameters, and a constructor application leaving a
   parameter unpinned.

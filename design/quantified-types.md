@@ -401,13 +401,14 @@ module's exact content.
   name needs a bound declaring the field, and no bound licenses a variant
   read, an `UNDER` clause or a head
   ([above](#what-a-body-may-ask-of-a-for-all-name)).
-- **No union whose members tie.** A union in a declaration's parameter, slot
-  or variant is admitted through its most specific member, so
-  `(Elt | (LIST OF Key))` over `[1]` binds `Key`. Two members neither of which
-  is more specific, that one argument may both admit — `(Elt | Key)` with equal
-  bounds, `(:{a :Elt} | :{b :Key})` — would solve the group by how the union
-  stores them, and the declaration is refused (`TiedUnion`,
-  [elaborator](../src/elaborate/README.md#refusals)).
+- **A union binds every member that admits.** A union in a declaration's
+  parameter, slot or variant is admitted through its most specific member, so
+  `(Elt | (LIST OF Key))` over `[1]` binds `Key`. Where two members neither of
+  which is more specific both admit one argument — `(Elt | Key)` with equal
+  bounds, `(:{a :Elt} | :{b :Key})` — each keeps its contributions, so
+  `(Elt | Key)` over `1` binds both `Elt` and `Key` to `Number`, however the
+  union is written. A call whose other slots bound one of them below the
+  argument is refused, though binding the other alone would admit it.
 - **A nominal type is never generic over a run-bound name.** A `NEWTYPE` over
   a `FOR ALL` name is a different type each call, since substitution never
   enters a sealed nominal.

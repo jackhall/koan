@@ -103,11 +103,10 @@ PRINT (RETRY #(missing) TIMES 1000)
 - *The `EXCEPT` block's position — decided.* A tail where the
   `EVAL … EXCEPT` is one. The code's own frame is no tail of the handler: the
   `EVAL` waits on its entry, and hands on only once the entry refuses.
-- *What type an offered name has at the entry — open.* (1) The static type of
+- *What type an offered name has at the entry — decided.* The static type of
   the value where the `EVAL` is written, so one typing serves every run of
-  that `EVAL`. (2) The type the value carries at that run, which types more
-  code and makes a typing per carried type. Recommended: (1), which the load
-  can also make where it traces the code to a written quote.
+  that `EVAL`, and the load can make the same typing where it traces the code
+  to a written quote.
 - *A written quote the load traces to its `EVAL` — open.* Typed where the
   program loads, its refusal refusing the load as a declared result's miss
   already does; or typed at the entry like composed code, so that only an
@@ -122,4 +121,6 @@ PRINT (RETRY #(missing) TIMES 1000)
 
 **Requires:** none — `EXCEPT` and the `Fault` value it builds have shipped.
 
-**Unblocks:** none — a leaf.
+**Unblocks:**
+
+- [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.

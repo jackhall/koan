@@ -39,7 +39,10 @@ use super::shape::Shape;
 use super::stored::Linked;
 use super::substitute::{Side, bound_above, read_through};
 use super::tiers::Habitat;
-use super::unify::{Collector, Interval, Solution, SolveRecord, admits, intervals_in};
+use super::unify::{
+    Collector, Condition, Interval, MeetOver, Reasons, Report, Reported, Solution, SolveRecord,
+    admits, intervals_in, solution_ends,
+};
 use super::verdicts::Relation;
 use super::walk::Variance;
 
@@ -165,7 +168,7 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
             })
             .map(|(_, (slot, argument))| (*slot, *argument));
         ClassSolve {
-            solution: admit_jointly(types, scratch, &mut collector, pairs),
+            admitted: admit_jointly(types, scratch, &mut collector, pairs),
             collector,
         }
     }
@@ -220,7 +223,7 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
         for class in self.declared.class_indices() {
             let solution = self
                 .admit_class(types, scratch, arguments, class, |_| true)
-                .solution?;
+                .solution(types)?;
             self.fix(class, |variable| solution[variable]);
         }
         Some(())
@@ -274,20 +277,17 @@ pub(super) fn solving_slots<'s, 'run>(
     }))
 }
 
-/// Admit each `(slot, argument)` pair into `collector`, jointly and covariantly, then solve: the
-/// solution, or `None` at the first pair that does not admit or where the solve fails.
+/// Admit each `(slot, argument)` pair into `collector`, jointly and covariantly: whether every pair
+/// admits, stopping at the first that does not.
 fn admit_jointly<'s, 'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'_>,
     collector: &mut Collector<'s, 'run, Linked<'run>>,
     mut pairs: impl Iterator<Item = (Linked<'run>, Linked<'run>)>,
-) -> Option<BumpVec<'s, Linked<'run>>> {
-    pairs
-        .all(|(slot, argument)| {
-            admits(types, scratch, slot, argument, Variance::Co, collector).is_ok()
-        })
-        .then(|| collector.solve(types).ok())
-        .flatten()
+) -> bool {
+    pairs.all(|(slot, argument)| {
+        admits(types, scratch, slot, argument, Variance::Co, collector).is_ok()
+    })
 }
 
 /// One priority class's step over the slots a caller knows, the step [`ClassWalk`] takes: each of
@@ -309,31 +309,61 @@ pub(super) fn class_step<'s, 'run: 's>(
             collector.pin_node(types, index, bounds[index], to);
         }
     }
-    let solution = admit_jointly(types, scratch, &mut collector, slots.iter().copied());
-    let reproducible = collector.reproducible(types);
+    let admitted = admit_jointly(types, scratch, &mut collector, slots.iter().copied());
+    let reported = collector.solve_reporting(types, admitted);
+    let mut declared = BumpVec::with_capacity_in(slots.len(), scratch);
+    declared.extend(slots.iter().map(|(slot, _)| *slot));
+    let solution = |solution: &[Linked<'run>], exact: bool| {
+        let intervals = intervals_in(types, scratch, &declared, bounds, solution, exact);
+        Solution {
+            types: scratch
+                .alloc_slice_fill_iter(solution.iter().map(|each| Parametric::read(each))),
+            intervals: scratch
+                .alloc_slice_fill_iter(intervals.iter().map(|each| each.typed::<Parametric>())),
+        }
+    };
+    // Over exact arguments, a conditional solution is the call's own wherever its conditions hold.
+    let report = reported.report.map(|report| {
+        let exact_ends = exact && report.reasons.is_empty();
+        let ends = |variable: u16| solution_ends(scratch, &declared, variable.into(), exact_ends);
+        let conditional = report
+            .conditional
+            .map(|conditional| solution(conditional.types, exact_ends));
+        &*scratch.alloc(report.typed(scratch, ends, conditional))
+    });
+    let exact = exact && report.is_none();
     SolveRecord {
-        solved: solution.map(|solution| {
-            let mut declared = BumpVec::with_capacity_in(slots.len(), scratch);
-            declared.extend(slots.iter().map(|(slot, _)| *slot));
-            let exact = exact && reproducible;
-            let intervals = intervals_in(types, scratch, &declared, bounds, &solution, exact);
-            Solution {
-                types: scratch
-                    .alloc_slice_fill_iter(solution.iter().map(|each| Parametric::read(each))),
-                intervals: scratch
-                    .alloc_slice_fill_iter(intervals.iter().map(|each| each.typed::<Parametric>())),
-            }
-        }),
+        solved: reported
+            .solution
+            .ok()
+            .map(|solved| solution(&solved, exact)),
         reached: collector.reach(),
-        reproducible,
+        report,
     }
 }
 
-/// One class's static solve beside the collector it ran in, which answers whether a run
-/// reproduces it ([`Collector::reproducible`]).
+/// One class's admission beside the collector it ran in, which solves it and reports whether a run
+/// reproduces that solve ([`Collector::solve_reporting`]).
 struct ClassSolve<'s, 'run> {
-    solution: Option<BumpVec<'s, Linked<'run>>>,
+    admitted: bool,
     collector: Collector<'s, 'run, Linked<'run>>,
+}
+
+impl<'s, 'run> ClassSolve<'s, 'run> {
+    /// The class's solution, or `None` where it did not admit or its solve fails.
+    fn solution(
+        &self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+    ) -> Option<BumpVec<'s, Linked<'run>>> {
+        self.admitted
+            .then(|| self.collector.solve(types).ok())
+            .flatten()
+    }
+
+    /// The class's solve beside its report.
+    fn reported(&self, types: &TypeChain<'run, impl Habitat<'run>>) -> Reported<'s, Linked<'run>> {
+        self.collector.solve_reporting(types, self.admitted)
+    }
 }
 
 /// What the load knows of a candidate against arguments of known static types.
@@ -367,12 +397,12 @@ pub struct Judged<'s> {
 /// type lies above that lower end, so the slot admits no call. It admits every call when each slot
 /// does: a slot naming its own class's variables where the class is exact — those arguments exact,
 /// the earlier variables they name pinned, and the solve over them reproducible
-/// ([`Collector::reproducible`]) — so the static solve is the call's; a slot whose least instance,
+/// ([`Collector::solve_reporting`]) — so the static solve is the call's; a slot whose least instance,
 /// earlier variables read at theirs, lies above its argument's upper end; or a bare variable of
 /// the class that no other slot of the class names, whose one contribution lies under its bound.
 /// An exact class whose static solve fails over the slots naming its own variables is *never*
 /// too: that solve is the call's.
-pub(super) fn judge_by_class<'s, 'run>(
+pub(super) fn judge_by_class<'s, 'run: 's>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'s>,
     declared: Linked<'run>,
@@ -384,7 +414,13 @@ pub(super) fn judge_by_class<'s, 'run>(
         solve: SolveRecord {
             solved: None,
             reached: &[],
-            reproducible: false,
+            report: Some(scratch.alloc(Report {
+                reasons: Reasons::UNJUDGED,
+                conditions: &[],
+                meets: &[],
+                downstream: 0,
+                conditional: None,
+            })),
         },
     };
     let Some(ranked) = Shape::of(declared) else {
@@ -401,17 +437,19 @@ pub(super) fn judge_by_class<'s, 'run>(
     known.resize(arity, None);
     let mut uppers = BumpVec::with_capacity_in(arguments.len(), scratch);
     uppers.extend(arguments.iter().map(|argument| argument.upper));
-    let (mut always, mut solved, mut reproducible) = (true, true, true);
+    let (mut always, mut solved) = (true, true);
     let mut reached = BumpVec::with_capacity_in(arity, scratch);
     reached.resize(arity, false);
     let mut solved_types = BumpVec::with_capacity_in(arity, scratch);
     solved_types.extend(bounds.iter().copied());
+    let mut report = Merged::new(scratch, arity);
     // A variable a slot binds is pinned before every class, to exactly what the call names.
     walk.seed(pinned);
     for (variable, pin) in pinned.iter().enumerate() {
         if let Some(pin) = pin {
             known[variable] = Some(Interval::point(*pin));
             solved_types[variable] = *pin;
+            report.fix(variable, pin, Interval::point(*pin));
         }
     }
     let never = |reached: &[bool]| Judged {
@@ -419,7 +457,7 @@ pub(super) fn judge_by_class<'s, 'run>(
         solve: SolveRecord {
             solved: None,
             reached: scratch.alloc_slice_copy(reached),
-            reproducible: true,
+            report: None,
         },
     };
     for class in ranked.class_indices() {
@@ -460,6 +498,15 @@ pub(super) fn judge_by_class<'s, 'run>(
             }
         }
         let solves = |slot: usize| in_class(slot) && (0..arity).any(|v| own(v) && names(slot, v));
+        let owns = (0..arity).any(own);
+        // A class solving from a slot typed at a variable a binding answers otherwise than the
+        // load solves its own variables again at every binding.
+        if (0..walk.slots.len())
+            .filter(|slot| solves(*slot))
+            .any(|slot| (0..arity).any(|v| report.answered_otherwise(v) && names(slot, v)))
+        {
+            report.downstream((0..arity).filter(|v| own(*v)));
+        }
         let exact_arguments = (0..walk.slots.len())
             .filter(|slot| solves(*slot))
             .all(|slot| {
@@ -467,13 +514,16 @@ pub(super) fn judge_by_class<'s, 'run>(
                     && (0..arity).all(|v| own(v) || !names(slot, v) || pointed(v))
             });
         let full = walk.admit_class(types, scratch, &uppers, class, |_| true);
-        if (0..arity).any(own) {
-            reproducible &= full.collector.reproducible(types);
-        }
         for variable in (0..arity).filter(|variable| own(*variable)) {
             reached[variable] = full.collector.reached(variable);
         }
-        let full = full.solution;
+        let (full, full_report) = match owns {
+            true => {
+                let reported = full.reported(types);
+                (reported.solution.ok(), reported.report)
+            }
+            false => (full.solution(types), None),
+        };
         // Over exact arguments, the static solve is the call's own where a run binding each
         // lexical variable reproduces it, as a closed one always does. It is taken where a slot
         // or argument names one, or where the full solve failed and it decides *never*.
@@ -482,15 +532,21 @@ pub(super) fn judge_by_class<'s, 'run>(
             .any(|slot| {
                 walk.slots[slot].contains_rigid() || arguments[slot].upper.contains_rigid()
             });
-        let own_solve = (exact_arguments && (rigid || full.is_none()))
-            .then(|| walk.admit_class(types, scratch, &uppers, class, solves));
-        let exact_class = exact_arguments
-            && own_solve
-                .as_ref()
-                .is_none_or(|own| own.collector.reproducible(types));
-        if exact_class && own_solve.is_some_and(|own| own.solution.is_none()) {
+        let own_solve = (exact_arguments && (rigid || full.is_none())).then(|| {
+            walk.admit_class(types, scratch, &uppers, class, solves)
+                .reported(types)
+        });
+        let exact_class =
+            exact_arguments && own_solve.as_ref().is_none_or(|own| own.report.is_none());
+        if exact_class && own_solve.as_ref().is_some_and(|own| own.solution.is_err()) {
             return never(&reached);
         }
+        // Where every condition holds, the conditional solution is the call's own as exactly as a
+        // reproducible one is.
+        let exact_ends = exact_arguments
+            && own_solve
+                .as_ref()
+                .is_none_or(|own| own.report.is_none_or(|own| own.reasons.is_empty()));
         for slot in (0..walk.slots.len()).filter(|slot| in_class(*slot)) {
             if !always {
                 break;
@@ -522,26 +578,58 @@ pub(super) fn judge_by_class<'s, 'run>(
                 false
             };
         }
+        let mut positions = BumpVec::new_in(scratch);
+        positions.extend(
+            (0..walk.slots.len())
+                .filter(|slot| in_class(*slot))
+                .map(|slot| walk.slots[slot]),
+        );
+        if let Some(full_report) = &full_report {
+            report.merge(full_report, |variable| {
+                solution_ends(scratch, &positions, variable, exact_ends)
+            });
+        }
         match full {
             Some(solution) => {
-                let mut positions = BumpVec::new_in(scratch);
-                positions.extend(
-                    (0..walk.slots.len())
-                        .filter(|slot| in_class(*slot))
-                        .map(|slot| walk.slots[slot]),
-                );
                 let reach =
                     intervals_in(types, scratch, &positions, bounds, &solution, exact_class);
+                let conditional = full_report.map(|_| {
+                    intervals_in(types, scratch, &positions, bounds, &solution, exact_ends)
+                });
                 for variable in (0..arity).filter(|variable| own(*variable)) {
                     known[variable] = Some(reach[variable]);
                     solved_types[variable] = solution[variable];
+                    let interval = conditional
+                        .as_ref()
+                        .map_or(reach[variable], |c| c[variable]);
+                    report.fix(variable, solution[variable], interval);
                 }
                 walk.fix(class, |variable| solution[variable]);
             }
             None => {
                 always = false;
                 // A class solving no variable leaves every interval to the earlier classes.
-                solved &= !(0..arity).any(own);
+                solved &= !owns;
+                match full_report.and_then(|full_report| full_report.conditional) {
+                    // A class that fails only on conditions lends its conditional solution; the
+                    // later classes read its variables at their bounds, as after any failure.
+                    Some(conditional) => {
+                        let reach = intervals_in(
+                            types,
+                            scratch,
+                            &positions,
+                            bounds,
+                            conditional.types,
+                            exact_ends,
+                        );
+                        for variable in (0..arity).filter(|variable| own(*variable)) {
+                            report.fix(variable, conditional.types[variable], reach[variable]);
+                            report.answer_otherwise(variable);
+                        }
+                    }
+                    None if owns => report.unsolved(),
+                    None => {}
+                }
                 walk.fix(class, |variable| bounds[variable]);
             }
         }
@@ -564,9 +652,133 @@ pub(super) fn judge_by_class<'s, 'run>(
                 })),
             }),
             reached: reached.leak(),
-            reproducible,
+            report: report.laid(bounds),
         },
     }
+}
+
+/// [`judge_by_class`]'s report, merged across the priority classes that own a variable: their
+/// reasons, conditions and meets, the conditional solution they assemble, and which variables a
+/// binding answers otherwise than the load solved them.
+struct Merged<'s, 'run> {
+    scratch: BumpAllocator<'s>,
+    /// Whether some class reported.
+    any: bool,
+    reasons: Reasons,
+    conditions: BumpVec<'s, Condition<Linked<'run>>>,
+    meets: BumpVec<'s, MeetOver<'s, Linked<'run>>>,
+    /// Variables answered by a condition or a meet, a bit per group position.
+    otherwise: u64,
+    downstream: u64,
+    /// Per variable, its conditional type and interval, where a class fixed one.
+    conditional: BumpVec<'s, Option<(Linked<'run>, Interval<Linked<'run>>)>>,
+    /// Whether some class owning a variable failed with no conditional solution.
+    unsolved: bool,
+}
+
+impl<'s, 'run> Merged<'s, 'run> {
+    fn new(scratch: BumpAllocator<'s>, arity: usize) -> Self {
+        let mut conditional = BumpVec::with_capacity_in(arity, scratch);
+        conditional.resize(arity, None);
+        Merged {
+            scratch,
+            any: false,
+            reasons: Reasons::default(),
+            conditions: BumpVec::new_in(scratch),
+            meets: BumpVec::new_in(scratch),
+            otherwise: 0,
+            downstream: 0,
+            conditional,
+            unsolved: false,
+        }
+    }
+
+    /// Fold in one class's report, each meet's ends as `ends` gives them for its variable.
+    fn merge(&mut self, report: &Report<'s, Linked<'run>>, ends: impl Fn(usize) -> (bool, bool)) {
+        self.any = true;
+        self.reasons |= report.reasons;
+        self.conditions.extend(report.conditions.iter().copied());
+        for meet in report.meets {
+            let (lower, upper) = ends(usize::from(meet.variable));
+            self.meets.push(MeetOver {
+                lower,
+                upper,
+                ..*meet
+            });
+            self.answer_otherwise(usize::from(meet.variable));
+        }
+    }
+
+    /// Record `variable`'s conditional type and interval.
+    fn fix(&mut self, variable: usize, solved: Linked<'run>, interval: Interval<Linked<'run>>) {
+        self.conditional[variable] = Some((solved, interval));
+    }
+
+    /// Mark `variable` answered by a condition or a meet.
+    fn answer_otherwise(&mut self, variable: usize) {
+        self.otherwise |= bit(variable);
+    }
+
+    fn answered_otherwise(&self, variable: usize) -> bool {
+        self.otherwise & bit(variable) != 0
+    }
+
+    /// Mark `variables` downstream: a binding solves them again, and so whatever they answer.
+    fn downstream(&mut self, variables: impl Iterator<Item = usize>) {
+        for variable in variables {
+            self.downstream |= bit(variable);
+            self.otherwise |= bit(variable);
+        }
+    }
+
+    /// A class owning a variable failed with no conditional solution.
+    fn unsolved(&mut self) {
+        self.unsolved = true;
+    }
+
+    /// The merged report in scratch, where some class reported; the conditional solution where no
+    /// class gave a reason or failed outright, each variable no class fixed at its bound.
+    fn laid(mut self, bounds: &[Linked<'run>]) -> Option<&'s Report<'s>> {
+        if !self.any {
+            return None;
+        }
+        let scratch = self.scratch;
+        self.conditions
+            .sort_unstable_by_key(|condition| (condition.a.handle(), condition.b.handle()));
+        self.conditions.dedup();
+        let conditional = (self.reasons.is_empty() && !self.unsolved).then(|| {
+            let at = |variable: usize| {
+                self.conditional[variable]
+                    .unwrap_or((bounds[variable], Interval::point(bounds[variable])))
+            };
+            Solution {
+                types: scratch.alloc_slice_fill_iter(
+                    (0..bounds.len()).map(|variable| Parametric::read(at(variable).0)),
+                ),
+                intervals: scratch.alloc_slice_fill_iter(
+                    (0..bounds.len()).map(|variable| at(variable).1.typed::<Parametric>()),
+                ),
+            }
+        });
+        let meets: &'s [MeetOver<'s, Linked<'run>>] = self.meets.leak();
+        let merged = Report {
+            reasons: self.reasons,
+            conditions: self.conditions.leak(),
+            meets,
+            downstream: self.downstream,
+            conditional: None,
+        };
+        let ends = |variable: u16| {
+            let meet = meets.iter().find(|meet| meet.variable == variable);
+            meet.map_or((true, true), |meet| (meet.lower, meet.upper))
+        };
+        Some(scratch.alloc(merged.typed(scratch, ends, conditional)))
+    }
+}
+
+/// The bit for the `variable`-th position of a group.
+fn bit(variable: usize) -> u64 {
+    1u64.checked_shl(variable as u32).unwrap_or(0)
 }
 
 /// Whether `declared` admits `candidate`'s slot types class by class — `declared`'s variables
@@ -586,7 +798,7 @@ pub(super) fn admits_by_class<'run>(
     for class in declared.class_indices() {
         let Some(solution) = walk
             .admit_class(types, scratch, &arguments, class, |_| true)
-            .solution
+            .solution(types)
         else {
             return false;
         };
@@ -660,7 +872,7 @@ pub(super) fn class_at_least<'run>(
     for each in ranked_b.class_indices() {
         let solution = walk
             .admit_class(types, scratch, &arguments, each, |_| true)
-            .solution;
+            .solution(types);
         types.record_verdict(
             a.handle(),
             b.handle(),

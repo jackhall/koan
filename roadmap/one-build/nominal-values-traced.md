@@ -102,3 +102,5 @@ view a fresh load builds.
 **Unblocks:**
 
 - [A module read out of a nominal parameter](nominal-parameters-traced.md) — follows the tree past a record or union parameter.
+- [Types held in record values](../types/types-in-records.md) — a path through a record value, read by content.
+- [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.

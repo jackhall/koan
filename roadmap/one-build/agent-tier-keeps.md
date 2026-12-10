@@ -5,14 +5,15 @@ whether it keeps the types frames close ruled.
 
 **Problem.** The agent tier holds the verdicts a run reaches over load or
 agent types, which no run may write into the frozen table, beside the symbol
-overlay of the names an agent's `EVAL`s parse; no run lays a type into it
-([the agent tier](../../design/build-storage.md#the-agent-tier),
-[the tiers](../../design/type-tiers.md#the-tiers)). How much of each a
+overlay of the names an agent's `EVAL`s parse; no run lays a type into it,
+where [the agent tier](../../design/build-storage.md#the-agent-tier) is to
+hold the load's remainder. How much of each a
 program lays there is unmeasured, and so is whether a tier of types earns
 its place between the frozen load and a region for verdicts alone.
 
-No tier keeps a type a frame closes across frames
-([the warm tier](../../design/type-tiers.md#the-warm-tier)). A frame keeps
+No tier keeps a type a frame closes across frames, where
+[the warm tier](../../design/type-tiers.md#the-warm-tier) is to keep those
+closed over load content. A frame keeps
 what its binding closes a type to only where the type, the binding's content
 and the closed type all rest in the frozen load (`rebound_under` in
 [`graph.rs`](../../src/dispatch/graph.rs)). Any other type a frame closes is
@@ -41,21 +42,32 @@ slot holds no type
   callable under one binding closes each such type once, not once per hop,
   and what it keeps warm lies under a budget.
 - No depot slot holds a type.
-- [The build image](build-image.md) knows what to write: whatever the tier
-  keeps that is load content is in the image's cold layer, and the rest in
-  its warm layer or not at all.
+- [The build image](build-image.md) knows what to write: what the tier keeps
+  is in the image's warm layer, merged by key, and never in its cold layer.
 
 **Directions.**
 
-- *The warm tier for a type a frame closes — open.* A type with load
-  content written in is still finite per text, so it may live in an
-  insert-only tier of the agent's; or in a memo in the frame's activation
-  keyed on its binding, which a hop's hand-off carries; or the load's facts
-  name the closed term once, so a frame mints it from the term in O(1); or
-  it rests in the frame's branch and a loop mints it per hop.
-- *The overlay — open.* The symbol overlay is per agent whatever the tier's
-  fate; whether it stays beside a type tier or becomes a structure of the
-  agent's own.
+- *What the tier holds — decided.* The load's remainder: what is a function
+  of the text alone that a program run, not the load, computed. That is a
+  verdict over two load types, a type a binding closes where its term and the
+  binding's content are load content, and beside it the instances a run cell
+  makes under a view whose every content the load names
+  ([instances](../../design/build-storage.md#instances-and-compositions)).
+  The frozen load takes no write while the program runs, so none of it folds
+  there, and the remainder is finite per text, so the tier stays insert-only
+  and its budget only stops admission. The measurement sizes it.
+- *A type a frame closes over load content — decided.* It rests in the
+  agent's insert-only tier, as part of the remainder, so a loop closes it
+  once for the agent.
+- *A type a frame closes over run content — open.* It cannot rest in a tier
+  nothing leaves. A memo in the frame's activation keyed on its binding,
+  which a hop's hand-off carries; or it rests in the frame's branch and a
+  loop mints it per hop. The load's facts naming the closed term, so a frame
+  mints it in O(1), still mints once per hop. Sized by the measurement of
+  the composed loop.
+- *The overlay — decided.* The symbol overlay stays beside the tier as a
+  structure of the agent's own: it is run content, so no part of the
+  remainder.
 
 ## Dependencies
 

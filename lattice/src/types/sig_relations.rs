@@ -152,11 +152,10 @@ pub(super) fn instance_under<'s, 'run: 's, T: Naming<'run> + Eq>(
         "an instance is wanted at a function type"
     );
     let mut collector = Collector::<T>::new(types, scratch, group.bounds);
-    let solution = collect_function(types, scratch, body, wanted, &mut collector)
-        .then(|| collector.solve(types).ok())
-        .flatten();
+    let admitted = collect_function(types, scratch, body, wanted, &mut collector);
+    let reported = collector.solve_reporting(types, admitted);
     SolveRecord {
-        solved: solution.map(|solution| {
+        solved: reported.solution.ok().map(|solution| {
             let types = solution.leak();
             Solution {
                 types,
@@ -165,7 +164,7 @@ pub(super) fn instance_under<'s, 'run: 's, T: Naming<'run> + Eq>(
             }
         }),
         reached: collector.reach(),
-        reproducible: collector.reproducible(types),
+        report: reported.report.map(|report| &*scratch.alloc(report)),
     }
 }
 

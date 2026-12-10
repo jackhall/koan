@@ -253,9 +253,10 @@ form no cycle outside a component.
 
 A rule may need a type written over run-bound names that no lattice node
 spells: a piece of a variable whose bound does not guarantee it; the result of
-a read or a call whose case a binding decides; a meet; a nominal
-declared over a run-bound name; a solve a run would not reproduce; the type a
-module binder's content carries. Such a type
+a read or a call whose case a binding decides; a meet, a solve's
+meet over a name included; a nominal declared over a run-bound name; a solve a
+run would not reproduce that no question decides; the type a module binder's
+content carries. Such a type
 is a **derived name**: a rigid variable named by its term's content, between
 closed ends that hold every binding's type, beside its **term**, which is the spelling
 or the closed rule it stands for, written over the names it reads. A variable's
@@ -281,7 +282,12 @@ depends on a question's answer is a **decided** derived name: the question,
 beside one type per answer, each written over names by the load, so a binding
 gives it the type on the answer the closed door gives. A type no question
 decides, a piece or a meet, is typed by the rule's closed function over its
-operands. The answer chooses only a discrete outcome beside: a refusal, which
+operands. A solve that fails at load only on conditions
+([its report](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind))
+types each variable by a decided name on each condition's *fits* question,
+whose yes is the conditional solution and whose no is the type of a solve that
+failed. So only a solve no question decides is a derived name over its closed
+rule. The answer chooses only a discrete outcome beside: a refusal, which
 candidate a call selects, which sub-rule runs. A call that keeps several
 candidates under a binding is typed by one decided name per candidate,
 joined, so it gives exactly the survivors' join.

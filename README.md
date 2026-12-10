@@ -477,7 +477,7 @@ from that module's top-of-file comment. The kept modules carry theirs:
   question, the refusal of a recursion that grows, the domain's contract,
   how an instance is found and made, and the laws.
 
-A design no single module owns sits in [design/](design/gradual-typing.md):
+A design no single module owns sits in [design/](design/README.md):
 [gradual typing](design/gradual-typing.md) follows a type from its declaration,
 through the load, to a call, [quantified types](design/quantified-types.md)
 says where a `FOR ALL` may be written and what stands in for a higher-ranked
@@ -486,7 +486,9 @@ two are one, [type tiers](design/type-tiers.md) says where a type the run
 builds lives and when it is released, [build storage](design/build-storage.md)
 says what the load and the build decide and where each rests it, and
 [the binding graph](design/binding-graph.md) says which bind site owns each
-decision and how one is reached through a call.
+decision and how one is reached through a call. The directory's
+[README](design/README.md#open-cross-cutting-decisions) lists the decisions
+that cross several roadmap items and are not yet made.
 
 Future work lives in [roadmap/](roadmap/) — one file per work item, with `Requires:` /
 `Unblocks:` cross-links. Its [README](roadmap/README.md) groups work into project

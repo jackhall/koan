@@ -158,6 +158,7 @@ mod reproducible {
     use crate::symbols::TypeSymbol;
     use crate::types::handle::wrap;
     use crate::types::node::Step;
+    use crate::types::unify::{Condition, Reasons};
 
     /// The lexical variable `Outer` at level 0 under `bound`.
     fn outer(world: &World<'_>, bound: KType) -> Handle {
@@ -203,7 +204,12 @@ mod reproducible {
             collector.solve(&world.types).unwrap().as_slice(),
             [list_of_outer]
         );
-        assert!(collector.reproducible(&world.types));
+        assert!(
+            collector
+                .solve_reporting(&world.types, true)
+                .report
+                .is_none()
+        );
     }
 
     /// A declared list against `Outer` bounded by a list reads no end: `Elt` takes `Outer`'s
@@ -225,7 +231,12 @@ mod reproducible {
             collector.solve(&world.types).unwrap().as_slice(),
             [element.raw()]
         );
-        assert!(collector.reproducible(&world.types));
+        assert!(
+            collector
+                .solve_reporting(&world.types, true)
+                .report
+                .is_none()
+        );
     }
 
     /// A declared function against `Outer` bounded by one has no piece to unfold into, so the
@@ -240,7 +251,12 @@ mod reproducible {
         let (collector, admitted) = collect(&world, &[(world.function("x", number, elt), outer)]);
         assert!(admitted);
         assert_eq!(collector.solve(&world.types).unwrap().as_slice(), [number]);
-        assert!(!collector.reproducible(&world.types));
+        assert!(
+            collector
+                .solve_reporting(&world.types, true)
+                .report
+                .is_some()
+        );
     }
 
     #[test]
@@ -256,7 +272,12 @@ mod reproducible {
         let declared = world.union(&[world.types.list(elt), KType::STR.raw()]);
         let (collector, admitted) = collect(&world, &[(declared, outer)]);
         assert!(admitted);
-        assert!(!collector.reproducible(&world.types));
+        assert!(
+            collector
+                .solve_reporting(&world.types, true)
+                .report
+                .is_some()
+        );
     }
 
     /// `Number | Elt` tries `Number` first; at a binding of `Outer` under `Number` it admits there.
@@ -270,7 +291,12 @@ mod reproducible {
         let (collector, admitted) = collect(&world, &[(declared, outer)]);
         assert!(admitted);
         assert_eq!(collector.solve(&world.types).unwrap().as_slice(), [outer]);
-        assert!(!collector.reproducible(&world.types));
+        assert!(
+            collector
+                .solve_reporting(&world.types, true)
+                .report
+                .is_some()
+        );
     }
 
     /// A solve of `declared` over `carried` under `bounds`, and whether a run reproduces it.
@@ -290,8 +316,9 @@ mod reproducible {
             &mut collector,
         )
         .expect("admitted");
-        let solution = collector.solve(&world.types).expect("solved");
-        (solution.to_vec(), collector.reproducible(&world.types))
+        let reported = collector.solve_reporting(&world.types, true);
+        let solution = reported.solution.expect("solved");
+        (solution.to_vec(), reported.report.is_none())
     }
 
     /// `(LIST OF Elt) | Item` over `(LIST OF Number) | Outer` solves `Item` to `Outer`; at
@@ -345,8 +372,10 @@ mod reproducible {
         assert!(reproducible);
     }
 
+    /// One contravariant contribution `Outer` meets the bound `Any` at `Outer`, which lies under
+    /// `Any` at every binding: the meet is that operand, so the solve is reproducible.
     #[test]
-    fn a_meet_over_a_variable_is_not_reproducible() {
+    fn a_single_contravariant_contribution_over_a_variable_is_reproducible() {
         let bump = Bump::new();
         let world = World::new(&bump);
         let elt = world.types.quantified(0, KType::ANY).raw();
@@ -359,8 +388,92 @@ mod reproducible {
             )],
         );
         assert!(admitted);
-        assert_eq!(collector.solve(&world.types).unwrap().as_slice(), [outer]);
-        assert!(!collector.reproducible(&world.types));
+        let reported = collector.solve_reporting(&world.types, true);
+        assert_eq!(reported.solution.unwrap().as_slice(), [outer]);
+        assert!(reported.report.is_none());
+    }
+
+    /// `Outer`, unbounded, met with `Number` under the bound `Any` is a meet over a name: its
+    /// operands are the bound, then `Number` and `Outer` in handle order.
+    #[test]
+    fn a_meet_over_a_variable_reports_its_operands() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        let elt = world.types.quantified(0, KType::ANY).raw();
+        let outer = outer(&world, KType::ANY);
+        let takes = |param| world.function("x", param, KType::NULL.raw());
+        let (collector, admitted) = collect(
+            &world,
+            &[
+                (takes(elt), takes(outer)),
+                (takes(elt), takes(KType::NUMBER.raw())),
+            ],
+        );
+        assert!(admitted);
+        let report = collector
+            .solve_reporting(&world.types, true)
+            .report
+            .expect("a meet over a name is reported");
+        assert!(report.reasons.is_empty() && report.conditions.is_empty());
+        let [meet] = report.meets else {
+            panic!("one meet: {report:?}")
+        };
+        let mut ceilings = [KType::NUMBER.raw(), outer];
+        ceilings.sort_unstable();
+        assert_eq!(meet.variable, 0);
+        assert_eq!(meet.operands, [KType::ANY.raw(), ceilings[0], ceilings[1]]);
+    }
+
+    /// `Str` must fit `Outer` under `Number`: `Str` lies outside `Number`, so no binding of `Outer`
+    /// fits it, and the solve fails reproducibly.
+    #[test]
+    fn a_check_its_ends_refute_is_a_reproducible_failure() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        let elt = world.types.quantified(0, KType::ANY).raw();
+        let outer = outer(&world, KType::NUMBER);
+        let takes = |param| world.function("x", param, KType::NULL.raw());
+        let (collector, admitted) = collect(
+            &world,
+            &[(takes(elt), takes(outer)), (elt, KType::STR.raw())],
+        );
+        assert!(admitted);
+        let reported = collector.solve_reporting(&world.types, true);
+        assert!(reported.solution.is_err());
+        assert!(reported.report.is_none());
+    }
+
+    /// `ONLY x :Elt` under `#{Elt: Number}` over `Outer`: `Outer` must fit `Number`, and where it
+    /// does `Elt` is `Outer`.
+    #[test]
+    fn a_check_over_a_variable_is_a_condition() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        let elt = world.types.quantified(0, KType::NUMBER).raw();
+        let outer = outer(&world, KType::ANY);
+        let mut collector = Collector::<Handle>::new(&world.types, world.region, &[KType::NUMBER]);
+        admits(
+            &world.types,
+            world.region,
+            elt,
+            outer,
+            Variance::Co,
+            &mut collector,
+        )
+        .expect("admitted");
+        let reported = collector.solve_reporting(&world.types, true);
+        assert!(reported.solution.is_err());
+        let report = reported.report.expect("a condition is reported");
+        assert!(report.reasons.is_empty() && report.meets.is_empty());
+        assert_eq!(
+            report.conditions,
+            [Condition {
+                a: outer,
+                b: KType::NUMBER.raw()
+            }]
+        );
+        let conditional = report.conditional.expect("a conditional solution");
+        assert_eq!(conditional.types, [outer]);
     }
 
     #[test]
@@ -382,7 +495,29 @@ mod reproducible {
             admitted.is_err(),
             "a pin refuses what does not lie under it"
         );
-        assert!(!collector.reproducible(&world.types));
+        let report = collector.solve_reporting(&world.types, false).report;
+        assert!(report.is_some_and(|report| report.reasons.contains(Reasons::FAILED_FIT)));
+    }
+
+    /// `:{v :Elt, n :Number} | (LIST OF Elt)` over `:{v :Str, n :Outer}` drops the list, whose
+    /// greatest instance the carried record does not fit; a binding of `Outer` may change that, so
+    /// the drop is a member choice.
+    #[test]
+    fn a_member_dropped_over_a_variable_is_chosen() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        let elt = world.types.quantified(0, KType::ANY).raw();
+        let field = |name: &str| BinderSymbol::declared(name, &world.symbols).expect("a field");
+        let record = |v: Handle, n: Handle| {
+            world
+                .types
+                .record(world.region, &[(field("v"), v), (field("n"), n)])
+        };
+        let declared = world.union(&[record(elt, KType::NUMBER.raw()), world.types.list(elt)]);
+        let carried = record(KType::STR.raw(), outer(&world, KType::ANY));
+        let (collector, admitted) = collect(&world, &[(declared, carried)]);
+        let report = collector.solve_reporting(&world.types, admitted).report;
+        assert!(report.is_some_and(|report| report.reasons.contains(Reasons::CHOSE_MEMBER)));
     }
 
     #[test]
@@ -398,6 +533,11 @@ mod reproducible {
             ],
         );
         assert!(!admitted);
-        assert!(collector.reproducible(&world.types));
+        assert!(
+            collector
+                .solve_reporting(&world.types, false)
+                .report
+                .is_none()
+        );
     }
 }

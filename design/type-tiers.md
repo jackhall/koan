@@ -23,7 +23,7 @@ where each rests it.
 |---|---|---|---|
 | builtin image | the binary | — | the lattice's fixed handles and the builtin types, below the frozen load and probed after it; no verdicts |
 | frozen load | the load | the program's end | every type the load builds, shared by every agent |
-| agent tier | the agent's birth | its death | the verdicts a run reaches over load or agent types; no type a run builds ([what the agent tier keeps](../roadmap/one-build/agent-tier-keeps.md)) |
+| agent tier | the agent's birth | its death | the load's remainder: the verdicts a run reaches over load or agent types, and the types a binding closes over load content ([build storage](build-storage.md#the-agent-tier)) |
 | region branch | the region's birth | its death | a porous body's run-built types and what a caching body's exits carry |
 | scratch branch | the habitat's reset | its next reset | a step's scratch types, and every other type a caching body builds |
 
@@ -41,9 +41,9 @@ tier, then the branches longest-lived first, then follows a branch's link to
 its spawner's, caching the hit. A verdict over two load types is read from
 the load's table, one over load and agent types from the agent's, and any
 other from the branches' tables, shortest-lived first. The frozen load is
-closed after the load and no run lays a type into the agent tier, so every
-type the run builds lives in a branch, a composite over load types alone
-included; a run records only verdicts there ([below](#verdicts)).
+closed after the load and the agent tier takes only a type a binding closes
+over load content, so every other type the run builds lives in a branch, a
+composite over load types alone included ([verdicts](#verdicts) are below).
 
 A crossing carries a value's types to where it lands
 ([storage](../lattice/src/types/identity.md#storage-a-root-and-its-branches)).
@@ -207,12 +207,14 @@ paired to another does not compile.
 ## The warm tier
 
 A type with load content written in is finite per text, so a tier that
-outlives one frame could keep what a site mints the same way at every run of
-a body under one binding, for every frame of it whatever park asked for it.
-The load keeps the types it closes in the frozen load; a run keeps none
-across frames, so each frame mints into its own scratch. Whether the agent
-tier takes that role is
-[what the agent tier keeps](../roadmap/one-build/agent-tier-keeps.md).
+outlives one frame keeps what a site mints the same way at every run of a
+body under one binding, for every frame of it whatever park asked for it. The
+load keeps the types it closes in the frozen load. The agent tier keeps those
+a run closes where the type's term and the binding's content are both load
+content, as part of the load's remainder
+([build storage](build-storage.md#the-agent-tier)). A type a frame closes
+over run content rests in no tier that outlives the frame: each frame mints
+it into its own scratch.
 
 ## The scratch branch as a cache
 
@@ -251,12 +253,13 @@ region.
 **What still lingers in the host.** Before a caching body's value leaves it —
 its result, an argument at a frame birth or tail call, a called member's
 function type with its carrier, the types a call by name contributes to its
-callee's solve, the contract a tail call or an `EVAL` hands on, and a
+callee's solve, the contract an `EVAL` hands its frame, and a
 barrier's four handles, the type the caller sees, the declared slot type and
 the two substitutions — its types are adopted into the region. A caching
 frame evaluates its last statement on its own chain, so a tail call out of it
-adopts only what the hop hands on — the callee, the arguments and the contract
-— and its end only its value. The adopt reads the whole chain the body ran on,
+adopts only what the hop hands on — the callee, the arguments and the hop
+table, the callee's frame owing a contract of its own — and its end only its
+value. The adopt reads the whole chain the body ran on,
 since a type's children may lie both in the agent tier and in the frame's
 scratch.
 A sealed exit carries no minted content, but it may carry a
@@ -312,7 +315,8 @@ released with that branch.
 ## Open work
 
 - [What the agent tier keeps](../roadmap/one-build/agent-tier-keeps.md) — the
-  warm tier for the types a frame closes over load content.
+  warm tier for the types a frame closes over load content, and a type closed
+  over run content kept across hops.
 - [An opaque view nested in a module, laid at load](../roadmap/one-build/opaque-views-nested-at-load.md)
   — a closed tree whose slot holds an opaque view, which the run views today.
 - [Presizing a branch](../roadmap/performance/branch-presizing.md) — a branch

@@ -309,11 +309,14 @@ argument's static type does ([where a call runs](#where-a-call-runs)).
   does.
 - Where a relation holds at some bindings and not others, the answer is
   *maybe* or *unknown*, and the call decides.
-- A static solve naming a lexical variable is written over the variable only
-  where a run, binding each variable,
-  [reproduces it](../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind).
-  A solve that reads a variable through its bound is not: it is stored whole
-  and decided where the variable is bound
+- A static solve naming a lexical variable is written over the variable where
+  a run, binding each variable,
+  [reproduces it](../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind),
+  and otherwise as far as its report allows. A solve that fails only at
+  conditions is written over the variable on each condition's *fits*
+  question, and a meet over a name is a derived name. A solve that reads a
+  variable through its bound is neither: it is stored whole and decided where
+  the variable is bound
   ([where a solve is decided](binding-graph.md#where-a-solve-is-decided)).
 
 Under `EXPR #(WHICH x :Number) -> Str`, `WHICH a` over a parameter
@@ -380,9 +383,9 @@ changes what a reader sees and which overload runs.
 - [Types](../roadmap/types/README.md) — the project's open
   items.
 - [A nested projection](../roadmap/types/nested-projection.md)
-- [A module pinned at its paths however it is held](../roadmap/types/module-binder-by-hold.md)
-- [What a barrier rebuilds](../roadmap/types/barrier-coercion.md)
-- [A carried union at a contravariant position](../roadmap/types/contravariant-union-solve.md)
+- [A module pinned at its paths however it is held](../roadmap/types/bugfix-omnibus.md#a-module-pinned-at-its-paths-however-it-is-held)
+- [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
+- [A carried union at a contravariant position](../roadmap/types/bugfix-omnibus.md#a-carried-union-at-a-contravariant-position)
 - [A head reading its parameters' types](../roadmap/types/head-parameter-reads.md)
   — a signature's types reading a type member of its own parameters, and
   `TYPE OF` naming a value's type.

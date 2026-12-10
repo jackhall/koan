@@ -207,6 +207,20 @@ solve of `Stack`'s `Elt`, the module would be refused at `Stack` directly:
 meet and passed on as a `Stack`, but not ascribed to `Stack`. *Fits* instead
 tries each overload in turn, and takes an ambiguity as a matter for the call.
 
+Transitivity is lost too where a slot type no value inhabits is read as a call.
+*Fits*' shape clause walks a shape's priority classes with the other shape's
+slot types as arguments, each standing for every type a call carries under it.
+`{x :Number} & {x :Str}` is `{x :Never}`, which no value inhabits. Read as a
+call, it fixes a variable at that type in the first class mentioning one, and a
+later class refuses the other side's rigid variable against it, so where a
+written-order shape `b` holds that slot, `a` may fit `b` and `b` fit `c` while
+`a` does not fit `c`. So a slot type no value inhabits — `Never`, a record type
+with such a field, a union of such types — stands for no call, and the walk
+leaves its slot out ([priority classes](solving.md#priority-classes)). The type
+keeps its shape:
+canonicalized to `Never`, a lower end like `{a :Never}` could not tell the load
+that the binding is a record type with field `a`.
+
 **What breaks when something is built from it.**
 `FOR ALL #[Elt] :{x :Elt, y :Elt} -> Elt` and
 `FOR ALL #[Left Right] :{x :Left, y :Right} -> Left | Right` fit each other
@@ -229,7 +243,8 @@ only values sealed under the view.
 
 **What enforces it.** `fits_is_reflexive`, `fits_is_transitive`,
 `fits_is_transitive_through_a_bounded_head_parameter`,
-`fits_is_transitive_through_an_instance`, `fits_contains_the_order`,
+`fits_is_transitive_through_an_instance`,
+`fits_is_transitive_through_an_uninhabited_slot`, `fits_contains_the_order`,
 `fits_bounds_the_signature_meet`, and, for
 [`instance_under`](relations.md#quantified-binders),
 `an_instance_exists_where_its_scheme_fits`,
@@ -260,21 +275,29 @@ parameter changes which call is admitted. Collected, the call binds `Elt` to
 variable for the next, it says so with a
 [priority class](solving.md#priority-classes).
 
-A declared union's members are another order the solve must not read. Its
-members are tried most specific first, and a binder whose union holds two
-members neither of which is more specific, that one argument may both admit, is
-refused where it is declared
-([ties](solving.md#the-unifier-collects-it-does-not-bind)): tried by storage
-order, `(Elt | Key)` over `1` binds `Elt` or `Key` by which handle sorts first.
-A pin is solved from both sides, so a union inside one is tied wherever the
-pin sits: under a function's parameter list, `S WITH {P = (Elt | Key)}` would
-otherwise bind by storage order unrefused.
+A union's members are another order the solve must not read. Wherever a solve
+tries them — a declared union at a covariant position, a carried one at a
+contravariant position, a union inside a pin — every most specific member that
+admits keeps its contributions, so a carried union at a contravariant position
+contributes the meet of every admitting member's contributions. Keep only the
+first member that admits, and a function over `(LIST OF Apple) | (LIST OF Pear)`,
+passed where `FN :{x :(LIST OF Elt)} -> Null` is wanted, solves `Elt` to
+whichever member the union stores first: `Apple`, or `Pear` where the program
+writes the union the other way round. Two members neither of which is more
+specific that one argument both admits each keep theirs as well
+([solving](solving.md#the-unifier-collects-it-does-not-bind)), so no union,
+inside a pin or out, is refused for the order its members are stored in.
 
 A static solve over lexical variables is taken as the call's own only where the
 collector reports it
 [reproducible](solving.md#the-unifier-collects-it-does-not-bind): binding each
 variable as a run does and then solving gives the static solution so bound, and
-fails exactly where it fails.
+fails exactly where it fails. A solve that is not reproducible reports why, and
+its report reads no order either: each condition is a pair sorted by handle,
+and each meet's operands are listed in the handle order the solve folds them.
+Where every condition holds at a binding, the conditional solution so bound is
+the run's, each meet the meet of its operands so bound; where one fails, the
+run fails.
 
 **What enforces it.** `a_solution_is_the_least_instance_of_its_contributions`,
 `admission_without_quantifiers_is_the_order`,
@@ -282,9 +305,11 @@ fails exactly where it fails.
 `a_carried_variable_is_admitted_where_its_bound_is`,
 `a_solution_reads_only_its_solving_slots`,
 `a_reproducible_solve_commutes_with_binding`,
+`a_conditional_solve_commutes_with_binding`,
 `a_solve_over_a_carried_lexical_variable_contributes_its_projection`,
-`a_pin_over_a_variable_solves_it_at_the_fit` and
-`an_untied_union_admits_through_one_member_in_any_order`.
+`a_pin_over_a_variable_solves_it_at_the_fit`,
+`a_union_admits_alike_in_any_order` and
+`a_carried_union_solves_alike_in_either_interning_order`.
 
 ## A load-time verdict holds at every binding
 
@@ -337,7 +362,9 @@ ascription retypes without checking. Each is sound only if the verdict was.
 **What enforces it.** `a_carried_solution_lies_in_its_static_interval`,
 `a_verdict_holds_of_every_call_within_its_static_types`,
 `a_reproducible_solve_commutes_with_binding`,
-`a_projection_over_a_binding_is_its_piece` and
+`a_conditional_judged_solve_commutes_with_binding`,
+`a_projection_over_a_binding_is_its_piece`,
+`a_projection_read_past_its_bound_is_its_own_end` and
 `reading_through_bounds_brackets_every_instance`, which draw carried types within the
 static ones and bind each lexical variable as a run does; and
 `a_type_read_below_its_variables_fits_itself_read_above`, which reads one type,
@@ -376,7 +403,9 @@ parametric ones and schemes included (`arb_any`). Laws about the lattice's
 machinery — the unifier, ranking, substitution, interning — read their draws
 raw. The generators draw signatures over head parameters, applications pinning
 some of them and meets of two applications, and put carried unions under
-quantified positions, where a solve joins and meets. The interval and verdict
+quantified positions, where a solve joins and meets; a drawn type re-laid with
+each union's members interned in the other order lets a law compare two
+storage orders. The interval and verdict
 laws draw their carried types within the static ones, binding each lexical
 variable as a run does. Three laws hold the crossing doors over any generated
 type: an adopted type reads in a fresh branch at its source's digest, view,
@@ -396,9 +425,14 @@ list or as a function's parameter — so a solve relates positions, caps a join
 from above, and solves variables side by side. An instance's bindings are pool
 types — grounds, composites and `Never` — or lexical variables over them, slot
 by slot, so a solve lands on a rigid variable as often as on a type, and on both
-at once. A *fits* chain sets a lexical variable at its bottom, bounded by the
+at once. The laws over a solve's conditions draw each lexical variable from its
+type up to `Any`, above its slot variable's bound, so the solve rests on whether
+a binding fits that bound; as only a part of those draws still has a
+conditional solution, they run under a looser rejection cap. A *fits* chain sets a lexical variable at its bottom, bounded by the
 order chain's, or in its middle, between that chain's bottom and middle, so a
-step through a bound composes with one through a lower end. What still misses is
+step through a bound composes with one through a lower end. Another, of
+written-order shapes, holds a slot no value inhabits in its middle shape. What
+still misses is
 a counted rejection, capped per law, so a generator that drifts off a
 precondition fails the suite.
 

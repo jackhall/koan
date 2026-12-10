@@ -72,19 +72,26 @@ into an image, and nothing resumes from one.
   word — a `DigestTable`, the tiers' `slot_hash` — never by a process-seeded
   hasher; a seeded `hashbrown` table is rebuilt at load or kept out of the
   image.
-- *When the image is written — open.* The cold layer at the load's end, by a
-  build that runs nothing; the warm layer at a run's exit, over the cold
-  layer the run started from. Whether one command writes both, and whether a
-  warm layer from one run is merged into the next's, is open.
+- *When the image is written — decided.* The cold layer at the load's end, by
+  a build that runs nothing; the warm layer at a run's exit, over the cold
+  layer the run started from, merged by key into the warm layer it loaded.
+  Cold is what the load laid, so one text's cold layer is the same from every
+  build, and what a program run computed of the text is warm whoever could
+  have computed it. The merge is sound across agents and across runs, since
+  what [the agent tier keeps](agent-tier-keeps.md) is a function of the text
+  alone and a composition of its syntax digest.
+- *A loaded warm layer — decided.* Frozen load to the program run that loads
+  it, as the cold layer is: read-only, shared by every agent and never
+  evicted. An agent's tier and depot hold only what that program run adds.
+- *Which command writes each layer — open.* Whether one command writes both.
 - *Stepping the run at build time — deferred.* A run cell whose inputs are
   known stepped at build time is
   [partial evaluation](partial-evaluation.md), its own item over this one.
-- *What an editor reads — open.* A site's static type and a keyworded use's
-  selected overload are in the image. (a) An editor reads them from the
-  image through a query door over a loaded image. (b) An editor loads the
-  program and queries the live substrate, and the image is a run-time cache
-  only. Recommended: (a), since the image is the one representation that
-  exists without running anything.
+- *What an editor reads — decided.* A site's static type and a keyworded
+  use's selected overload are in the image, and an editor reads them through
+  a query door over a loaded image: the image is the one representation that
+  exists without running anything, the loaded program outside any process
+  that [this project](README.md) buys.
 - *Code generation over the image — open.* The image is also what a code
   generator would consume, emitting direct calls where the build resolved a
   dispatch and table dispatch where it did not. Whether that is a back end

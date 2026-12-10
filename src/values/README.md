@@ -140,8 +140,8 @@ the wrapper — and rendering keeps it. A carrier lies under `Any` alone
 ([the order](../../lattice/src/types/relations.md#the-relations)),
 whatever bound the member declares: the bound decides which modules fit the
 signature, and nothing more. So no slot but one naming the carrier takes a
-sealed value, equality compares it by identity as it does any tagged value,
-and it keys no dict. A 5 sealed behind a member bounded by `Number` neither
+sealed value, equality compares its identity first, as it does any tagged
+value's, and it keys no dict. A 5 sealed behind a member bounded by `Number` neither
 equals 5 nor passes a `Number` slot. Only the view's own functions, behind
 their barriers, see the payload.
 
@@ -366,7 +366,12 @@ hide nothing, a composite built from parts ORs their bits, a restamp from one
 type to another ORs in a walk of the two types alone, memoized in the lattice
 (`hides_more`), and a holder rebuilt over a copy sets it where a cell it keeps
 still hides a field at its view there, or, for a record value, where it stores
-a field its own type does not name. Where a value with the bit set comes to be held at a new
+a field its own type does not name. `hides_more` compares two applications of
+one family by their arguments, as
+[the order](../../lattice/src/types/relations.md#the-relations) compares them,
+and never unfolds their representations, so its walk ends over a family that
+applies itself; a new argument exactly `Null` where the old one is not reports a
+possible hide, as a field typed by the parameter would. Where a value with the bit set comes to be held at a new
 view — built into a container, or restamped by a binding, a handing on or
 `:!` — each part whose new view names a field its old view hides, or names at
 exactly `Null` a field it stores at another type, is copied shallowly without
@@ -736,9 +741,14 @@ pair set circular values use below
 ([quotes](../scope/README.md#equality-and-knots)). Each side compares at the
 type it is seen at, through [the door](#the-type-memo-and-satisfies): a record
 value by the fields that type names, a tagged value's payload at its representation.
-Containers compare their contents **only when their seen types are related**,
-one satisfied by the other in either direction — an empty list of strings and an empty list of
-numbers are unequal. That makes `==` intransitive across ascriptions by design.
+Containers and tagged values compare their contents **only when their seen
+types are related**, one satisfied by the other in either direction — an empty
+list of strings and an empty list of numbers are unequal, and so are two tagged
+values of two heads, or of one family at unrelated arguments, whatever their
+payloads. So `(Result.Ok 10)` equals the same construction a function returns
+at a declared `:(Result {Ok = Number, Error = Str})`: its `Error = Never` lies
+under the `Error = Str` the return stamps. That makes `==` intransitive across
+ascriptions by design.
 
 **A module has no structural equality.** `equals` answers
 `Result<bool, Incomparable>`: a comparison with a module or a barrier on either
@@ -751,8 +761,8 @@ knot member under a header compares as its bare member seen at the header's
 type, so a function passed through a function-typed slot equals the function
 it was.
 Every aligned pair is compared, so an unequal pair before an opaque member does
-not hide it. A container pair with unrelated types is still unequal without
-descending, whatever it holds.
+not hide it. A container or tagged pair with unrelated types is still unequal
+without descending, whatever it holds.
 
 **Circular values compare as a bisimulation.** A data node compares as the
 plain value of its kind would, its links resolved through it, so a node and a

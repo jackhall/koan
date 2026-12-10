@@ -31,13 +31,15 @@
 //! meet relates by the rigid rule. Whatever it is typed by, a collector holds nodes: its public
 //! doors enter what they are handed, and the walk contributes the nodes it reaches.
 //!
-//! Over static types naming lexical variables, [`Collector::reproducible`] reports whether a run,
-//! binding each variable, reproduces the solve: not where an admission read a variable through its
-//! ends or chose a declared union's member that a binding may change, a variable's answer is a meet
-//! over one, or the solve fails at a verdict over one. A closed solve always is. A carried variable
-//! against a declared list, dict or record whose pieces its bound guarantees is read through no end:
-//! it is unfolded into that composite over its projections ([`TypeNode::Projection`]), so each
-//! child contributes the piece every binding reduces it to.
+//! Over static types naming lexical variables, [`Collector::solve_reporting`] reports what a run,
+//! binding each variable, may not reproduce ([`Report`]): the reasons an admission read a variable
+//! in a way its binding may change — through its ends, choosing a declared union's member, or
+//! failing a fit over it — or else each check over one that fails ([`Condition`]) and each variable
+//! answered by a meet over one ([`MeetOver`]), beside the solution where every condition holds. A
+//! closed solve has no report. A carried variable against a declared list, dict or record whose
+//! pieces its bound guarantees is read through no end: it is unfolded into that composite over its
+//! projections ([`TypeNode::Projection`]), so each child contributes the piece every binding
+//! reduces it to.
 
 use crate::symbols::BinderSymbol;
 use bumpstorage::{BumpAllocator, BumpVec};
@@ -49,6 +51,7 @@ use super::handle::{Handle, KType, Naming, Parametric, TypeHandle, wrap};
 use super::lattice::{join_iter, meet_through_variables};
 use super::node::{Step, TypeNode};
 use super::order::{fits, is_subtype_of};
+use super::ranking::lower_end_outside;
 use super::schema::member;
 use super::sig_relations::fits_at_open;
 use super::signatures::{Application, applications, is_signature_type};
@@ -153,16 +156,17 @@ impl<'run> Interval<Linked<'run>> {
 }
 
 /// What every door that runs a solve hands back, the **solve record**: the solution where the
-/// contributions admit one, which variables a contribution reached, and whether a run reproduces
-/// the solve ([`Collector::reproducible`]), a failure included. A run reproduces a reproducible
-/// record's answer with each lexical variable bound, so a caller may name that answer.
+/// contributions admit one, which variables a contribution reached, and, where a run may not
+/// reproduce the solve, a [`Report`] of why ([`Collector::solve_reporting`]). A run reproduces a
+/// reproducible record's answer with each lexical variable bound, so a caller may name that answer.
 #[derive(Clone, Copy, Debug)]
 pub struct SolveRecord<'s, T = Parametric> {
     /// `None` where the contributions admit no solve.
     pub solved: Option<Solution<'s, T>>,
     /// Per variable, in group order, whether some contribution reached it.
     pub reached: &'s [bool],
-    pub reproducible: bool,
+    /// What the solve could not establish; `None` where a run reproduces it, a failure included.
+    pub report: Option<&'s Report<'s, T>>,
 }
 
 impl<'s, T> SolveRecord<'s, T> {
@@ -170,6 +174,130 @@ impl<'s, T> SolveRecord<'s, T> {
     pub fn intervals(&self) -> Option<&'s [Interval<T>]> {
         self.solved.as_ref().map(|solved| solved.intervals)
     }
+
+    /// Whether a run, binding each lexical variable, reproduces the solve: it has no report.
+    pub fn reproducible(&self) -> bool {
+        self.report.is_none()
+    }
+}
+
+/// Why a solve has no conditional solution: each a way its admission read a rigid variable that a
+/// binding may change, or a judgement that never ran. A set of flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reasons(u8);
+
+impl Reasons {
+    /// A carried rigid variable read through its ends: filling a position through its bound, or a
+    /// bound split across a declared union's members.
+    pub const THROUGH_END: Self = Reasons(1);
+    /// A declared union's member chosen, or dropped, over a carried type holding a rigid variable.
+    pub const CHOSE_MEMBER: Self = Reasons(1 << 1);
+    /// A fit over a rigid variable that failed during admission.
+    pub const FAILED_FIT: Self = Reasons(1 << 2);
+    /// An admission that failed for no reason above, where a check over a rigid variable or a meet
+    /// over one stands among the partial contributions.
+    pub const UNADMITTED: Self = Reasons(1 << 3);
+    /// A judgement that could not walk the shape.
+    pub const UNJUDGED: Self = Reasons(1 << 4);
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether every reason in `other` is in `self`.
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for Reasons {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Reasons(self.0 | other.0)
+    }
+}
+
+impl std::ops::BitOrAssign for Reasons {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+/// A fit a solution needs that the load could not show: `a` must fit `b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Condition<T = Parametric> {
+    pub a: T,
+    pub b: T,
+}
+
+/// A variable answered by a meet over a contribution holding a rigid variable: its operands as the
+/// solve folds them — the bound first, then the upper contributions in handle order — and which
+/// ends of its conditional interval are that meet.
+#[derive(Clone, Copy, Debug)]
+pub struct MeetOver<'s, T = Parametric> {
+    /// The variable's position in its group.
+    pub variable: u16,
+    pub operands: &'s [T],
+    pub lower: bool,
+    pub upper: bool,
+}
+
+/// What a solve could not establish, laid only where a run may not reproduce it: the reasons its
+/// admission gives, or else the conditions and meets its solution rests on.
+#[derive(Clone, Copy, Debug)]
+pub struct Report<'s, T = Parametric> {
+    pub reasons: Reasons,
+    /// Sorted by `(a, b)`'s handles and deduplicated. Empty where `reasons` is not.
+    pub conditions: &'s [Condition<T>],
+    /// In group order. Empty where `reasons` is not.
+    pub meets: &'s [MeetOver<'s, T>],
+    /// Variables, a bit per group position, that a later priority class solved from a slot typed
+    /// at a variable answered by a condition or a meet: a binding solves them again. Only
+    /// [`judge_by_class`](super::ranking::judge_by_class) sets it.
+    pub downstream: u64,
+    /// The solution where every condition holds, each meet as the solve answered it, beside its
+    /// intervals. `None` where `reasons` is not empty, where admission failed, or where some check
+    /// fails at every binding.
+    pub conditional: Option<Solution<'s, T>>,
+}
+
+impl<'s, 'run> Report<'s, Linked<'run>> {
+    /// The report with its types read as `T`, each meet's ends as `ends` gives them for its
+    /// variable, and `conditional` in place of its own conditional solution.
+    pub(super) fn typed<T: Naming<'run>>(
+        &self,
+        scratch: BumpAllocator<'s>,
+        ends: impl Fn(u16) -> (bool, bool),
+        conditional: Option<Solution<'s, T>>,
+    ) -> Report<'s, T> {
+        Report {
+            reasons: self.reasons,
+            conditions: scratch.alloc_slice_fill_iter(self.conditions.iter().map(|each| {
+                Condition {
+                    a: T::read(each.a),
+                    b: T::read(each.b),
+                }
+            })),
+            meets: scratch.alloc_slice_fill_iter(self.meets.iter().map(|meet| {
+                let (lower, upper) = ends(meet.variable);
+                MeetOver {
+                    variable: meet.variable,
+                    operands: scratch
+                        .alloc_slice_fill_iter(meet.operands.iter().map(|each| T::read(each))),
+                    lower,
+                    upper,
+                }
+            })),
+            downstream: self.downstream,
+            conditional,
+        }
+    }
+}
+
+/// [`Collector::solve_reporting`]'s answer: what [`Collector::solve`] gives, beside the report.
+pub struct Reported<'s, T = Parametric> {
+    pub solution: Result<BumpVec<'s, T>, UnifyFailure<T>>,
+    pub report: Option<Report<'s, T>>,
 }
 
 /// A solve's answer, in group order: each variable's type beside its interval, the solutions a
@@ -206,16 +334,10 @@ pub(super) fn intervals_in<'s, 'run>(
 ) -> BumpVec<'s, Interval<Linked<'run>>> {
     let mut out = BumpVec::with_capacity_in(solution.len(), scratch);
     out.extend(solution.iter().enumerate().map(|(index, solved)| {
-        if exact {
-            return Interval::point(*solved);
-        }
-        let mut names = Names::default();
-        for position in declared {
-            names.over(scratch, position, index, Variance::Co, false);
-        }
+        let (lower, upper) = solution_ends(scratch, declared, index, exact);
         Interval {
-            lower: if names.named { types.never() } else { *solved },
-            upper: if names.reached {
+            lower: if lower { *solved } else { types.never() },
+            upper: if upper {
                 *solved
             } else {
                 bounds.get(index).copied().unwrap_or_else(|| types.any())
@@ -223,6 +345,25 @@ pub(super) fn intervals_in<'s, 'run>(
         }
     }));
     out
+}
+
+/// Whether the `index`-th variable's interval ends, as [`intervals_in`] reads them over the
+/// positions `declared`, are its solution: both where `exact`; else the lower where no covariant
+/// position names it, and the upper where one under no union does.
+pub(super) fn solution_ends(
+    scratch: BumpAllocator<'_>,
+    declared: &[Linked<'_>],
+    index: usize,
+    exact: bool,
+) -> (bool, bool) {
+    if exact {
+        return (true, true);
+    }
+    let mut names = Names::default();
+    for position in declared {
+        names.over(scratch, position, index, Variance::Co, false);
+    }
+    (!names.named, names.reached)
 }
 
 /// Where one variable of a declared group stands at covariant positions: whether one names it, and
@@ -289,10 +430,13 @@ pub struct Collector<'s, 'run, T = Parametric> {
     trail: BumpVec<'s, (usize, Variance, Linked<'run>)>,
     /// What each [pinned](Self::pin) variable is pinned to.
     pins: BumpVec<'s, Option<Linked<'run>>>,
-    /// Whether some admission read a rigid variable through its ends: `Admits::leaf`, the bound
-    /// split in `Admits::set_wise`, or a false verdict over one. Never rolled back — a rejected
-    /// union member that read one is a choice some binding makes otherwise.
-    bound_read: bool,
+    /// How some admission read a rigid variable that a binding may change ([`Reasons`]). Never
+    /// rolled back — a rejected union member that read one is a choice some binding makes
+    /// otherwise.
+    reasons: Reasons,
+    /// Whether a contribution or bound holding a rigid variable reached the collector. Where none
+    /// did and `reasons` is empty, the solve is closed and reproducible.
+    rigid_seen: bool,
     /// Where the variables are a signature's head parameters ([`heads`](Self::heads)), the
     /// offered signature's own unpinned parameters, each beside the bound it was declared under.
     heads: Option<&'s [(Linked<'run>, Linked<'run>)]>,
@@ -360,6 +504,7 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
         };
         let mut held = BumpVec::with_capacity_in(arity, scratch);
         held.extend(bounds);
+        let rigid_seen = held.iter().any(|bound| bound.contains_rigid());
         let mut pins = BumpVec::with_capacity_in(arity, scratch);
         pins.resize(arity, None);
         Collector {
@@ -369,7 +514,8 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
             bounds: held,
             trail: BumpVec::new_in(scratch),
             pins,
-            bound_read: false,
+            reasons: Reasons::default(),
+            rigid_seen,
             heads: None,
             takes: PhantomData,
         }
@@ -461,6 +607,7 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
         if cell.contains(&carried) {
             return;
         }
+        self.rigid_seen |= carried.contains_rigid() || bound.contains_rigid();
         cell.push(carried);
         let previous = std::mem::replace(&mut self.bounds[index], bound);
         self.trail.push((index, variance, previous));
@@ -515,72 +662,221 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
     {
         let mut solution = BumpVec::with_capacity_in(self.bounds.len(), self.scratch);
         for index in 0..self.bounds.len() {
-            match self.answer(types, index) {
-                Ok(solved) => solution.push(T::read(solved)),
-                Err((lower, upper)) => {
-                    return Err(UnifyFailure::Disagree {
-                        index,
-                        lower,
-                        upper,
-                    }
-                    .typed());
+            let pair = self.pair(types, index);
+            let mut first = None;
+            self.failing(types, &pair, |joined, ceiling| {
+                first = Some((joined, ceiling));
+                false
+            });
+            if let Some((lower, upper)) = first {
+                return Err(UnifyFailure::Disagree {
+                    index,
+                    lower,
+                    upper,
                 }
+                .typed());
             }
+            solution.push(T::read(pair.answer(types, self.scratch)));
         }
         Ok(solution)
     }
 
-    /// Whether a run reproduces this solve: binding each lexical variable the contributions name as
-    /// the run does and then solving gives the solution so bound, and fails where this fails. A
-    /// contribution handed whole to a cell binds member by member, a join of such keeps each beside
-    /// the rest, and a verdict that holds over a variable holds at every binding. What may not: a
-    /// read through a variable's ends (`bound_read`), a declared union's member chosen for a
-    /// carried variable or beside a carried member holding one, a meet over one, and a verdict
-    /// that fails over one.
-    pub fn reproducible(&self, types: &TypeChain<'run, impl Habitat<'run>>) -> bool {
-        !self.bound_read
-            && (0..self.bounds.len()).all(|index| match self.answer(types, index) {
-                Ok(_) => {
-                    !self.lower[index].is_empty()
-                        || self.upper[index]
-                            .iter()
-                            .all(|upper| !upper.contains_rigid())
-                }
-                Err((joined, ceiling)) => !joined.contains_rigid() && !ceiling.contains_rigid(),
-            })
-    }
-
-    /// The `index`-th variable's answer: the join of its lower contributions where any reached it —
-    /// spelled as an upper contribution a parametric join equals ([`equal_ceiling`]) — else the
-    /// meet of its upper ones and its bound; or, where the join does not lie under some ceiling —
-    /// an upper contribution or the bound — the join beside the first such ceiling.
+    /// One pass over the variables: the solve, as [`solve`](Self::solve) gives it — a mismatch
+    /// where not `admitted` — and, where a run may not reproduce it, why.
     ///
-    /// A cell holding a parametric contribution is read in handle order, not arrival order. A join
-    /// or meet that keeps a variable beside a member the rigid rule orders under it answers
-    /// equivalent but distinct handles in different orders, so arrival order would leak slot order
-    /// into the answer. Over concrete contributions both are exact by handle in any order.
-    fn answer(
+    /// A contribution handed whole to a cell binds member by member, a join of such keeps each
+    /// beside the rest, and a verdict that holds over a variable holds at every binding. What may
+    /// not: an admission that read a rigid variable in a way its binding may change (`reasons`);
+    /// a variable answered by a meet over a contribution holding one, save one answered by an
+    /// operand under every other by the rigid rule; and a check over one that fails, save one
+    /// whose join's lower end, read below its variables, lies outside the ceiling's upper end,
+    /// which fails at every binding. A collector no contribution holding a rigid variable reached,
+    /// and whose admission gave no reason, is reproducible without the pass.
+    pub fn solve_reporting(
         &self,
         types: &TypeChain<'run, impl Habitat<'run>>,
-        index: usize,
-    ) -> Result<Linked<'run>, (Linked<'run>, Linked<'run>)> {
+        admitted: bool,
+    ) -> Reported<'s, T>
+    where
+        T: Naming<'run>,
+    {
+        if self.reasons.is_empty() && !self.rigid_seen {
+            let solution = match admitted {
+                true => self.solve(types),
+                false => Err(UnifyFailure::Mismatch),
+            };
+            return Reported {
+                solution,
+                report: None,
+            };
+        }
         let scratch = self.scratch;
-        let bound = self.bounds[index];
+        let arity = self.bounds.len();
+        let mut solution: Result<BumpVec<'s, T>, UnifyFailure<T>> =
+            Ok(BumpVec::with_capacity_in(arity, scratch));
+        if !admitted {
+            solution = Err(UnifyFailure::Mismatch);
+        }
+        let mut conditional = BumpVec::with_capacity_in(arity, scratch);
+        let mut conditions: BumpVec<'s, (Linked<'run>, Linked<'run>)> = BumpVec::new_in(scratch);
+        let mut meets = BumpVec::new_in(scratch);
+        // An admission that gave no reason is the run's own wherever every check holds: a check
+        // the ends refute fails at every binding, and a meet one operand of which lies under every
+        // other by the rigid rule is that operand at every binding.
+        let tightened = admitted && self.reasons.is_empty();
+        let mut refuted = false;
+        for index in 0..arity {
+            let pair = self.pair(types, index);
+            let answer = pair.answer(types, scratch);
+            conditional.push(T::read(answer));
+            if pair.joined.is_none() {
+                let operand = || {
+                    (pair.bound == answer || pair.upper.contains(&answer))
+                        && is_subtype_of(types, scratch, answer, pair.bound)
+                        && (pair.upper.iter()).all(|op| is_subtype_of(types, scratch, answer, op))
+                };
+                if pair.upper.iter().any(|upper| upper.contains_rigid())
+                    && !(tightened && operand())
+                {
+                    let operands =
+                        scratch.alloc_slice_fill_iter((0..pair.upper.len() + 1).map(|at| {
+                            T::read(at.checked_sub(1).map_or(pair.bound, |at| pair.upper[at]))
+                        }));
+                    meets.push(MeetOver {
+                        variable: index as u16,
+                        operands,
+                        lower: true,
+                        upper: true,
+                    });
+                }
+                if let Ok(solved) = &mut solution {
+                    solved.push(T::read(answer));
+                }
+                continue;
+            }
+            let mut failing = BumpVec::new_in(scratch);
+            self.failing(types, &pair, |joined, ceiling| {
+                failing.push((joined, ceiling));
+                true
+            });
+            match failing.first() {
+                None => {
+                    if let Ok(solved) = &mut solution {
+                        solved.push(T::read(answer));
+                    }
+                }
+                Some(&(joined, ceiling)) => {
+                    if solution.is_ok() {
+                        solution = Err(UnifyFailure::Disagree {
+                            index,
+                            lower: joined,
+                            upper: ceiling,
+                        }
+                        .typed());
+                    }
+                    if tightened {
+                        refuted |= (failing.iter()).any(|(joined, ceiling)| {
+                            let above = bound_above(types, scratch, ceiling);
+                            lower_end_outside(types, scratch, joined, above)
+                        });
+                    }
+                    // A closed check is refuted: it fails at every binding.
+                    if joined.contains_rigid() || ceiling.contains_rigid() {
+                        conditions.extend(failing.iter().copied());
+                    }
+                }
+            }
+        }
+        let found = !refuted && (!conditions.is_empty() || !meets.is_empty());
+        let reasons = match (self.reasons.is_empty(), admitted) {
+            (false, _) => self.reasons,
+            (true, false) if found => Reasons::UNADMITTED,
+            (true, true) if found => Reasons::default(),
+            _ => {
+                return Reported {
+                    solution,
+                    report: None,
+                };
+            }
+        };
+        let report = match reasons.is_empty() {
+            false => Report {
+                reasons,
+                conditions: &[],
+                meets: &[],
+                downstream: 0,
+                conditional: None,
+            },
+            true => {
+                conditions.sort_unstable_by_key(|(a, b)| (a.handle(), b.handle()));
+                conditions.dedup();
+                let conditional = conditional.leak();
+                Report {
+                    reasons,
+                    conditions: scratch.alloc_slice_fill_iter(conditions.iter().map(|(a, b)| {
+                        Condition {
+                            a: T::read(a),
+                            b: T::read(b),
+                        }
+                    })),
+                    meets: meets.leak(),
+                    downstream: 0,
+                    conditional: Some(Solution {
+                        types: conditional,
+                        intervals: scratch.alloc_slice_fill_iter(conditional.iter().map(|each| {
+                            Interval {
+                                lower: *each,
+                                upper: *each,
+                            }
+                        })),
+                    }),
+                }
+            }
+        };
+        Reported {
+            solution,
+            report: Some(report),
+        }
+    }
+
+    /// The `index`-th variable's pair as the solve reads it. A cell holding a parametric
+    /// contribution is read in handle order, not arrival order. A join or meet that keeps a
+    /// variable beside a member the rigid rule orders under it answers equivalent but distinct
+    /// handles in different orders, so arrival order would leak slot order into the answer. Over
+    /// concrete contributions both are exact by handle in any order.
+    fn pair<'a>(
+        &'a self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        index: usize,
+    ) -> Pair<'a, 'run> {
+        let scratch = self.scratch;
         let lower = in_handle_order(scratch, &self.lower[index]);
         let upper = in_handle_order(scratch, &self.upper[index]);
-        if lower.is_empty() {
-            return Ok(upper.iter().fold(bound, |met, each| {
-                meet_through_variables(types, scratch, met, each)
-            }));
+        Pair {
+            bound: self.bounds[index],
+            joined: (!lower.is_empty()).then(|| join_iter(types, scratch, lower.iter().copied())),
+            upper,
         }
-        let joined = join_iter(types, scratch, lower.iter().copied());
+    }
+
+    /// Hand `sink` each check of `pair` that fails, as `(joined, ceiling)`, while it answers
+    /// `true`: each upper contribution in handle order, then the bound. A pair with no lower
+    /// contribution has no check.
+    fn failing(
+        &self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        pair: &Pair<'_, 'run>,
+        mut sink: impl FnMut(Linked<'run>, Linked<'run>) -> bool,
+    ) {
+        let scratch = self.scratch;
+        let Some(joined) = pair.joined else {
+            return;
+        };
         // Each ceiling on its own: a meet may land below the greatest lower bound.
-        if let Some(ceiling) = upper
-            .iter()
-            .copied()
-            .find(|ceiling| !fits(types, scratch, joined, ceiling))
-        {
-            return Err((joined, ceiling));
+        for ceiling in pair.upper {
+            if !fits(types, scratch, joined, ceiling) && !sink(joined, ceiling) {
+                return;
+            }
         }
         // A head parameter's bound reads a carrier or an offered stand-in from above: its met bound
         // where it is covariant, itself where it is contravariant.
@@ -597,9 +893,34 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
             }),
             None => joined,
         };
-        match fits(types, scratch, held, bound) {
-            true => Ok(equal_ceiling(types, scratch, joined, upper).unwrap_or(joined)),
-            false => Err((joined, bound)),
+        if !fits(types, scratch, held, pair.bound) {
+            sink(joined, pair.bound);
+        }
+    }
+}
+
+/// One variable's pair as [`Collector::solve`] reads it: its bound, the join of its lower
+/// contributions where any reached it, and its upper contributions in handle order.
+struct Pair<'s, 'run> {
+    bound: Linked<'run>,
+    joined: Option<Linked<'run>>,
+    upper: &'s [Linked<'run>],
+}
+
+impl<'run> Pair<'_, 'run> {
+    /// The pair's least instance where every check holds: the join of its lower contributions
+    /// where any reached it — spelled as an upper contribution a parametric join equals
+    /// ([`equal_ceiling`]) — else the meet of its upper ones and its bound.
+    fn answer(
+        &self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        scratch: BumpAllocator<'_>,
+    ) -> Linked<'run> {
+        match self.joined {
+            Some(joined) => equal_ceiling(types, scratch, joined, self.upper).unwrap_or(joined),
+            None => self.upper.iter().fold(self.bound, |met, each| {
+                meet_through_variables(types, scratch, met, each)
+            }),
         }
     }
 }
@@ -692,7 +1013,8 @@ pub(super) fn admits<'run, T>(
 /// The declared members of a union in the order they are tried against one carried member: an exact
 /// match first, then the members with nothing to solve, then the rest, each strictly more specific
 /// one ([`member_at_least`]) before the members it is more specific than, and none whose greatest
-/// instance `carried` does not fit.
+/// instance `carried` does not fit — beside whether that filter dropped a member some binding of
+/// `carried`'s rigid variables may fit: one its lower end, read below them, fits.
 ///
 /// Binding is the last resort. A member that admits without touching a variable gives a smaller
 /// least instance: trying a free variable first would let it swallow a member that matches exactly,
@@ -706,7 +1028,7 @@ pub(super) fn most_determined_first<'s, 'run>(
     scratch: BumpAllocator<'s>,
     declared: &[Linked<'run>],
     carried: Linked<'run>,
-) -> BumpVec<'s, Linked<'run>> {
+) -> (BumpVec<'s, Linked<'run>>, bool) {
     let mut order = BumpVec::with_capacity_in(declared.len(), scratch);
     if declared.contains(&carried) {
         order.push(carried);
@@ -724,8 +1046,16 @@ pub(super) fn most_determined_first<'s, 'run>(
     // A member whose greatest instance `carried` does not fit has no solve that admits it, though
     // its walk may admit: the solve checks each variable's bound after the choice. Dropped here, so
     // two members disjoint above are never both tried.
+    let mut dropped = false;
     if binding.len() > 1 {
-        binding.retain(|member| fits(types, scratch, carried, bound_above(types, scratch, member)));
+        binding.retain(|member| {
+            let above = bound_above(types, scratch, member);
+            let kept = fits(types, scratch, carried, above);
+            dropped |= !kept
+                && carried.contains_rigid()
+                && !lower_end_outside(types, scratch, carried, above);
+            kept
+        });
     }
     let beats = |a: Linked<'run>, b: Linked<'run>| {
         member_at_least(types, scratch, a, b) && !member_at_least(types, scratch, b, a)
@@ -739,7 +1069,7 @@ pub(super) fn most_determined_first<'s, 'run>(
         };
         order.push(binding.remove(next));
     }
-    order
+    (order, dropped)
 }
 
 /// Whether the union member `a` is at least as specific as its fellow member `b`: `b` admits `a`
@@ -871,7 +1201,13 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
         v: Variance,
         recurse: Recurse<'_, 'run, Self>,
     ) -> bool {
-        for option in most_determined_first(types, scratch, declared, one).iter() {
+        let (order, dropped) = most_determined_first(types, scratch, declared, one);
+        // A member dropped because `one` does not fit it may admit at a binding of a rigid
+        // variable `one` holds, so the choice is the binding's.
+        if dropped {
+            self.collector.reasons |= Reasons::CHOSE_MEMBER;
+        }
+        for option in order.iter() {
             let mark = self.collector.mark();
             match recurse(self, option, one, v) {
                 Ok(()) => return true,
@@ -985,7 +1321,9 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
             if fits(types, scratch, carried, unpinned) {
                 return Ok(());
             }
-            collector.bound_read |= carried.contains_rigid() || unpinned.contains_rigid();
+            if carried.contains_rigid() || unpinned.contains_rigid() {
+                collector.reasons |= Reasons::FAILED_FIT;
+            }
             Err(UnifyFailure::Mismatch)
         };
         if open.is_empty() {
@@ -1008,7 +1346,9 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
             }
             return fits_fixed(self.collector);
         }
-        self.collector.bound_read |= carried.contains_rigid();
+        if carried.contains_rigid() {
+            self.collector.reasons |= Reasons::THROUGH_END;
+        }
         let Some(solution) = fits_at_open(types, scratch, carried, asked.signature, &fixed) else {
             return Err(UnifyFailure::Mismatch);
         };
@@ -1041,7 +1381,7 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
             if fits(types, scratch, declared, upper.node(types, scratch)) {
                 return Ok(());
             }
-            self.collector.bound_read = true;
+            self.collector.reasons |= Reasons::FAILED_FIT;
             return Err(UnifyFailure::Mismatch);
         }
         for lower in lowers {
@@ -1141,7 +1481,7 @@ impl<'run, T> Lockstep<'run> for Admits<'_, '_, 'run, T> {
             };
             // A verdict that holds over a variable holds at every binding; one that fails may not.
             if !admits && (carried.contains_rigid() || declared.contains_rigid()) {
-                self.collector.bound_read = true;
+                self.collector.reasons |= Reasons::FAILED_FIT;
             }
             return Some(admits.then_some(()).ok_or(UnifyFailure::Mismatch));
         }
@@ -1155,7 +1495,9 @@ impl<'run, T> Lockstep<'run> for Admits<'_, '_, 'run, T> {
                         Variance::Contra => fits(types, scratch, to, carried),
                     }
                 {
-                    self.collector.bound_read |= carried.contains_rigid() || to.contains_rigid();
+                    if carried.contains_rigid() || to.contains_rigid() {
+                        self.collector.reasons |= Reasons::FAILED_FIT;
+                    }
                     return Some(Err(UnifyFailure::Mismatch));
                 }
                 self.collector.contribute(types, index, bound, carried, v);
@@ -1222,7 +1564,7 @@ impl<'run, T> Lockstep<'run> for Admits<'_, '_, 'run, T> {
         let Some(ends) = carried.view().rigid_interval_in(types) else {
             return Err(UnifyFailure::Mismatch);
         };
-        self.collector.bound_read = true;
+        self.collector.reasons |= Reasons::THROUGH_END;
         match v {
             Variance::Co => lockstep(types, scratch, declared, ends.upper, v, self),
             Variance::Contra if ends.lower != Handle::NEVER => {
@@ -1257,7 +1599,7 @@ impl<'run, T> Lockstep<'run> for Admits<'_, '_, 'run, T> {
                 && one.contains_rigid()
                 && (carried.len() > 1 || one.view().rigid_bound().is_some())
             {
-                self.collector.bound_read = true;
+                self.collector.reasons |= Reasons::CHOSE_MEMBER;
             }
             if self.admit_one(types, scratch, declared, one, v, recurse) {
                 continue;
@@ -1265,7 +1607,9 @@ impl<'run, T> Lockstep<'run> for Admits<'_, '_, 'run, T> {
             // A carried variable whose bound spans several declared members is admitted through
             // the bound's members, each by some declared member.
             let bound = one.view().rigid_bound();
-            self.collector.bound_read |= bound.is_some();
+            if bound.is_some() {
+                self.collector.reasons |= Reasons::THROUGH_END;
+            }
             let Some(bound) = bound.filter(|_| v == Variance::Co) else {
                 return Err(UnifyFailure::Mismatch);
             };

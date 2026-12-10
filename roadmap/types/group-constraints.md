@@ -24,12 +24,12 @@ Six things a body needs of a name have no bound that says them:
 - **A type the name shares no value with.** No bound says `Elt` is anything
   but `Number`. `EXPR FOR ALL #[Elt] #(x :Elt + y :Elt) -> Str = #("mine")`,
   written for what the builtin `+` does not take, meets it at `Number`
-  ([the overlap check](parametric-overlap.md)).
+  ([the overlap check](bugfix-omnibus.md#the-overlap-check-over-a-parametric-registration)).
 - **A relation between two names of one group.** A bound names no variable
   ([limits](../../design/quantified-types.md#limits)), so a group says
   neither that `Sub` lies under `Super` nor that `Elt` and `Key` are apart:
-  `EXPR FOR ALL #[Elt Key] #(EITHER x :(Elt | Key)) -> :(Elt | Key) = #(x)` is refused
-  as a tie.
+  `EXPR FOR ALL #[Elt Key] #(EITHER x :(Elt | Key)) -> :(Elt | Key) = #(x)` binds both
+  names to the argument's type, since nothing says which one it belongs to.
 - **A shape with its pieces left open.** No type lies above every function
   type: `FOR ALL #{Fun: :(FN :{} -> Any)}` does not admit a function over
   `x`, and `:(FN :{x :Never} -> Any)` does not admit one over `y`. A bound
@@ -88,9 +88,11 @@ Six things a body needs of a name have no bound that says them:
   union, the body judged once per member as
   [a small union split](../one-build/small-unions-split.md) instances it; or
   the union bound kept, and a check narrowed arm by arm.
-- *A use some candidate admits — open.* A constraint naming the keyworded
-  use; or a signature the caller passes as a module, as a program writes
-  today.
+- *A use some candidate admits — decided.* No constraint: a signature the
+  caller passes as a module, as a program writes today. Selection stays each
+  binding's ([a check over a `FOR ALL` name](checks-at-every-binding.md)), so
+  no check is refused for want of one, and a load-time coverage check is
+  [unplanned work](README.md#unplanned-work).
 - *A predicate type — open.* A type of the values of a base type that pass a
   check, such as a `Length` no negative `Number` inhabits. It constrains
   values and not a name, so it is no group constraint, though once declared

@@ -497,11 +497,11 @@ const INSTANCES: &str = "#(SUBJECT g :Outer) -> Number = #(\n  \
      LET f :(FN :{x :Outer} -> Number) = (FN FOR ALL #[Pick] :{x :Pick} -> Pick = #(x))\n  \
      LET t = f\n  t\n  1\n)";
 
-/// The instance `f` takes is solved over `Outer`, a solve a binding may make otherwise, so the
-/// load fixes it at each variable's derived name, instantiated again under a binding: under
-/// `Outer := Number`, `f` and `t` are what a fresh load with `Outer` declared gives them.
+/// The instance `f` takes is solved over `Outer` on the condition that `Outer` fits `Number`, so
+/// the load writes it over `Outer` and lays no stored instance: under `Outer := Number`, `f` and
+/// `t` are what a fresh load with `Outer` declared gives them.
 #[test]
-fn an_instance_a_run_may_make_otherwise_is_its_variables_derived_names() {
+fn an_instance_resting_on_a_condition_is_written_over_its_names() {
     let source = format!("EXPR FOR ALL #[Outer] {INSTANCES}");
     let (spelled, under) = opened(&source, |door| {
         let f = subject(door.root());
@@ -517,6 +517,35 @@ fn an_instance_a_run_may_make_otherwise_is_its_variables_derived_names() {
         &format!("LET Outer = :Number\nEXPR {INSTANCES}"),
         ["f", "t"],
     );
+    assert!(
+        !spelled.iter().any(|name| name.starts_with("(INSTANCE ")),
+        "the load lays no stored instance: {spelled:?}"
+    );
+    assert_eq!(under, restarted);
+}
+
+/// `SUBJECT`'s body: `f`'s group is bounded by `Outer`, a bound a binding writes in.
+const REBOUND: &str = "#(SUBJECT g :Outer) -> Number = #(\n  \
+     LET f :(FN :{x :Outer} -> Outer) = (FN FOR ALL #{Pick: Outer} :{x :Pick} -> Pick = #(x))\n  \
+     LET t = f\n  t\n  1\n)";
+
+/// An instance over a bound a binding writes in is no binding's own, so the load fixes it at each
+/// variable's derived name, instantiated again under a binding: under `Outer := Number`, `f` and
+/// `t` are what a fresh load with `Outer` declared gives them.
+#[test]
+fn an_instance_a_run_may_make_otherwise_is_its_variables_derived_names() {
+    let source = format!("EXPR FOR ALL #[Outer] {REBOUND}");
+    let (spelled, under) = opened(&source, |door| {
+        let f = subject(door.root());
+        let outer = unknown(door.symbols(), f, "Outer");
+        let under = (door.under(f, &[(outer, Bound::Type(KType::NUMBER))])).expect("no refusal");
+        let derived = door.load().base_layer().derived();
+        let spelled: Vec<String> = (derived.names().iter())
+            .map(|name| display_name(name.ty, door.types, door.symbols()).to_string())
+            .collect();
+        (spelled, ["f", "t"].map(|name| ends(door, &under, f, name)))
+    });
+    let restarted = restarted(&format!("LET Outer = :Number\nEXPR {REBOUND}"), ["f", "t"]);
     assert!(
         spelled.iter().any(|name| name.starts_with("(INSTANCE ")),
         "the load fixes the instance at a derived name: {spelled:?}"

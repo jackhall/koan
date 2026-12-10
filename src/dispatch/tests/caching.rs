@@ -1150,6 +1150,48 @@ fn questions_over_the_example_programs() {
     println!("held: {}", HELD.with(std::cell::Cell::get));
 }
 
+/// The solves the load stores whole over the example programs, per consumer and by why: what the
+/// item that has a solve report what it could not establish measures before and after.
+#[test]
+#[ignore = "a measurement: run it with --ignored --nocapture"]
+fn solves_stored_whole_over_the_example_programs() {
+    use crate::elaborate::judge::{STORED_WHOLE, WHY};
+    STORED_WHOLE.with(|table| table.set([[0; WHY]; 4]));
+    let programs = (tutorial_snippets().into_iter()).chain(fixtures());
+    let (mut ran, mut refused) = (0, 0);
+    for (_, code) in programs {
+        let loaded =
+            CellSubstrate::load::<Koan>(&code, "<measured>", 2, BuildBudget::default(), output());
+        let Ok(mut substrate) = loaded else {
+            refused += 1;
+            continue;
+        };
+        ran += 1;
+        substrate.with(|running| {
+            let _ = running.ran();
+        });
+    }
+    println!("programs run: {ran}, refused at load: {refused}");
+    println!(
+        "| consumer | total | through end | chose member | failed fit | unadmitted | unjudged \
+         | conditions | meets | downstream | rebounds |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    let consumers = [
+        "call result",
+        "instance argument",
+        "instance",
+        "construction",
+    ];
+    for (consumer, row) in consumers
+        .iter()
+        .zip(STORED_WHOLE.with(std::cell::Cell::get))
+    {
+        let cells: Vec<String> = row.iter().map(usize::to_string).collect();
+        println!("| {consumer} | {} |", cells.join(" | "));
+    }
+}
+
 /// Every shape under `shape`, itself included, depth first.
 pub(super) fn every_shape<'graph>(
     shape: &'graph BodyShape<'graph>,

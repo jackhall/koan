@@ -49,7 +49,7 @@ Which of the 11 types the load misses, and why, is not yet known.
 
 A member read through a view's tree, which builds the nested view as
 `nested_view` does, is
-[its own item](../types/member-reads-through-views.md).
+[its own item](../types/bugfix-omnibus.md#a-member-read-through-a-view).
 
 **Requires:** none.
 

@@ -147,8 +147,7 @@ that member's knot, its bindings following its code's captures, and a copy rebui
 
 The [dispatch](src/dispatch/README.md#testing) laws draw types, values and whole programs from
 [`src/dispatch/tests/generate.rs`](src/dispatch/tests/generate.rs), every program valid by
-construction save a registration holding a union whose members tie, which the load refuses where
-it is declared and the narrowing law discards. The narrowing law runs each program as loaded and
+construction. The narrowing law runs each program as loaded and
 again under the test-only `unnarrowed` switch in [`walk.rs`](src/dispatch/walk.rs), which
 leaves every keyworded use whole and refuses none: a program the load accepts runs as it does
 unnarrowed, and a use the load refuses faults when run unnarrowed.

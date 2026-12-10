@@ -116,6 +116,8 @@ pub use rigid::{
     rigid_answer, rigid_verdict, rigid_within, signature_name, variable_outside,
 };
 pub use rule::Rule;
+#[cfg(test)]
+pub use rule::STORED_RUNS;
 pub use runs::{GuardKind, Run, first_ranked, guard_outranks, never_runs, solve_read, winner};
 pub use shape::{
     Arm, BodyShape, BuiltinIndex, Candidate, CandidateList, CaptureChain, CaptureSlot,

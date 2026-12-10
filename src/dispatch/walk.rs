@@ -930,13 +930,13 @@ struct CandidateRead<'p, 'graph> {
 /// site is recorded.
 type Made<'x> = (Interval, &'x [Parametric]);
 
-/// The question whether an instance lies under the type it is wanted at, beside where it is
-/// wanted: a binding answering no refuses there ([`no_instance`]).
-type AskedAt<'x> = (Question<'x>, SourceRef);
+/// The questions whether an instance lies under the type it is wanted at, beside the refusal
+/// (`NoInstance`) of a binding that answers any of them no.
+type AskedAt<'x, 'o> = (&'x [Question<'x>], ShapeError<'o>);
 
-/// An instance made, beside the question whether one lies under the type it is wanted at, where a
-/// binding decides it ([`SiteRule::InstanceAtFunction`]).
-type MadeAsked<'x> = (Made<'x>, Option<AskedAt<'x>>);
+/// An instance made, beside the questions whether one lies under the type it is wanted at, where a
+/// binding decides them ([`SiteRule::InstanceAtFunction`]).
+type MadeAsked<'x, 'o> = (Made<'x>, Option<AskedAt<'x, 'o>>);
 
 /// What [`Pass::instances`] makes at a candidate: each instance argument's instance, and what each
 /// asks of it where a binding decides it, in the order the walk asks.
@@ -970,41 +970,6 @@ struct Unfixing<'p> {
 /// its declared type, the type the solve reads there, whether it solves at a contribution the
 /// load does not know, and the upper end a binding may make `Any`, where one may.
 type Other = (usize, Parametric, Interval, bool, Option<Parametric>);
-
-/// The refusal of a binding that answers no to `asked`, whether an instance of a scheme lies under
-/// the type it is wanted at: `NoInstance`, over names, beside the bounds its group writes over
-/// names, which the question reads after the scheme and the wanted type
-/// ([`judge::instance_at`]).
-fn no_instance<'e>(lay: impl Lays<'e>, (question, at): AskedAt<'_>) -> ShapeError<'e> {
-    let Question::Defined {
-        rule: Rule::InstanceAt { bounded, .. },
-        operands:
-            [
-                DeclaredType::Scheme(scheme),
-                DeclaredType::Type(wanted),
-                written @ ..,
-            ],
-    } = question
-    else {
-        unreachable!("an instance's question reads its scheme and the type it is wanted at");
-    };
-    // Each bound at the next position its mask sets, lowest first.
-    let mut positions = bounded;
-    let rebounds = written.iter().map(|bound| {
-        let at = positions.trailing_zeros() as u8;
-        positions &= positions - 1;
-        match bound {
-            DeclaredType::Type(bound) => (at, *bound),
-            DeclaredType::Scheme(_) => unreachable!("a bound over names is a type"),
-        }
-    });
-    ShapeError::NoInstance {
-        scheme: *scheme,
-        rebounds: crate::scope::Rebounds(collect(lay, rebounds)),
-        wanted: *wanted,
-        at,
-    }
-}
 
 /// An instance site, where it is instanced, beside what it instances and where it is written.
 type InstanceAt<'graph, 'o> = (Instanced<'graph>, Instancing<'o>, SourceRef);
@@ -3659,7 +3624,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         (scheme, rebounds): (Scheme, crate::scope::Rebounds<'_>),
         wanted: Option<Parametric>,
         at: SourceRef,
-    ) -> Result<MadeAsked<'p>, ShapeError<'o>> {
+    ) -> Result<MadeAsked<'p, 'o>, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
         let quantifiers = scheme.group(types).names;
         // A wanted type cannot fix the type a slot's argument names: such a callable is read only
@@ -3672,14 +3637,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         else {
             return Err(self.unfixed(scheme, wanted, at));
         };
-        let record = judge::instance(self, types, scratch, (scheme, rebounds), wanted);
+        let (record, questions) = judge::instance(self, types, scratch, (scheme, rebounds), wanted);
+        let refusal = || ShapeError::NoInstance {
+            scheme,
+            rebounds: rebounds.laid(self.lay),
+            wanted,
+            at,
+        };
         let Some(solved) = record.solved else {
-            return Err(ShapeError::NoInstance {
-                scheme,
-                rebounds: rebounds.laid(self.lay),
-                wanted,
-                at,
-            });
+            return Err(refusal());
         };
         if record.reached.contains(&false) {
             let mut unfixed = BumpVec::new_in(scratch);
@@ -3692,47 +3658,45 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let solution = solved.types;
         let instance = instantiate_quantified(types, scratch, scheme, solution);
-        // A solve the judge cannot reproduce is the outputs of `Rule::InstanceAt`, which a binding
-        // may leave with none.
-        let question = (!record.reproducible)
-            .then(|| {
-                let (rule, operands) =
-                    judge::instance_at(types, scratch, (scheme, rebounds), wanted);
-                Question::Defined { rule, operands }
-            })
-            .filter(|question| judge::rigid(self, types, scratch, question).is_none());
+        // A solve the judge cannot reproduce rests on questions a binding may answer no: each
+        // condition's fit, or whether `Rule::InstanceAt` has an output.
+        let mut open = BumpVec::with_capacity_in(questions.len(), scratch);
+        open.extend(
+            (questions.iter())
+                .filter(|question| judge::rigid(self, types, scratch, question).is_none()),
+        );
+        let questions = open.leak();
         Ok((
             (Interval::point(instance), solution),
-            question.map(|question| (question, at)),
+            (!questions.is_empty()).then(|| (&*questions, refusal())),
         ))
     }
 
-    /// Lay the question whether an instance lies under the type the quantified function read at
+    /// Lay the questions whether an instance lies under the type the quantified function read at
     /// `site` of the shape at `level` is wanted at ([`SiteRule::InstanceAtFunction`]), where a
-    /// binding decides it: `asked`, beside `instance`, the one the load makes, and the refusal of
-    /// a binding that answers no.
+    /// binding decides them: `asked`, beside `instance`, the one the load makes, and the refusal
+    /// of a binding that answers one no.
     fn lay_instance(
         &mut self,
         level: usize,
         site: Site,
-        asked: Option<AskedAt<'p>>,
+        asked: Option<AskedAt<'p, 'o>>,
         instance: StaticInstance<'o>,
     ) {
-        let Some(asked) = asked else {
+        let Some((questions, refusal)) = asked else {
             return;
         };
         let lay = self.lay;
-        let posed = Posed {
-            question: asked.0.laid(lay),
-            rigid: None,
-        };
-        let refusal = resident(lay, no_instance(lay, asked));
+        let refusal = resident(lay, refusal);
         let outcomes = [Payload::Instance(instance), Payload::Refusal(refusal)];
         let question = SiteQuestion {
             segment: self.chain[level].shape.segment(),
             site,
             rule: SiteRule::InstanceAtFunction,
-            asks: lay.fill(1, |_| posed),
+            asks: lay.fill(questions.len(), |at| Posed {
+                question: questions[at].laid(lay),
+                rigid: None,
+            }),
             arms: lay.fill(outcomes.len(), |at| outcomes[at]),
             taken: SiteAnswer::Arm(0),
         };
@@ -4217,10 +4181,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             carried.push((*position, argument.upper));
         }
         let record = judge::class_step(types, scratch, bounds, &pinned, &involved, true);
-        // A solve a run may solve otherwise is stored whole: whether it solves is the binding's
-        // question, and each variable the slot names is the derived name its solution types.
-        if !record.reproducible {
-            let stored = judge::stored_solve(self, types, scratch, scheme, &pinned, &carried, true);
+        // A solve a run may solve otherwise is written over names as far as its report allows,
+        // and otherwise stored whole: whether it solves is the binding's question, and each
+        // variable the slot names is the derived name its solution types.
+        if !record.reproducible() {
+            let reported = (scheme, &pinned[..], &carried[..], true);
+            let stored = judge::reported_solve(self, types, scratch, record, reported);
             let solved = stored.ok_or(Unsolved::Misfit)?;
             let mut chosen = BumpVec::with_capacity_in(bounds.len(), scratch);
             for (variable, bound) in bounds.iter().enumerate() {
@@ -4412,13 +4378,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             // The contributions known before an unknown one are still admitted: a failure there
             // that a run reproduces never admits at any binding.
             let record = judge::class_step(types, scratch, bounds, &fixed, &involved, false);
-            let solution = match (record.solved, record.reproducible, unknown) {
+            let solution = match (record.solved, record.reproducible(), unknown) {
                 (None, true, _) => return Err(Unsolved::Misfit),
                 (_, _, Some(slot)) => return Err(open(slot)),
                 (Some(solved), true, None) => solved.types,
-                // A solve a run may solve otherwise is stored whole.
+                // A solve a run may solve otherwise is written over names as far as its report
+                // allows, and otherwise stored whole.
                 (_, false, None) => {
-                    judge::stored_solve(self, types, scratch, scheme, &fixed, &carried, false)
+                    let reported = (scheme, &fixed[..], &carried[..], false);
+                    judge::reported_solve(self, types, scratch, record, reported)
                         .ok_or(Unsolved::Misfit)?
                 }
             };
@@ -4566,12 +4534,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     let (instance, asked) =
                         self.instantiate((scheme, rebounds), Some(wanted), site.at)?;
                     made.push(instance);
-                    checks.extend(asked.map(|asked| Check {
-                        question: asked.0,
-                        when: false,
-                        exact: false,
-                        refusal: no_instance(self.lay, asked),
-                    }));
+                    if let Some((questions, refusal)) = asked {
+                        checks.extend(questions.iter().map(|question| Check {
+                            question: *question,
+                            when: false,
+                            exact: false,
+                            refusal,
+                        }));
+                    }
                 }
                 Instancing::Member {
                     name,

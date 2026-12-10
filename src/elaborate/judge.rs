@@ -37,11 +37,69 @@ use crate::scope::{
 pub use crate::scope::{rigid_answer, rigid_within, variable_outside};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    Collector, DeclaredType, Interval, Judged, KType, Parametric, PathClass, Scheme, Side,
-    Solution, SolveRecord, Step, TypeNode, Variable, Variance, Verdict, admits_with,
-    instance_under, read_through, select_by_class,
+    Collector, Condition, DeclaredType, Interval, Judged, KType, MeetOver, Parametric, PathClass,
+    Report, Scheme, Side, Solution, SolveRecord, Step, TypeNode, Variable, Variance, Verdict,
+    admits_with, instance_under, read_through, select_by_class,
 };
 use crate::values::Chain;
+
+/// `test`-only: which load-time consumer stored a solve whole ([`tally`]).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub enum Consumer {
+    /// A call's result, through [`judged_intervals`].
+    CallResult,
+    /// An instance argument's solve, through [`stored_solve`].
+    InstanceArgument,
+    /// A quantified function's instance ([`instance`]).
+    Instance,
+    /// A family's construction ([`construction`]).
+    Construction,
+}
+
+/// `test`-only: the columns of [`STORED_WHOLE`]: the total, each reason, then whether the report
+/// has conditions, meets, downstream variables, and rebounds.
+#[cfg(test)]
+pub const WHY: usize = 10;
+
+#[cfg(test)]
+thread_local! {
+    /// `test`-only: per [`Consumer`], the solves stored whole, by why.
+    pub static STORED_WHOLE: std::cell::Cell<[[usize; WHY]; 4]> =
+        const { std::cell::Cell::new([[0; WHY]; 4]) };
+}
+
+/// `test`-only: count one solve `consumer` stores whole, under each reason `report` gives.
+#[cfg(test)]
+pub fn tally(consumer: Consumer, report: Option<&Report<'_>>, rebounds: bool) {
+    use crate::type_lattice::Reasons;
+    let reasons = report.map_or(Reasons::default(), |report| report.reasons);
+    let mut row = [0usize; WHY];
+    row[0] = 1;
+    for (column, reason) in [
+        Reasons::THROUGH_END,
+        Reasons::CHOSE_MEMBER,
+        Reasons::FAILED_FIT,
+        Reasons::UNADMITTED,
+        Reasons::UNJUDGED,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        row[1 + column] = usize::from(reasons.contains(reason));
+    }
+    row[6] = usize::from(report.is_some_and(|report| !report.conditions.is_empty()));
+    row[7] = usize::from(report.is_some_and(|report| !report.meets.is_empty()));
+    row[8] = usize::from(report.is_some_and(|report| report.downstream != 0));
+    row[9] = usize::from(rebounds);
+    STORED_WHOLE.with(|table| {
+        let mut rows = table.get();
+        for (cell, add) in rows[consumer as usize].iter_mut().zip(row) {
+            *cell += add;
+        }
+        table.set(rows);
+    });
+}
 
 /// Where a door marks: the walk's gathering, which maps each run-bound name a marked type holds
 /// to its unknown and notes it open.
@@ -205,9 +263,9 @@ fn mark_interval(
 /// binding within the arguments' ends; else each argument, and the shape, marked
 /// [`Verdict`](OpenKind::Verdict). The intervals are [`judged_intervals`]'s, the same at load and
 /// under every binding. A *never* hands back none.
-pub fn verdict<'x, U>(
+pub fn verdict<'x, 'tier: 'x, U>(
     marks: &dyn Derives<Unwalked = U>,
-    types: &Chain<'_, '_, '_, '_>,
+    types: &Chain<'tier, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
     shape: Shaped<'_>,
     arguments: &[Interval],
@@ -219,8 +277,8 @@ pub fn verdict<'x, U>(
 /// [`judge_signed`](crate::scope::judge_signed) alone: nothing marked. *Always* and *never* hold at every
 /// binding within the arguments' ends; a caller reading it judges through [`judged_verdict`]
 /// too.
-pub fn judged<'x>(
-    types: &Chain<'_, '_, '_, '_>,
+pub fn judged<'x, 'tier: 'x>(
+    types: &Chain<'tier, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
     shape: Shaped<'_>,
     arguments: &[Interval],
@@ -275,9 +333,11 @@ pub fn judged_verdict<'x, U>(
 
 /// The intervals `judged`, the lattice's judgement of `shape` over `arguments`, solves the group
 /// to, the same at load and under every binding: the solve's own where its record is
-/// reproducible, so a binding written in gives the run's; where it is not, each end the output of
-/// [`Rule::Judged`] over the shape and the arguments, which a binding judges again, whether or not
-/// the load's judgement solved. `None` where none solves.
+/// reproducible, so a binding written in gives the run's; where its report gives no reason, each
+/// conditional interval, its meets named, decided on whether every condition holds
+/// ([`conditional_intervals`]); else each end the output of [`Rule::Judged`] over the shape and the
+/// arguments, which a binding judges again, whether or not the load's judgement solved. `None`
+/// where none solves.
 pub fn judged_intervals<'x, U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -289,9 +349,74 @@ pub fn judged_intervals<'x, U>(
         DeclaredType::Scheme(scheme) => scheme.group(types).bounds,
         DeclaredType::Type(_) => &[],
     };
-    if judged.solve.reproducible || bounds.is_empty() {
-        return judged.solve.intervals();
+    let report = match judged.solve.report {
+        Some(report) if !bounds.is_empty() => report,
+        _ => return judged.solve.intervals(),
+    };
+    let judged_again = || {
+        #[cfg(test)]
+        tally(Consumer::CallResult, Some(report), false);
+        stored_judged(marks, types, scratch, (shape, arguments), bounds)
+    };
+    let Some(conditional) = report.conditional.filter(|_| report.reasons.is_empty()) else {
+        return judged_again();
+    };
+    let mut named = BumpVec::with_capacity_in(report.meets.len(), scratch);
+    for meet in report.meets {
+        // Outside a walk no meet over names is named: the load judges again.
+        let Ok(met) = named_meet(marks, types, scratch, meet) else {
+            return judged_again();
+        };
+        named.push(met);
     }
+    let posed = conditions_posed(marks, types, scratch, report.conditions)?;
+    // A variable a later class solves from one answered otherwise is judged again at a binding.
+    let again = match report.downstream {
+        0 => None,
+        _ => Some(judged_again()?),
+    };
+    let mut intervals = BumpVec::with_capacity_in(bounds.len(), scratch);
+    for (variable, bound) in bounds.iter().enumerate() {
+        if let Some(again) = again.filter(|_| report.downstream >> variable & 1 != 0) {
+            intervals.push(again[variable]);
+            continue;
+        }
+        let mut interval = conditional.intervals[variable];
+        let mut meets = report.meets.iter().zip(&named);
+        if let Some((meet, met)) = meets.find(|(meet, _)| usize::from(meet.variable) == variable) {
+            interval.lower = if meet.lower { *met } else { interval.lower };
+            interval.upper = if meet.upper { *met } else { interval.upper };
+        }
+        intervals.push(Interval {
+            lower: when_held(
+                marks,
+                types,
+                scratch,
+                posed,
+                (KType::NEVER.into(), interval.lower),
+            ),
+            upper: when_held(
+                marks,
+                types,
+                scratch,
+                posed,
+                ((*bound).into(), interval.upper),
+            ),
+        });
+    }
+    Some(intervals.leak())
+}
+
+/// Each end of the intervals a binding's judgement of `shape` over `arguments` solves a group
+/// bounded by `bounds` to: the outputs of [`Rule::Judged`], which a binding judges again. `None`
+/// where none solves.
+fn stored_judged<'x, U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    (shape, arguments): (DeclaredType<Parametric>, &[Interval]),
+    bounds: &[KType],
+) -> Option<&'x [Interval]> {
     let mut operands = BumpVec::with_capacity_in(1 + 2 * arguments.len(), scratch);
     operands.push(shape);
     for argument in arguments {
@@ -548,7 +673,7 @@ pub fn lower_end_outside(
 }
 
 /// [`class_step`](crate::type_lattice::class_step): a solve record, whose
-/// [`reproducible`](SolveRecord::reproducible) says whether a run solves it alike. A caller stores
+/// [`report`](SolveRecord::report) says why a run may not solve it alike. A caller stores
 /// one it does not whole ([`stored_solve`]).
 pub fn class_step<'l, 'run: 'l>(
     types: &Chain<'run, '_, '_, '_>,
@@ -617,13 +742,13 @@ pub fn stored_solve<'x, U>(
 }
 
 /// What `(head payload)` builds over a static payload type: a newtype's head where its payload
-/// fits its representation, which the closed rule's own satisfaction is, or the
-/// [`fits`](Question::Fits) question a binding decides it by; and a family's solve, [`admits_with`]
-/// and the collector's solve, applied where the load writes it over names. Where a run may solve
-/// the family otherwise, the operands of [`Rule::Constructed`] instead, whose closed rule the
-/// end's type is. It judges nothing a caller does not name, so it never marks.
-fn built<'x>(
-    types: &Chain<'_, '_, '_, '_>,
+/// fits its representation, which the closed rule's own satisfaction is, or on the condition that
+/// it fits, which a binding decides; and a family's solve, [`admits_with`] and the collector's
+/// solve, applied. A family's parameters are unbounded and covariant, so its solve poses no
+/// condition; where a run may solve it otherwise, the operands of [`Rule::Constructed`] instead,
+/// whose closed rule the end's type is. It judges nothing, so it never marks.
+fn built<'x, 'tier: 'x>(
+    types: &Chain<'tier, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
     (head, payload): (KType, Parametric),
 ) -> Result<Built<'x>, crate::values::ConstructionRefused<Parametric>> {
@@ -641,7 +766,13 @@ fn built<'x>(
                 return Ok(Built::Typed(head.into()));
             }
             match holds_variable(types, a) || holds_variable(types, b) {
-                true => Ok(Built::Fitting(Question::Fits { a: a.into(), b })),
+                true => Ok(Built::Conditioned {
+                    conditions: scratch.alloc_slice_copy(&[Condition {
+                        a: payload,
+                        b: representation.into(),
+                    }]),
+                    built: head.into(),
+                }),
                 false => Err(misfit),
             }
         }
@@ -663,21 +794,23 @@ fn built<'x>(
                 &mut collector,
             )
             .map_err(|_| refused)?;
-            if !collector.reproducible(types) {
-                let operands = [DeclaredType::Type(head.into()), DeclaredType::Type(payload)];
-                return Ok(Built::Unreproduced(collect(
-                    scratch,
-                    operands.iter().copied(),
-                )));
-            }
-            let solved = collector.solve(types).map_err(|_| refused)?;
-            let mut arguments = BumpVec::with_capacity_in(param_names.len(), scratch);
-            arguments.extend(
-                (param_names.iter().zip(solved.iter()))
-                    .map(|(name, solved)| (crate::symbols::BinderSymbol::Type(*name), *solved)),
-            );
-            Ok(Built::Typed(
-                types.constructor_apply(scratch, head, &arguments),
+            let reported = collector.solve_reporting(types, true);
+            let applied = |solved: &[Parametric]| {
+                let mut arguments = BumpVec::with_capacity_in(param_names.len(), scratch);
+                arguments.extend(
+                    (param_names.iter().zip(solved.iter()))
+                        .map(|(name, solved)| (crate::symbols::BinderSymbol::Type(*name), *solved)),
+                );
+                types.constructor_apply(scratch, head, &arguments)
+            };
+            let Some(report) = reported.report else {
+                let solved = reported.solution.map_err(|_| refused)?;
+                return Ok(Built::Typed(applied(&solved)));
+            };
+            let operands = [DeclaredType::Type(head.into()), DeclaredType::Type(payload)];
+            Ok(Built::Unreproduced(
+                collect(scratch, operands.iter().copied()),
+                report,
             ))
         }
         _ => Err(ConstructionRefused::NotConstructible(head)),
@@ -685,18 +818,21 @@ fn built<'x>(
 }
 
 /// [`built`]'s answer: the type built; the operands of a construction a run may solve otherwise;
-/// or a newtype's head where a binding decides its payload's fit, the question it asks.
+/// or the type built where every one of the conditions a binding decides holds.
 enum Built<'x> {
     Typed(Parametric),
-    Unreproduced(&'x [DeclaredType<Parametric>]),
-    Fitting(Question<'x>),
+    Unreproduced(&'x [DeclaredType<Parametric>], Report<'x>),
+    Conditioned {
+        conditions: &'x [Condition],
+        built: Parametric,
+    },
 }
 
 /// The lower end of `(head payload)` over a static payload type ([`built`]). Where a run may solve
 /// the family otherwise, the type on whether it solves ([`Question::Defined`] over
 /// [`Rule::Constructed`]): the rule's output where it does, `Never` where it does not; where a
-/// binding decides a newtype payload's fit, the head on whether it fits. So it is the same at load
-/// and under every binding.
+/// binding decides the conditions it rests on, the type built on whether every one holds. So it is
+/// the same at load and under every binding.
 pub fn construction<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -710,10 +846,18 @@ pub fn construction<U>(
     let never = Parametric::from(KType::NEVER);
     let operands = match built(types, scratch, (head, payload))? {
         Built::Typed(built) => return Ok(built),
-        Built::Unreproduced(operands) => operands,
-        Built::Fitting(question) => {
-            let arms = [never, head.into()];
-            return Ok(decided(marks, types, scratch, (question, &arms), never));
+        #[cfg_attr(not(test), expect(unused_variables))]
+        Built::Unreproduced(operands, report) => {
+            #[cfg(test)]
+            tally(Consumer::Construction, Some(&report), false);
+            operands
+        }
+        Built::Conditioned { conditions, built } => {
+            // A condition that fails at every binding builds nothing a run reaches.
+            return Ok(match conditions_posed(marks, types, scratch, conditions) {
+                Some(posed) => when_held(marks, types, scratch, posed, (never, built)),
+                None => never,
+            });
         }
     };
     let rule = Rule::Constructed;
@@ -743,10 +887,10 @@ pub fn construction_upper<U>(
     let through = owner.and_then(|owner| tag_union(types, scratch, owner));
     let built = match built(types, scratch, (head, payload)) {
         Ok(Built::Typed(built)) => Ok(built),
-        // A misfit faults, so the upper end is the head whether or not the payload fits.
-        Ok(Built::Fitting(_)) => Ok(head.into()),
+        // A misfit faults, so the upper end is the type built whether or not the payload fits.
+        Ok(Built::Conditioned { built, .. }) => Ok(built),
         Err(refused) => Err(refused),
-        Ok(Built::Unreproduced(_)) => {
+        Ok(Built::Unreproduced(..)) => {
             let mut operands = BumpVec::with_capacity_in(3, scratch);
             operands.extend([DeclaredType::Type(head.into()), DeclaredType::Type(payload)]);
             operands.extend(owner.map(|owner| DeclaredType::Type(owner.into())));
@@ -842,35 +986,93 @@ pub fn instance_at<'l>(
 }
 
 /// [`instance_under`]: named where its solve record is reproducible, so a binding written in gives
-/// the run's. Where it is not, the instance is fixed at each variable's output of
+/// the run's. Where its report gives no reason, the instance is the conditional solution, its
+/// meets named, and a binding answers each condition's [`Fits`](Question::Fits); a condition that
+/// fails at every binding is no solve. Else the instance is fixed at each variable's output of
 /// [`Rule::InstanceAt`], which a binding instantiates again, whether or not the load's solve
 /// succeeded: whether one is fixed is [`Question::Defined`], and a no at every binding is no
-/// solve. Undecided, its types are marked with the question's kind.
+/// solve. Beside the record, the questions a binding answers, where one answering no refuses the
+/// instance. Undecided, the stored solve's types are marked with the question's kind.
 pub fn instance<'l, 'run: 'l, U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'run, '_, '_, '_>,
     scratch: BumpAllocator<'l>,
     (scheme, rebounds): (Scheme, Rebounds<'_>),
     wanted: Parametric,
-) -> SolveRecord<'l> {
+) -> (SolveRecord<'l>, &'l [Question<'l>]) {
     let record = instance_under(types, scratch, scheme, wanted);
-    let bounds = scheme.group(types).bounds;
-    // Over bounds a binding writes in, the solve at their upper ends is no binding's own.
-    if record.reproducible && rebounds.is_empty() {
-        return record;
-    }
-    let record = SolveRecord {
-        reproducible: false,
-        ..record
+    let Some(report) = record.report else {
+        if rebounds.is_empty() {
+            return (record, &[]);
+        }
+        return instance_at_stored(marks, types, scratch, (scheme, rebounds), wanted, record);
     };
-    let (rule, operands) = instance_at(types, scratch, (scheme, rebounds), wanted);
+    // Over bounds a binding writes in, the solve at their upper ends is no binding's own.
+    let conditional = report.conditional.filter(|_| report.reasons.is_empty());
+    let named = conditional
+        .filter(|_| rebounds.is_empty())
+        .and_then(|conditional| {
+            conditional_types(marks, types, scratch, report, conditional.types)
+        });
+    let Some(named) = named else {
+        return instance_at_stored(marks, types, scratch, (scheme, rebounds), wanted, record);
+    };
     let unsolved = SolveRecord {
         solved: None,
         ..record
     };
+    let Some(posed) = conditions_posed(marks, types, scratch, report.conditions) else {
+        return (unsolved, &[]);
+    };
+    let mut questions = BumpVec::with_capacity_in(posed.len(), scratch);
+    questions.extend(
+        (posed.iter())
+            .filter(|(_, answered)| answered.is_none())
+            .map(|(question, _)| *question),
+    );
+    let questions = questions.leak();
+    let intervals = scratch.alloc_slice_fill_iter(named.iter().map(|each| Interval::point(*each)));
+    let solved = Solution {
+        types: named,
+        intervals,
+    };
+    let record = SolveRecord {
+        solved: Some(solved),
+        ..record
+    };
+    (record, questions)
+}
+
+/// [`instance`] stored whole: each variable at its output of [`Rule::InstanceAt`], beside the
+/// question whether the rule is defined.
+fn instance_at_stored<'l, 'run: 'l, U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'run, '_, '_, '_>,
+    scratch: BumpAllocator<'l>,
+    (scheme, rebounds): (Scheme, Rebounds<'_>),
+    wanted: Parametric,
+    record: SolveRecord<'l>,
+) -> (SolveRecord<'l>, &'l [Question<'l>]) {
+    #[cfg(test)]
+    tally(Consumer::Instance, record.report, !rebounds.is_empty());
+    let bounds = scheme.group(types).bounds;
+    // Stored whole: a report with no conditional solution, where the solve had none.
+    let report = record.report.unwrap_or(scratch.alloc(Report {
+        reasons: Default::default(),
+        conditions: &[],
+        meets: &[],
+        downstream: 0,
+        conditional: None,
+    }));
+    let (rule, operands) = instance_at(types, scratch, (scheme, rebounds), wanted);
+    let unsolved = SolveRecord {
+        solved: None,
+        report: Some(report),
+        ..record
+    };
     let question = Question::Defined { rule, operands };
     match ask(marks, types, scratch, question) {
-        Some(Answer::Bool(false)) => return unsolved,
+        Some(Answer::Bool(false)) => return (unsolved, &[]),
         Some(_) => {}
         None => {
             for operand in operands {
@@ -881,19 +1083,20 @@ pub fn instance<'l, 'run: 'l, U>(
     let mut undecided = BumpVec::with_capacity_in(bounds.len(), scratch);
     undecided.extend(bounds.iter().map(|bound| Parametric::from(*bound)));
     let Some(solution) = ruled(marks, types, scratch, (rule, operands), &undecided) else {
-        return unsolved;
+        return (unsolved, &[]);
     };
     let intervals =
         scratch.alloc_slice_fill_iter(solution.iter().map(|each| Interval::point(*each)));
     let reached = scratch.alloc_slice_fill_iter(bounds.iter().map(|_| true));
-    SolveRecord {
+    let record = SolveRecord {
         solved: Some(Solution {
             types: solution,
             intervals,
         }),
         reached,
-        reproducible: false,
-    }
+        report: Some(report),
+    };
+    (record, scratch.alloc_slice_copy(&[question]))
 }
 
 /// Whether `ty` is a function type, as an instance is wanted at one: named where its head says,
@@ -1609,6 +1812,116 @@ pub fn on_answer<U>(
         Some(false) => no,
         None => decided(marks, types, scratch, (question, &[no, yes]), no),
     }
+}
+
+/// Each of `conditions` asked once ([`fit_decided`]), in order: its question beside the answer the
+/// load has. `None` where one fails at every binding.
+pub fn conditions_posed<'x>(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    conditions: &[Condition],
+) -> Option<&'x [(Question<'x>, Option<bool>)]> {
+    let mut posed = BumpVec::with_capacity_in(conditions.len(), scratch);
+    for condition in conditions {
+        let (a, b) = (
+            DeclaredType::Type(condition.a),
+            DeclaredType::Type(condition.b),
+        );
+        match fit_decided(marks, types, scratch, a, b) {
+            Some(false) => return None,
+            answer => posed.push((Question::Fits { a: a.into(), b }, answer)),
+        }
+    }
+    Some(posed.leak())
+}
+
+/// `yes` where every one of `posed`, a condition's question beside the answer the load has, holds,
+/// else `no`: [`on_answer`] folded from the last to the first, so each is asked once and the type
+/// is the same at load and under every binding.
+pub fn when_held<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    posed: &[(Question<'_>, Option<bool>)],
+    (no, yes): (Parametric, Parametric),
+) -> Parametric {
+    (posed.iter().rev()).fold(yes, |held, (question, answered)| {
+        on_answer(marks, types, scratch, (*question, *answered), (no, held))
+    })
+}
+
+/// The meet a solve's report names over names, [`met`] folded over its operands: the bound, then
+/// each upper contribution. `marks`'s error outside a walk, where no meet over names is named.
+pub fn named_meet<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    meet: &MeetOver<'_>,
+) -> Result<Parametric, U> {
+    let [first, rest @ ..] = meet.operands else {
+        unreachable!("a meet's operands begin with its bound");
+    };
+    (rest.iter()).try_fold(*first, |met_so_far, operand| {
+        met(marks, types, scratch, met_so_far, *operand)
+    })
+}
+
+/// `solved`, a solve's types, with each variable `report` answers by a meet over names written as
+/// that meet ([`named_meet`]). `None` outside a walk, where no meet over names is named.
+pub fn conditional_types<'x, U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    report: &Report<'_>,
+    solved: &[Parametric],
+) -> Option<&'x [Parametric]> {
+    let named = scratch.alloc_slice_copy(solved);
+    for meet in report.meets {
+        named[usize::from(meet.variable)] = named_meet(marks, types, scratch, meet).ok()?;
+    }
+    Some(named)
+}
+
+/// What [`stored_solve`] stores a class step's solve as: the callee's scheme, its group pinned,
+/// each involved slot's position beside its contribution, and whether those are exact.
+pub type StoredSolve<'a> = (
+    Scheme,
+    &'a [Option<Parametric>],
+    &'a [(usize, Parametric)],
+    bool,
+);
+
+/// The types a class step's solve over names gives, the same at load and under every binding: the
+/// solve's own where `record` is reproducible; where its report gives no reason, each conditional
+/// type, its meets named, where every condition holds and else its bound; else the stored solve
+/// ([`stored_solve`]) of `scheme` pinned as `pinned` over `carried`. `None` where none solves.
+pub fn reported_solve<'x, U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    record: SolveRecord<'_>,
+    (scheme, pinned, carried, exact): StoredSolve<'_>,
+) -> Option<&'x [Parametric]> {
+    let Some(report) = record.report else {
+        return Some(collect(scratch, record.solved?.types.iter().copied()));
+    };
+    let conditional = report.conditional.filter(|_| report.reasons.is_empty());
+    if let Some(conditional) = conditional.filter(|_| report.downstream == 0)
+        && let Some(solved) = conditional_types(marks, types, scratch, report, conditional.types)
+    {
+        let posed = conditions_posed(marks, types, scratch, report.conditions)?;
+        let bounds = scheme.group(types).bounds;
+        return Some(collect(
+            scratch,
+            (solved.iter().zip(bounds)).map(|(solved, bound)| {
+                when_held(marks, types, scratch, posed, ((*bound).into(), *solved))
+            }),
+        ));
+    }
+    #[cfg(test)]
+    tally(Consumer::InstanceArgument, Some(report), false);
+    stored_solve(marks, types, scratch, scheme, pinned, carried, exact)
 }
 
 /// Each type `rule` hands back over `operands`: [`handed`] of each output's term, a closed output,

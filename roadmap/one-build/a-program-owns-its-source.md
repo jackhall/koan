@@ -24,11 +24,12 @@ thread-local beside it.
 
 **Directions.**
 
-- *Where a source lives — open.* Either the program's storage owns its
-  `SourceFile`s and a `FileId` indexes the program's own table, or the
-  substrate owns a registry beside the program. A `SourceRef` stays `Copy`
-  and drop-free either way, since spans rest in region-laid data.
-  Recommended: the program's storage, beside the parse that indexes it.
+- *Where a source lives — decided.* The program's storage owns its
+  `SourceFile`s, beside the parse that indexes them, and a `FileId` indexes
+  the program's own table, as
+  [the frozen load](../../design/build-storage.md#the-frozen-load) holds its
+  sources. A `SourceRef` stays `Copy` and drop-free, since spans rest in
+  region-laid data.
 - *How a diagnostic reaches the text — open.* `SourceRef::text` and parse
   errors read the registry with no context today. Either each rendering path
   is handed the program's sources, or a parse error resolves its line and

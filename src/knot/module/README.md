@@ -254,7 +254,9 @@ substitution and the view's do not correspond position for position; only the
 declaration lines them up. At each step the declared type read under `from` and
 under `to` — on the underlying's side, each of the view's carriers read as what
 it hides — says what the member is coming from and going to, and **where the two
-agree there is nothing to do** — every slot that names no unpinned parameter. Where they differ and a side still names
+agree there is nothing to do** — every slot that names no unpinned parameter,
+save one holding a nested module member whose signature leaves a head
+parameter of its own unpinned, which is viewed outward (below). Where they differ and a side still names
 a variable — a slot over the member's own `FOR ALL` group — there is no type to
 rebuild the value at, and it is refused. A barrier's
 arguments and result, and a view's keyworded members, go through this one
@@ -283,9 +285,10 @@ Where they differ, the arm is the declared type's:
   a record value from the fields its slot declares and no other, and laid
   straight at the slot's type read under `to` (`List::typed`, `Dict::typed`,
   `Record::typed`), which each rebuilt part satisfies, so the walk interns no
-  type of its own for the container; a dict's keys are
-  untouched, so a key read back through the view carries the source's scalar
-  type even where the dict's declared key type names a carrier;
+  type of its own for the container. A dict's keys are untouched, so a dict
+  whose key type reads differently on its two sides — a key naming a parameter
+  the view hides — is refused (below), since a raw key would read through the
+  view;
 - a union — the member whose source side admits the value, by a rule blind to
   the union's member order: where several admit it, the one naming a parameter
   the view hides is taken, and two such refuse (`TiedUnion`); a member naming
@@ -305,9 +308,18 @@ Where they differ, the arm is the declared type's:
   admission already decided by the enclosing fit and its `from*` solved at the
   slot's type read under `from*`: the enclosing carriers arrive through the
   pins, and each parameter of the nested signature the application leaves
-  unpinned gets a carrier keyed on the nested view's content. A module a
+  unpinned gets a carrier keyed on the nested view's content. A member whose
+  application leaves such a parameter is viewed even where its two sides read
+  alike: `SIG Outer = #[(VAL inner :Counter)]` hides no parameter of its own,
+  yet over `MODULE outer = ((LET inner = ints))`,
+  `(outer :| Outer).inner.zero` gives `Carrier(0)`. A module a
   barrier's function returns crosses outward the same way, its admission
-  checked here, since no enclosing fit decided it. Inward, a nested
+  checked here, since no enclosing fit decided it, so a view's function member
+  declared `(FN :{} -> Counter)` that returns `ints` hands back a view of it,
+  whose `zero` gives `Carrier(0)`. A view
+  of a view that would unseal such a member, `inner` shown at
+  `(Counter WITH {Carrier = Any})`, is refused as revealing it
+  (`hides_again`, [above](#the-view-door)). Inward, a nested
   module is **re-viewed** transparently through `fitted` and `build`, its
   types those [`nested_types`](view.rs) computes: its members built over the
   slot's type read on the barrier's outer side, and its own type laid from it
@@ -315,11 +327,21 @@ Where they differ, the arm is the declared type's:
   read back through the carriers it names. Its content is tagged apart
   (`Operator::Reviewed`); the re-view is a transparent view of itself, its
   own underlying, so a view of it inside the function is built over it. A
-  signature-typed slot whose type names no enclosing parameter or carrier
-  reads alike either side, and is carried.
+  nested member whose signature hides nothing, every head parameter pinned,
+  and whose type names no enclosing parameter or carrier, reads alike either
+  side and is carried, the underlying member retyped; so is a nested module
+  crossing inward whose two sides read alike.
 
 Anything else, and any value whose shape does not match the arm its declaration
 took, is a `CoercionRefused` naming what it was.
+
+**Three shapes reach no rebuilding arm**, and the view is refused where it is
+built (`Unsupported`): a dict whose key type reads differently on its two
+sides; a cyclic data member, a container that is a knot's data node and so a
+knot member, which the list arm does not open; and a family application over a
+hidden parameter, such as `(Option {Elem = Carrier})`. Each refusal is a
+run-time stopgap for a barrier made of types alone
+([a view hides by type alone](../../../roadmap/types/views-hide-by-type.md)).
 
 **A call through a barrier** crosses it both ways. Its arguments cross
 [`inward`](coerce.rs): the same walk with the two substitutions swapped, where a
@@ -392,8 +414,8 @@ ties the binder with the finished activation.
 - [`tests/coerce.rs`](tests/coerce.rs) — one program per arm: every slot that
   names the carrier born at it, a function member behind a barrier, a nested
   module viewed with a carrier for each parameter its slot leaves unpinned and
-  re-viewed transparently crossing inward, a signature-typed slot naming no member
-  carried verbatim, a union member naming
+  re-viewed transparently crossing inward, a nested module slot whose signature
+  hides nothing carried verbatim, a union member naming
   a hidden parameter taking the value whatever the union's order, and the
   refusals.
 - [`tests/surface.rs`](tests/surface.rs) — a surfaced name reading the member it
@@ -409,5 +431,7 @@ open a module and call through a barrier are
 
 ## Open work
 
-- [What a barrier rebuilds](../../../roadmap/types/barrier-coercion.md)
-  — a cyclic data member and a dict's keys, each coerced through a barrier.
+- [A view whose dict key names a hidden parameter](../../../roadmap/types/bugfix-omnibus.md#a-view-whose-dict-key-names-a-hidden-parameter)
+  — refused where the view is built.
+- [A view hides by type alone](../../../roadmap/types/views-hide-by-type.md)
+  — a view's barrier made of its types, with no member rebuilt as the program runs.

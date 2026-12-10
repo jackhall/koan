@@ -169,7 +169,8 @@ pub enum SiteRule {
     Selection,
     /// An argument's contribution to a solve, exact or left to the call.
     Contribution,
-    /// An instance wanted at a function type: whether one lies under it, and the instance.
+    /// An instance wanted at a function type: whether one lies under it, on each question it rests
+    /// on, and the instance.
     InstanceAtFunction,
     /// A member of a module the load cannot see read at an instance site: whether it has an
     /// instance there.
@@ -671,12 +672,17 @@ pub fn decide(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer {
         SiteRule::Contribution | SiteRule::ByName => contributed(question, asks),
         SiteRule::Selection => selection(question, asks),
         SiteRule::ArmsRun => arms_chosen(question, asks),
-        // Its one ask is whether an instance lies under the wanted type: no refuses
+        // Each ask is a question an instance under the wanted type rests on — a condition's fit,
+        // or whether the stored instance is defined — asked in order: the first no refuses
         // (`NoInstance`, the second arm), else the instance as laid.
-        SiteRule::InstanceAtFunction => match asks.ask(0) {
-            Some(Answer::Bool(false)) => SiteAnswer::Refused(1),
-            _ => SiteAnswer::Arm(0),
-        },
+        SiteRule::InstanceAtFunction => {
+            for (index, _) in (0..).zip(question.asks) {
+                if asks.ask(index) == Some(Answer::Bool(false)) {
+                    return SiteAnswer::Refused(1);
+                }
+            }
+            SiteAnswer::Arm(0)
+        }
         // Whether the callee's return keeps the frame's contract; undecided, the call decides.
         SiteRule::TailRoute => {
             let [Payload::Routing(routing)] = question.arms else {

@@ -14,7 +14,7 @@ decides, [the scheduler](../src/scheduler/README.md), which runs, and
 |---|---|---|---|---|
 | builtin image | `'static`, one per binary, `Sync` | by no one: generated Rust source, compiled in | the lattice's fixed handles, every builtin overload's shape type, `Result` and `Error`, and the texts of the names they hold; no verdicts | never |
 | frozen load | `'load`, one per program, `Sync` | by the load alone, frozen at its end | load content: every type the load builds, its verdicts, the shape, builtins, symbols, sources, the facts it decides | at the program's end |
-| agent tier | `'agent`, one per agent | insert-only, by a run's verdict over load or agent types | verdicts over load pairs the load's table lacks; the agent's symbol overlay | at the agent's death, whole |
+| agent tier | `'agent`, one per agent | insert-only, by a run computing what the text alone decides | the load's remainder: verdicts over load or agent types the load's table lacks, and the types a binding closes over load content; the agent's symbol overlay beside it | at the agent's death, whole |
 | region, scratch | `'here`, `'scratch` | as [type tiers](type-tiers.md) says | runtime types: what a frame builds, mints in a loop, a deepening list | with the region; at the habitat's reset |
 
 The brands are ordered, `'load: 'agent: 'here: 'scratch`, and a chain reads
@@ -101,13 +101,25 @@ covariant in their lifetime.
 An insert-only tier of nodes and verdicts laid in a bump the agent owns. A
 node is handed out as `&'agent StoredNode<'agent>` and never moves, nothing in
 the tier is released before the tier is released whole, and the tier goes
-with its agent. A run's verdict over load or agent types interns into it,
-since no run may write into the load's table. A run cell reads the agent tier,
-records verdicts there and interns no type into it: a type the run builds
-lives in the run's halves. The agent's symbol overlay,
-the names its `EVAL`s parse, sits beside it; a render reads the overlay, the
-frozen table, then the builtin image's texts, and they never disagree, since a
-symbol is its text's digest.
+with its agent.
+
+The tier holds the load's **remainder**: what is a function of the text alone
+that a run, not the load, computed. A run's verdict over load or agent types
+interns into it, since no run may write into the load's table. So does a type
+a binding closes where its term and the binding's content are both load
+content, so a loop calling one callable under one binding closes it once for
+the agent. The instances a run cell makes under a view whose every content
+the load names are the same remainder, kept [beside](#instances-and-compositions).
+The frozen load takes no write while the program runs, so none of it folds
+there. The remainder is finite per text, which is why a tier nothing leaves
+can hold it: its budget only stops admission, and a frame then mints into its
+scratch. Every other type the run builds, one over a carried type or a
+deepening list, lives in the run's halves, and no run cell interns one here.
+
+The agent's symbol overlay, the names its `EVAL`s parse, sits beside the tier
+as a structure of the agent's own: it is run content, and no part of the
+remainder. A render reads the overlay, the frozen table, then the builtin
+image's texts, and they never disagree, since a symbol is its text's digest.
 
 ## Instances and compositions
 
@@ -148,10 +160,25 @@ type by its digest, resolved in the root or in the frame's chain, or minted by
 the frame as a term. The cell graph holds run cells alone, and the drain
 keeps the build's books.
 
+## An image's layers
+
+An image writes this storage out in two layers. The **cold layer** is what the
+load laid: the frozen load, the same from every build of one text. The **warm
+layer** is what a run computed: the agent tier's remainder and the
+compositions, merged by key at a run's exit into the warm layer the run
+loaded. The merge is sound across agents and across runs, since the remainder
+is a function of the text alone and a composition of its syntax digest, so two
+writers never disagree under one key.
+
+To the run that loads it, an image is frozen load, cold layer and warm layer
+alike: read-only, shared by every agent and never evicted. An agent's tier and
+depot hold only what that run adds.
+
 ## Agents
 
 An agent is a thread with its own cell graph, drain, build depot, agent tier
-and symbol overlay. Agents share the frozen load and nothing else: no build
+and symbol overlay. Agents share the frozen load, a loaded image's warm layer
+included, and nothing else: no build
 data crosses between them after the load, so there is no mirror, no shared
 books and no cross-agent pending map, and what an agent recomputes is what
 the frozen load leaves undecided. A value crossing between agents adopts its
@@ -164,6 +191,7 @@ agent, its budget and its stack
 
 - [Agents](../roadmap/features/agents.md) — threads sharing the frozen load.
 - [What the agent tier keeps](../roadmap/one-build/agent-tier-keeps.md) — the
-  tier's content once nothing settles into it.
+  tier measured, the types a binding closes over load content resting in it,
+  and a type closed over run content kept across hops.
 - [The build image](../roadmap/one-build/build-image.md) — the frozen load
   and program storage written out and resumed from.

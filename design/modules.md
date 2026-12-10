@@ -278,6 +278,25 @@ The load computes a node's digest through the run's own recipe for it, read
 over the digests of the node's parts, so the load and the run cannot key one
 content two ways.
 
+### A read is read through its root
+
+A member read `o.inner`, a field read `rr.c`, a callee read by a member
+chain, `held.g`, and a call's result called in place are no bind sites of
+their own. The load reads each through its **root**: the root's content
+tree, as the table above reads a member chain and a call that unfolds, or the
+root's static type pinned at its paths
+([static types](../src/dispatch/README.md#static-types)). So a read written
+in place is typed as its `LET` spelling is, two reads of one chain share a
+class, and a question over the read is owned by the root's bind site. A call
+whose callee is read this way passes its callee's names as a call by name
+does ([edges](binding-graph.md#edges)), and a path steps through a record
+value's field as it does through a module's member.
+
+A **holder**, a bind site of its own that the run binds as the value lands
+([the binding graph's text](../src/build/README.md#the-binding-graphs-text)),
+stands only at the horizon: a call the load does not unfold, or an `EVAL` of
+a module's kind.
+
 ### A call unfolds
 
 A call is typed by the signature its function declares
@@ -371,3 +390,13 @@ equal content give two types; koan keys it on content, so they give one.
 
 - [Effects](../roadmap/features/effects.md) — effect rows, composite effects, and
   a module bound from an action as a leaf.
+- [A callee read by a member path or a call's result](../roadmap/one-build/callees-read-by-path.md)
+  — a callee read through its head's content tree.
+- [A module pinned at its paths however it is held](../roadmap/types/bugfix-omnibus.md#a-module-pinned-at-its-paths-however-it-is-held)
+  — a member read off a retyped binder, typed through the binder's
+  application.
+- [A module read out of a nominal parameter](../roadmap/one-build/nominal-parameters-traced.md)
+  — a path through a record's field.
+- [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
+  — a view's barrier made of its types, and every nested module member a
+  view, whether or not its signature hides a parameter.

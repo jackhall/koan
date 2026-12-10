@@ -332,8 +332,8 @@ group in the argument record, a type field per name of the group — a value, so
 a birth's copy adopts it — which the frame reads to solve the shown return, and
 which the node, binding only its own parameters, never sees. Where neither type
 is quantified the shown parameters lie under the declared ones, so a call by
-name past a header admits its arguments once. Its value is retyped to the
-return it shows through the contract, whose
+name past a header admits its arguments once. Its value is retyped to its
+declared return and then to the return it shows, through the contract, whose
 `retype` is the shown return; where either type is quantified the order does
 not promise the node's return lies under the shown one, so the contract checks
 the value against both (`checked`).
@@ -453,26 +453,30 @@ with the frame's own type-parameter solution substituted: a
 it was. The frame's value is **retyped** to the declared return, member by
 member as [any retype](../values/README.md#the-type-memo-and-satisfies) is, and
 a value that does not satisfy it is a fault
-(`:(FN :{} -> Number) returned Str, which does not satisfy Number`).
+(`:(FN :{} -> Number) returned Str, which does not satisfy Number`). Each frame
+owes its own contract: a frame called through a wider type than its own is
+then retyped to the return that type shows, the contract's `retype`
+([a callee has two types](#the-body-runner)).
 
 When a frame's last unit is a statement that binds nothing, the runner
 evaluates it in **tail position**, owing the frame's contract. An evaluation
-there whose selected call's declared return satisfies the contract **tails**:
-the frame's own cell ends by hopping into the callee's frame, born beside it
-([tail hops](../scheduler/README.md#tail-hops)), so a tail recursion N deep
-holds a constant number of cells. Whether it does is one answer,
-[`Contract::kept_by`](record.rs), for a keyworded call at its solved group and
+there **tails** where its selected call **keeps** the contract: the call's
+declared return satisfies it, and the hop drops no retype, since the callee's
+return and the frame's are one type or the frame's return re-stamps nothing.
+The frame's own cell then ends by hopping into the callee's frame, born beside
+it ([tail hops](../scheduler/README.md#tail-hops)), which owes its own
+contract, so a call in tail position yields what the same call bound to a name
+and returned yields. The returns around a recursion's loop are one type, so a
+tail recursion N deep holds a constant number of cells. Whether a call keeps
+the contract is one answer, [`Contract::kept_by`](record.rs), for a keyworded call at its solved group and
 for a call by name, where only an unquantified callee keeps the contract, since
 its frame has not yet solved; any other value is delivered down the stack and
-held to the contract at the frame's end. The hop hands the frame it reaches the contract it owes,
-and the caller asked for the outermost callee's return: that frame's value is
-checked against its own callee's return, which a miss names, and retyped to the
-outermost return of the chain — the contract's `retype`. So beside
-`INNER -> :(LIST OF Number)`, an `OUTER -> :(LIST OF Any)` tailing into it
-returns a `LIST OF Any`. An `EVAL`'s frame owes the type the `EVAL` declares
-as a called frame owes its return; its contract names no callee, so a miss
-names the `EVAL`'s code (`` `EVAL`'s code returned Str, which does not satisfy
-Number ``). A frame called through a barrier never tails. A block is in tail
+held to the contract at the frame's end. An `EVAL`'s frame owes the type the
+`EVAL` declares as a called frame owes its return; its contract names no
+callee, so a miss names the `EVAL`'s code (`` `EVAL`'s code returned Str,
+which does not satisfy Number ``). A frame called through a barrier never
+tails, nor does one called through a type showing a return other than its own,
+whose value owes that return's retype too. A block is in tail
 position only as a tail `MATCH` arm: the `MATCH` in tail position runs the
 arm's block owing its own contract, and the block evaluates its last statement
 in tail position as a frame does (`Runner::tail_body`), so a recursion through
@@ -776,7 +780,8 @@ refused only when run, a required keyworded hole unbound, an argument a call by 
 refused, a refused tie ending
 the program uncaught, a frame's value retyped to its declared return and a
 return that misses it, an argument retyped to its parameter's declared type, a
-tail chain returning at the outermost contract, a self-call in tail position holding its cells constant,
+call in tail position retyped to its callee's return and then to its frame's,
+a self-call in tail position holding its cells constant,
 and one whole program with all of them.
 [`tests/substrate.rs`](tests/substrate.rs) loads two programs through a helper,
 moves them into a `Vec`, runs each, and reads a binding back in a separate call
@@ -795,3 +800,6 @@ digest tree. The two-program test,
 
 - [A refused program stays loaded](../../roadmap/one-build/refused-programs-stay-loaded.md)
   — a refused load kept, so its shape error renders on demand rather than once.
+- [A tail call keeps every retype](../../roadmap/types/bugfix-omnibus.md#a-tail-call-keeps-every-retype)
+  — each frame retyped to its own return, and a hop only where it drops no
+  retype.

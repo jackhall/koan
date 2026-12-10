@@ -231,16 +231,37 @@ it is decided in one of three places:
   `LIST OF Item`. An opaque argument contributes its erased type, exact, so
   `KEEP box.p` over `box :{p :Any}` solves `Elem` to `Any` whatever `box.p`
   holds.
-- **At the bind site that owns it.** Where no type the lattice builds spells
-  the solution over those names, the solve is stored whole, owned by the bind
-  site where the last name it reads is bound. That is a solve which reads a
-  name through its bound, chooses a declared union's member by it, meets with
-  it, or fails at a verdict over it
-  ([solving](../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind)).
-  Whether it solves is a `NameQuestion`, and each variable's solution is an
-  answered name typed by the solve as its term. An instance of that bind site
-  answers the question, and a frame applies the term: the closed solve, run
-  with its content written in.
+- **At the bind site that owns it.** Where the load cannot take the solve as
+  the call's own, the solve's
+  [report](../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind)
+  says why, and the bind site where the last name it reads is bound owns it.
+  - *Conditions.* A solve whose join over names could not be shown to fit a
+    ceiling asks one `Fits` question per such ceiling there. Each variable is
+    its conditional solution, written over names, decided on those questions:
+    where one answers no, the solve fails at that binding. Under
+
+    ```koan
+    EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Elt = #(x)
+    EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Outer = #(
+      ONLY a
+    )
+    ```
+
+    `ONLY a` asks whether `Outer` fits `Number` and types `Elt` as `Outer`, so
+    a call of `WRAP` solves nothing again.
+  - *Meets.* A variable answered by a meet over a name is the derived name of
+    that meet, whose term is the meet of its operands.
+  - *The rest is stored whole*: a solve that reads a name through its bound,
+    chooses a declared union's member by it, or fails a fit over it while
+    admitting, and a variable a later priority class solves from one answered
+    by a condition or a meet. Whether it solves is a `NameQuestion`, and each
+    variable's solution is an answered name typed by the solve as its term.
+    An instance of the bind site answers the question, and a frame applies the
+    term: the closed solve, run with its content written in.
+
+  A ceiling the join's lower end lies outside, whatever is bound, fails at
+  every binding, so the load refuses there, as it refuses a closed solve that
+  fails.
 - **At the call.** An argument nothing names, whose static type is unknown,
   contributes the type its value carries, so only the call can solve.
   A call by name solves its callee's group once, in the callee's frame.
@@ -572,8 +593,6 @@ is a reference that evaluates the same graph from scratch.
 - [A small union split where it is bound](../roadmap/one-build/small-unions-split.md)
 - [The run reads site answers](../roadmap/one-build/run-reads-site-answers.md)
   — the run performing a `SiteAnswer` where it now reads a node's syntax.
-- [A solve reports what it could not establish](../roadmap/types/solve-reports-what-it-could-not-establish.md)
-  — a stored solve the load keeps its own answers of.
 - [A scheme inside a type over an encloser's names](../roadmap/types/schemes-inside-types.md)
   — a `FOR ALL` bound inside a type that names an encloser's name.
 - [Partial evaluation of the top level](../roadmap/one-build/partial-evaluation.md)

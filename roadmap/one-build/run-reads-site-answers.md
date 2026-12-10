@@ -34,12 +34,11 @@ little else: a read's rules are `walk/lookups.rs` and `lookup.rs`, a
 
 **Directions.**
 
-- *The grain of what a run cell performs — open.* A `SiteAnswer` per site
-  laid on the shape, the body runner walking units as it does; or a sequence
-  per `BindingNode` that the body runner performs in order. Neither alone
-  fits: a `BindingNode` spans bodies and a body spans `BindingNode`s, so
-  what a frame performs is its body's sites, each answered from the instance
-  of whichever node owns it. Decide with the graph in hand.
+- *The grain of what a run cell performs — decided.* A frame performs its
+  body's sites, the body runner walking units as it does, each answered from
+  the instance of whichever `BindingNode` owns it. A `BindingNode` spans
+  bodies and a body spans `BindingNode`s, so neither a `SiteAnswer` laid on
+  the shape nor a sequence per `BindingNode` fits alone.
 - *One rule per expression shape — open.* A rule generic over what it reads,
   a static type or a value, instantiated twice; or a rule stated as data both
   readers interpret.

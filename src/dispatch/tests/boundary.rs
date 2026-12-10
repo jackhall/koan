@@ -211,7 +211,7 @@ const JUDGEMENTS: &[&str] = &[
 /// The methods that judge: on a collector, an interval, or a type's handle.
 const JUDGING_METHODS: &[&str] = &[
     ".solve(",
-    ".reproducible(",
+    ".solve_reporting(",
     ".concrete(",
     ".concrete_declared(",
     ".is_exact(",

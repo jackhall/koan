@@ -159,7 +159,7 @@ pub fn solving_slots<'ty, 's>(
 /// beside each variable's interval. Each variable `pinned` names (in group order; empty for none)
 /// is fixed first, at exactly its pin: a variable a slot binds, at the type that slot's argument
 /// names, closed or rigid.
-pub fn judge_by_class<'ty, 's>(
+pub fn judge_by_class<'ty: 's, 's>(
     types: &TypeChain<'ty, impl Habitat<'ty>>,
     scratch: BumpAllocator<'s>,
     declared: DeclaredType<Parametric>,

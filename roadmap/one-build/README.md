@@ -68,41 +68,19 @@ hand.
 
 ## Open choices
 
-Choices the items make together, listed here rather than in one item so each
-is made with the whole project in mind. An item's directions name the choice
-here that decides them.
+Choices the items make together are made with the whole project in mind, so
+they are listed, each with its options and what bounds them, among the
+[open cross-cutting decisions](../../design/README.md#open-cross-cutting-decisions):
 
-- **The cold/warm line.** [The build image](build-image.md) calls cold what
-  the text decides and warm what one program run observed;
-  [what the agent tier keeps](agent-tier-keeps.md) puts whatever the tier
-  holds that is load content in the cold layer. A verdict over two load types
-  a program run asked, and an instance a run cell made under load content,
-  are each a function of the text alone and observed by one program run, so
-  the two definitions place them on opposite sides. The choices: cold by
-  provenance —
-  laid by the load, fixed at build, the warm layer one program run's cache
-  never merged; or cold by determinism — any fact that is a function of the
-  text alone whoever laid it, the warm layer merged into the cold at a
-  program run's exit so the image accumulates. The second makes merging the
-  rule, makes a value [partial evaluation](partial-evaluation.md) decides
-  cold with no special case, and answers which agent's tier the warm layer
-  holds ([agents](../../design/build-storage.md#agents) give each its own)
-  as a union by key.
-- **A refusal the build reaches.** A traced layer's refusal refuses the
-  load ([refusal](../../src/build/README.md#refusal)), and the refused
-  program then holds its layers too;
-  [a refused program stays loaded](refused-programs-stay-loaded.md) covers a
-  load refused at its shape alone;
-  [partial evaluation](partial-evaluation.md) writes the image and surfaces
-  a fault before the program runs. The choices, for partial evaluation: a
-  fault the build reaches is a refusal — no image, the program held loaded —
-  or it rests in the image and faults the program run's first step.
-- **Edges and wording.** [The build image](build-image.md) requires
-  [a refused program stays loaded](refused-programs-stay-loaded.md) for
-  program storage held apart from a graph, which that item's direction leaves
-  open: decide it there, or drop the edge.
-  [The build image](build-image.md) says a build that runs nothing
-  writes the cold layer, false once partial evaluation lands.
+- [A fault the build reaches](../../design/README.md#a-fault-the-build-reaches),
+  for [partial evaluation](partial-evaluation.md): a refusal, or a fault that
+  rests in the image.
+- [Program storage apart from a graph](../../design/README.md#program-storage-apart-from-a-graph),
+  for [a refused program stays loaded](refused-programs-stay-loaded.md) and
+  the edge by which [the build image](build-image.md) requires it.
+
+One wording note stays here: [the build image](build-image.md) says a build
+that runs nothing writes the cold layer, false once partial evaluation lands.
 
 ## Unplanned work
 

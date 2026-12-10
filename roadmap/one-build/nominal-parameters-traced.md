@@ -76,10 +76,11 @@ members alone, so a written `:(rr.c.Carrier)` faults at run with
   content becomes load content, named by its digest. Recommended: the
   projection, since a bind site then files a view only on what its
   questions read.
-- *A path through a record's field — open.* The run's path binding steps
-  through a record's field as it does a module's member; or a field read
-  roots its paths at its own site, as a part held in place does. Under the
-  projection above, a field read is rooted at the name the parameter binds
+- *A path through a record's field — decided.* The run's path binding steps
+  through a record's field as it does a module's member, as a path through a
+  record value to a type it holds does
+  ([types held in record values](../types/types-in-records.md)). The field
+  read is no bind site of its own: it is rooted at what the parameter binds
   for that part.
 
 ## Dependencies
@@ -88,4 +89,6 @@ members alone, so a written `:(rr.c.Carrier)` faults at run with
 
 - [A module passed through a nominal value](nominal-values-traced.md) — the building tree node this reads a parameter's part through.
 
-**Unblocks:** none.
+**Unblocks:**
+
+- [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.
