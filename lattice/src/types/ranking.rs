@@ -16,8 +16,10 @@
 //! stands for every type a call carries under it, so a class that admitted fixes each variable it
 //! solved to an **interval** of bindings, read later as a lexical variable between its ends
 //! (README § Priority classes); a class that did not admit leaves each as its
-//! bound. A slot type `Never` stands for no call, so both leave its slot out: it solves no
-//! variable, and the next class mentioning one solves it. A solution already holding a rigid
+//! bound. A slot type no value inhabits (`Never`, `{x :Never}`) stands for no call, so both leave
+//! it out of the solve: it solves no variable, and the next class mentioning one solves it. It must
+//! still fit its slot, read with what the earlier classes fixed, so *fits* stays transitive
+//! through it. A solution already holding a rigid
 //! variable of the other candidate stands for an unknown already and is kept. [`select_by_class`]
 //! runs the elimination over a candidate list: at each class, every candidate another strictly
 //! beats there drops out, and the rest go on.
@@ -56,7 +58,8 @@ struct ClassWalk<'s, 'run> {
     /// Per variable, the lowest class whose slots mention it; `None` for one only the return does.
     first: BumpVec<'s, Option<u16>>,
     fixed: BumpVec<'s, Option<Linked<'run>>>,
-    /// Per slot, whether the walk leaves it out: over slot types, a slot whose argument is `Never`.
+    /// Per slot, whether the walk leaves it out of the solve: over slot types, a slot whose argument
+    /// no value inhabits.
     vacuous: BumpVec<'s, bool>,
 }
 
@@ -71,8 +74,9 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
     }
 
     /// The walk where each argument is a slot type, standing for every type a call carries under
-    /// it. A slot whose argument is `Never` stands for no call: every instance of the declared slot
-    /// lies above it, so it is not read and solves nothing, and a later class solves its variables.
+    /// it. A slot whose argument no value inhabits — `Never`, `{x :Never}`, a union of such, a
+    /// variable bounded by one — stands for no call: it solves nothing, and a later class solves its
+    /// variables. It must still fit its slot ([`admit_class`](Self::admit_class)).
     fn over_slot_types(
         types: &TypeChain<'run, impl Habitat<'run>>,
         scratch: BumpAllocator<'s>,
@@ -82,7 +86,7 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
         Self::leaving_out(types, scratch, declared, |slot| {
             arguments
                 .get(slot)
-                .is_some_and(|argument| *argument == Handle::NEVER)
+                .is_some_and(|argument| types.uninhabited(argument))
         })
     }
 
@@ -153,6 +157,8 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
 
     /// Whether every slot in `class` that `reads` picks admits its argument, jointly, against what
     /// the earlier classes fixed: the class's solution, or `None`, beside the collector it ran in.
+    /// A slot left out of the solve admits apart, in a collector whose solution is dropped: its
+    /// argument must fit the slot with each variable no class has fixed free within its bound.
     fn admit_class(
         &self,
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -162,13 +168,22 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
         reads: impl Fn(usize) -> bool,
     ) -> ClassSolve<'s, 'run> {
         let mut collector = self.collector(types, scratch);
-        let pairs = (self.slots.iter().zip(arguments).enumerate())
-            .filter(|(index, _)| {
-                self.declared.classes.get(*index) == class && reads(*index) && !self.vacuous[*index]
-            })
-            .map(|(_, (slot, argument))| (*slot, *argument));
+        let reads = &reads;
+        let pairs = |vacuous: bool| {
+            (self.slots.iter().zip(arguments).enumerate())
+                .filter(move |(index, _)| {
+                    self.declared.classes.get(*index) == class
+                        && reads(*index)
+                        && self.vacuous[*index] == vacuous
+                })
+                .map(|(_, (slot, argument))| (*slot, *argument))
+        };
+        let admitted = admit_jointly(types, scratch, &mut collector, pairs(false)) && {
+            let mut apart = self.collector(types, scratch);
+            admit_jointly(types, scratch, &mut apart, pairs(true)) && apart.solve(types).is_ok()
+        };
         ClassSolve {
-            admitted: admit_jointly(types, scratch, &mut collector, pairs),
+            admitted,
             collector,
         }
     }

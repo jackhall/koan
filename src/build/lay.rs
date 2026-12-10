@@ -1500,11 +1500,13 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             }),
             Tree::View {
                 application,
+                admitted,
                 source,
                 underlying,
                 ..
             } => {
                 ty(self, application, into, through)
+                    && ty(self, admitted, into, through)
                     && self.tree_reads(segment, *source, true, into, through)
                     && self.tree_reads(segment, *underlying, true, into, through)
             }

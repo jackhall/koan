@@ -481,12 +481,6 @@ pub enum Elaboration {
     /// A meet at `site` with an operand naming a `FOR ALL` variable or a signature's head
     /// parameter: each call solves the variable, so the meet cannot be taken where it is written.
     MeetOverVariable { site: Site },
-    /// A binder at `site` whose parameter, slot or representation holds a union two of whose
-    /// members tie: an argument both admit solves the group either way.
-    TiedUnion {
-        members: (Parametric, Parametric),
-        site: Site,
-    },
     /// A quantified function type or expression shape at `site` with `count` `FOR ALL` names,
     /// parameters or slots (`width`), past what a stored solve holds: it names each by a bit.
     TooWide {
@@ -537,7 +531,6 @@ impl Elaboration {
             | Elaboration::Bound { site }
             | Elaboration::Quantified { site }
             | Elaboration::MeetOverVariable { site }
-            | Elaboration::TiedUnion { site, .. }
             | Elaboration::TooWide { site, .. }
             | Elaboration::CycleWithoutNominal { site, .. }
             | Elaboration::Unknown { site, .. }
@@ -676,15 +669,6 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
             Elaboration::MeetOverVariable { .. } => {
                 f.write_str("a meet's operands name no `FOR ALL` variable or head parameter")
             }
-            Elaboration::TiedUnion {
-                members: (a, b), ..
-            } => write!(
-                f,
-                "{} and {} tie in one union: neither is more specific, and an argument both admit \
-                 solves the group either way",
-                display_name(*a, self.types, self.symbols),
-                display_name(*b, self.types, self.symbols)
-            ),
             Elaboration::TooWide { width, count, .. } => write!(
                 f,
                 "this quantified type has {count} {}, but one holds at most {WIDEST} `FOR ALL` \

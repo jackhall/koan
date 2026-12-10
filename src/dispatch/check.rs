@@ -4,9 +4,10 @@
 //! It runs where a registration is typed, in the load's walk: as the unit holding it ends, and over
 //! a quote's code as the code's closing record is written, which keeps the first refusal for the
 //! `EVAL` running the code to report. It reads the registration's expression shape as the load
-//! typed it: every closed, unquantified one is checked, whatever declared types its signature
-//! names, so a registration whose types wait on a `$` name or a `\` mark is open at the load and
-//! checked nowhere until an `EVAL`'s activation types it with the names bound. One written over
+//! typed it: every closed one is checked, whatever declared types its signature names, and a
+//! quantified one as the binding at its group's bounds, so a registration whose types wait on a `$`
+//! name or a `\` mark is open at the load and checked nowhere until an `EVAL`'s activation types it
+//! with the names bound. One written over
 //! run-bound names asks which overload it overlaps ([`judge::overlapping`]): none where its bounds
 //! already miss each, else the binding's answer, so a binding that makes it overlap refuses it as
 //! a fresh load would; the walk lays that question ([`SiteRule::Overlap`](crate::scope::SiteRule))
@@ -23,7 +24,7 @@ use crate::memory::{BumpAllocator, BumpVec};
 use crate::scope::{
     BodyShape, Question, Registration, ShapeError, ShapeKind, Slot, Static, StaticRegistered,
 };
-use crate::type_lattice::{DeclaredType, KType, shape_slots};
+use crate::type_lattice::{DeclaredType, KType, Parametric, instantiate_quantified, shape_slots};
 use crate::values::Chain;
 
 #[cfg(test)]
@@ -71,7 +72,8 @@ where
 pub(super) type Overlapping<'x, 'o> = (Question<'x>, &'x [ShapeError<'o>]);
 
 /// Refuse `registration`, one of `shape`'s typed `typed`, where it overlaps a builtin overload at
-/// its key: checked where it is closed or written over names, unquantified, and births a callable.
+/// its key: checked where it is closed or written over names and births a callable, a quantified
+/// one at its group's bounds.
 /// Beside it, what it asks, where it asks anything.
 pub(super) fn overlap<'graph, 'o, 'x>(
     marks: &dyn Marks,
@@ -98,9 +100,14 @@ where
         Static::Rigid { value, .. } => value.shape,
         _ => return Ok(None),
     };
-    // A quantified registration's slots read its own group, which the meet does not relate.
-    let DeclaredType::Type(registered) = registered else {
-        return Ok(None);
+    // A quantified registration is read at its group's bounds: each bound is concrete, so this is
+    // a binding within them, and one that overlaps there refuses the registration.
+    let registered = match registered {
+        DeclaredType::Type(registered) => registered,
+        DeclaredType::Scheme(scheme) => {
+            let group = DeclaredType::<Parametric>::Scheme(scheme).view(types).group;
+            instantiate_quantified(types, scratch, scheme, group.bounds)
+        }
     };
     let mut against = BumpVec::new_in(scratch);
     for index in builtins.overloads(registration.key) {

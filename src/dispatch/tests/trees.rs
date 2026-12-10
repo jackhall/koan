@@ -146,6 +146,25 @@ fn a_view_over_a_module_of_literals_is_closed_at_the_run_s_digest() {
     assert_eq!(digest, digest_back(&mut substrate, "v"));
 }
 
+/// A view's nested module member is the nested view the run builds: the load reads it through
+/// the view's tree, closed, at the digest the run computes for it.
+#[test]
+fn a_member_read_through_a_view_is_the_run_s_nested_view() {
+    let source = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                  SIG Outer = #[(VAL inner :Counter)]\n\
+                  MODULE ints = ((LET zero = 0))\n\
+                  MODULE outer = ((LET inner = ints))\n\
+                  LET v = (outer :| Outer)\nLET i = v.inner";
+    let (digest, mut substrate) = ran(source, |program| {
+        let shape = program.shape();
+        let tree = (program.facts().content(shape, slot(program, shape, "i")))
+            .expect("`i` holds a content tree");
+        let digest = tree.digest().unwrap_or_else(|| panic!("closed: {tree:?}"));
+        format!("{digest:?}")
+    });
+    assert_eq!(digest, digest_back(&mut substrate, "i"));
+}
+
 /// The node `LET name = <node>` binds in `shape`.
 fn let_node<'graph>(
     program: &Program<'graph>,
@@ -235,27 +254,38 @@ fn a_functor_that_ignores_its_argument_builds_one_tree() {
 }
 
 /// A leaf inside the function's body is keyed on the call: `BUILD` over one argument twice is one
-/// tree, over two arguments two.
+/// tree, over two arguments two. `start` reads a member a view seals behind its carrier, which the
+/// load reads as a leaf; one the view carries it reads closed, so the call is closed, keyed by
+/// content alike.
 #[test]
 fn a_leaf_a_call_binds_is_keyed_on_its_arguments() {
-    let source = format!(
-        "{ORDERED}EXPR #(BUILD elem :Ordered) -> Zeroed = #(\n  \
-         (LET start = elem.compare)\n  \
-         (MODULE built OVER #[start] = (LET zero = start))\n  \
-         (built :| Zeroed))\n\
-         LET one = (asc :| Ordered)\n\
-         LET two = (desc :| Ordered)\n\
-         LET a = ((BUILD one) :| Zeroed)\n\
-         LET b = ((BUILD one) :| Zeroed)\n\
-         LET c = ((BUILD two) :| Zeroed)"
-    );
-    loaded(&source, |program| {
-        let shape = program.shape();
-        let [a, b, c] = ["a", "b", "c"].map(|name| let_tree(program, shape, name));
-        assert!(!a.closed(), "`start` reads a member through a view: {a:?}");
-        assert!(a.same_as(&b), "one argument");
-        assert!(!a.same_as(&c), "two arguments");
-    });
+    let build = |signature: &str| {
+        format!(
+            "{ORDERED}SIG Keyed FOR ALL #[Key] = #[(VAL compare :Key)]\n\
+             EXPR #(BUILD elem :{signature}) -> Zeroed = #(\n  \
+             (LET start = elem.compare)\n  \
+             (MODULE built OVER #[start] = (LET zero = start))\n  \
+             (built :| Zeroed))\n\
+             LET one = (asc :| {signature})\n\
+             LET two = (desc :| {signature})\n\
+             LET a = ((BUILD one) :| Zeroed)\n\
+             LET b = ((BUILD one) :| Zeroed)\n\
+             LET c = ((BUILD two) :| Zeroed)"
+        )
+    };
+    for (signature, closed) in [("Keyed", false), ("Ordered", true)] {
+        loaded(&build(signature), |program| {
+            let shape = program.shape();
+            let [a, b, c] = ["a", "b", "c"].map(|name| let_tree(program, shape, name));
+            assert_eq!(
+                a.closed(),
+                closed,
+                "`start` read through a {signature}: {a:?}"
+            );
+            assert!(a.same_as(&b), "{signature}: one argument");
+            assert!(!a.same_as(&c), "{signature}: two arguments");
+        });
+    }
 }
 
 #[test]

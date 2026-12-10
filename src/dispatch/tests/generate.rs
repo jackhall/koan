@@ -1,10 +1,7 @@
 //! The programs dispatch's property laws draw: types as plain [`Desc`]s, spelled as koan source
 //! and inhabited by drawn values, and whole programs built over them. Every program is valid by
 //! construction — a law that sees one refused or faulting outside what it states has found a
-//! generator bug, not a finding — save a registration a union in which ties, which the load refuses
-//! where it is declared ([`TIED`]). A registration draws no union of two bare variables, which
-//! always tie; whether any other two members tie is the lattice's to answer, and a law discards
-//! the rare draw that does.
+//! generator bug, not a finding.
 //!
 //! [`rules`](super::rules) interns [`Desc`]s and [`chain`]s for the type-rule law;
 //! [`narrowing`](super::narrowing) runs [`dispatched`] programs, a keyworded use over drawn
@@ -16,9 +13,6 @@
 //! the same body with some of them written in place.
 
 use proptest::prelude::*;
-
-/// What the load's refusal of a registration whose union ties says.
-pub(super) const TIED: &str = "tie in one union";
 
 /// Why a law other than the retype law never meets a dict or a nominal type.
 pub(super) const RETYPED_ONLY: &str = "only the retype law draws a dict or nominal type";
@@ -502,38 +496,9 @@ fn registration(arity: usize) -> BoxedStrategy<Registration> {
                     place(&mut slots[slot % count], variable, leaf);
                 }
             }
-            slots.iter_mut().for_each(untie);
             Registration { quantified, slots }
         })
         .boxed()
-}
-
-/// `desc` with every union of two distinct bare variables made a union of the first and a list of
-/// the second: every variable is bounded by `Any`, so such members always tie, and the load refuses
-/// the registration ([`TIED`]). Each variable is still named.
-fn untie(desc: &mut Desc) {
-    match desc {
-        Desc::Union(a, b) => {
-            if let (Desc::Variable(x), Desc::Variable(y)) = (&**a, &**b)
-                && x != y
-            {
-                **b = Desc::List(Box::new(Desc::Variable(*y)));
-            }
-            untie(a);
-            untie(b);
-        }
-        Desc::List(element) => untie(element),
-        Desc::Record(fields) => fields.iter_mut().for_each(|(_, field)| untie(field)),
-        Desc::Dict(_)
-        | Desc::Boxed
-        | Desc::Wrapped(_)
-        | Desc::Optional(_)
-        | Desc::Maybe
-        | Desc::MaybeSome => {
-            unreachable!("{RETYPED_ONLY}")
-        }
-        _ => {}
-    }
 }
 
 /// Whether `desc`, as spelled, names the variable `variable`.

@@ -305,6 +305,7 @@ pub(super) fn walk<'graph: 'o, 'tier: 'o, 'o, S: Store<'o>>(
         binders: bump_table(scratch),
         shaped: trees::Shaped::NONE,
         views: bump_table(scratch),
+        retyped_members: bump_table(scratch),
         view_trees: bump_table(scratch),
         steps: bump_table(scratch),
         rebuilds: bump_table(scratch),
@@ -698,6 +699,9 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     shaped: trees::Shaped,
     /// What each view over a closed tree binds, by its identity: a chain of views reads each once.
     views: BumpBackedMap<'p, Identity, (Option<Exposure<'o, 'p>>, Tag)>,
+    /// Each module value member of a module retyped to a signature a holder holds, by the retyped
+    /// tree's identity: the member's label beside its tree, as a read through the header reads it.
+    retyped_members: BumpBackedMap<'p, Identity, &'o [(ValueSymbol, Tree<'o>)]>,
     /// What each opaque view's fit solves, by its application and its source's identity, beside the
     /// type its source carries: a `:|` fits its source, and reads that type, once.
     view_trees: BumpBackedMap<'p, (KType, Identity), trees::Fitted>,
@@ -1786,12 +1790,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The identity of each module `tree`, a module binder's content tree, holds: its own, then
     /// each one a value member of a module body it holds holds, as the body's units recorded the
-    /// member's content tree. Read raw: a member's tree is the body's text over the captures
-    /// `tree`'s identity keys, so it is fixed wherever `tree` is, and the body ran before its
-    /// binder was bound; a reader naming the chain gathers what it reads.
-    fn held_identities(&self, tree: Tree<'o>) -> &'o [Identity] {
+    /// member's content tree, and each one a module member of a module retyped to a signature
+    /// holds, as a read through the header at `site` reads it ([`Self::retyped_members`]). Read
+    /// raw: a member's tree is the body's text over the captures `tree`'s identity keys, so it is
+    /// fixed wherever `tree` is, and the body ran before its binder was bound; a reader naming the
+    /// chain gathers what it reads.
+    fn held_identities(&mut self, tree: Tree<'o>, site: Site) -> &'o [Identity] {
         let mut held = BumpVec::new_in(self.scratch);
         let mut bodies = BumpVec::new_in(self.scratch);
+        let mut carried = BumpVec::new_in(self.scratch);
         let mut pending = BumpVec::new_in(self.scratch);
         pending.push(tree);
         while let Some(tree) = pending.pop() {
@@ -1800,8 +1807,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 continue;
             }
             held.push(identity);
-            let Tree::Body { body, .. } = tree else {
-                continue;
+            let body = match tree {
+                Tree::Body { body, .. } => body,
+                // A signature repeating along a chain of headers holds nothing more.
+                Tree::Retyped { carried: by, .. } if !carried.contains(&by) => {
+                    carried.push(by);
+                    let members = self.retyped_members(tree, site);
+                    pending.extend(members.iter().map(|(_, member)| *member));
+                    continue;
+                }
+                _ => continue,
             };
             // A body holding itself through a member holds nothing more.
             if bodies.contains(&body) {
@@ -1823,6 +1838,45 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         held.sort_unstable();
         collect(self.lay, held.iter().copied())
+    }
+
+    /// Each module value member of `tree`, a module retyped to a signature, beside its label: read
+    /// through the header at `site` as a member read reads it, at the type the carried signature
+    /// declares, and kept by `tree`'s identity. None for any other tree.
+    fn retyped_members(&mut self, tree: Tree<'o>, site: Site) -> &'o [(ValueSymbol, Tree<'o>)] {
+        let Tree::Retyped { carried, .. } = tree else {
+            return &[];
+        };
+        let identity = tree.identity();
+        if let Some(members) = self.retyped_members.get(&identity) {
+            return members;
+        }
+        let types = self.types;
+        let signature = match judge::node_unless_variable(types, carried) {
+            Some(TypeNode::Signature { .. }) => judge::static_of(types, carried),
+            Some(TypeNode::SignatureApply { signature, .. }) => Some(signature),
+            _ => None,
+        };
+        let schema = signature.and_then(|signature| crate::elaborate::schema_of(signature, types));
+        let mut members = BumpVec::new_in(self.scratch);
+        for (label, declared) in schema.iter().flat_map(|schema| schema.value_slots.iter()) {
+            let module = declared.as_type().is_some_and(|declared| {
+                matches!(
+                    judge::node_unless_variable(types, declared),
+                    Some(
+                        TypeNode::Signature { .. }
+                            | TypeNode::SignatureApply { .. }
+                            | TypeNode::SignatureMeet { .. }
+                    )
+                )
+            });
+            if module && let Ok(Some(member)) = self.applying().read_member(tree, *label, site) {
+                members.push((*label, member));
+            }
+        }
+        let members: &'o [_] = collect(self.lay, members.iter().copied());
+        self.retyped_members.insert(identity, members);
+        members
     }
 
     /// Each holder in `segment` holding a module of `identity`'s tree, binders in slot order then
@@ -2106,7 +2160,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 (None, None) => continue,
             };
             let tree = self.slot_tree(trees::Scope::Chain(level), slot, site)?;
-            self.record_content(level, slot, tree);
+            self.record_content(level, slot, tree, site);
         }
         Ok(())
     }
@@ -2863,13 +2917,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         if let DeclaredType::Scheme(_) = callee {
                             solution.extend(points.iter().map(|(interval, _)| interval.upper));
                         }
-                        let fits = self.routed_return(callee, &solution).map(|ret| {
-                            ask(Question::Fits {
-                                a: ret.into(),
-                                b: returns.into(),
-                            })
+                        let keep = self.routed_return(callee, &solution).map(|ret| {
+                            crate::scope::KeepAsks {
+                                fits: ask(Question::Fits {
+                                    a: ret.into(),
+                                    b: returns.into(),
+                                }),
+                                same: Some(ask(Question::Same {
+                                    a: ret.into(),
+                                    b: returns.into(),
+                                })),
+                                restamps: ask(Question::Restamp { declared: returns }),
+                            }
                         });
-                        Some((fits, matches!(callee, DeclaredType::Scheme(_))))
+                        Some((keep, matches!(callee, DeclaredType::Scheme(_))))
                     }
                     _ => None,
                 };
@@ -8103,7 +8164,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Whether a call of `callee`, its group at `solution`, keeps the contract `returns`, all
     /// written over names: [`kept`](crate::program::kept)'s rule, its return's fit decided where a
-    /// binding does not decide it ([`judge::fit_decided`]). With no solution a quantified callee
+    /// binding does not decide it ([`judge::fit_decided`]), then whether the hop drops no retype
+    /// ([`unchanged_decided`](Self::unchanged_decided)). With no solution a quantified callee
     /// keeps nothing.
     fn kept_decided(
         &self,
@@ -8120,7 +8182,33 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let Some(ret) = self.routed_return(callee, solution) else {
             return Some(false);
         };
-        judge::fit_decided(self, types, scratch, ret, returns)
+        match judge::fit_decided(self, types, scratch, ret, returns)? {
+            false => Some(false),
+            true => self.unchanged_decided(Some(ret), returns),
+        }
+    }
+
+    /// Whether a hop into a callee returning `ret` drops no retype of a frame owing `returns`:
+    /// `ret` is `returns` itself, or `returns` re-stamps nothing — decided where no binding
+    /// decides it otherwise. `ret` is `None` where the load does not read the callee's return
+    /// exactly, so only a contract that re-stamps nothing decides.
+    fn unchanged_decided(&self, ret: Option<Parametric>, returns: Parametric) -> Option<bool> {
+        let (types, scratch) = (self.types, self.scratch);
+        let rigid = |question: Question<'p>| judge::rigid(self, types, scratch, &question);
+        let same = ret.map(|ret| {
+            rigid(Question::Same {
+                a: ret.into(),
+                b: returns.into(),
+            })
+        });
+        if same == Some(Some(Answer::Bool(true))) {
+            return Some(true);
+        }
+        match (rigid(Question::Restamp { declared: returns }), same) {
+            (Some(Answer::Restamps(Restamping::Keeps)), _) => Some(true),
+            (Some(Answer::Restamps(_)), Some(Some(Answer::Bool(false)))) => Some(false),
+            _ => None,
+        }
     }
 
     /// What a call of `callee`, its group at `solution`, returns, written over names, which a
@@ -8230,6 +8318,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             a: a.into(),
             b: b.into(),
         };
+        let same_of = |a: Parametric, b: Parametric| Question::Same {
+            a: a.into(),
+            b: b.into(),
+        };
         // An exact callee over names is read as written; a scheme, never solved here, keeps
         // nothing. Only a variable head is typed over names.
         let (kept, keeps, exact) = match (returns, head) {
@@ -8242,18 +8334,35 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 let ret = self.routed_return(DeclaredType::Type(head.upper), &[]);
                 let kept = match (exact.0, ret) {
                     (Some(true), Some(ret)) => {
-                        judge::fit_decided(self, types, scratch, ret, returns)
+                        match judge::fit_decided(self, types, scratch, ret, returns) {
+                            Some(true) => self.unchanged_decided(Some(ret), returns),
+                            fits => fits,
+                        }
                     }
                     (Some(true), None) => Some(false),
                     _ => None,
                 };
-                let fits = ret.map(|ret| ask(fit_of(ret, returns)));
-                (kept, Some((fits, false)), Some(exact.1))
+                let keep = ret.map(|ret| crate::scope::KeepAsks {
+                    fits: ask(fit_of(ret, returns)),
+                    same: Some(ask(same_of(ret, returns))),
+                    restamps: ask(Question::Restamp { declared: returns }),
+                });
+                (kept, Some((keep, false)), Some(exact.1))
             }
+            // The call's return lies under `upper`, so only a contract that re-stamps nothing
+            // tells that a hop drops no retype.
             (Some(returns), Bound::Type(_)) => match over_names {
                 Some(upper) => {
-                    let kept = judge::fit_decided(self, types, scratch, upper, returns);
-                    (kept, Some((Some(ask(fit_of(upper, returns))), false)), None)
+                    let kept = match judge::fit_decided(self, types, scratch, upper, returns) {
+                        Some(true) => self.unchanged_decided(None, returns),
+                        fits => fits,
+                    };
+                    let keep = crate::scope::KeepAsks {
+                        fits: ask(fit_of(upper, returns)),
+                        same: None,
+                        restamps: ask(Question::Restamp { declared: returns }),
+                    };
+                    (kept, Some((Some(keep), false)), None)
                 }
                 None => (None, None, None),
             },

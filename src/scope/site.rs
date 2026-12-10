@@ -23,8 +23,8 @@
 
 use crate::memory::{BumpAllocator, Lays, collect};
 use crate::type_lattice::{DeclaredType, KKind, KType, Parametric, Verdict};
-use crate::values::Chain;
 use crate::values::digest::DigestHasher;
+use crate::values::{Chain, Restamping};
 
 use super::keyed::KeyedEntry;
 use super::question::{Answer, Posed, Question, Substitute, answer_fed};
@@ -581,35 +581,57 @@ impl Selectable<'_> {
 }
 
 /// How a candidate routes its frame from the use in the tail of the frame's callable body: the
-/// ask whether its return keeps the frame's contract, and whether the call hops into the frame's
+/// asks whether its return keeps the frame's contract, and whether the call hops into the frame's
 /// own body.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Routing {
-    /// The ask whether the callee's return, a scheme's at its group's points, fits the contract —
-    /// `None` where the callee is no function, which keeps nothing — beside whether the callee is
-    /// a scheme. `None` where the call decides: a builtin's, a surfaced key's, a spread's, one
+    /// The asks whether the callee's return, a scheme's at its group's points, keeps the contract
+    /// — `None` where the callee is no function, which keeps nothing — beside whether the callee
+    /// is a scheme. `None` where the call decides: a builtin's, a surfaced key's, a spread's, one
     /// whose shape the load cannot read, or one into a frame whose contract is open.
-    pub keeps: Option<(Option<u16>, bool)>,
+    pub keeps: Option<(Option<KeepAsks>, bool)>,
     /// Where a call by name's callee is read off its head, the ask whether the head is exactly
     /// its type: the return is read only where it is, else the call decides.
     pub exact: Option<u16>,
     pub hop: bool,
 }
 
+/// The asks whether a callee's return keeps a frame's contract: it fits the contract, and a hop
+/// drops no retype — the return is the contract itself (`same`, where the load reads the callee's
+/// return exactly), or the contract re-stamps nothing (`restamps`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeepAsks {
+    pub fits: u16,
+    pub same: Option<u16>,
+    pub restamps: u16,
+}
+
 impl Routing {
     /// Whether the callee's return keeps the frame's contract, a scheme's points already read
     /// exact: `None` where the call decides.
     pub fn kept(&self, asks: &mut dyn Asks) -> Option<bool> {
-        let (fits, _) = self.keeps?;
+        let (keep, _) = self.keeps?;
         if let Some(exact) = self.exact
             && asks.ask(exact) != Some(Answer::Bool(true))
         {
             return None;
         }
-        match fits.map(|fits| asks.ask(fits)) {
-            None => Some(false),
-            Some(Some(Answer::Bool(kept))) => Some(kept),
-            Some(_) => None,
+        let Some(keep) = keep else {
+            return Some(false);
+        };
+        match asks.ask(keep.fits) {
+            Some(Answer::Bool(true)) => {}
+            Some(Answer::Bool(false)) => return Some(false),
+            _ => return None,
+        }
+        let same = keep.same.map(|same| asks.ask(same));
+        if same == Some(Some(Answer::Bool(true))) {
+            return Some(true);
+        }
+        match (asks.ask(keep.restamps), same) {
+            (Some(Answer::Restamps(Restamping::Keeps)), _) => Some(true),
+            (Some(Answer::Restamps(_)), Some(Some(Answer::Bool(false)))) => Some(false),
+            _ => None,
         }
     }
 }

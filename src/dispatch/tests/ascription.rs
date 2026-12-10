@@ -1,5 +1,5 @@
-//! Ascription: `:!` over a value, a declared parameter as one, and a tail chain returning at the
-//! outermost contract — what each retypes a value to, what the run checks, and what the load
+//! Ascription: `:!` over a value, a declared parameter as one, and a call in tail position retyped
+//! at each frame's contract — what each retypes a value to, what the run checks, and what the load
 //! types, settles and refuses; and what the load types exactly because of the retype: an exact
 //! argument a slot does not admit, a call at its callee's return, a nominal type.
 
@@ -163,7 +163,7 @@ fn a_cyclic_value_is_retyped_as_a_plain_one() {
 }
 
 #[test]
-fn a_tail_chain_returns_at_the_outermost_contract() {
+fn a_call_in_tail_position_is_retyped_to_its_callees_return_then_its_frames() {
     let source = format!(
         "{WHICH}\
          LET inner = FN EXPR #(INNER) -> :(LIST OF Number) = #([1])\n\
@@ -182,6 +182,26 @@ fn a_tail_chain_returns_at_the_outermost_contract() {
         "error: :(FN :{} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{} -> Number) (INNER) at <test>:3:28\n  in :(FN :{} -> Number) (OUTER) at <test>:4:7",
         "a miss names the innermost callee"
     );
+}
+
+/// A quantified callee called through a wider type holds its value to its own return at the
+/// solution, then to the wider type's: a closure that satisfied both before the first retype still
+/// satisfies the second after it, whether the callee returns it or its own closure over `Elt`, and
+/// whether a frame asks for it in tail position or not.
+#[test]
+fn a_quantified_callee_called_through_a_wider_type_returns_what_that_type_shows() {
+    for closure in ["FN :{v :Elt} -> Null", "FN :{v :(Number | Str)} -> Null"] {
+        let source = format!(
+            "LET make = (FN FOR ALL #[Elt] :{{x :Elt}} -> :(FN :{{v :Elt}} -> Null) = #(\n  \
+             {closure} = #(null)\n\
+             ))\n\
+             LET shown = (make :! :(FN :{{x :(Number | Str)}} -> :(FN :{{v :(Number | Str)}} -> Null)))\n\
+             LET outer = (FN :{{n :Number}} -> :(FN :{{v :(Number | Str)}} -> Null) = #(shown {{x = n}}))\n\
+             PRINT ((shown {{x = 1}}) {{v = \"s\"}})\n\
+             PRINT ((outer {{n = 1}}) {{v = \"s\"}})"
+        );
+        assert_eq!(run(&source), "null\nnull", "{closure}");
+    }
 }
 
 #[test]

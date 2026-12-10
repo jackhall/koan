@@ -5,8 +5,8 @@
 //! any other local and no coordinate names a member. That only works if the names are readable
 //! statically, so the reader walks the operand's spine back to a declaration that states its
 //! members — a `MODULE` or `GROUP` binder's body, the `SIG` an ascription at the site names, a
-//! `LET` rooted at either, a value or type alias, and a `WITH` pin — and refuses anything else,
-//! naming the ascription the site needs.
+//! `LET` rooted at either, a value or type alias, a `WITH` pin, and a meet, `&`, of those — and
+//! refuses anything else, a union included, naming the ascription the site needs.
 //!
 //! An operand that surfaces a `GROUP` — a group binder, or a `SIG` whose body holds a bodyless
 //! `GROUP` head — surfaces its group too, so the body may write an operator run of its members. A
@@ -34,8 +34,8 @@ use crate::parse::BuiltinShapeId;
 use crate::parse::quantifier_entries;
 use crate::parse::{BinderSurface, BucketKeys, fn_def_binder_bucket, op_def_binder_bucket};
 use crate::parse::{BodyKind, DefinitionKind, Role};
-use crate::parse::{ExpressionPart, KExpression, KeyElement, Mark};
-use crate::symbols::BinderSymbol;
+use crate::parse::{ExpressionPart, KEYWORDS, KExpression, KeyElement, Mark};
+use crate::symbols::{BinderSymbol, KeywordSymbol, StaticName};
 use crate::type_lattice::DeclaredGroup;
 
 use super::super::super::groups::{
@@ -46,9 +46,13 @@ use super::{Builder, body_of, quoted_body};
 use crate::scope::signature::reads_type_parameters;
 use crate::source::SourceRef;
 
-/// What one operand surfaces: its names, in the order the spine gives them, the operator groups
-/// the body may chain under, and its signature's bodyless keyworded heads. The binders pass sorts
-/// the names into layout order, so the reader owes no ordering of its own.
+/// The meet connector, `&`, whose operands a header surfaces together.
+static MEET: StaticName<KeywordSymbol> = crate::static_name!(KeywordSymbol, "&");
+
+/// What one operand surfaces: its names, sorted and each once, the operator groups the body may
+/// chain under, and its signature's bodyless keyworded heads. The binders pass sorts the names
+/// into layout order, so the reader owes no ordering of its own; a meet's operands may each
+/// declare one name, which the block binds once.
 pub(super) struct Surfaced<'x, 'graph> {
     pub names: BumpVec<'x, BinderSymbol>,
     pub groups: BumpVec<'x, &'graph DeclaredGroup<'graph>>,
@@ -113,7 +117,13 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
             .map_err(|()| ShapeError::Unsurfaced {
                 at: self.part_source(level, statement, self.site(level, operand)),
                 site: self.site(level, operand),
-            })
+            })?;
+        // A name two operands of a meet both declare is surfaced once.
+        for names in [&mut out.names, &mut out.quantified] {
+            names.sort_unstable();
+            names.dedup();
+        }
+        Ok(())
     }
 
     /// The names the value `part` denotes, read in the draft at `level` at position `at`.
@@ -192,14 +202,29 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
         spend(fuel)?;
         match part {
             ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node) => {
-                // `<Sig> WITH {…}`: a pin changes no name.
-                if let [pinned, separator, _] = node.parts
-                    && matches!(separator.value, ExpressionPart::Keyword(_))
-                {
-                    return self.type_names(level, at, &pinned.value, ascription, out, fuel);
-                }
+                let keyword = |part: &ExpressionPart<'_>, expected: &StaticName<KeywordSymbol>| matches!(part, ExpressionPart::Keyword(symbol) if *symbol == expected.symbol());
+                let mut names = |part| self.type_names(level, at, part, ascription, out, fuel);
                 match node.parts {
-                    [only] => self.type_names(level, at, &only.value, ascription, out, fuel),
+                    [only] => names(&only.value),
+                    // `<Sig> WITH {…}`: a pin changes no name.
+                    [pinned, with, _] if keyword(&with.value, &KEYWORDS.with) => {
+                        names(&pinned.value)
+                    }
+                    // A meet declares what each operand does.
+                    [left, meet, right] if keyword(&meet.value, &MEET) => {
+                        names(&left.value)?;
+                        names(&right.value)
+                    }
+                    [meet, operands] if keyword(&meet.value, &MEET) => {
+                        let ExpressionPart::ListLiteral(operands) = operands.value else {
+                            return Err(());
+                        };
+                        for operand in operands.iter() {
+                            names(operand.as_part().ok_or(())?)?;
+                        }
+                        Ok(())
+                    }
+                    // A union, or any other connector, declares no one set of names.
                     _ => Err(()),
                 }
             }

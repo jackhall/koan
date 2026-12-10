@@ -330,10 +330,24 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
 
     /// The signature `tree`, a module's content tree, shows at every run, where it fixes one: a
     /// retype's carried type, a frame's module by the signature recorded beside its digest, a
-    /// body's own, which the load types whatever its captures hold.
+    /// body's own, which the load types whatever its captures hold, and a view's own, where the
+    /// load built it.
     pub fn shown(&self, tree: Tree<'o>) -> Option<KType> {
+        // A view the load built shows its own signature; a view's nested module member is its
+        // own view, retyped to the type its slot declares, which pins no more than that view does.
+        let viewed = |view: Tree<'o>| {
+            let viewed = self.facts.viewed(view.identity())??;
+            viewed.built.map(|built| built.view)
+        };
         match tree {
-            Tree::Retyped { carried, .. } => judge::static_of(self.types, carried),
+            Tree::View { .. } => viewed(tree),
+            Tree::Retyped {
+                carried, source, ..
+            } => match source {
+                Tree::View { .. } => viewed(*source),
+                _ => None,
+            }
+            .or_else(|| judge::static_of(self.types, carried)),
             Tree::Digest(_, Some(bare)) => bare.signature,
             Tree::Body { body, .. } => self.facts.signature(body),
             _ => None,

@@ -73,6 +73,22 @@ fn a_view_over_a_nested_module_lays_its_nested_view_at_load() {
     );
 }
 
+/// A nested module whose signature leaves its own parameter unpinned is viewed though its slot's
+/// two sides read alike, and the load lays that view, read through the outer view, at load.
+#[test]
+fn a_member_read_through_a_view_lays_its_nested_view_at_load() {
+    let source = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                  SIG Outer = #[(VAL inner :Counter)]\n\
+                  MODULE ints = ((LET zero = 0))\n\
+                  MODULE outer = ((LET inner = ints))\n\
+                  LET v = (outer :| Outer)\nLET z = v.inner.zero\n";
+    assert_eq!(
+        branch_after(source),
+        0,
+        "the root holds the nested view's types"
+    );
+}
+
 /// A nested module in a record field is viewed too, and the record rebuilt at its slot's type. The
 /// load knows a module a container holds by its type alone, but a slot pinning every parameter
 /// views it alike whatever it is, so the load lays the nested view from types alone.

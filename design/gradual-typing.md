@@ -383,9 +383,7 @@ changes what a reader sees and which overload runs.
 - [Types](../roadmap/types/README.md) — the project's open
   items.
 - [A nested projection](../roadmap/types/nested-projection.md)
-- [A module pinned at its paths however it is held](../roadmap/types/bugfix-omnibus.md#a-module-pinned-at-its-paths-however-it-is-held)
 - [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
-- [A carried union at a contravariant position](../roadmap/types/bugfix-omnibus.md#a-carried-union-at-a-contravariant-position)
 - [A head reading its parameters' types](../roadmap/types/head-parameter-reads.md)
   — a signature's types reading a type member of its own parameters, and
   `TYPE OF` naming a value's type.

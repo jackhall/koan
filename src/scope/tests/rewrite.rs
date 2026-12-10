@@ -487,6 +487,24 @@ USING (m :! Ops) SCOPE (1 @ 2 % 3)",
 }
 
 #[test]
+fn a_meet_s_operands_surface_one_equal_group_together() {
+    let module = "MODULE m = ((OP #(@) OVER Ring = #(left)) (OP #(%) OVER Ring = #(right)))";
+    let source = format!(
+        "{}
+{}
+{module}
+USING (m :! (Ops & Peer)) SCOPE (1 @ 2 % 3)",
+        signature("Ops", "FOLD LEFT", &["@", "%"]),
+        signature("Peer", "FOLD LEFT", &["@", "%"])
+    );
+    shaped(&source, |fixture, shape| {
+        let shape = shape.expect("the program shapes");
+        let block = nested(shape, &shape.body()[3], 3);
+        assert_eq!(tree(&block.body()[0], fixture.symbols), "((1 @ 2) % 3)");
+    });
+}
+
+#[test]
 fn a_group_surfaced_twice_is_held_once_and_a_second_chaining_is_refused() {
     let module = "MODULE m = ((OP #(@) OVER Ring = #(left)) (OP #(%) OVER Ring = #(right)))";
     let nest = |first: &str, second: &str| {

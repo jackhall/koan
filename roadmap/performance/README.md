@@ -69,3 +69,15 @@ as surprises, not scheduled.
   So each time a run cell makes an instance, the domain substitutes the tree
   and reads its operand twice, keeping one half each time. A memo per instance
   in the domain would share the one application between both terms.
+- **A frame returning a union stays live under its tail call.** A call in
+  tail position hops only where the callee's return is the frame's own, or the
+  frame's return re-stamps nothing
+  ([frames, contracts and tails](../../src/program/README.md#frames-contracts-and-tails)),
+  so `EXPR #(START …) -> :(Number | Str)` tail-calling a callee returning
+  `Number` keeps its frame live to retype the result, one cell per entry
+  (`a_mixed_placement_tail_chain_over_invariant_content_holds_flat`). The hop
+  drops nothing where no retype to the frame's return can change a value of
+  the callee's return, but `Restamping` asks it of any value: the question
+  would read the callee's return too, and must still refuse
+  `(LIST OF Number)` into `(LIST OF (Number | Str)) | Null`, whose elements a
+  retype re-stamps.

@@ -25,13 +25,17 @@
 //! at its binder, and so is a `:!` held in place over a
 //! chain of module members rooted at a module binder, pinned at the paths through that chain; any
 //! other value written in place, or read through a record's field, stays at most its signature. A
-//! path written through a binder exact at an application pinning its label reads that pin.
+//! path written through a binder exact at an application pinning its label reads that pin, and one
+//! written through an unannotated binder exact at an application reads its class off that
+//! application, so it is one class with a member read through the binder.
 //!
 //! A path variable reaches a static type only where its class is **reachable**, by the class's
 //! content alone ([`reachable`](Pass::reachable)): a binder on the chain the reading shape reads
 //! through its blocks and builder captures holds, at some member chain, a module of the class's
-//! tree — the leaf binder the tree reads through, a module binder whose content tree it is, or a
-//! member of a module body one holds. A part held in place is reached through blocks alone, since
+//! tree — the leaf binder the tree reads through, a module binder whose content tree it is, a
+//! member of a module body one holds, or, toward a class a binding gives whole, a module member of
+//! a module one holds retyped to a signature, as a read through the header reads it. A part held
+//! in place is reached through blocks alone, since
 //! its held slot is its own activation's. The pass adds no capture for a path, so a static type read
 //! across a callable or module boundary reads each variable whose class is not reachable through
 //! its bounds, and every path variable a use records is located at a path through such a binder,
@@ -271,7 +275,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let entry = held.entry;
         let declared = match entry.root {
-            Root::Binder(binder) => self.declared_root(binder),
+            Root::Binder(binder) => self.declared_root(level, binder),
             Root::Inline { .. } => None,
         };
         let through = declared.and_then(|declared| {
@@ -289,20 +293,44 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         slot.through = true;
     }
 
-    /// The declared type of the value binder `binder`: a parameter's, as its body reads it, or an
-    /// annotated binder's annotation.
-    fn declared_root(&self, binder: Binder) -> Option<Parametric> {
+    /// The declared type of the value binder `binder`, read from the shape at `level`: a
+    /// parameter's, as its body reads it, an annotated binder's annotation, or the application an
+    /// unannotated binder is exactly, pinning every head parameter ([`at_its_paths`]
+    /// (Self::at_its_paths)), so a path written through it is one class with a member read
+    /// through it.
+    fn declared_root(&self, level: usize, binder: Binder) -> Option<Parametric> {
         let shape = self.shape_at(binder.body);
         let slot = binder.slot()?;
         if shape.kind() == ShapeKind::Callable && shape.position_of(slot) == Position::PARAMETER {
             return self.body_type(shape, Part::Parameter(shape.slot_name(slot).symbol()));
         }
-        let annotation = shape.annotation(slot)?;
+        let Some(annotation) = shape.annotation(slot) else {
+            return self.exact_root(level, binder.body, slot);
+        };
         match self.type_cell(shape, shape.site(annotation)) {
             Static::Closed(handle) => Some(handle.into()),
             Static::Rigid { value, .. } => Some(value),
             Static::Unknown => None,
         }
+    }
+
+    /// The application the binder at `slot` of `body`, a shape on the chain of `level`, is
+    /// exactly: a signature or an application of one pinning every head parameter. `None` for any
+    /// other static type.
+    fn exact_root(&self, level: usize, body: Segment, slot: Slot) -> Option<Parametric> {
+        let first = self.chain_root(level);
+        let home = (first..=level)
+            .rev()
+            .find(|at| self.chain[*at].shape.segment() == body)?;
+        let Bound::Type(typed) = self.binder_fact(home, slot) else {
+            return None;
+        };
+        let application = matches!(
+            judge::node_unless_variable(self.types, typed.upper),
+            Some(TypeNode::Signature { .. } | TypeNode::SignatureApply { .. })
+        );
+        (typed.lower == typed.upper && application && !self.leaves_unpinned(typed.upper))
+            .then_some(typed.upper)
     }
 
     /// Resolve the path `shape`'s spelling at `index` of [`BodyShape::spelled`] names, the shape at
@@ -516,11 +544,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         // The signature of the module the root names, or the chain reaches, where the load knows
         // it exactly: the path is then what the run reads off it.
-        let view = match tree {
-            Tree::View { .. } => (self.applying().view_of(tree, site)?)
+        // A view's nested module member is its own view, retyped to the type its slot declares,
+        // which pins no more than that view's own signature does.
+        let viewed = match tree {
+            Tree::View { .. } => Some(tree),
+            Tree::Retyped { source, .. } if matches!(source, Tree::View { .. }) => Some(*source),
+            _ => None,
+        };
+        let view = match viewed {
+            Some(viewed) => (self.applying().view_of(viewed, site)?)
                 .and_then(|viewed| viewed.built)
                 .map(|built| built.view),
-            _ => None,
+            None => None,
         };
         let (resolved, lacks, tree) =
             match (self.classes()).resolved_off(entry, through, (held, exact, view), tree) {
@@ -962,7 +997,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Where the shape at `level` reads a path of `class`, by the class's content: the leaf
     /// binder its tree reads through, where it is one; else the first binder the shape reaches
     /// that holds a module of the class's tree, itself or at a member chain through module bodies
-    /// ([`first_reached`](Self::first_reached)). Each read through an application naming no
+    /// and, where a binding gives the class's tree whole ([`named_through`](Self::named_through)),
+    /// through modules retyped to a signature ([`first_reached`](Self::first_reached)). Each read through an application naming no
     /// path variable. `None` where nothing of the class is known, or no path of it is reachable.
     /// Order-free: whether a class is reachable is what the shape reaches, never which of the
     /// class's paths the walk resolved first. The search is kept per shape and class until
@@ -1034,9 +1070,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         {
             return Some(found);
         }
+        // A module retyped to a signature is stepped through only toward a class a binding gives
+        // whole; any other class read through it is no binder's to locate.
+        let headers = self.named_through(of.resolution.tree);
         self.first_reached(level, identity, &mut |root, tree, tag| {
             let mut read = BumpVec::new_in(self.scratch);
-            let chain = self.member_chain(tree, identity, &mut read)?;
+            let chain = self.member_chain(tree, identity, headers, &mut read)?;
             let found = witness(root, chain)?;
             gathered.push(tag);
             gathered.extend(read);
@@ -1121,40 +1160,59 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The member chain through which `tree`, a module binder's content tree, holds a module of
     /// `identity`'s tree: empty where it is one, else through the value members of a module body
     /// it is, as the body's own units recorded their content trees, each whose record it read
-    /// pushed onto `read`. `None` where it holds none.
+    /// pushed onto `read`, and, where `headers`, through the module members of a module retyped to
+    /// a signature, as a read through the header reads them. `None` where it holds none.
     fn member_chain(
         &self,
         tree: Tree<'o>,
         identity: Identity,
+        headers: bool,
         read: &mut BumpVec<'p, Tag>,
     ) -> Option<&'o [ValueSymbol]> {
         let mut chain = BumpVec::new_in(self.scratch);
-        let mut bodies = BumpVec::new_in(self.scratch);
-        self.member_holding(tree, identity, &mut chain, &mut bodies, read)
+        let mut seen = (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
+        self.member_holding(tree, identity, headers, &mut chain, &mut seen, read)
             .then(|| collect(self.lay, chain.iter().rev().copied()))
     }
 
     /// Whether `tree` holds a module of `identity`'s tree, itself or through a member of a module
-    /// body it is: its member chain pushed onto `chain` innermost first where it does. A body
-    /// already among `bodies` holds nothing more.
+    /// body it is or, where `headers`, of a module retyped to a signature: its member chain pushed
+    /// onto `chain` innermost first where it does. A body or a header already among `seen` holds
+    /// nothing more. A header is stepped through exactly where
+    /// [`held_identities`](Self::held_identities) stepped through it, over the members it kept: it
+    /// recorded every holder [`first_reached`](Self::first_reached) offers, so the two walks agree
+    /// whatever order each takes.
     fn member_holding(
         &self,
         tree: Tree<'o>,
         identity: Identity,
+        headers: bool,
         chain: &mut BumpVec<'_, ValueSymbol>,
-        bodies: &mut BumpVec<'_, Segment>,
+        seen: &mut (BumpVec<'_, Segment>, BumpVec<'_, Identity>),
         read: &mut BumpVec<'p, Tag>,
     ) -> bool {
         if tree.identity() == identity {
             return true;
         }
-        let Tree::Body { body, .. } = tree else {
-            return false;
+        let body = match tree {
+            Tree::Body { body, .. } => body,
+            Tree::Retyped { .. } if headers && !seen.1.contains(&tree.identity()) => {
+                seen.1.push(tree.identity());
+                let members = self.retyped_members.get(&tree.identity()).copied();
+                for (name, member) in members.into_iter().flatten() {
+                    if self.member_holding(*member, identity, headers, chain, seen, read) {
+                        chain.push(*name);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            _ => return false,
         };
-        if bodies.contains(&body) {
+        if seen.0.contains(&body) {
             return false;
         }
-        bodies.push(body);
+        seen.0.push(body);
         let shape = self.shape_at(body);
         for slot in (0..shape.slots()).map(|at| Slot(at as u32)) {
             let BinderSymbol::Value(name) = shape.slot_name(slot) else {
@@ -1167,7 +1225,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 .and_then(|(_, typed)| typed.contents.get(slot))
                 .map(|(_, tree)| *tree);
             if let Some(member) = member
-                && self.member_holding(member, identity, chain, bodies, read)
+                && self.member_holding(member, identity, headers, chain, seen, read)
             {
                 read.push(tag);
                 chain.push(name);
@@ -1266,7 +1324,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ///
     /// A member is read under these pins, and a value the run retypes by its fit, rooted at a
     /// binder, is typed exactly at their application ([`at_its_paths`](Self::at_its_paths)). A
-    /// root `view` names is a view written in place of that tree, its paths over it.
+    /// root `view` names is a view written in place of that tree, its paths over it. A member of a
+    /// binder exact at an application, however the binder holds its module, reads its class off
+    /// that application: the class is reached through the binder's header
+    /// ([`reachable`](Self::reachable)).
     pub(super) fn pinned(
         &mut self,
         level: usize,

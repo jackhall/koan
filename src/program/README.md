@@ -800,6 +800,3 @@ digest tree. The two-program test,
 
 - [A refused program stays loaded](../../roadmap/one-build/refused-programs-stay-loaded.md)
   — a refused load kept, so its shape error renders on demand rather than once.
-- [A tail call keeps every retype](../../roadmap/types/bugfix-omnibus.md#a-tail-call-keeps-every-retype)
-  — each frame retyped to its own return, and a hop only where it drops no
-  retype.

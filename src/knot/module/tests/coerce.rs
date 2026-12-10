@@ -196,10 +196,9 @@ fn a_function_member_is_born_behind_a_barrier() {
 }
 
 #[test]
-fn a_signature_typed_slot_naming_no_member_is_carried() {
-    // A declared signature is closed, so one standing in another's slot names none of the
-    // enclosing signature's parameters unless an application pins one to it. Where none does,
-    // both sides agree and the module is carried.
+fn a_nested_signature_leaving_a_parameter_unpinned_is_viewed() {
+    // `Inner` leaves `Elem` unpinned, so though `inner`'s two sides read alike, `m :| Outer`
+    // views it, its `Elem` behind a carrier of the nested view's own.
     let source = "\
 SIG Inner FOR ALL #[Elem] = #[(VAL v :Elem)]
 SIG Outer FOR ALL #[Carrier] = #[(VAL one :Carrier) (VAL inner :Inner)]
@@ -224,13 +223,51 @@ MODULE m = ((LET Carrier = Number) (LET one = 1) \
                 panic!("`inner` is a module member");
             };
             assert!(
-                ptr::eq(before.node(), after.node()),
-                "a signature naming no carrier carries its module"
+                !ptr::eq(before.node(), after.node()),
+                "a nested signature leaving a parameter unpinned views its module"
             );
-            // The carrier is still made, so the view is opaque; only this slot is untouched.
+            let v = member(fixture, after, "v", types, scratch).concrete_ktype();
+            assert!(
+                types.is_carrier(v),
+                "the nested view seals `v` behind a carrier"
+            );
             assert_ne!(
                 member(fixture, view, "one", types, scratch).concrete_ktype(),
                 KType::NUMBER
+            );
+        })
+    });
+}
+
+#[test]
+fn a_nested_signature_hiding_nothing_is_carried() {
+    // `Named` has no head parameter and names none of `Outer`'s, so both sides agree and the
+    // module is carried as it is.
+    let source = "\
+SIG Named = #[(VAL name :Str)]
+SIG Outer FOR ALL #[Carrier] = #[(VAL one :Carrier) (VAL inner :Named)]
+MODULE m = ((LET Carrier = Number) (LET one = 1) (MODULE inner = ((LET name = \"n\"))))";
+    with_fixture(|fixture| {
+        let lines = fixture.parse(source);
+        let scratch = fixture.scratch();
+        fixture.in_cell(pin, |context| {
+            let types = &fixture.tiers.of(context);
+            let writer = context.writer();
+            let activation = fixture.run(writer, types, &lines, &[]);
+            let m = module(fixture, activation, "m");
+            let outer = declared(fixture, activation, "Outer");
+            let source_inner = member(fixture, m, "inner", types, scratch);
+            let view = ascribe(writer, Value::Knotted(m), outer, None, types, scratch)
+                .unwrap_or_else(|error| panic!("`m` satisfies `Outer`: {error:?}"));
+
+            let (Value::Knotted(before), Value::Knotted(after)) =
+                (source_inner, member(fixture, view, "inner", types, scratch))
+            else {
+                panic!("`inner` is a module member");
+            };
+            assert!(
+                ptr::eq(before.node(), after.node()),
+                "a signature hiding nothing carries its module"
             );
         })
     });
@@ -402,7 +439,8 @@ LET f = (FN :{} -> Number = #(1))";
 #[test]
 fn a_cyclic_data_member_refuses_the_barrier() {
     // A container that is a knot's data node is a knot member, not a container word, so the arm
-    // its declaration takes has nothing to rebuild. Nobody yet rebuilds a cycle through a barrier.
+    // its declaration takes has nothing to rebuild. Rebuilding a cycle across a barrier waits on
+    // `roadmap/types/views-hide-by-type.md`.
     let source = "\
 SIG Bag FOR ALL #[Carrier] = #[(VAL ring :(LIST OF Carrier))]
 MODULE m = ((LET Carrier = Any) (LET ring = [1 spin]) \
@@ -425,6 +463,35 @@ MODULE m = ((LET Carrier = Any) (LET ring = [1 spin]) \
                     }),
                 ),
                 "a cyclic member is nobody's to coerce yet"
+            );
+        })
+    });
+}
+
+#[test]
+fn a_dict_keyed_by_a_hidden_parameter_refuses_the_barrier() {
+    // Nothing rebuilds a key at a carrier, so a raw key would read through the view.
+    let source = "\
+SIG Table FOR ALL #[Carrier] = #[(VAL table :(MAP Carrier -> Number))]
+MODULE m = ((LET Carrier = Number) (LET table = {1: 10, 2: 20}))";
+    with_fixture(|fixture| {
+        let lines = fixture.parse(source);
+        let scratch = fixture.scratch();
+        fixture.in_cell(pin, |context| {
+            let types = &fixture.tiers.of(context);
+            let writer = context.writer();
+            let activation = fixture.run(writer, types, &lines, &[]);
+            let m = module(fixture, activation, "m");
+            let table = declared(fixture, activation, "Table");
+            assert!(
+                matches!(
+                    ascribe(writer, Value::Knotted(m), table, None, types, scratch),
+                    Err(Unascribable::Coercion {
+                        refused: CoercionRefused::Unsupported(_),
+                        ..
+                    }),
+                ),
+                "a dict keyed by a carrier is refused across the barrier"
             );
         })
     });

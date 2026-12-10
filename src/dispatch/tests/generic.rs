@@ -1,6 +1,7 @@
 //! Static types of generic code: lexical variables in a body's static types, intervals, verdicts,
 //! ranking at load, an `EVAL`'s declared type, returns read through a group's intervals, and a
-//! union in a group's parameter: its members tried most specific first, and a tie refused.
+//! union in a group's parameter: its members tried most specific first, and every member that ties
+//! keeping what it contributes.
 
 use crate::memory::Bump;
 use crate::parse::{ExpressionPart, KExpression};
@@ -569,24 +570,92 @@ fn solved(group: &str, slot: &str, value: &str) -> String {
     keyworded
 }
 
+/// Two members of one union neither of which is more specific both keep what they contribute
+/// where one argument admits both, so the union declares and no answer turns on its member order.
 #[test]
-fn a_union_whose_members_tie_refuses_its_declaration() {
-    for slot in ["(Key | Elt)", "(:{a :Elt} | :{b :Key})"] {
-        let refused = solved("#[Elt Key]", slot, "1");
-        assert!(
-            refused.starts_with("load: <test>:1:38: ") && refused.contains("tie in one union"),
-            "{refused}"
-        );
+fn a_union_whose_members_tie_binds_every_member() {
+    for slot in ["(Key | Elt)", "(Elt | Key)"] {
+        assert_eq!(solved("#[Elt Key]", slot, "1"), "[Number, Number]");
     }
-    let function = run(
-        "MODULE m = (LET f = (FN FOR ALL #[Elt Key] :{u :(Elt | Key)} -> :(Elt | Key) = #(u)))",
+    for slot in ["(:{a :Elt} | :{b :Key})", "(:{b :Key} | :{a :Elt})"] {
+        assert_eq!(
+            solved("#[Elt Key]", slot, "{a = 1, b = \"s\"}"),
+            "[Number, Str]"
+        );
+        // A variable nothing reaches takes its bound.
+        assert_eq!(solved("#[Elt Key]", slot, "{a = 1}"), "[Number, Any]");
+    }
+    assert_eq!(
+        run(
+            "MODULE m = (LET f = (FN FOR ALL #[Elt Key] :{u :(Elt | Key)} -> :(Elt | Key) = #(u)))\n\
+             PRINT \"loaded\""
+        ),
+        "loaded"
     );
-    assert!(function.contains("tie in one union"), "{function}");
-    // A pin is solved from both sides, so a union inside one ties under a parameter list too.
-    let pinned = run("SIG Sig FOR ALL #[Pv] = #[(VAL v :Pv)]\n\
-         EXPR FOR ALL #[Elt Key] #(FF f :(FN :{x :(Sig WITH {Pv = (Elt | Key)})} -> Null)) -> Type \
-         = #(Elt)");
-    assert!(pinned.contains("tie in one union"), "{pinned}");
+    // The cost: an argument both members admit binds both, so a call whose other slot bound one
+    // of them below the argument is refused, though binding the other alone would admit it.
+    let refused = run(
+        "EXPR FOR ALL #[Elt Key] #(TWO u :(Elt | Key) AND f :(FN :{x :Key} -> Null)) -> Str = #(\"ok\")\n\
+         LET g = (FN :{x :Str} -> Null = #(null))\n\
+         PRINT (TWO 1 AND g)",
+    );
+    assert!(
+        refused.starts_with("load: <test>:3:7: ")
+            && refused.contains("no overload of `TWO _ AND _`"),
+        "{refused}"
+    );
+    // A variant whose payload holds a tie declares, and a construction binds both parameters.
+    assert_eq!(
+        run(
+            "UNION (Elt Key -> Pair) = #{Either: :(Elt | Key), Nope: Null}\n\
+             PRINT (Pair.Either 1)"
+        ),
+        ":(Either {Elt = Number, Key = Number})(1)"
+    );
+}
+
+/// A carried union at a contravariant position bounds the variable by every member it lies under,
+/// so the solve reads no member order, by keyword and by name alike.
+#[test]
+fn a_carried_union_under_a_parameter_solves_alike_in_either_order() {
+    for (a, b) in [
+        ("(LIST OF Apple)", "(LIST OF Pear)"),
+        ("(LIST OF Number)", "(LIST OF Str)"),
+        ("(LIST OF Bool)", "(LIST OF Str)"),
+    ] {
+        for union in [format!("({a} | {b})"), format!("({b} | {a})")] {
+            let source = format!(
+                "NEWTYPE (Number -> Apple)\n\
+                 NEWTYPE (Number -> Pear)\n\
+                 LET kaa = FN EXPR FOR ALL #[Elt] #(KAA f :(FN :{{x :(LIST OF Elt)}} -> Null)) -> Type = #(Elt)\n\
+                 LET g = (FN :{{x :{union}}} -> Null = #(null))\n\
+                 PRINT (KAA g)\n\
+                 PRINT (kaa {{f = g}})"
+            );
+            assert_eq!(run(&source), "Never\nNever", "{union}");
+        }
+    }
+}
+
+/// A union inside a pin is solved from both sides, and every member keeps what it contributes, so
+/// both variables solve to the pinned point whichever order the union is written in.
+#[test]
+fn a_union_inside_a_pin_solves_every_member() {
+    for union in ["(Elt | Key)", "(Key | Elt)"] {
+        let holder = "SIG Holder FOR ALL #[Item] = #[(VAL v :Item)]\n";
+        let ff = format!(
+            "{holder}EXPR FOR ALL #[Elt Key] #(FF f :(FN :{{x :(Holder WITH {{Item = {union}}})}} -> Null)) -> :(LIST OF Type) = #([Elt, Key])\n\
+             LET g = (FN :{{x :(Holder WITH {{Item = Number}})}} -> Null = #(null))\n\
+             PRINT (FF g)"
+        );
+        assert_eq!(run(&ff), "[Number, Number]", "{union}");
+        let gg = format!(
+            "{holder}EXPR FOR ALL #[Elt Key] #(GG h :(Holder WITH {{Item = {union}}})) -> :(LIST OF Type) = #([Elt, Key])\n\
+             MODULE hm = ((LET v = 1))\n\
+             PRINT (GG (hm :! (Holder WITH {{Item = Number}})))"
+        );
+        assert_eq!(run(&gg), "[Number, Number]", "{union}");
+    }
 }
 
 /// A quantified type too wide for a stored solve refuses the load at its declaration: an expression

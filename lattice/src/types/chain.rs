@@ -62,7 +62,7 @@ use super::digest::{self, ComponentMember, TypeDigest, schema_content_digest};
 use super::handle::{DeclaredType, Handle, KType, Naming, Parametric, TypeHandle, wrap};
 #[cfg(test)]
 use super::kind::KKind;
-use super::node::{ContentKey, DerivedId, Group, NodeSchema, PathClass, Step, TypeNode};
+use super::node::{ContentKey, DerivedId, Group, NodeSchema, PathClass, Step, TypeNode, Variable};
 use super::numbering;
 use super::order::{Dropped, is_subtype_of, unsubsumed};
 use super::record::{Record, map_fields};
@@ -1716,6 +1716,23 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         }
     }
 
+    /// Whether no value inhabits `kt`: `Never`, a record type with a field no value inhabits, a
+    /// union every member of which none does, or a variable whose bound none does — every binding
+    /// of it lies under that bound. A list or dict always holds its empty value, and a carrier or a
+    /// nominal is out of scope, so each answers `false`.
+    pub(super) fn uninhabited(&self, kt: Linked<'t>) -> bool {
+        let node = kt.view();
+        if let Some(variable) = Variable::of(&node) {
+            return self.uninhabited(variable.bound());
+        }
+        match node {
+            TypeNode::Never => true,
+            TypeNode::Record { fields } => fields.values().any(|field| self.uninhabited(field)),
+            TypeNode::Union { members } => members.iter().all(|member| self.uninhabited(member)),
+            _ => false,
+        }
+    }
+
     /// Whether `kt` holds an opaque carrier outside sealed content. A bound holds none, so the
     /// elaborator refuses one there.
     pub fn holds_carrier(&self, kt: KType) -> bool {
@@ -1754,6 +1771,45 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
                     Visit::Skip
                 }
             })
+    }
+
+    /// Whether a value of `declared` can hand out a module typed at a signature, or an application
+    /// of one, that leaves a head parameter of its own unpinned: such a node reached through
+    /// covariant positions alone, a pin among them. A function's parameters and a shape's slots are
+    /// not entered, a variable is never read through its bound, and a signature's members, a
+    /// carrier and a sealed member are closed, as to every walk. What a view asks of a slot whose
+    /// two sides read alike; it builds nothing.
+    pub fn yields_unpinned_signature(
+        &self,
+        scratch: BumpAllocator<'_>,
+        declared: DeclaredType<Parametric>,
+    ) -> bool {
+        let unpinned = |schema: &SigSchema<'_>, pins: Option<&Record<'_, Linked<'_>>>| {
+            (schema.parameters.iter()).any(|(name, _)| {
+                !pins.is_some_and(|pins| pins.iter().any(|(pin, _)| pin.symbol() == name.symbol()))
+            })
+        };
+        visit(
+            scratch,
+            self.enter(declared.raw()),
+            &mut |_, node, context| {
+                if context.variance() == Variance::Contra || Variable::of(node).is_some() {
+                    return Visit::Skip;
+                }
+                let leaves = match *node {
+                    TypeNode::Signature { ref schema, .. } => unpinned(schema, None),
+                    TypeNode::SignatureApply {
+                        signature,
+                        ref pins,
+                    } => match signature.view() {
+                        TypeNode::Signature { ref schema, .. } => unpinned(schema, Some(pins)),
+                        _ => false,
+                    },
+                    _ => return Visit::Descend,
+                };
+                if leaves { Visit::Stop } else { Visit::Descend }
+            },
+        )
     }
 
     /// Whether `kt` reads the head parameter `name`: a `Parameter` of that name, which

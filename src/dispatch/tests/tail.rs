@@ -382,3 +382,81 @@ fn a_frame_parks_only_on_the_frames_it_spawns() {
     assert_eq!(frames, 6);
     assert_eq!(parks, 1 + 4);
 }
+
+/// Each frame owes its own contract, so a call in tail position yields what the same call bound
+/// to a name and returned yields: a hop drops no retype. A call through a function value seen at a
+/// wider type yields the value its own declared return gives, and so does a frame called so whose
+/// body tail-calls a callee of its own return. Run under a debug build, the load's route and the
+/// call's verdict are compared at every tail call.
+#[test]
+fn a_call_in_tail_position_yields_what_it_yields_bound_first() {
+    let inner = "EXPR #(INNER) -> :{x :Number} = #({x = 1, y = 2})\n";
+    let cases = [
+        format!(
+            "{inner}EXPR #(OUTER AS Ty :Type) -> Ty = #(INNER)\n\
+             EXPR #(KEEPS AS Ty :Type) -> Ty = #(\n  LET v = (INNER)\n  v\n)\n\
+             PRINT (OUTER AS Any)\n\
+             PRINT (KEEPS AS Any)"
+        ),
+        "EXPR #(APPLY f :(FN :{} -> Any)) -> Str = #(PRINT (f {}))\n\
+         LET g = (FN :{} -> :{x :Number} = #({x = 1, y = 2}))\n\
+         APPLY g\n\
+         PRINT (g {})"
+            .to_string(),
+        format!(
+            "{inner}LET tails = (FN :{{}} -> :{{x :Number}} = #(INNER))\n\
+             LET ft :(FN :{{}} -> Any) = tails\n\
+             PRINT (ft {{}})"
+        ),
+        "LET deep = (FN :{} -> :{x :Number, y :Number} = #({x = 1, y = 2, z = 3}))\n\
+         LET shown :(FN :{} -> :{x :Number}) = deep\n\
+         LET mid = (FN :{} -> :{x :Number} = #(shown {}))\n\
+         LET top :(FN :{} -> Any) = mid\n\
+         PRINT (top {})"
+            .to_string(),
+        "EXPR #(DEEP) -> :{x :Number, y :Number} = #({x = 1, y = 2, z = 3})\n\
+         EXPR #(MIDDLE) -> :{x :Number} = #(DEEP)\n\
+         EXPR #(OUTER AS Ty :Type) -> Ty = #(MIDDLE)\n\
+         PRINT (OUTER AS Any)"
+            .to_string(),
+    ];
+    let printed = [
+        "{x = 1}\n{x = 1}",
+        "{x = 1}\n{x = 1}",
+        "{x = 1}",
+        "{x = 1}",
+        "{x = 1}",
+    ];
+    for (source, printed) in cases.iter().zip(printed) {
+        assert_eq!(run(source), printed, "in\n{source}");
+    }
+    assert_eq!(
+        run(
+            "EXPR #(INNER) -> :(LIST OF :{x :Number}) = #([{x = 1, y = 2}])\n\
+             EXPR #(OUTER) -> :(LIST OF Any) = #(INNER)\n\
+             PRINT (OUTER)"
+        ),
+        "[{x = 1}]"
+    );
+}
+
+/// A recursion entered through a function value seen at a wider type spends one cell for the
+/// entry frame, which never tails since it owes the wider return's retype, and then holds its cells
+/// constant: the recursion's own returns are one type.
+#[test]
+fn a_recursion_entered_through_a_wider_type_holds_its_cells_constant_however_deep() {
+    let entered = |depth: u32| {
+        let walk = chain(depth);
+        let (defs, _) = walk
+            .rsplit_once("PRINT")
+            .expect("the chain prints its walk");
+        format!(
+            "{defs}LET walk = (FN :{{link :Link}} -> Str = #(WALK link))\n\
+             LET loop :(FN :{{link :Link}} -> Any) = walk\n\
+             PRINT (loop {{link = link{depth}}})"
+        )
+    };
+    let (deep, shallow) = if cfg!(miri) { (3, 2) } else { (10_000, 4) };
+    assert_eq!(peak_of(&entered(deep)), peak_of(&entered(shallow)));
+    assert_eq!(peak_of(&entered(shallow)), peak_walking(shallow) + 1);
+}

@@ -1,4 +1,4 @@
-//! Structural equality: IEEE numbers, nominal identity first, containers gated on related types,
+//! Structural equality: IEEE numbers, tagged values and containers gated on related types,
 //! quotes compared as syntax, functions by identity.
 
 use crate::symbols::BinderSymbol;
@@ -92,7 +92,7 @@ fn containers_compare_contents_only_under_related_types() {
 }
 
 #[test]
-fn a_tagged_value_never_equals_its_payload() {
+fn a_tagged_value_never_equals_its_payload_and_compares_under_related_types() {
     with_fixture(|fixture| {
         let scratch = fixture.scratch();
         fixture.in_cell(pin, |context| {
@@ -113,6 +113,13 @@ fn a_tagged_value_never_equals_its_payload() {
             assert!(
                 !tagged(KType::STR)
                     .equals(&Value::Number(1.0), types, scratch)
+                    .expect("no callable")
+            );
+            // Related types compare their payloads, as containers' do.
+            let either = types.union_of(scratch, &[KType::STR, KType::BOOL]);
+            assert!(
+                tagged(KType::STR)
+                    .equals(&tagged(either), types, scratch)
                     .expect("no callable")
             );
         })

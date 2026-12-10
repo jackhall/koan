@@ -8,15 +8,15 @@ use bumpstorage::{Bump, BumpAllocator};
 use super::raw::RawRegistry;
 use super::raw::order::is_subtype_of;
 use super::raw::substitute::{
-    bound_above, substitute_levels, substitute_paths, substitute_quantified,
+    Side, bound_above, read_through, substitute_paths, substitute_quantified,
 };
 use super::raw::unify::admits;
 use crate::types::chain::TypeChain;
 use crate::types::handle::{Handle, KType, TypeHandle};
-use crate::types::node::{ContentKey, PathClass, Step};
+use crate::types::node::{ContentKey, PathClass, Step, TypeNode};
 use crate::types::render::display_handle;
 use crate::types::schema::{SchemaDraft, SigOrigin};
-use crate::types::unify::Collector;
+use crate::types::unify::{Collector, Interval};
 use crate::types::walk::Variance;
 
 use super::RawSchemes;
@@ -70,6 +70,23 @@ impl<'r> World<'r> {
     }
 }
 
+/// `kt` read as a run reads it: each lexical variable at a level `bindings` binds read through a
+/// point interval at its binding.
+fn at_levels(world: &World<'_>, kt: Handle, bindings: &[Option<Handle>]) -> Handle {
+    read_through(
+        &world.types,
+        world.region,
+        kt,
+        Side::Above,
+        &mut |_, node| match *node {
+            TypeNode::Lexical { level, .. } => {
+                bindings.get(level).copied().flatten().map(Interval::point)
+            }
+            _ => None,
+        },
+    )
+}
+
 #[test]
 fn no_binder_captures_a_lexical_variable() {
     let bump = Bump::new();
@@ -78,9 +95,9 @@ fn no_binder_captures_a_lexical_variable() {
     let elt = world.lexical(0, "Elt", KType::ANY);
     let f = world.function(&["Tee"], "t", tee, elt);
     assert_eq!(
-        substitute_levels(&world.types, world.region, f, &[Some(KType::NUMBER.raw())]),
+        at_levels(&world, f, &[Some(KType::NUMBER.raw())]),
         world.function(&["Tee"], "t", tee, KType::NUMBER.raw()),
-        "a level substitutes under a quantified function",
+        "a level reads through under a quantified function",
     );
     assert_eq!(
         substitute_quantified(&world.types, world.region, f, &[KType::NUMBER.raw()]),
@@ -89,23 +106,13 @@ fn no_binder_captures_a_lexical_variable() {
     );
     let past = world.lexical(1, "Item", KType::ANY);
     assert_eq!(
-        substitute_levels(
-            &world.types,
-            world.region,
-            past,
-            &[Some(KType::NUMBER.raw())]
-        ),
+        at_levels(&world, past, &[Some(KType::NUMBER.raw())]),
         past,
         "a level past the bindings is kept",
     );
     let g = world.function(&["Tee"], "t", elt, past);
     assert_eq!(
-        substitute_levels(
-            &world.types,
-            world.region,
-            g,
-            &[None, Some(KType::NUMBER.raw())]
-        ),
+        at_levels(&world, g, &[None, Some(KType::NUMBER.raw())]),
         world.function(&["Tee"], "t", elt, KType::NUMBER.raw()),
         "a level left unbound keeps its variable beside one bound",
     );

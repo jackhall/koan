@@ -169,10 +169,6 @@ never a bundle — the lattice knows about types and symbols and nothing else.
 - [Recursion over run-time types](../../../roadmap/performance/recursion-over-run-time-types.md)
   — every structural walk, relation and rendering over types as deep as a
   run-time value's carried type.
-- [A carried union at a contravariant position](../../../roadmap/types/bugfix-omnibus.md#a-carried-union-at-a-contravariant-position)
-  — a solve over an argument's union blind to its member order.
-- [A slot type no value inhabits](../../../roadmap/types/bugfix-omnibus.md#a-slot-type-no-value-inhabits)
-  — a slot type no value inhabits, such as `{x :Never}`, left out of the class walk as `Never` is.
 - [The types project's unplanned work](../../../roadmap/types/README.md#unplanned-work)
   — anonymous structural recursion in types, and a singleton static type for
   a type value.

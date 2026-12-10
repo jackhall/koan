@@ -106,8 +106,9 @@ slots is what [priority classes](#priority-classes) are for.
 
 Wherever a solve tries a union's members — a declared union at a covariant
 position, a carried one at a contravariant position, a union inside a pin —
-every most specific member that admits keeps its contributions and the rest are
-rolled back, so no member order enters.
+each member is tried from the same point, the members that keep their
+contributions are chosen by what each admits and how specific it is (below),
+and the rest are rolled back, so no member order enters.
 
 A **declared union** at a covariant position admits a carried member through
 its own members ([`most_determined_first`](unify.rs)): one equal to it, else
@@ -349,11 +350,16 @@ in written order, `FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt)` does not fit
 `PAIR 1 WITH "s"`, while `FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Null) TO y :Elt)`
 fits `#(APPLY f :(FN :{x :Number} -> Null) TO y :Number)`, since a call
 binds `Elt` at or above `Number`. A slot type no value inhabits — `Never`, a
-record type with a field no value inhabits, or a union of such types
-([`TypeChain::uninhabited`](chain.rs)) — stands for no call, so the walk leaves
-its slot out: it solves no variable, and the next class mentioning one solves
-it. `class_at_least` leaves it out alike. A list or dict type holds its empty
-value, so it is inhabited whatever its element. Such a type keeps its shape:
+record type with a field no value inhabits, a union of such types, or a
+variable bounded by one ([`TypeChain::uninhabited`](chain.rs)) — stands for no
+call, so the walk leaves its slot out of the solve: it solves no variable, and
+the next class mentioning one solves it. It must still fit its slot: the class
+admits it apart, in a collector whose solution is dropped, with each variable
+an earlier class fixed read at what it fixed and every other free within its
+bound. Left out entirely, a scheme's slot would admit every such type, and
+*fits* would not be transitive through a scheme to a shape holding one
+([laws](laws.md#fits-is-a-preorder-and-nothing-is-built-from-it)). `class_at_least` reads it alike. A list or dict type holds
+its empty value, so it is inhabited whatever its element. Such a type keeps its shape:
 `{x :Number} & {x :Str}` is `{x :Never}`, not `Never`, since a lower end like
 `{a :Never}` tells the load that the binding is a record type with field `a`.
 

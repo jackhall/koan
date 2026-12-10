@@ -111,6 +111,17 @@ fn at_ends(source: &str) -> [Ran; 2] {
     ENDS.map(|depth| ran(depth, source))
 }
 
+/// `ran` with its scratch peak zeroed, to compare two runs whose warming hops peak differently.
+fn warm(ran: Ran) -> Ran {
+    Ran {
+        tiers: Tiers {
+            scratch_bytes: 0,
+            ..ran.tiers
+        },
+        ..ran
+    }
+}
+
 /// Assert that `counts`, one counter of `what` at each of [`DEPTHS`], grows no faster in depth: the
 /// later hops cost no more than the earlier, whatever the operator run's fixed part.
 fn assert_flat(what: &str, [few, middle, many]: [usize; 3]) {
@@ -218,7 +229,8 @@ const HELPER_LOOP: &str = "EXPR #(PEEK link :Link) -> Str = \
                            EXPR #(COUNTDOWN end :Null) -> Number = #(7)\n\
                            PRINT (COUNTDOWN chain)";
 
-/// `START`, returning `Number | Str`, hopping into the [`INVARIANT`] loop.
+/// `START`, returning `Number | Str` and entering the [`INVARIANT`] loop. A union re-stamps, so
+/// `START`'s frame stays live under the loop to retype its result; the loop's own frames hop.
 const START: &str = "EXPR #(START m :Counter link :Link) -> :(Number | Str) = \
                      #((LET v = (m :| Counter)) (COUNTDOWN m link))\n";
 
@@ -730,13 +742,6 @@ fn a_fresh_loop_over_an_invariant_module_holds_its_agent_tier_flat() {
     // it ends among the first, still warming hops — at the shallow depth — its scratch peaks
     // higher; past them every hop lays the same, so the deeper run peaks no higher.
     assert!(many.tiers.scratch_bytes <= few.tiers.scratch_bytes);
-    let warm = |ran: Ran| Ran {
-        tiers: Tiers {
-            scratch_bytes: 0,
-            ..ran.tiers
-        },
-        ..ran
-    };
     assert_eq!(warm(few), warm(many));
 }
 
@@ -770,13 +775,6 @@ fn a_fresh_loop_calling_a_helper_over_its_link_holds_flat() {
     // Among the first, still warming hops — at the shallow depth — a step's scratch peaks higher;
     // past them every hop lays the same, so the deeper run peaks no higher.
     assert!(many.tiers.scratch_bytes <= few.tiers.scratch_bytes);
-    let warm = |ran: Ran| Ran {
-        tiers: Tiers {
-            scratch_bytes: 0,
-            ..ran.tiers
-        },
-        ..ran
-    };
     assert_eq!(warm(few), warm(many));
 }
 
@@ -786,7 +784,10 @@ fn a_mixed_placement_tail_chain_over_invariant_content_holds_flat() {
     assert_eq!(caching(&source), 2);
     let [few, many] = at_ends(&source);
     assert_eq!(few.printed, "7");
-    assert_eq!(few, many);
+    // `START`'s frame stays live under the loop, so among the first, still warming hops — at the
+    // shallow depth — the scratch peaks higher; past them every hop lays the same.
+    assert!(many.tiers.scratch_bytes <= few.tiers.scratch_bytes);
+    assert_eq!(warm(few), warm(many));
 }
 
 #[test]

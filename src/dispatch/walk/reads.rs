@@ -841,10 +841,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.wrote(level, tag, Wrote::Picks(index));
     }
 
-    /// Record the content tree of the module binder at `slot` of the shape at `level`.
-    pub(super) fn record_content(&mut self, level: usize, slot: Slot, tree: Tree<'o>) {
+    /// Record the content tree of the module binder at `slot` of the shape at `level`, read at
+    /// `site`.
+    pub(super) fn record_content(&mut self, level: usize, slot: Slot, tree: Tree<'o>, site: Site) {
         let tag = self.innermost();
-        let identities = self.held_identities(tree);
+        let identities = self.held_identities(tree, site);
         let index = self.chain[level].contents.len();
         self.chain[level].contents.push((slot, tree, tag));
         self.wrote(level, tag, Wrote::Content(index));
@@ -877,7 +878,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// a holder of each module the tree holds, as a module binder is.
     pub(super) fn record_held(&mut self, level: usize, site: Site, tree: Tree<'o>) {
         let tag = self.innermost();
-        let identities = self.held_identities(tree);
+        let identities = self.held_identities(tree, site);
         let index = self.chain[level].held.len();
         self.chain[level].held.push((site, tree, tag));
         self.wrote(level, tag, Wrote::Held(index));

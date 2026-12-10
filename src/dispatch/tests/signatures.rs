@@ -275,6 +275,28 @@ fn a_quantified_keyworded_member_returns_what_its_declared_shape_returns() {
     );
 }
 
+/// A surfaced head reads only the head parameters its shape names: over a module the load does
+/// not know, `GET` names no `Carrier`, so its head is closed and the load reads its return
+/// exactly, through `:!` and `:|` alike.
+#[test]
+fn a_surfaced_head_reads_only_the_parameters_its_shape_names() {
+    for ascription in [":!", ":|"] {
+        let source = format!(
+            "SIG Viewed FOR ALL #[Carrier] = \
+             #[(VAL zero :Carrier) (EXPR FOR ALL #[Elt] #(GET x :Elt) -> :{{x :Elt}})]\n\
+             MODULE m = ((LET zero = 0) \
+             (EXPR FOR ALL #[Elt] #(GET x :Elt) -> :{{x :Elt, y :Str}} = #({{x = x, y = \"leak\"}})))\n\
+             EXPR #(TRY g :Module) -> Str = #(\n  USING (g {ascription} Viewed) SCOPE (ATTR (GET 1) y)\n)\n\
+             PRINT \"start\"\nPRINT (TRY m)"
+        );
+        assert_eq!(
+            run(&source),
+            "load: <test>:4:29: :{x :Number} has no field y",
+            "{ascription}"
+        );
+    }
+}
+
 #[test]
 fn a_view_over_a_closed_tree_reads_its_picks() {
     // The load sees all of `both`, so it records which of its overloads cover `PICK`, ranked:
@@ -303,4 +325,58 @@ fn a_surfaced_key_through_a_header_reads_its_picks() {
     COVERED.with(|covered| covered.set(0));
     assert_eq!(run(source), "n");
     assert_eq!(COVERED.with(std::cell::Cell::get), 0);
+}
+
+/// A slot type no value inhabits solves no variable, but it must still fit the slot it fills: a
+/// signature over a scheme admits no shape the ground shape below it refuses, keyworded or by name,
+/// and *fits* stays transitive through one.
+#[test]
+fn a_slot_no_value_inhabits_fits_only_the_slots_its_type_fits() {
+    let refused = |source: &str| {
+        let printed = run(source);
+        assert!(
+            printed.contains("which can never satisfy its ascription"),
+            "{printed}"
+        );
+    };
+    let narrow =
+        "SIG Narrow = #[(EXPR #(WRAP _ :(:{a :Number} & :{a :Str}) PURE _ :Number) -> Null)]\n";
+    let plain = "MODULE plain = (EXPR #(WRAP x :Str PURE y :Number) -> Null = #(null))\n";
+    refused(&format!("{narrow}{plain}LET narrow = (plain :! Narrow)\n"));
+    refused(&format!(
+        "{narrow}{plain}\
+         SIG Generic = #[(EXPR FOR ALL #{{Elt: Number}} #(WRAP _ :Str PURE _ :Elt) -> Null)]\n\
+         LET generic = (plain :! Generic)\n\
+         LET narrow = (generic :! Narrow)\n"
+    ));
+    refused(
+        "SIG Generic = #[(VAL wrap :(FN FOR ALL #{Elt: Number} :{x :Str, y :Elt} -> Null))]\n\
+         SIG Narrow = #[(VAL wrap :(FN :{x :(:{a :Number} & :{a :Str}), y :Number} -> Null))]\n\
+         MODULE plain = (LET wrap = (FN :{x :Str, y :Number} -> Null = #(null)))\n\
+         LET generic = (plain :! Generic)\n\
+         LET narrow = (generic :! Narrow)\n",
+    );
+    let chain = "SIG First = #[(EXPR FOR ALL #[Elt] #(PAIR _ :Elt WITH _ :Elt) -> Null)]\n\
+                 SIG Second = #[(EXPR #(PAIR _ :{a :Never} WITH _ :Number) -> Null)]\n\
+                 SIG Third = #[(EXPR FOR ALL #{Var: :{a :Never}} #(PAIR _ :Var WITH _ :Number) -> Null)]\n\
+                 MODULE m = (EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Null = #(null))\n\
+                 LET first = (m :! First)\n";
+    assert_eq!(
+        run(&format!(
+            "{chain}LET third = ((first :! Second) :! Third)\n\
+             LET direct = (first :! Third)\n\
+             PRINT \"loaded\""
+        )),
+        "loaded"
+    );
+    // Two overloads over uninhabited record types rank by their slots as any two do.
+    assert_eq!(
+        run(
+            "EXPR #(PICK x :(:{a :Number} & :{a :Str})) -> Str = #(\"wide\")\n\
+             EXPR #(PICK x :(:{a :Number, b :Number} & :{a :Str, b :Number})) -> Str = #(\"narrow\")\n\
+             LET f = (FN :{p :(:{a :Number, b :Number} & :{a :Str, b :Number})} -> Str = #(PICK p))\n\
+             PRINT \"loaded\""
+        ),
+        "loaded"
+    );
 }

@@ -12,11 +12,12 @@
 //! `Elt = (Number | Str)`. A head that wants one type across slots puts them in separate
 //! [priority classes](super::ranking).
 //!
-//! A declared union is admitted through one member, tried most determined first
-//! ([`most_determined_first`]): among the members that bind, a strictly more specific one
-//! ([`member_at_least`]) first, so the choice never turns on how the union stores its members. Two
-//! members neither of which is more specific, that one argument can both admit, **tie**
-//! ([`tied_members`]); the elaborator refuses a binder holding such a pair.
+//! A declared union is admitted through its members, tried most determined first
+//! ([`most_determined_first`]): a member that binds nothing and admits wins; otherwise every
+//! binding member that admits and that no other admitting member is strictly more specific than
+//! ([`member_at_least`]) keeps its contributions. A carried union at a contravariant position keeps
+//! every admitting member's, so a variable there is bounded by each. No answer turns on how a union
+//! stores its members.
 //!
 //! A construction collects through [`Collector::least`], whose unreached variables are bounded by
 //! `Never` rather than their declared bound: a family is covariant in its parameters, so its least
@@ -61,7 +62,7 @@ use super::tiers::Habitat;
 use super::verdicts::Relation;
 use super::walk::Variance;
 use super::walk::binary::{Arm, Lockstep, lockstep};
-use super::walk::unary::{Context, Visit, rebuild, visit_in};
+use super::walk::unary::{Visit, rebuild, visit_in};
 
 /// Why a carried type does not fill a declared position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,9 +426,9 @@ pub struct Collector<'s, 'run, T = Parametric> {
     /// Each variable's declared bound, recorded off the `Quantified` node when a contribution
     /// reached it.
     bounds: BumpVec<'s, Linked<'run>>,
-    /// Every contribution in arrival order — the cell it landed in and the bound that cell held
-    /// before — so a [`rollback`](Self::rollback) pops exactly what a rejected attempt added.
-    trail: BumpVec<'s, (usize, Variance, Linked<'run>)>,
+    /// Every contribution in arrival order, so a [`rollback`](Self::rollback) pops exactly what a
+    /// rejected attempt added and a [`replay`](Self::replay) lays a kept one again.
+    trail: BumpVec<'s, Contribution<'run>>,
     /// What each [pinned](Self::pin) variable is pinned to.
     pins: BumpVec<'s, Option<Linked<'run>>>,
     /// How some admission read a rigid variable that a binding may change ([`Reasons`]). Never
@@ -441,6 +442,17 @@ pub struct Collector<'s, 'run, T = Parametric> {
     /// offered signature's own unpinned parameters, each beside the bound it was declared under.
     heads: Option<&'s [(Linked<'run>, Linked<'run>)]>,
     takes: PhantomData<T>,
+}
+
+/// One contribution a [`Collector`] took: `carried` reached the `index`-th variable at `variance`
+/// under `bound`, where that cell's bound was `previous` before.
+#[derive(Clone, Copy)]
+pub(super) struct Contribution<'run> {
+    index: usize,
+    variance: Variance,
+    bound: Linked<'run>,
+    carried: Linked<'run>,
+    previous: Linked<'run>,
 }
 
 /// A point in a [`Collector`]'s history, for [`Collector::rollback`].
@@ -534,7 +546,12 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
     /// then stays recorded.
     pub(super) fn rollback(&mut self, mark: Mark) {
         while self.trail.len() > mark.trail {
-            let (index, variance, previous) = self.trail.pop().expect("the trail reaches the mark");
+            let Contribution {
+                index,
+                variance,
+                previous,
+                ..
+            } = self.trail.pop().expect("the trail reaches the mark");
             match variance {
                 Variance::Co => self.lower[index].pop(),
                 Variance::Contra => self.upper[index].pop(),
@@ -545,6 +562,25 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
         self.upper.truncate(mark.cells);
         self.bounds.truncate(mark.cells);
         self.pins.truncate(mark.cells);
+    }
+
+    /// Every contribution taken since `mark`, in arrival order, for a later
+    /// [`replay`](Self::replay) once a [`rollback`](Self::rollback) has forgotten them.
+    pub(super) fn since(&self, mark: Mark) -> BumpVec<'s, Contribution<'run>> {
+        let mut taken = BumpVec::with_capacity_in(self.trail.len() - mark.trail, self.scratch);
+        taken.extend(self.trail[mark.trail..].iter().copied());
+        taken
+    }
+
+    /// Take `contributions` again, in order. A cell a rollback truncated regrows.
+    pub(super) fn replay(
+        &mut self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        contributions: &[Contribution<'run>],
+    ) {
+        for each in contributions {
+            self.contribute(types, each.index, each.bound, each.carried, each.variance);
+        }
     }
 
     /// Pin the `index`-th variable to `to`, as though `to` had reached it at both polarities, and it
@@ -610,7 +646,13 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
         self.rigid_seen |= carried.contains_rigid() || bound.contains_rigid();
         cell.push(carried);
         let previous = std::mem::replace(&mut self.bounds[index], bound);
-        self.trail.push((index, variance, previous));
+        self.trail.push(Contribution {
+            index,
+            variance,
+            bound,
+            carried,
+            previous,
+        });
     }
 
     /// Whether any contribution, lower or upper, reached the `index`-th variable.
@@ -1021,8 +1063,8 @@ pub(super) fn admits<'run, T>(
 /// so `(Elt | Number)` admitting `Number` would bind `Elt` larger than it needs to be. Among the
 /// members that bind, the more specific binds less, so `((LIST OF Elt) | Key)` admitting `[1]`
 /// binds `Elt` to `Number`, not `Key` to the list. Two members neither of which is more specific
-/// that one argument can both admit [tie](self::tied_members), and a binder holding such a pair is
-/// refused where it is declared; any order of the rest gives one answer.
+/// that one argument can both admit each keep their contributions
+/// ([`Admits::admit_one`]).
 pub(super) fn most_determined_first<'s, 'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'s>,
@@ -1091,94 +1133,10 @@ pub(super) fn member_at_least<'run>(
     answer
 }
 
-/// The first two members of a union at a covariant position of `declared` — a binder's parameter,
-/// slot or representation, read under its own group — that **tie**: both name the group, and each
-/// is at least as specific as the other ([`member_at_least`]), or neither is and some type lies
-/// under both read from above. An argument both admit then has no member to prefer, so the solve
-/// would turn on which member is stored first. A contravariant position takes its union whole, and
-/// a nested scheme's group is its own. A pin is solved from both sides, so a union inside one ties
-/// at any position.
-pub(super) fn tied_members<'run>(
-    types: &TypeChain<'run, impl Habitat<'run>>,
-    scratch: BumpAllocator<'_>,
-    declared: Linked<'run>,
-) -> Option<(Linked<'run>, Linked<'run>)> {
-    let mut tied = None;
-    visit_in(scratch, declared, Variance::Co, &mut |_, node, context| {
-        tie_at(types, scratch, node, context, &mut tied)
-    });
-    tied
-}
-
-/// [`tied_members`]'s rule at one node, recording the first tie in `tied`.
-fn tie_at<'run>(
-    types: &TypeChain<'run, impl Habitat<'run>>,
-    scratch: BumpAllocator<'_>,
-    node: &TypeNode<'run, Linked<'run>>,
-    context: &Context,
-    tied: &mut Option<(Linked<'run>, Linked<'run>)>,
-) -> Visit {
-    if node.binds_quantifiers() {
-        return Visit::Skip;
-    }
-    match *node {
-        TypeNode::SignatureApply { pins, .. } => {
-            for pin in pins.values() {
-                let mut at_pin = |_, node: &TypeNode<'run, Linked<'run>>, context: &Context| {
-                    tie_at(types, scratch, node, context, tied)
-                };
-                if visit_in(scratch, pin, Variance::Co, &mut at_pin) {
-                    return Visit::Stop;
-                }
-            }
-            Visit::Skip
-        }
-        TypeNode::Union { members } if context.variance() == Variance::Co => {
-            let mut binding = BumpVec::new_in(scratch);
-            binding.extend((members.iter().copied()).filter(|member| member.contains_quantified()));
-            for (at, a) in binding.iter().enumerate() {
-                if let Some(b) = binding[at + 1..]
-                    .iter()
-                    .find(|b| ties(types, scratch, a, b))
-                {
-                    *tied = Some((*a, *b));
-                    return Visit::Stop;
-                }
-            }
-            Visit::Descend
-        }
-        _ => Visit::Descend,
-    }
-}
-
-/// Whether two members of one declared union tie: see [`tied_members`].
-pub(super) fn ties<'run>(
-    types: &TypeChain<'run, impl Habitat<'run>>,
-    scratch: BumpAllocator<'_>,
-    a: Linked<'run>,
-    b: Linked<'run>,
-) -> bool {
-    let (at_least, at_most) = (
-        member_at_least(types, scratch, a, b),
-        member_at_least(types, scratch, b, a),
-    );
-    match (at_least, at_most) {
-        (true, true) => true,
-        (false, false) => {
-            let (a, b) = (
-                bound_above(types, scratch, a),
-                bound_above(types, scratch, b),
-            );
-            meet_through_variables(types, scratch, a, b) != Handle::NEVER
-        }
-        _ => false,
-    }
-}
-
 /// The collecting [`Lockstep`] instance. It holds the caller's collector so a union's members can
 /// be tried in turn — the declared side's at a covariant position, the carried side's at a
-/// contravariant one — rolling back what a rejected one contributed and keeping the first that
-/// admits.
+/// contravariant one — each from the same point, rolling back what every one contributed and
+/// replaying the contributions of those that keep theirs.
 struct Admits<'c, 's, 'run, T> {
     collector: &'c mut Collector<'s, 'run, T>,
 }
@@ -1191,7 +1149,10 @@ type Recurse<'r, 'run, S> =
 
 impl<'run, T> Admits<'_, '_, 'run, T> {
     /// Whether some member of `declared` admits the one carried type `one`, tried most determined
-    /// first. A rejected member's contributions are rolled back; the admitting member's stay.
+    /// first. A member that binds nothing and admits wins outright. Otherwise every binding member
+    /// is tried from the same point, and every admitting one no other admitting one is strictly
+    /// more specific than ([`member_at_least`]) keeps its contributions, so no answer turns on the
+    /// order the union stores its members in.
     fn admit_one(
         &mut self,
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -1207,20 +1168,39 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
         if dropped {
             self.collector.reasons |= Reasons::CHOSE_MEMBER;
         }
-        for option in order.iter() {
+        let binds = |member: &Linked<'run>| *member != one && member.contains_quantified();
+        for option in order.iter().filter(|member| !binds(member)) {
             let mark = self.collector.mark();
             match recurse(self, option, one, v) {
                 Ok(()) => return true,
                 Err(_) => self.collector.rollback(mark),
             }
         }
-        false
+        let base = self.collector.mark();
+        let mut admitted = BumpVec::new_in(scratch);
+        for option in order.iter().filter(|member| binds(member)) {
+            if recurse(self, option, one, v).is_ok() {
+                admitted.push((*option, self.collector.since(base)));
+            }
+            self.collector.rollback(base);
+        }
+        let beats = |a: Linked<'run>, b: Linked<'run>| {
+            member_at_least(types, scratch, a, b) && !member_at_least(types, scratch, b, a)
+        };
+        for (member, contributions) in admitted.iter() {
+            if !admitted.iter().any(|(other, _)| beats(*other, *member)) {
+                self.collector.replay(types, contributions);
+            }
+        }
+        !admitted.is_empty()
     }
 
     /// Contravariant, the declared side lies under the carried one: every declared member must lie
-    /// under some carried member, an exact match tried first and a rejected choice rolled back —
-    /// except a declared variable, which lies under the carried side whole. Its one upper end is
-    /// the union; a member chosen for it would narrow it to that member alone.
+    /// under some carried member. A declared member the carried side holds by handle lies under it
+    /// with nothing to contribute; otherwise every carried member it lies under keeps its
+    /// contributions, so a variable there is bounded by each and the answer reads no member order.
+    /// A declared variable lies under the carried side whole: its one upper end is the union; a
+    /// member chosen for it would narrow it to that member alone.
     fn under_carried(
         &mut self,
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -1238,20 +1218,22 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
                 recurse(self, one, whole, Variance::Contra)?;
                 continue;
             }
-            let exact = carried.iter().filter(|option| *option == one);
-            let rest = carried.iter().filter(|option| *option != one);
-            let admitted = exact.chain(rest).any(|option| {
-                let mark = self.collector.mark();
-                match recurse(self, one, option, Variance::Contra) {
-                    Ok(()) => true,
-                    Err(_) => {
-                        self.collector.rollback(mark);
-                        false
-                    }
+            if carried.contains(one) {
+                continue;
+            }
+            let base = self.collector.mark();
+            let mut admitted = BumpVec::new_in(scratch);
+            for option in carried {
+                if recurse(self, one, option, Variance::Contra).is_ok() {
+                    admitted.push(self.collector.since(base));
                 }
-            });
-            if !admitted {
+                self.collector.rollback(base);
+            }
+            if admitted.is_empty() {
                 return Err(UnifyFailure::Mismatch);
+            }
+            for contributions in admitted.iter() {
+                self.collector.replay(types, contributions);
             }
         }
         Ok(())

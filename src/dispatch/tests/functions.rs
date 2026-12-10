@@ -94,7 +94,7 @@ fn an_annotated_function_in_a_cycle_is_born_at_its_annotation() {
 }
 
 #[test]
-fn a_tail_chain_through_a_retyped_function_returns_the_outermost_return() {
+fn a_tail_chain_through_a_retyped_function_is_retyped_at_each_frame() {
     let source = "LET inner = (FN :{} -> :(LIST OF Number) = #([1]))\n\
                   EXPR #(WHICH x :(LIST OF Number)) -> Str = #(\"numbers\")\n\
                   EXPR FOR ALL #[Elt] #(WHICH x :Elt) -> Str = #(\"any\")\n\

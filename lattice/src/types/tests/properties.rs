@@ -25,10 +25,9 @@ use super::raw::shape::{keys_equal, shape_classes, shape_of};
 use super::raw::sig_relations::{admits_shape, shape_specificity, sig_fits};
 use super::raw::signatures::{applications, applications_under, is_signature_type};
 use super::raw::substitute::{
-    Side, bound_above, collect_siblings, read_through, substitute_derived, substitute_levels,
-    substitute_parameters, substitute_quantified,
+    Side, bound_above, collect_siblings, read_through, substitute_parameters, substitute_quantified,
 };
-use super::raw::unify::{admits, most_determined_first, ties};
+use super::raw::unify::admits;
 use super::raw::walk::{visit, visit_free_quantified};
 use super::raw::{lattice, order};
 use crate::symbols::{BinderSymbol, TypeSymbol};
@@ -51,12 +50,14 @@ use crate::types::window::{RecursiveGroupWindow, RelativeSchema};
 use bumpstorage::{Bump, BumpAllocator, BumpVec};
 
 use super::generators::{
-    Groups, Placement, Vocabulary, World, admitted_pair_with, arb_admitted_pair, arb_any,
-    arb_any_with, arb_argument_pair, arb_arguments, arb_bounded_head_chain, arb_chain,
-    arb_concrete, arb_fits_chain, arb_function_type, arb_instance_chain, arb_lexical, arb_opaque,
-    arb_ordered_pair, arb_over_head_parameter, arb_own_instance, arb_pinnable, arb_placement,
-    arb_projection, arb_sealed_member, arb_shape_below, arb_shape_pair, arb_shape_type,
-    arb_signature, arb_signature_type, arb_wanted_instance, placed, under_with, with_scratch,
+    Groups, Placement, Vocabulary, World, admitted_pair_with, adopted_with_unions_reversed,
+    arb_admitted_pair, arb_any, arb_any_with, arb_argument_pair, arb_arguments,
+    arb_bounded_head_chain, arb_chain, arb_concrete, arb_fits_chain, arb_function_type,
+    arb_instance_chain, arb_lexical, arb_opaque, arb_ordered_pair, arb_over_head_parameter,
+    arb_own_instance, arb_pinnable, arb_placement, arb_projection, arb_sealed_member,
+    arb_shape_below, arb_shape_pair, arb_shape_type, arb_signature, arb_signature_type,
+    arb_uninhabited_slot_chain, arb_uninhabited_slot_under_a_scheme, arb_wanted_instance, placed,
+    under_with, with_scratch,
 };
 
 thread_local! {
@@ -331,6 +332,43 @@ proptest! {
         prop_assert!(fits(&types, scratch, a, b), "the chain's first step fits");
         prop_assert!(fits(&types, scratch, b, c), "the chain's second step fits");
         prop_assert!(fits(&types, scratch, a, c));
+    }
+}
+
+proptest! {
+    #![proptest_config(binary())]
+
+    /// *Fits* is transitive through a written-order shape whose slot no value inhabits — a record
+    /// type with a field at `Never`, bare, as a list's element or as a dict's value. A slot type no
+    /// value inhabits stands for no call, as `Never` does, so the class walk solves no variable at
+    /// it, though it must still fit its slot.
+    #[test]
+    fn fits_is_transitive_through_an_uninhabited_slot(
+        (a, b, c) in arb_uninhabited_slot_chain(world()),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        prop_assert!(fits(&types, scratch, b, c), "each slot of `c` lies under `b`'s");
+        if fits(&types, scratch, a, b) {
+            prop_assert!(fits(&types, scratch, a, c));
+        }
+    }
+
+    /// *Fits* is transitive through a scheme to a shape whose slot no value inhabits: that slot
+    /// fits the scheme's only where it fits the ground the scheme's variable is bounded by, so the
+    /// walk never reads the scheme as wider than the ground shape below it.
+    #[test]
+    fn fits_is_transitive_through_a_scheme_to_an_uninhabited_slot(
+        (a, b, c) in arb_uninhabited_slot_under_a_scheme(world()),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        prop_assert!(fits(&types, scratch, a, b), "each slot of `b` lies under `a`'s");
+        if fits(&types, scratch, b, c) {
+            prop_assert!(fits(&types, scratch, a, c));
+        }
     }
 }
 
@@ -919,6 +957,29 @@ proptest! {
         }
     }
 
+    /// What a view asks of a slot whose two sides read alike: whether a value of it can hand out a
+    /// module at a signature leaving a head parameter of its own unpinned. A signature with a
+    /// parameter does; a list and a function's return hand out what their part does, and a
+    /// function's parameter hands out nothing.
+    #[test]
+    fn a_type_yields_an_unpinned_signature_through_covariant_positions_alone(
+        t in prop_oneof![concrete(), arb_signature_type(world(), 2)],
+        signature in arb_signature(world(), 2),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let x = world().binders[0];
+        let yields = |kt: KType| types.yields_unpinned_signature(scratch, world().declared(kt.raw()));
+        prop_assert_eq!(yields(types.list(t)), yields(t));
+        prop_assert_eq!(yields(types.function_type(scratch, &[(x, KType::NUMBER)], t)), yields(t));
+        prop_assert!(!yields(types.function_type(scratch, &[(x, t)], KType::NUMBER)));
+        let TypeNode::Signature { schema, .. } = types.node(signature) else {
+            unreachable!("a drawn signature is one");
+        };
+        prop_assert_eq!(yields(signature), !schema.parameters.is_empty());
+    }
+
     #[test]
     fn substitution_of_nothing_is_the_identity(a in one(), b in one()) {
         let (a, b) = (a.raw(), b.raw());
@@ -1044,6 +1105,33 @@ proptest! {
             prop_assert!(order::fits(&types, scratch, offered.raw(), at));
         }
     }
+
+    /// A pin over a union of two of the group's variables solves each where a pin over one alone
+    /// solves it, whichever order the union stores its members in: both members admit the point
+    /// the carried side fixes, neither is more specific, so both keep their contributions.
+    #[test]
+    fn a_pin_over_a_union_of_variables_solves_each_at_the_fit(
+        (signature, name, offered) in arb_pinnable(world()),
+    ) {
+        let world = world();
+        let types = &world.types;
+        let bump = Bump::new();
+        let scratch = &bump;
+        let parameter = BinderSymbol::Type(name);
+        let pinned_at = |pin: Parametric| {
+            types.signature_apply::<Parametric>(scratch, signature, &[(parameter, pin)]).raw()
+        };
+        let alone = solved_over(types, scratch, pinned_at(types.quantified(0, KType::ANY)), offered.raw(), &[KType::ANY]);
+        let both = types.union_of(scratch, &[types.quantified(0, KType::ANY), types.quantified(1, KType::ANY)]);
+        let declared = pinned_at(both);
+        let expected = alone.map(|solved| vec![solved[0], solved[0]]);
+        prop_assert_eq!(solved_over(types, scratch, declared, offered.raw(), &[KType::ANY, KType::ANY]), expected.clone());
+        let region = Bump::new();
+        let there = beside(&world, &region);
+        there.adopt(world.branch(), offered);
+        adopted_with_unions_reversed(&world, &there, scratch, declared);
+        prop_assert_eq!(solved_over(&there, scratch, declared, offered.raw(), &[KType::ANY, KType::ANY]), expected);
+    }
 }
 
 proptest! {
@@ -1075,17 +1163,13 @@ proptest! {
         let (lower, bound) = types.node(at).rigid_lower().zip(types.node(at).rigid_bound())
             .expect("a projection's base is a rigid variable or a projection");
         let binding = join(&types, scratch, lower, meet(&types, scratch, bound, drawn));
-        let substituted = match types.node(at) {
-            TypeNode::Lexical { level, .. } => {
-                let mut bindings = vec![None; level + 1];
-                bindings[level] = Some(binding);
-                substitute_levels(&types, scratch, projection, &bindings)
-            }
-            TypeNode::Derived { .. } => {
-                substitute_derived(&types, scratch, projection, &mut |_| Some(binding.raw()))
-            }
-            _ => panic!("a projection's base is a lexical variable, a derived name or a projection"),
-        };
+        prop_assert!(
+            matches!(types.node(at), TypeNode::Lexical { .. } | TypeNode::Derived { .. }),
+            "a projection's base is a lexical variable, a derived name or a projection",
+        );
+        let substituted = read_through(&types, scratch, projection, Side::Above, &mut |kt, _| {
+            (kt == at).then(|| Interval::point(binding.raw()))
+        });
         let mut piece = Parametric::from(binding);
         for step in steps.iter().rev() {
             piece = types
@@ -1095,6 +1179,37 @@ proptest! {
         prop_assert_eq!(substituted, piece.raw());
         prop_assert!(order::is_subtype_of(&types, scratch, ends_lower.raw(), substituted));
         prop_assert!(order::is_subtype_of(&types, scratch, substituted, ends_bound.raw()));
+    }
+
+    /// A projection read through a point interval its base's bound does not hold reads as its own
+    /// end, and nothing panics: the binding may lack the piece, and the projection's end lies around
+    /// every binding's piece. Where the binding has the piece at every step, it reads as that piece.
+    #[test]
+    fn a_projection_read_past_its_bound_is_its_own_end(
+        projection in arb_projection(world()),
+        drawn in concrete(),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let projection = projection.raw();
+        let TypeNode::Projection { bound: ends_bound, .. } = types.node(projection) else {
+            return Ok(());
+        };
+        let mut steps = Vec::new();
+        let mut at = projection;
+        while let TypeNode::Projection { base, step, .. } = types.node(at) {
+            steps.push(step);
+            at = base;
+        }
+        let read = read_through(&types, scratch, projection, Side::Above, &mut |kt, _| {
+            (kt == at).then(|| Interval::point(drawn.raw()))
+        });
+        let mut piece = Some(Parametric::from(drawn));
+        for step in steps.iter().rev() {
+            piece = piece.and_then(|piece| types.projection(scratch, piece, *step));
+        }
+        prop_assert_eq!(read, piece.map_or(ends_bound.raw(), |piece| piece.raw()));
     }
 
     /// The door's answers are canonical: a projection it answers is over a variable — never over
@@ -2311,13 +2426,13 @@ proptest! {
 proptest! {
     #![proptest_config(strict())]
 
-    /// A union none of whose binding members tie admits a carried type through one member whatever
-    /// order its members are listed in: the order they are tried in turns on specificity, never on
-    /// storage. The members are subterms of a drawn binder that name its own group, and lists of
-    /// them, kept only where they tie with none kept before; each is tried against the drawn type
-    /// and against every member's greatest instance.
+    /// A union admits a carried type alike whatever order its members are stored in: the members
+    /// it keeps turn on specificity, never on storage. The members are subterms of a drawn binder
+    /// that name its own group, and lists of them, ties included; the union over them is solved
+    /// against the drawn type and against every member's greatest instance, once where it was
+    /// built and once in a chain that laid it with its members reversed.
     #[test]
-    fn an_untied_union_admits_through_one_member_in_any_order(
+    fn a_union_admits_alike_in_any_order(
         binder in prop_oneof![
             arb_own_instance(world(), 3, BINDER, Vocabulary::CONCRETE)
                 .prop_map(|(scheme, _)| scheme.raw()),
@@ -2325,13 +2440,14 @@ proptest! {
         ],
         drawn in concrete(),
     ) {
-        let types = registry();
+        let world = world();
+        let types = &world.types;
         let bump = Bump::new();
         let scratch = &bump;
         // Every distinct subterm naming the binder's own group, its positions and what lies in them,
-        // each beside a list of itself; up to three kept that tie with none kept before.
+        // each beside a list of itself; up to three kept.
         let mut subterms: Vec<Handle> = Vec::new();
-        visit(&types, scratch, binder, &mut |kt, node, context| {
+        visit(types, scratch, binder, &mut |kt, node, context| {
             if context.binder_depth() > 1 || (node.binds_quantifiers() && context.binder_depth() > 0) {
                 return Visit::Skip;
             }
@@ -2340,48 +2456,91 @@ proptest! {
             }
             Visit::Descend
         });
-        let mut members: Vec<Handle> = Vec::new();
+        let mut members: Vec<Parametric> = Vec::new();
         for candidate in subterms.iter().flat_map(|kt| [*kt, types.list(*kt)]) {
-            if members.len() < 3
-                && !members.contains(&candidate)
-                && !members.iter().any(|kept| ties(&types, scratch, *kept, candidate))
-            {
-                members.push(candidate);
+            if members.len() < 3 && !members.contains(&wrap(candidate)) {
+                members.push(wrap(candidate));
             }
         }
-        // Only a binder whose group no position names, or whose every pair ties, is left short.
         prop_assume!(members.len() >= 2);
-        let orders: Vec<Vec<Handle>> = match members[..] {
-            [a, b] => vec![vec![a, b], vec![b, a]],
-            [a, b, c] => vec![
-                vec![a, b, c],
-                vec![a, c, b],
-                vec![b, a, c],
-                vec![b, c, a],
-                vec![c, a, b],
-                vec![c, b, a],
-            ],
-            _ => unreachable!("two or three members"),
-        };
+        let union = types.union_of(scratch, &members).raw();
+        prop_assume!(matches!(types.enter(union).view(), TypeNode::Union { .. }));
+        let region = Bump::new();
+        let there = beside(&world, &region);
+        adopted_with_unions_reversed(&world, &there, scratch, union);
         // No value carries `Never`, which every member admits.
         let mut carried = vec![drawn.raw()];
-        carried.extend(members.iter().map(|member| bound_above(&types, scratch, *member)));
+        carried.extend(members.iter().map(|member| bound_above(types, scratch, member.raw())));
         for one in carried.into_iter().filter(|one| *one != KType::NEVER.raw()) {
-            let first = |order: &[Handle]| {
-                most_determined_first(&types, scratch, order, one)
-                    .iter()
-                    .copied()
-                    .find(|member| {
-                        let mut collector = Collector::<Handle>::new(&types, scratch, &[]);
-                        admits(&types, scratch, *member, one, Variance::Co, &mut collector).is_ok()
-                    })
-            };
-            let admitted = first(&orders[0]);
-            for order in &orders[1..] {
-                prop_assert_eq!(first(order), admitted);
-            }
+            there.adopt(world.branch(), wrap::<Parametric>(one));
+            prop_assert_eq!(
+                solved_over(types, scratch, union, one, &[]),
+                solved_over(&there, scratch, union, one, &[]),
+            );
         }
     }
+
+    /// A carried union at a contravariant position solves alike whatever order its members were
+    /// interned in: every member the declared side lies under keeps its contributions, so a
+    /// variable there is bounded by each. The declared side is a function over a group variable,
+    /// bare, in a list or in a record; the carried one a function over a union of the same shape
+    /// over two or three drawn types, solved once where it was built and once in a chain that laid
+    /// its unions reversed.
+    #[test]
+    fn a_carried_union_solves_alike_in_either_interning_order(
+        shape in 0..3u8,
+        drawn in prop::collection::vec(concrete(), 2..4),
+    ) {
+        let world = world();
+        let types = &world.types;
+        let bump = Bump::new();
+        let scratch = &bump;
+        let x = world.binders[0];
+        let shaped = |kt: Parametric| match shape {
+            0 => kt,
+            1 => types.list(kt),
+            _ => types.record(scratch, &[(x, kt)]),
+        };
+        let variable = types.quantified(0, KType::ANY);
+        let declared = types.function_type(scratch, &[(x, shaped(variable))], KType::NULL.into());
+        let options: Vec<Parametric> = drawn.iter().map(|kt| shaped((*kt).into())).collect();
+        let union = types.union_of(scratch, &options);
+        prop_assume!(matches!(types.enter(union.raw()).view(), TypeNode::Union { .. }));
+        let carried = types.function_type(scratch, &[(x, union)], KType::NULL.into());
+        let region = Bump::new();
+        let there = beside(&world, &region);
+        there.adopt(world.branch(), declared);
+        adopted_with_unions_reversed(&world, &there, scratch, carried.raw());
+        prop_assert_eq!(
+            solved_over(types, scratch, declared.raw(), carried.raw(), &[KType::ANY]),
+            solved_over(&there, scratch, declared.raw(), carried.raw(), &[KType::ANY]),
+        );
+    }
+}
+
+/// What `carried` solves `declared`'s variables to, by handle — a union's handle ignores its
+/// member order — or `None` where it admits no solution. Cells past `bounds` are bounded by `Any`.
+fn solved_over<'r>(
+    types: &TypeChain<'r, impl Habitat<'r>>,
+    scratch: BumpAllocator<'_>,
+    declared: Handle,
+    carried: Handle,
+    bounds: &[KType],
+) -> Option<Vec<Handle>> {
+    let mut collector = Collector::<Handle>::new(types, scratch, bounds);
+    admits(
+        types,
+        scratch,
+        declared,
+        carried,
+        Variance::Co,
+        &mut collector,
+    )
+    .ok()?;
+    collector
+        .solve(types)
+        .ok()
+        .map(|solution| solution.to_vec())
 }
 
 proptest! {

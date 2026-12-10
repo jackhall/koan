@@ -21,8 +21,10 @@
 //! a parameter's, a call's the load does not unfold — its exact type stands for it, which says
 //! neither whether the module is a view nor what it is. A nested slot pinning every parameter
 //! views any module alike, so the load lays it from types alone
-//! ([`pinned_view`](view::pinned_view)); one leaving a parameter unpinned is viewed at run, its
-//! carrier keyed on content the load does not see.
+//! ([`pinned_view`](view::pinned_view)); one leaving a parameter unpinned is laid over a module
+//! whose tree the load sees, through the same nested view tree a member read through the view
+//! builds ([`nested_view_tree`](super::super::graph::trees::Apply::nested_view_tree)), and over
+//! any other is viewed at run, its carrier keyed on content the load does not see.
 //!
 //! See [the module design](../../../design/modules.md#the-load-and-the-run).
 
@@ -31,10 +33,10 @@ use crate::elaborate::signature_member;
 use crate::knot::module::coerce::Substitution;
 use crate::knot::module::view::{self, Exposure};
 use crate::memory::{BumpAllocator, BumpVec, collect, resident};
-use crate::scope::{Identity, ShapeError, Site, Store, Tree, hides};
+use crate::scope::{Identity, ShapeError, Site, Store, Tree};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, KType, Members, Parametric, SigSchema, TypeHandle, TypeNode, substitute_carriers,
+    DeclaredType, KType, Members, Parametric, SigSchema, TypeHandle, TypeNode,
     substitute_parameters,
 };
 use crate::values::{Chain, applications};
@@ -248,17 +250,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         sides: Sided<'o>,
         from: bool,
     ) -> DeclaredType<Parametric> {
-        let (types, scratch) = (self.types, self.scratch);
-        if !from {
-            return substitute_parameters(types, scratch, declared, sides.to.bindings);
-        }
-        let read = substitute_parameters(types, scratch, declared, sides.from.bindings);
-        if sides.hidden.is_empty() {
-            return read;
-        }
-        substitute_carriers(types, scratch, read, &mut |carrier| {
-            hides(sides.hidden, carrier)
-        })
+        let (bindings, hidden) = match from {
+            true => (sides.from.bindings, sides.hidden),
+            false => (sides.to.bindings, &[][..]),
+        };
+        view::read_side(self.types, self.scratch, declared, bindings, hidden)
     }
 
     /// Lay each nested module's view a member declared `declared`, carrying `cell`, takes under
@@ -328,8 +324,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Read<'o, Option<(SigSchema<'o>, Sided<'o>, KType)>> {
         let (types, scratch) = (self.types, self.scratch);
         if let Carried::Tree(tree) = module {
-            let operand = self.applying().operand_of(tree, site)?;
-            let nested = view::exposure(operand, dst, src, sides.hidden, types, scratch).ok();
+            let mut applying = self.applying();
+            let viewed = applying.nested_view_tree((dst, src), sides.hidden, tree, site)?;
+            let nested = applying.view_of(viewed, site)?;
             if let Some(nested) = nested
                 && let Some(built) = nested.built
                 && let Some((sig, sided)) = self.sided(&nested)
@@ -615,7 +612,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let key = (declared, sides.from.handle, sides.to.handle);
         let types = self.types;
         let judged = |pass: &Self, src: DeclaredType<Parametric>, dst: DeclaredType<Parametric>| {
-            if judge::same(pass, types, pass.scratch, src, dst) {
+            // A slot that can hand out a module at a signature leaving a parameter of its own
+            // unpinned is viewed, as the coercion walk views it, though its sides read alike.
+            let alike = judge::same(pass, types, pass.scratch, src, dst);
+            if view::carries(types, pass.scratch, alike, dst, true) {
                 return Sides::Alike;
             }
             // A view is laid over a closed tree at a closed application, so its sides hold head

@@ -121,8 +121,7 @@ pub use typed::{
     instance_under, instantiate_quantified, is_subtype_of, join, join_iter, judge_by_class,
     lower_end_outside, meet, outranks, read_through, satisfied_by, scheme_bound_above,
     select_by_class, shape_specificity, sig_fits, solving_slots, substitute_carriers,
-    substitute_derived, substitute_levels, substitute_parameters, substitute_paths,
-    substitute_quantified, tied_members,
+    substitute_parameters, substitute_paths, substitute_quantified,
 };
 pub use unify::{
     Collector, Condition, Interval, MeetOver, Reasons, Report, Reported, Solution, SolveRecord,

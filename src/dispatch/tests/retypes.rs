@@ -133,6 +133,26 @@ proptest! {
         }
     }
 
+    /// A retype is idempotent: a value retyped to a type and retyped to it again renders and
+    /// compares as it did retyped once. A tail hop that drops a retype to the type its callee's
+    /// own retype gave rests on it.
+    #[test]
+    fn a_retype_is_idempotent((desc, value) in retyped()) {
+        let (spelled, ascribed) = (spelled(&desc, &[]), ascribed(&desc, &[]));
+        let source = format!(
+            "{NOMINALS}\nLET once {ascribed} = {value}\nLET twice = (once :! {spelled})\n\
+             PRINT [once]\nPRINT [twice]\nPRINT ([once] == [twice])"
+        );
+        let output = run(&source);
+        let lines: Vec<&str> = output.lines().collect();
+        prop_assert!(
+            lines.len() == 3 && lines[0] == lines[1] && lines[2] == "true",
+            "{}\nin\n{}",
+            output,
+            source
+        );
+    }
+
     /// A quote's code or a type value retyped to a code kind or a kind lies within the static type
     /// the load gives it there, at every retype site.
     #[test]

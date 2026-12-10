@@ -244,8 +244,8 @@ pub enum TypeNode<'run, H: Naming<'run> = Handle> {
     /// it, lying between `lower` and `bound`, and named `name`. `lower` is `Never` for every name
     /// the elaborator reads; a class-by-class walk over static types mints one with a higher lower
     /// end ([`ranking`](super::ranking)). No binder captures it and no solve binds it: a run
-    /// replaces it with the type bound at its level
-    /// ([`substitute_levels`](super::substitute::substitute_levels)).
+    /// reads it through a point interval at the type bound at its level
+    /// ([`read_through`](super::substitute::read_through)).
     ///
     /// Every field is identity: along one chain a level is one name, and the name renders it.
     Lexical {

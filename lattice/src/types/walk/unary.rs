@@ -178,6 +178,11 @@ fn rebuild_at<'run>(
     if let Some(replacement) = rule(kt, &node, context) {
         return replacement;
     }
+    // A projection's base is a lexical variable or a derived name over concrete ends. Only a
+    // reading through intervals replaces one, and that reading answers the projection itself.
+    if let TypeNode::Projection { .. } = node {
+        return kt;
+    }
     let kids = child_list(scratch, &node);
     if kids.is_empty() {
         return kt;
@@ -306,8 +311,8 @@ pub fn children<'run>(
         TypeNode::Quantified { bound, .. }
         | TypeNode::Path { bound, .. }
         | TypeNode::Parameter { bound, .. } => out(bound, false),
-        // A projection's one child is its base: its ends are the pieces of the base's, so a
-        // rebuild of the base rebuilds them.
+        // A projection's one child is its base, which a visit descends to. A rebuild does not: a
+        // reading through intervals answers the projection whole.
         TypeNode::Projection { base, .. } => out(base, false),
         // An application's pins; its signature is closed.
         TypeNode::SignatureApply { pins, .. } => pins.values().for_each(|kt| out(kt, false)),
@@ -379,13 +384,6 @@ fn reassemble<'run>(
             types.derived_node(scratch, term, name, new[0], new[1])
         }
         TypeNode::Parameter { name, .. } => types.parameter(name, new[0]),
-        // The rebuilt base may be a binding, so the door reduces the projection to its piece. A
-        // binding outside the base's bound would lack it: a runtime check no handle type yet
-        // enforces (roadmap/types/bugfix-omnibus.md § A projection's base rebuilt outside its
-        // bound).
-        TypeNode::Projection { step, .. } => types
-            .projection_node(scratch, new[0], step)
-            .expect("every type a projection's base is rebuilt to has its piece"),
         TypeNode::SignatureApply { signature, pins } => {
             let mut values = new.iter();
             let pins = map_fields(scratch, pins.raw(), |_| {
@@ -394,9 +392,11 @@ fn reassemble<'run>(
             types.signature_apply(scratch, signature, &pins)
         }
         TypeNode::SignatureMeet { .. } => types.signature_meet(scratch, new),
-        // No wildcard: [`children`] gives each of these no child, so none is ever rebuilt, and a
-        // new compound variant fails to compile here rather than silently keeping its old handle.
-        TypeNode::Number
+        // No wildcard: [`children`] gives each of these no child, or [`rebuild_at`] returns a
+        // projection before its child, so none is ever rebuilt, and a new compound variant fails
+        // to compile here rather than silently keeping its old handle.
+        TypeNode::Projection { .. }
+        | TypeNode::Number
         | TypeNode::Str
         | TypeNode::Bool
         | TypeNode::Null

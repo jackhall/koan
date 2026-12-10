@@ -150,7 +150,7 @@ plain :! HasLabel
 ```
 
 ```text
-error: <input>:3:1: this value is SIG (other: Number), which can never satisfy its ascription SIG (label: Str)
+error: <input>:3:1: this value is SIG (other: Number), which can never satisfy its ascription SIG (label: Str): SIG (other: Number) has no member label
 ```
 
 The result of an ascription is itself a module, so it binds under a lowercase

@@ -67,6 +67,12 @@ pub enum Tree<'graph> {
     /// body, or a module a frame binds, never a view. The application may be written over names.
     View {
         application: Parametric,
+        /// The type the source was admitted at: `application` for a `:|`, the slot's application
+        /// read on the underlying's side for a nested module member's view.
+        admitted: Parametric,
+        /// The enclosing view's carriers beside what each hides, which the slot's pins may name:
+        /// none for a `:|`.
+        context: &'graph [(KType, KType)],
         source: &'graph Tree<'graph>,
         underlying: &'graph Tree<'graph>,
         identity: Identity,
@@ -357,7 +363,8 @@ impl<'graph> Tree<'graph> {
     /// unknown or the application is written over names.
     pub fn view(
         types: &Chain<'_, '_, '_, '_>,
-        application: Parametric,
+        (application, admitted): (Parametric, Parametric),
+        context: &'graph [(KType, KType)],
         source: &'graph Tree<'graph>,
         underlying: &'graph Tree<'graph>,
         from: Option<KType>,
@@ -374,6 +381,8 @@ impl<'graph> Tree<'graph> {
         let identity = identity.opened(from.is_none() || types.concrete(application).is_none());
         Tree::View {
             application,
+            admitted,
+            context,
             source,
             underlying,
             identity,
@@ -701,12 +710,16 @@ impl fmt::Debug for Tree<'_> {
                 .finish(),
             Tree::View {
                 application,
+                admitted,
+                context,
                 source,
                 underlying,
                 ..
             } => f
                 .debug_struct("View")
                 .field("application", application)
+                .field("admitted", admitted)
+                .field("context", &context.len())
                 .field("source", source)
                 .field("underlying", underlying)
                 .finish(),

@@ -150,3 +150,113 @@ fn the_lower_end_still_refuses_what_the_variant_never_fits() {
         "load: <test>:2:1: this value is at least Some, which can never satisfy its annotation None"
     );
 }
+
+/// Two tagged values compare by their payloads where one's type satisfies the other's, as two
+/// containers do: a declared return stamps the union's parameters on its variant without making
+/// it unequal to the same construction written bare. Two heads, two unrelated applications and a
+/// sealed value against its payload stay unequal.
+#[test]
+fn tagged_values_at_related_applications_compare_by_payload() {
+    assert_eq!(
+        run(
+            "LET half = (FN :{n :Number} -> :(Result {Ok = Number, Error = Str}) = #(Result.Ok (n / 2)))\n\
+             PRINT ((half {n = 20}) == (Result.Ok 10))"
+        ),
+        "true"
+    );
+    let option = "UNION (Elem -> Option) = #{Some: :(LIST OF Elem), None: Null}\n\
+                  LET a :(Option {Elem = Number}) = (Option.Some [])\n\
+                  LET b :(Option {Elem = Str}) = (Option.Some [])\n";
+    assert_eq!(
+        run(&format!("{option}PRINT (a == (Option.Some []))")),
+        "true"
+    );
+    assert_eq!(run(&format!("{option}PRINT (a == b)")), "false");
+    assert_eq!(
+        run("NEWTYPE (Number -> Apple)\nNEWTYPE (Number -> Pear)\nPRINT ((Apple 1) == (Pear 1))"),
+        "false"
+    );
+    assert_eq!(run("PRINT ((Result.Ok 10) == (Result.Error 10))"), "false");
+    assert_eq!(
+        run("SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             MODULE ints = ((LET zero = 0))\n\
+             LET v = (ints :| Counter)\n\
+             PRINT (v.zero == 0)"),
+        "false"
+    );
+}
+
+/// A value built through a family that applies itself is held at a wider application of it, a
+/// bare one among them, and the restamp ends: it compares the two applications by their arguments.
+#[test]
+fn a_recursive_family_is_held_at_other_arguments() {
+    let chain = "UNION (Elem -> Chain) = #{End: Null, Link: :{next :(Elem -> Chain)}}\n";
+    let built = "(Chain.Link {next = (Chain.End null)})";
+    for (held, printed) in [
+        (
+            "(Chain {Elem = Number})",
+            ":(Link {Elem = Number})({next = :(End {Elem = Number})(null)})",
+        ),
+        ("Chain", "Link({next = :(End {Elem = Any})(null)})"),
+        (
+            "(Chain.Link {Elem = Number})",
+            ":(Link {Elem = Number})({next = :(End {Elem = Number})(null)})",
+        ),
+    ] {
+        assert_eq!(
+            run(&format!("{chain}LET c :{held} = {built}\nPRINT c")),
+            printed,
+            "{held}"
+        );
+    }
+    let tree = "(Tree.Node {value = 1, left = (Tree.Leaf null), right = (Tree.Leaf null)})";
+    for (held, printed) in [
+        (
+            "Tree",
+            "Node({left = :(Leaf {Elem = Any})(null), right = :(Leaf {Elem = Any})(null), \
+             value = 1})",
+        ),
+        (
+            "(Tree {Elem = Any})",
+            ":(Node {Elem = Any})({left = :(Leaf {Elem = Any})(null), \
+             right = :(Leaf {Elem = Any})(null), value = 1})",
+        ),
+    ] {
+        assert_eq!(
+            run(&format!("{TREE}\nLET t :{held} = {tree}\nPRINT t")),
+            printed,
+            "{held}"
+        );
+    }
+    assert_eq!(
+        run(
+            "UNION (Key Val -> Chain) = #{End: Null, Link: :{next :(Chain {Key = Key, Val = Val})}}\n\
+             LET c :(Chain {Key = Number, Val = Str}) = (Chain.Link {next = (Chain.End null)})\n\
+             PRINT c"
+        ),
+        ":(Link {Key = Number, Val = Str})({next = :(End {Key = Number, Val = Str})(null)})"
+    );
+    assert_eq!(
+        run(&format!(
+            "{chain}EXPR #(TAKE c :(Number -> Chain)) -> Str = #(\"took\")\n\
+             PRINT (TAKE {built})\n\
+             LET xs :(LIST OF (Number -> Chain)) = [{built}]\nPRINT xs"
+        )),
+        "took\n[:(Link {Elem = Number})({next = :(End {Elem = Number})(null)})]"
+    );
+    assert_eq!(
+        run(
+            "UNION (Elem -> Seq) = #{End: Null, Link: :{value :Elem, next :(Elem -> Seq)}}\n\
+             PRINT (Seq.Link {value = \"a\", next = (Seq.Link {value = 1, next = (Seq.End null)})})"
+        ),
+        ":(Link {Elem = :(Number | Str)})({next = :(Link {Elem = :(Number | Str)})\
+         ({next = :(End {Elem = :(Number | Str)})(null), value = 1}), value = a})"
+    );
+    assert_eq!(
+        run(
+            "UNION (Elem -> Nest) = #{End: Null, Link: :{next :((LIST OF Elem) -> Nest)}}\n\
+             LET n :(Nest {Elem = Number}) = (Nest.Link {next = (Nest.End null)})\nPRINT n"
+        ),
+        ":(Link {Elem = Number})({next = :(End {Elem = :(LIST OF Number)})(null)})"
+    );
+}

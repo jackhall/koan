@@ -23,8 +23,9 @@ Six things a body needs of a name have no bound that says them:
   parameters `:{x :Str}`".
 - **A type the name shares no value with.** No bound says `Elt` is anything
   but `Number`. `EXPR FOR ALL #[Elt] #(x :Elt + y :Elt) -> Str = #("mine")`,
-  written for what the builtin `+` does not take, meets it at `Number`
-  ([the overlap check](bugfix-omnibus.md#the-overlap-check-over-a-parametric-registration)).
+  written for what the builtin `+` does not take, meets it at `Number`, so
+  [the overlap check](../../src/dispatch/README.md#the-overlap-check) refuses
+  it.
 - **A relation between two names of one group.** A bound names no variable
   ([limits](../../design/quantified-types.md#limits)), so a group says
   neither that `Sub` lies under `Super` nor that `Elt` and `Key` are apart:

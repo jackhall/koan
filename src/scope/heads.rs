@@ -498,20 +498,35 @@ fn declared_value(
 /// `lower`'s schemas declares, which *fits* asks for by name. `false` for every other head, a
 /// variable included, whose binding decides it.
 pub fn signature_outside(types: &Chain<'_, '_, '_, '_>, lower: Parametric, asked: KType) -> bool {
+    match types.node(asked) {
+        TypeNode::Record { .. } => offered_declares(types, lower, &|_| true).is_some(),
+        _ => signature_lacked(types, lower, asked).is_some(),
+    }
+}
+
+/// The first member the closed signature `asked` declares, a value slot before a manifest member,
+/// that none of `lower`'s schemas declares: what a refusal by [`signature_outside`] names. `None`
+/// where `asked` is no signature, or `lower` is no signature, application of one or meet of those.
+pub fn signature_lacked(
+    types: &Chain<'_, '_, '_, '_>,
+    lower: Parametric,
+    asked: KType,
+) -> Option<BinderSymbol> {
     let lacks = |declares: &dyn Fn(&SigSchema<'_>) -> bool| {
         offered_declares(types, lower, declares) == Some(false)
     };
-    match types.node(asked) {
-        TypeNode::Record { .. } => offered_declares(types, lower, &|_| true).is_some(),
-        TypeNode::Signature { schema: asked, .. } => {
-            (asked.value_slots.iter())
-                .any(|(name, _)| lacks(&|schema| member(schema.value_slots, *name).is_some()))
-                || (asked.manifest_members.iter()).any(|(name, _)| {
-                    lacks(&|schema| member(schema.manifest_members, *name).is_some())
-                })
-        }
-        _ => false,
-    }
+    let TypeNode::Signature { schema: asked, .. } = types.node(asked) else {
+        return None;
+    };
+    let value = (asked.value_slots.iter())
+        .map(|(name, _)| *name)
+        .find(|name| lacks(&|schema| member(schema.value_slots, *name).is_some()));
+    let manifest = || {
+        (asked.manifest_members.iter())
+            .map(|(name, _)| *name)
+            .find(|name| lacks(&|schema| member(schema.manifest_members, *name).is_some()))
+    };
+    (value.map(BinderSymbol::Value)).or_else(|| manifest().map(BinderSymbol::Type))
 }
 
 /// Whether `ty`, a signature, an application of one or a meet of those, declares no member `name`:

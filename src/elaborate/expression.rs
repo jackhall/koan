@@ -6,9 +6,7 @@
 //! quantified callable's type is a [`Scheme`](crate::type_lattice::Scheme), written only as the
 //! whole type of a signature member ([`Elaborator::part_declared`]). An operand whose value over a
 //! variable can differ from substituting first — a meet, a projection's owner, an application's
-//! head, a `NEEDING` kind — is read concrete. A binder whose parameters, slots or representation
-//! hold a union two of whose members tie ([`tied_members`]) is refused where it is declared: an
-//! argument both admit would solve its group by whichever member is stored first.
+//! head, a `NEEDING` kind — is read concrete.
 
 use std::cell::Cell;
 
@@ -26,7 +24,7 @@ use crate::scope::{
 use crate::symbols::{BinderSymbol, KeywordSymbol, StaticName, TypeSymbol};
 use crate::type_lattice::{
     DeclaredType, DispatchTokenElement, GroupIntern, KType, Parametric, SigOrigin, Step, TypeNode,
-    dense_classes, member, tied_members,
+    dense_classes, member,
 };
 use crate::values::Chain;
 
@@ -999,8 +997,6 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         if !group.names.is_empty() {
             let site = self.reader.shape().site(schema);
             storable(site, group.names.len(), (Width::Parameters, params.len()))?;
-            let params = params.iter().map(|(_, param)| *param);
-            self.untied(site, (&group.names, &group.bounds), params)?;
         }
         let ret = self.part(ret, groups)?;
         Ok(self.types.function_scheme(
@@ -1117,8 +1113,6 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
             let site = self.reader.shape().site(head);
             // Counted as the head's slots, as its author wrote them.
             storable(site, group.names.len(), (Width::Slots, params.len()))?;
-            let params = params.iter().map(|(_, param)| *param);
-            self.untied(site, (&group.names, &group.bounds), params)?;
         }
         let ret = self.part(ret, groups)?;
         Ok(self.types.function_scheme(
@@ -1169,11 +1163,6 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         if !group.names.is_empty() {
             let site = self.reader.shape().site(head);
             storable(site, group.names.len(), (Width::Slots, ranks.len()))?;
-            let slots = elements.iter().filter_map(|element| match element {
-                DispatchTokenElement::Slot(slot) => Some(*slot),
-                DispatchTokenElement::Keyword(_) => None,
-            });
-            self.untied(site, (&group.names, &group.bounds), slots)?;
         }
         let ret = self.part(ret, own)?;
         Ok(self
@@ -1188,22 +1177,6 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                 ret,
             )
             .handle)
-    }
-
-    /// Refuse a binder at `site` one of whose `positions`, read under its own group of `names`
-    /// bounded by `bounds`, holds a union two of whose members tie ([`tied_members`]).
-    pub(super) fn untied(
-        &self,
-        site: Site,
-        (names, bounds): (&[TypeSymbol], &[KType]),
-        positions: impl IntoIterator<Item = Parametric>,
-    ) -> Result<(), Elaboration> {
-        for position in positions {
-            if let Some(members) = tied_members(self.types, self.scratch, position, names, bounds) {
-                return Err(Elaboration::TiedUnion { members, site });
-            }
-        }
-        Ok(())
     }
 
     /// Each `<name> :<Type>` pair of a field list, its type elaborated; a `_` pair or anything

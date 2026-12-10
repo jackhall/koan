@@ -392,9 +392,6 @@ equal content give two types; koan keys it on content, so they give one.
   a module bound from an action as a leaf.
 - [A callee read by a member path or a call's result](../roadmap/one-build/callees-read-by-path.md)
   — a callee read through its head's content tree.
-- [A module pinned at its paths however it is held](../roadmap/types/bugfix-omnibus.md#a-module-pinned-at-its-paths-however-it-is-held)
-  — a member read off a retyped binder, typed through the binder's
-  application.
 - [A module read out of a nominal parameter](../roadmap/one-build/nominal-parameters-traced.md)
   — a path through a record's field.
 - [A view hides by type alone](../roadmap/types/views-hide-by-type.md)

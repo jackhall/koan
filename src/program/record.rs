@@ -23,7 +23,7 @@ use crate::scope::{
 };
 use crate::symbols::{BinderSymbol, SymbolInterner};
 use crate::type_lattice::{DeclaredType, KType, TypeNode, satisfied_by, substitute_quantified};
-use crate::values::{Chain, KeptCell, Retype, TypeTiers, satisfies};
+use crate::values::{Chain, KeptCell, Restamping, Retype, TypeTiers, satisfies};
 
 use super::bundle::{KBirth, KBundle, Within};
 use super::stack::Evaluator;
@@ -139,16 +139,17 @@ pub(super) enum Ending {
 }
 
 /// What the evaluation finishing a frame owes it: a value satisfying `returns`, the frame's
-/// declared return with its own type-parameter solution substituted, retyped to `retype`.
+/// declared return with its own type-parameter solution substituted, retyped to it, then to
+/// `retype`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contract {
     /// The frame's function type, which a miss names; `None` for the frame an `EVAL` runs.
     pub callee: Option<DeclaredType<KType>>,
     pub returns: KType,
-    /// The return the value is retyped to: the outermost frame's in a chain of tail hops, since
-    /// that frame's caller asked for it.
+    /// The return the frame's caller sees, which the value is retyped to after `returns`: the
+    /// frame's own shown return, `returns` itself unless it was called through a wider type.
     pub retype: KType,
-    /// What a retype to `retype` re-stamps the value at, where the load recorded it.
+    /// What a retype to `returns` re-stamps the value at, where the load recorded it.
     pub restamp: Option<Retype>,
     /// Whether the value must satisfy `retype` too: a callee called past the type it shows, where
     /// either is quantified, so the order does not promise the node's return lies under the shown
@@ -208,9 +209,11 @@ impl Contract {
 
 /// Whether a call of a callable of type `callee` — a function type or an expression shape —
 /// returns a type satisfying `returns`, a frame's contract, its group solved to `solution`, so the
-/// evaluation owing the contract can hop to the callee's frame. With no solution, as a call by name
-/// has before its frame solves, a quantified callee keeps nothing. The one answer for every call,
-/// whether the load's walk or the call reads it.
+/// evaluation owing the contract can hop to the callee's frame. The hop drops the frame's retype to
+/// `returns`, so it keeps the contract only where that retype changes nothing the callee's own does
+/// not: the callee's return is `returns` itself, or `returns` re-stamps nothing. With no solution,
+/// as a call by name has before its frame solves, a quantified callee keeps nothing. The one answer
+/// for every call, whether the load's walk or the call reads it.
 pub fn kept(
     types: &Chain<'_, '_, '_, '_>,
     returns: KType,
@@ -230,9 +233,10 @@ pub fn kept(
     };
     // A run-time solution is concrete, and a scheme holds only its own group's variables.
     let ret = substitute_quantified(types, &scratch, ret, solution);
-    types
-        .concrete(ret)
-        .is_some_and(|ret| satisfied_by(types, &scratch, returns, ret))
+    types.concrete(ret).is_some_and(|ret| {
+        satisfied_by(types, &scratch, returns, ret)
+            && (ret == returns || Restamping::of(types, &scratch, returns) == Restamping::Keeps)
+    })
 }
 
 /// How a call reached its callee. A keyworded call's arguments were admitted by the selection that
@@ -418,8 +422,9 @@ impl<'graph> Program<'graph> {
         }
     }
 
-    /// `value` held to `contract`: a value satisfying the contract's return is retyped to its
-    /// `retype`, and anything else is the fault naming the miss.
+    /// `value` held to `contract`: a value satisfying the contract's return is retyped to it, then,
+    /// where the frame was called through a wider type, checked against that type's return where
+    /// the contract asks and retyped to it; anything else is the fault naming the miss.
     pub fn fulfilled<'cell>(
         &self,
         writer: Writer<'cell, '_>,
@@ -428,24 +433,22 @@ impl<'graph> Program<'graph> {
         contract: Contract,
     ) -> Result<KValue<'graph, 'cell>, KFault<'graph, 'cell>> {
         let scratch = Bump::new();
-        let returns = match contract.checked {
-            true if satisfies(contract.returns, &value, types, &scratch) => contract.retype,
-            _ => contract.returns,
-        };
-        if satisfies(returns, &value, types, &scratch) {
-            return Ok(value.retyped_as(
-                writer,
-                contract.retype,
-                contract.restamp,
-                types,
-                &scratch,
-            ));
-        }
-        Err(Fault::Returned {
+        let missed = |value, returns| Fault::Returned {
             callee: contract.callee,
             value,
             returns,
-        })
+        };
+        if !satisfies(contract.returns, &value, types, &scratch) {
+            return Err(missed(value, contract.returns));
+        }
+        let value = value.retyped_as(writer, contract.returns, contract.restamp, types, &scratch);
+        if contract.retype == contract.returns {
+            return Ok(value);
+        }
+        if contract.checked && !satisfies(contract.retype, &value, types, &scratch) {
+            return Err(missed(value, contract.retype));
+        }
+        Ok(value.retyped_as(writer, contract.retype, None, types, &scratch))
     }
 
     /// `value`, bound by `LET <name> <type> = …`, held to `annotation`: a value satisfying it —

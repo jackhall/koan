@@ -255,8 +255,12 @@ declaration lines them up. At each step the declared type read under `from` and
 under `to` — on the underlying's side, each of the view's carriers read as what
 it hides — says what the member is coming from and going to, and **where the two
 agree there is nothing to do** — every slot that names no unpinned parameter,
-save one holding a nested module member whose signature leaves a head
-parameter of its own unpinned, which is viewed outward (below). Where they differ and a side still names
+save, outward, one that can hand out a module at a signature leaving a head
+parameter of its own unpinned, at the slot's own type or any covariant
+position of it (a union's member, a record's field, a list's element, a
+function's return), which is viewed (below). One rule,
+[`carries`](view.rs), decides it for the coercion walk, the rehiding check and
+the load's lay and tree reads alike. Where they differ and a side still names
 a variable — a slot over the member's own `FOR ALL` group — there is no type to
 rebuild the value at, and it is refused. A barrier's
 arguments and result, and a view's keyworded members, go through this one
@@ -291,8 +295,9 @@ Where they differ, the arm is the declared type's:
   view;
 - a union — the member whose source side admits the value, by a rule blind to
   the union's member order: where several admit it, the one naming a parameter
-  the view hides is taken, and two such refuse (`TiedUnion`); a member naming
-  none reads alike either side, so any one of those carries the value as it is.
+  the view hides, or outward handing out a module the view views, is taken,
+  and two such refuse (`TiedUnion`); a member naming none reads alike either
+  side, so any one of those carries the value as it is.
   Then that member's arm;
 - a function type or an expression shape — a **barrier node**
   ([`Coerced`](../README.md#what-a-knot-member-is)) holding the
@@ -335,11 +340,14 @@ Where they differ, the arm is the declared type's:
 Anything else, and any value whose shape does not match the arm its declaration
 took, is a `CoercionRefused` naming what it was.
 
-**Three shapes reach no rebuilding arm**, and the view is refused where it is
+**Some shapes reach no rebuilding arm**, and the view is refused where it is
 built (`Unsupported`): a dict whose key type reads differently on its two
 sides; a cyclic data member, a container that is a knot's data node and so a
-knot member, which the list arm does not open; and a family application over a
-hidden parameter, such as `(Option {Elem = Carrier})`. Each refusal is a
+knot member, which the list arm does not open; a family application over a
+hidden parameter, such as `(Option {Elem = Carrier})`; and, outward, a module
+the view would view held inside a family application, a meet or a quantified
+function's return, such as `(Option {Elem = Counter})` or
+`(Counter & Named)`. Each refusal is a
 run-time stopgap for a barrier made of types alone
 ([a view hides by type alone](../../../roadmap/types/views-hide-by-type.md)).
 
@@ -431,7 +439,5 @@ open a module and call through a barrier are
 
 ## Open work
 
-- [A view whose dict key names a hidden parameter](../../../roadmap/types/bugfix-omnibus.md#a-view-whose-dict-key-names-a-hidden-parameter)
-  — refused where the view is built.
 - [A view hides by type alone](../../../roadmap/types/views-hide-by-type.md)
   — a view's barrier made of its types, with no member rebuilt as the program runs.

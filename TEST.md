@@ -159,7 +159,8 @@ contexts drawn around it, the bare program its oracle.
 The retype law ([`retypes.rs`](src/dispatch/tests/retypes.rs)) retypes a value drawn under a drawn
 type — a dict or a nominal type among them — and a quote's code or a type value under a drawn code
 kind or kind, at each retype site, the evaluator's debug net its oracle: the value lies within the
-static type the load gives it there.
+static type the load gives it there. A retype is idempotent: a drawn value retyped to its type
+again renders and compares as it did, which a tail hop dropping a retype rests on.
 The stored-question laws ([`stored.rs`](src/dispatch/tests/stored.rs)) draw a never-called
 quantified registration and a binding of the unknowns its body reads, each to any closed type,
 `Never`, `Any` and unions included, against a fresh load of the program with the binding declared

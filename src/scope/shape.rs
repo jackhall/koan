@@ -1868,6 +1868,19 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
         let bump = crate::memory::Bump::new();
         let scratch: BumpAllocator<'_> = &bump;
         let above = |ty: Parametric| crate::type_lattice::bound_above(self.types, scratch, ty);
+        // A never-satisfies refusal a signature decided names the member its value's lacks, as a
+        // member read's refusal does.
+        let lacked = |f: &mut fmt::Formatter<'_>, refused: &NeverSatisfied| match refused
+            .lacked(self.types)
+        {
+            Some(member) => write!(
+                f,
+                ": {} has no member {}",
+                display_name(above(refused.value.lower), self.types, self.symbols),
+                name(&member)
+            ),
+            None => Ok(()),
+        };
         let operator = |symbol: &KeywordSymbol| self.symbols.display(symbol.symbol());
         match self.error {
             ShapeError::UnderCall { call, refusal } => {
@@ -2348,7 +2361,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     "this body returns {}, which can never satisfy its declared return {}",
                     body.display(self.types, self.symbols),
                     display_name(returns, self.types, self.symbols)
-                )
+                )?;
+                lacked(f, refused)
             }
             ShapeError::AscriptionNeverSatisfied { refused, .. } => {
                 let (value, ascribed) = refused.worded(self.types, scratch);
@@ -2357,7 +2371,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     "this value is {}, which can never satisfy its ascription {}",
                     value.display(self.types, self.symbols),
                     display_name(ascribed, self.types, self.symbols)
-                )
+                )?;
+                lacked(f, refused)
             }
             ShapeError::ViewReveals { member, .. } => write!(
                 f,
@@ -2372,7 +2387,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     "this value is {}, which can never satisfy its annotation {}",
                     value.display(self.types, self.symbols),
                     display_name(annotated, self.types, self.symbols)
-                )
+                )?;
+                lacked(f, refused)
             }
             ShapeError::CallNeverSatisfied {
                 callee,
@@ -2489,7 +2505,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     "this `EVAL`'s code returns {}, which can never satisfy its declared return {}",
                     code.display(self.types, self.symbols),
                     display_name(returns, self.types, self.symbols)
-                )
+                )?;
+                lacked(f, refused)
             }
             ShapeError::Type { error, .. } => {
                 write!(f, "{}", error.display(self.symbols, self.types))
@@ -2621,6 +2638,14 @@ impl NeverSatisfied {
                 (Shown::Is(self.value.upper.into()), wanted)
             },
         )
+    }
+
+    /// The member the closed signature `wanted` declares that the value's lower end, a signature,
+    /// lacks ([`signature_lacked`](super::heads::signature_lacked)): what a refusal it decided
+    /// names. `None` where it lacks none.
+    pub fn lacked(self, types: &Chain<'_, '_, '_, '_>) -> Option<BinderSymbol> {
+        let wanted = types.concrete(self.wanted)?;
+        super::heads::signature_lacked(types, self.value.lower, wanted)
     }
 
     /// Hand `each` every type it names.

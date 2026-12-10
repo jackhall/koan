@@ -4,8 +4,9 @@
 
 use crate::type_lattice::display_name;
 
+use super::ascription::ends;
 use super::run;
-use super::statics::{interval, loaded};
+use super::statics::{body, interval, let_narrowing, loaded};
 use crate::memory::Bump;
 use crate::values::tests::reading;
 
@@ -176,7 +177,7 @@ fn a_missing_member_and_an_ascription_that_can_never_hold_refuse_the_load() {
     assert_eq!(
         run(&format!("{LABELS}PRINT (plain :! HasLabel)")),
         "load: <test>:4:7: this value is SIG (other: Number), which can never satisfy its \
-         ascription SIG (label: Str)"
+         ascription SIG (label: Str): SIG (other: Number) has no member label"
     );
     assert_eq!(
         run(&format!(
@@ -257,6 +258,31 @@ fn a_module_binder_a_slot_s_signature_asks_more_of_refuses_the_load_uncalled() {
              PRINT (both {{m = ints}})\nPRINT (zeroed {{m = ints}})"
         )),
         "i\n0"
+    );
+}
+
+/// A hold of a module binder at a signature declaring a member no instance of the binder's
+/// signature declares is refused at load, uncalled, naming that member; one some instance can fit
+/// loads, and the call checks it.
+#[test]
+fn a_hold_no_binding_can_fit_refuses_the_load_uncalled() {
+    let counter = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n";
+    assert_eq!(
+        run(&format!(
+            "{counter}SIG Extra = #[(VAL extra :Str)]\n\
+             LET peek = (FN :{{m :Counter}} -> Extra = #(m :! Extra))\nPRINT \"start\""
+        )),
+        "load: <test>:3:42: this value is SIG FOR ALL #{Carrier: Any} (zero: Carrier), which can \
+         never satisfy its ascription SIG (extra: Str): SIG FOR ALL #{Carrier: Any} (zero: \
+         Carrier) has no member extra"
+    );
+    assert_eq!(
+        run(&format!(
+            "{counter}SIG Zeroed = #[(VAL zero :Number)]\n\
+             LET peek = (FN :{{m :Counter}} -> Zeroed = #(m :! Zeroed))\n\
+             MODULE ints = ((LET zero = 0))\nPRINT (peek {{m = ints}}).zero"
+        )),
+        "0"
     );
 }
 
@@ -1051,6 +1077,86 @@ fn a_value_retyped_by_its_fit_at_a_binder_solves_a_pin_over_a_variable() {
     assert_eq!(run(&source), "0\n0\n0\n0\n0\n7\n0\n0");
 }
 
+/// `SIG Outer`, whose `inner` is a `Counter`, and `outer`, a module of it, over [`ECHO`].
+const OUTER: &str = "SIG Outer = #[(VAL inner :Counter)]\n\
+                     MODULE outer = ((LET inner = ints))\n";
+
+/// Each way a body may hold `g :Module` as an `Outer` at a binder `o`, beside what it declares
+/// first: a `:!` held at the binder, an annotated `LET`, and a call returning `Outer`.
+const HELD_AS_OUTER: [(&str, &str); 3] = [
+    ("", "(LET o = (g :! Outer))"),
+    ("", "(LET o :Outer = g)"),
+    (
+        "EXPR #(MAKE g :Module) -> Outer = #(g)\n",
+        "(LET o = (MAKE g))",
+    ),
+];
+
+/// A member of a binder exact at an application reads its class off that application, as a
+/// parameter's does, however the binder holds the module: `ECHO` solves its carrier at load, in
+/// the body or a callable capturing the binder, and a path written through the binder is one
+/// class with the member read.
+#[test]
+fn a_member_of_a_binder_exact_at_an_application_reads_its_paths_however_it_is_held() {
+    for (declared, held) in HELD_AS_OUTER {
+        let source = format!(
+            "{ECHO}{OUTER}{declared}LET go = FN EXPR #(GO g :Module) -> Number = #(\n  \
+             {held}\n  (LET r = (ECHO o.inner))\n  r\n)\nPRINT (GO outer)"
+        );
+        assert_eq!(run(&source), "0", "{held}");
+        loaded(&source, |program| {
+            let go = body(program, program.shape(), "go");
+            assert_eq!(let_narrowing(program, go, "r"), "selected", "{held}");
+        });
+        // The written path and the member read name one class.
+        let written = format!(
+            "{ECHO}{OUTER}{declared}\
+             EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n\
+             LET go = FN EXPR #(GO g :Module) -> Number = #(\n  {held}\n  \
+             (LET w :(o.inner.Carrier) = o.inner.zero)\n  (LET z = o.inner.zero)\n  \
+             (SAME w AND z)\n)\nPRINT (GO outer)"
+        );
+        assert_eq!(run(&written), "0", "{held}");
+        loaded(&written, |program| {
+            let go = body(program, program.shape(), "go");
+            assert_eq!(ends(program, go, "w"), ends(program, go, "z"), "{held}");
+        });
+    }
+    // A callable capturing the binder reads it alike.
+    let captured = format!(
+        "{ECHO}{OUTER}EXPR #(GO g :Module) -> Number = #(\n  (LET o = (g :! Outer))\n  \
+         (LET f = (FN :{{}} -> Number = #(ECHO o.inner)))\n  (f {{}})\n)\nPRINT (GO outer)"
+    );
+    assert_eq!(run(&captured), "0");
+    // Through a chain of members, and through an application pinning no parameter its member
+    // reads.
+    let chained = format!(
+        "{ECHO}{OUTER}SIG Outer2 = #[(VAL mid :Outer)]\nMODULE outer2 = ((LET mid = outer))\n\
+         SIG OuterP FOR ALL #[Elem] = #[(VAL inner :Counter)]\n\
+         EXPR #(MID g :Module) -> Number = #((LET o = (g :! Outer2)) (ECHO o.mid.inner))\n\
+         EXPR #(UNPINNED g :Module) -> Number = #((LET o = (g :! OuterP)) (ECHO o.inner))\n\
+         PRINT (MID outer2)\nPRINT (UNPINNED outer)"
+    );
+    assert_eq!(run(&chained), "0\n0");
+}
+
+/// A module read out of a record's field, or held in place with no binder, has no binder to read
+/// its paths through: its member stays at most its signature, and `ECHO` is refused at load.
+#[test]
+fn a_member_of_a_module_no_binder_holds_stays_at_most_its_signature() {
+    for go in [
+        "EXPR #(GO b :{g :(Module | Number)}) -> Number = #(\n  (LET g = b.g)\n  \
+         (LET o = (g :! Outer))\n  (ECHO o.inner)\n)\nPRINT (GO {g = outer})",
+        "EXPR #(GO g :Module) -> Number = #(ECHO (g :! Outer).inner)\nPRINT (GO outer)",
+    ] {
+        let refused = run(&format!("{ECHO}{OUTER}{go}"));
+        assert!(
+            refused.starts_with("load:") && refused.contains("no overload of `ECHO _`"),
+            "{refused}"
+        );
+    }
+}
+
 /// A binder pinned in its own unit is read from a callable born after it, at every call of the
 /// body: each walk reaches its path's class alike.
 #[test]
@@ -1629,9 +1735,158 @@ fn a_member_read_through_a_signature_bound_lies_under_the_bound_s_member() {
 /// A type path through a view's nested module member names the member the nested view hides, as
 /// a binder holding the nested view does.
 #[test]
-#[ignore = "the load reads no member through a view's tree: roadmap one-build/opaque-views-nested-at-load"]
 fn a_path_through_a_nested_view_names_its_hidden_member() {
+    crate::scope::RIGID_AT_RUN.with(|count| count.set(0));
     assert_eq!(run(&format!("{NESTED}PRINT v.inner.Extra")), "Extra");
     let annotated = format!("{NESTED}LET t :(v.inner.Extra) = v.inner.two\nPRINT t");
     assert_eq!(run(&annotated), "Extra(s)");
+    assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
+}
+
+/// A slot is viewed wherever, read on the view's side, a value of it can hand out a module at a
+/// signature leaving a parameter of its own unpinned: through a pin, a union, a record's field and
+/// a function's return. A re-view narrowing a function's parameter reveals nothing, since a value
+/// crosses a parameter inward. A slot of that kind no rebuilding arm takes — a family
+/// application, a meet, a quantified function's return — is refused where the view is built.
+#[test]
+fn a_view_views_each_module_a_slot_hands_out() {
+    let counter = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                   MODULE ints = ((LET zero = 0))\n";
+    let viewed = [
+        "SIG Box FOR ALL #[Elem] = #[(VAL item :Elem)]\nMODULE box = ((LET item = ints))\n\
+         PRINT (box :| (Box WITH {Elem = Counter})).item.zero",
+        "SIG Named = #[(VAL name :Str)]\nSIG Holds = #[(VAL inner :(Named | Counter))]\n\
+         MODULE h = ((LET inner = ints))\nPRINT (h :| Holds).inner.zero",
+        "SIG Many = #[(VAL rec :{c :Counter, n :Number})]\n\
+         MODULE m = ((LET rec = {c = ints, n = 1}))\nPRINT (m :| Many).rec.c.zero",
+        "SIG Wide = #[(VAL f :(FN :{x :Counter} -> Counter))]\n\
+         SIG Narrow = #[(VAL f :(FN :{x :(Counter WITH {Carrier = Number})} -> Counter))]\n\
+         MODULE m = ((LET f = (FN :{x :Counter} -> Counter = #(x))))\n\
+         LET v = (m :| Wide)\nLET w = (v :| Narrow)\nPRINT (w.f {x = ints}).zero",
+    ];
+    for program in viewed {
+        assert_eq!(
+            run(&format!("{counter}{program}")),
+            "Carrier(0)",
+            "{program}"
+        );
+    }
+    let refused = [
+        "UNION (Elem -> Option) = #{Some: Elem, None: Null}\n\
+         SIG Maybe = #[(VAL found :(Option {Elem = Counter}))]\n\
+         MODULE m = ((LET found = (Option.Some ints)))\nPRINT (m :| Maybe).found",
+        "SIG Named = #[(VAL name :Str)]\nSIG Outer = #[(VAL inner :(Counter & Named))]\n\
+         MODULE both = ((LET zero = 0) (LET name = \"b\"))\n\
+         MODULE outer = ((LET inner = both))\nPRINT (outer :| Outer).inner.zero",
+        "SIG Pairer = #[(VAL pair :(FN FOR ALL #[Elt] :{x :Elt} -> :{got :Elt, c :Counter}))]\n\
+         MODULE p = ((LET pair = (FN FOR ALL #[Elt] :{x :Elt} -> :{got :Elt, c :Counter} = \
+         #({got = x, c = ints}))))\nLET v = (p :| Pairer)\nPRINT (v.pair {x = 1}).c.zero",
+    ];
+    for program in refused {
+        let printed = run(&format!("{counter}{program}"));
+        assert!(
+            printed.starts_with("error:")
+                && printed.contains("nothing carries a value of its shape across the view"),
+            "{program}: {printed}"
+        );
+    }
+}
+
+/// A view whose dict key names a hidden parameter is refused where the view is built, at run, so
+/// a raw key never reads through it; a view that hides nothing carries the dict as it is.
+#[test]
+fn a_view_over_a_dict_keyed_by_a_hidden_parameter_is_refused() {
+    let table = "SIG Table FOR ALL #[Carrier] = \
+                 #[(VAL table :(MAP Carrier -> Number)) (VAL k :Carrier)]\n\
+                 MODULE m = ((LET Carrier = Number) (LET table = {1: 10, 2: 20}) (LET k = 1))\n";
+    let printed = run(&format!(
+        "PRINT \"start\"\n{table}LET v = (m :| Table)\n\
+         LET peek = (FN :{{d :(MAP Any -> Number)}} -> Str = #(PRINT (d 1)))\n\
+         PRINT v.table\npeek {{d = v.table}}\nPRINT (v.table v.k)"
+    ));
+    assert!(
+        printed.starts_with("start\nerror:")
+            && printed.contains(
+                "member table cannot take its view's type: nothing carries a value of its shape \
+                 across the view"
+            ),
+        "{printed}"
+    );
+    for shown in ["(m :! Table)", "(m :| (Table WITH {Carrier = Number}))"] {
+        assert_eq!(
+            run(&format!("{table}PRINT {shown}.table")).trim(),
+            "{1: 10, 2: 20}",
+            "{shown}"
+        );
+    }
+}
+
+/// `Counter`, `ECHO`, and `Outer`, whose `inner` is a `Counter` it pins nothing of.
+const SEALED_INNER: &str = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                            MODULE ints = ((LET zero = 0))\n\
+                            EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = \
+                            #(elem.zero)\n\
+                            SIG Outer = #[(VAL inner :Counter)]\n\
+                            MODULE outer = ((LET inner = ints))\n";
+
+/// A view views a nested module whose signature leaves a head parameter of its own unpinned,
+/// though its slot names none of the view's: the member is sealed behind the nested view's
+/// carrier, through a binder, written in place or returned by a function member, and a re-view
+/// that would unseal it reveals it. No rigid fact reaches the run.
+#[test]
+fn a_view_seals_a_nested_member_its_signature_leaves_unpinned() {
+    crate::scope::RIGID_AT_RUN.with(|count| count.set(0));
+    let via = |returns: &str, body: &str, call: &str| {
+        run(&format!(
+            "{SEALED_INNER}EXPR #(VIA o :Outer) -> {returns} = #(\n  {body}\n)\n\
+             PRINT \"start\"\n{call}"
+        ))
+    };
+    // Refused where the call binds `o`: `VIA` returns the nested view's carrier.
+    let refused = via(
+        "Number",
+        "(LET i = o.inner)\n  (ECHO i)",
+        "PRINT (VIA (outer :| Outer))",
+    );
+    assert!(
+        refused.starts_with("start\nerror:")
+            && refused.contains("returned Carrier, which does not satisfy Number"),
+        "{refused}"
+    );
+    for body in [
+        "(LET i = o.inner)\n  (PRINT (ECHO i))",
+        "(PRINT (ECHO o.inner))",
+    ] {
+        assert_eq!(
+            via("Str", body, "VIA (outer :| Outer)"),
+            "start\nCarrier(0)",
+            "{body}"
+        );
+    }
+    assert_eq!(
+        run(&format!("{SEALED_INNER}PRINT (outer :| Outer).inner.zero")),
+        "Carrier(0)"
+    );
+    let maker = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                 SIG Maker = #[(VAL make :(FN :{} -> Counter))]\n\
+                 MODULE ints = ((LET zero = 0))\n\
+                 MODULE mk = ((LET make = (FN :{} -> Counter = #(ints))))\n\
+                 LET v = (mk :| Maker)\nPRINT (v.make {}).zero";
+    assert_eq!(
+        run(maker),
+        "Carrier(0)",
+        "a module a function member returns"
+    );
+    let shown = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                 SIG Outer = #[(VAL inner :Counter)]\n\
+                 SIG Shown = #[(VAL inner :(Counter WITH {Carrier = Any}))]\n\
+                 MODULE ints = ((LET zero = 0))\n\
+                 MODULE outer = ((LET inner = ints))\n\
+                 LET v = (outer :| Outer)\nLET w = (v :| Shown)\nPRINT w.inner.zero";
+    assert_eq!(
+        run(shown),
+        "load: <test>:7:9: this view shows `inner` where its source hides it: a view of a view \
+         must hide again everything its source hides"
+    );
+    assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
 }

@@ -7,7 +7,7 @@
 use proptest::prelude::*;
 
 use super::super::walk::unnarrowed;
-use super::generate::{TIED, dispatched};
+use super::generate::dispatched;
 use super::run;
 
 proptest! {
@@ -23,8 +23,6 @@ proptest! {
     fn static_narrowing_is_transparent(program in dispatched()) {
         let rendered = program.render();
         let narrowed = run(&rendered.source);
-        // A registration whose union ties is refused where it is declared: no use to compare.
-        prop_assume!(!narrowed.contains(TIED), "{}", narrowed);
         let whole = unnarrowed(|| run(&rendered.source));
         let framed = narrowed.starts_with(&format!("error: {}: ", rendered.use_at));
         if !narrowed.starts_with("load: ") && !framed {

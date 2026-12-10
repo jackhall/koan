@@ -215,10 +215,14 @@ call, it fixes a variable at that type in the first class mentioning one, and a
 later class refuses the other side's rigid variable against it, so where a
 written-order shape `b` holds that slot, `a` may fit `b` and `b` fit `c` while
 `a` does not fit `c`. So a slot type no value inhabits — `Never`, a record type
-with such a field, a union of such types — stands for no call, and the walk
-leaves its slot out ([priority classes](solving.md#priority-classes)). The type
-keeps its shape:
-canonicalized to `Never`, a lower end like `{a :Never}` could not tell the load
+with such a field, a union of such types, a variable bounded by one — stands
+for no call, and the walk solves no variable at it
+([priority classes](solving.md#priority-classes)). Left out of the walk
+entirely, it would break transitivity the other way: a scheme `b` would
+admit it at any slot, where a ground shape `a` that fits `b` refuses it, so
+`b` would fit `c` while `a` does not. So it must still fit its slot, read with
+what the earlier classes fixed and every other variable free within its bound.
+The type keeps its shape: canonicalized to `Never`, a lower end like `{a :Never}` could not tell the load
 that the binding is a record type with field `a`.
 
 **What breaks when something is built from it.**
@@ -244,7 +248,9 @@ only values sealed under the view.
 **What enforces it.** `fits_is_reflexive`, `fits_is_transitive`,
 `fits_is_transitive_through_a_bounded_head_parameter`,
 `fits_is_transitive_through_an_instance`,
-`fits_is_transitive_through_an_uninhabited_slot`, `fits_contains_the_order`,
+`fits_is_transitive_through_an_uninhabited_slot`,
+`fits_is_transitive_through_a_scheme_to_an_uninhabited_slot`,
+`fits_contains_the_order`,
 `fits_bounds_the_signature_meet`, and, for
 [`instance_under`](relations.md#quantified-binders),
 `an_instance_exists_where_its_scheme_fits`,
@@ -276,10 +282,11 @@ variable for the next, it says so with a
 [priority class](solving.md#priority-classes).
 
 A union's members are another order the solve must not read. Wherever a solve
-tries them — a declared union at a covariant position, a carried one at a
-contravariant position, a union inside a pin — every most specific member that
-admits keeps its contributions, so a carried union at a contravariant position
-contributes the meet of every admitting member's contributions. Keep only the
+tries them, no member is chosen by its place: at a declared union at a
+covariant position or a union inside a pin, every most specific member that
+admits keeps its contributions, and at a carried union at a contravariant
+position every admitting member does, so the union contributes the meet of
+their contributions. Keep only the
 first member that admits, and a function over `(LIST OF Apple) | (LIST OF Pear)`,
 passed where `FN :{x :(LIST OF Elt)} -> Null` is wanted, solves `Elt` to
 whichever member the union stores first: `Apple`, or `Pear` where the program

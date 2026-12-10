@@ -6,8 +6,8 @@ that captures.
 **Problem.** A call's mapping reads a member chain over a parameter out of
 the binding's closed tree through bodies that capture nothing
 ([the binding graph's text](../../src/build/README.md#the-binding-graphs-text)).
-Two bindings end the chain, so the callee's instance waits for a run cell.
-Under
+A binding to a module a capturing body built ends the chain, so the callee's
+instance waits for a run cell. Under
 
 ```koan
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
@@ -20,10 +20,12 @@ EXPR #(VIA o :Outer) -> Number = #(USE o.inner)
 PRINT "start"
 ```
 
-each of these prints `start` and then faults:
+the first program below refuses the load and the second prints `start` and
+then faults:
 
-- **A parameter bound to a view.** Tree application reads no member through
-  a view's tree:
+- **A parameter bound to a view.** Tree application reads a member through a
+  view's tree as the run's view builds it, so the load sees `Carrier, which
+  can never satisfy Number`:
 
   ```koan
   PRINT (VIA (outer :| Outer))
@@ -71,9 +73,7 @@ second.
 
 ## Dependencies
 
-**Requires:**
-
-- [A member read through a view](../types/bugfix-omnibus.md#a-member-read-through-a-view) — tree application's step through a view's tree.
+**Requires:** none.
 
 **Unblocks:**
 

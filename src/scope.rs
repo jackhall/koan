@@ -132,9 +132,9 @@ pub use shape::{
 pub use shapes::{BindSite, CallSite, Code, Origin, Shapes};
 pub use signed::{Signed, Signing, sealed_signature};
 pub use site::{
-    ArmChoice, ArmsLayout, AskedBy, Asks, EncloserWords, GuardAsks, Handles, InstanceCheck, Lack,
-    Need, Passes, Passing, Payload, PointAsk, Rebinds, Routing, Selectable, Selecting, Selection,
-    SiteAnswer, SiteAnswers, SiteQuestion, SiteRule, decide,
+    ArmChoice, ArmsLayout, AskedBy, Asks, EncloserWords, GuardAsks, Handles, InstanceCheck,
+    KeepAsks, Lack, Need, Passes, Passing, Payload, PointAsk, Rebinds, Routing, Selectable,
+    Selecting, Selection, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule, decide,
 };
 pub use tree::{
     Bare, Binder, BinderAt, Called, Callee, Identity, KnotNode, Leaf, NodeCapture, Revealed,

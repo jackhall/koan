@@ -47,9 +47,9 @@ Which of the 11 types the load misses, and why, is not yet known.
 
 ## Dependencies
 
-A member read through a view's tree, which builds the nested view as
-`nested_view` does, is
-[its own item](../types/bugfix-omnibus.md#a-member-read-through-a-view).
+A member read through a view's tree builds the nested view through the door
+the lay's tree case takes (`nested_view_tree` in
+[`trees.rs`](../../src/dispatch/graph/trees.rs)), so one fix serves both.
 
 **Requires:** none.
 

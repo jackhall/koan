@@ -1334,9 +1334,15 @@ read as if it carried that application, its own members at their declared
 types under the pins. A type says neither whether a module is a view nor what
 its content is, but a nested slot whose application pins every parameter views
 any module alike: there the walk lays the nested view of a module it knows by
-its type alone (`pinned_view`). At a slot leaving a parameter unpinned, such a
-module is viewed at run, since its carrier is keyed on content the load does
-not see. An exact `:!` of a module lays each declared
+its type alone (`pinned_view`). A slot leaving a parameter unpinned, or one
+whose sides read alike but that hands out a module at a signature leaving a
+parameter of its own unpinned, is laid over a module whose tree the load sees
+through the nested view tree a member read builds (`nested_view_tree`); over
+any other module it is viewed at run, since its carrier is keyed on content
+the load does not see. A member read through a closed view's tree is the
+member as the run's view builds it: the underlying's member retyped where the
+run carries it, else that nested view tree retyped to the slot's type, its
+digest the run's nested view's ([`trees.rs`](graph/trees.rs) `view_member`). An exact `:!` of a module lays each declared
 type a member read through it reads (`lay_carried`). The run's view door then
 interns none of the types of a view the load laid, and asserts in debug builds
 that the closed tree's digest is the view's; the walk asserts that what the
@@ -2072,17 +2078,6 @@ tutorial snippet is checked against its shown output by
   parameters, and `TYPE OF`.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
-- [A module pinned at its paths however it is held](../../roadmap/types/bugfix-omnibus.md#a-module-pinned-at-its-paths-however-it-is-held)
-  — a retyped binder's member solving a pin over a callable's own variable
-  as its `LET` spelling does.
-- [A member read through a view](../../roadmap/types/bugfix-omnibus.md#a-member-read-through-a-view)
-  — a path through a view's nested module member, typed at load.
-- [The overlap check over a parametric registration](../../roadmap/types/bugfix-omnibus.md#the-overlap-check-over-a-parametric-registration)
-  — a quantified registration checked at load.
-- [A surfaced head reads only the parameters its shape names](../../roadmap/types/bugfix-omnibus.md#a-surfaced-head-reads-only-the-parameters-its-shape-names)
-  — a head over an unpinned parameter it never names, exact at load.
-- [A tail call keeps every retype](../../roadmap/types/bugfix-omnibus.md#a-tail-call-keeps-every-retype)
-  — a tail call's route asking whether the hop drops a retype.
 - [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)
   — a check a binding or a union's member decides, refused at load.
 - [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)

@@ -64,6 +64,7 @@ hand.
 - [A refused program stays loaded](refused-programs-stay-loaded.md)
 - [The run reads site answers](run-reads-site-answers.md)
 - [A small union split where it is bound](small-unions-split.md)
+- [A module passed through a member of a view or of a body that captures](view-members-traced.md)
 - [A module passed through a view](views-traced.md)
 
 ## Open choices

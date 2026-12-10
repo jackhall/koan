@@ -249,11 +249,6 @@ pub fn type_declarations<'graph, 'x, R: Reads<'graph> + ?Sized>(
                             site: elaborator.reader.shape().site(payload),
                         });
                     }
-                    elaborator.untied(
-                        elaborator.reader.shape().site(payload),
-                        (family.names, family.bounds),
-                        [representation],
-                    )?;
                     schemas.push(Schema::Constructor {
                         representation: Some(operand(representation)),
                         params,

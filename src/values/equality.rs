@@ -5,8 +5,9 @@
 //! when their seen types are related, one satisfied by the other in either direction; an unrelated
 //! pair is unequal without descending. That makes `==` intransitive across ascriptions by design.
 //!
-//! A value sealed behind an opaque view compares by identity, as every tagged value does: outside
-//! the view nothing reads its payload.
+//! A tagged value compares by its payload where its seen type is related to the other's, as a
+//! container does: its type names its head, so two heads are unrelated. A value sealed behind an
+//! opaque view is its own head: outside the view nothing reads its payload.
 //!
 //! A module or a barrier has no structural equality: a comparison that reaches one on either side
 //! is [`Incomparable`], which the `==` builtin reports, never `false`. A function compares by its
@@ -184,7 +185,8 @@ fn pair_equal<'left, 'right, X: Knotted, Y: Knotted>(
 }
 
 /// Whether two surfaces may be equal before their parts are compared: one kind, related seen
-/// types, then the same keys, visible names or identity, and as many parts.
+/// types — for a tagged value, its head and the arguments stamped on it — then the same keys or
+/// visible names, and as many parts.
 fn surface_gate<X: Knotted, Y: Knotted>(
     left: &Surface<'_, '_, X>,
     right: &Surface<'_, '_, Y>,
@@ -206,7 +208,9 @@ fn surface_gate<X: Knotted, Y: Knotted>(
                 && length
                 && (0..left.len()).all(|at| left.name(at) == right.name(at))
         }
-        (Parts::Tagged { .. }, Parts::Tagged { .. }) => ktype == other,
+        // A tagged value's type names its head, so two heads, or a sealed value and its payload,
+        // are unrelated.
+        (Parts::Tagged { .. }, Parts::Tagged { .. }) => related(ktype, other) && length,
         _ => false,
     }
 }

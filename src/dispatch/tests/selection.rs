@@ -220,6 +220,21 @@ fn a_user_operator_is_admitted_beside_a_builtin_it_does_not_overlap() {
 }
 
 #[test]
+fn a_quantified_operator_is_checked_for_overlaps_at_its_bounds() {
+    assert_eq!(
+        run("EXPR FOR ALL #[Elt] #(x :Elt + y :Elt) -> Str = #(\"mine\")\nPRINT (1 + 2)"),
+        "load: <test>:1:1: this overload of `_ + _` takes operands the builtin \
+         :(EXPR #(_ :Number + _ :Number) -> Number) already takes",
+        "`Elt` may be `Number`, where the builtin already takes the operands"
+    );
+    assert_eq!(
+        run("EXPR FOR ALL #{Elt: Str} #(x :Elt - y :Elt) -> Str = #(\"mine\")\nPRINT (5 - 2)"),
+        "3",
+        "no `Elt` within `Str` meets the builtin's `Number` operands"
+    );
+}
+
+#[test]
 fn code_an_eval_runs_is_checked_for_overlaps_where_it_runs() {
     let source = "LET q = #((OP #(+) OVER Number = #(0)) (1 + 2))\n\
                   PRINT \"loaded\"\n\

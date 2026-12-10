@@ -365,11 +365,14 @@ pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
         }
         Tree::View {
             application,
+            admitted,
+            context: _,
             source,
             underlying,
             identity: _,
         } => {
             each((*application).into());
+            each((*admitted).into());
             tree_types(source, each);
             tree_types(underlying, each);
         }
@@ -650,13 +653,6 @@ fn elaboration_types(error: &Elaboration, each: &mut Each<'_>) {
             spelling: _,
             site: _,
         } => each(name.into()),
-        Elaboration::TiedUnion {
-            members: (first, second),
-            site: _,
-        } => {
-            each(first.into());
-            each(second.into());
-        }
         Elaboration::NotAType { name: _, site: _ }
         | Elaboration::Unsupported { site: _ }
         | Elaboration::Bound { site: _ }

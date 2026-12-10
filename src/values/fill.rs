@@ -18,7 +18,8 @@
 //! itself, so a container built from a merge's results merges in O(1). It runs over an explicit
 //! stack of groups, since a type is as deep as the data a loop nests.
 //!
-//! [`hides_more`] walks the same positions for the `hides` bit ([hiding.rs](super::hiding)).
+//! [`hides_more`] walks the same positions for the `hides` bit ([hiding.rs](super::hiding)),
+//! comparing two applications of one family by their arguments, as the order does.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -27,7 +28,7 @@ use crate::memory::{Bump, BumpAllocator, BumpVec};
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{KType, MemoKind, Parametric, TypeNode};
 
-use super::{Chain, representation};
+use super::Chain;
 
 #[cfg(test)]
 thread_local! {
@@ -141,7 +142,8 @@ pub fn may_hold_record(
 /// position, a record `to` holds there lacks, or names at exactly `Null`, a field `from`'s record
 /// there names at a type other than exactly `Null`, which is the only kind of field a record that
 /// hides nothing stores. A walk of the two types alone, memoized in the lattice
-/// ([`MemoKind::Hides`]).
+/// ([`MemoKind::Hides`]); two applications of one family are compared by their arguments, as the
+/// order compares them, and a new argument exactly `Null` where the old one is not may hide.
 pub fn hides_more(types: &Chain<'_, '_, '_, '_>, from: KType, to: KType) -> bool {
     if from == to {
         return false;
@@ -190,13 +192,35 @@ pub fn hides_more(types: &Chain<'_, '_, '_, '_>, from: KType, to: KType) -> bool
                     _ => None,
                 }))
             }
-            TypeNode::ConstructorApply { .. } | TypeNode::SetMember { .. } => {
-                let from = representation(types, &scratch, from);
+            // Two applications of one family compare by their arguments, as the order does, and
+            // never unfold their representations, so the walk ends over a family that applies
+            // itself. A bare family reads every parameter at `Any`, so hides nothing; another
+            // head, or a `from` with a fixed representation, carries nothing across.
+            TypeNode::ConstructorApply {
+                constructor,
+                arguments,
+            } => {
                 for member in each.iter() {
-                    if let (Some(from), Some(held)) =
-                        (from, representation(types, &scratch, *member))
-                    {
-                        stack.push((from, held));
+                    let TypeNode::ConstructorApply {
+                        constructor: held_constructor,
+                        arguments: held,
+                    } = types.node(*member)
+                    else {
+                        continue;
+                    };
+                    if held_constructor != constructor {
+                        continue;
+                    }
+                    for (name, argument) in arguments.iter() {
+                        let Some(held) = held.get(name.symbol()) else {
+                            continue;
+                        };
+                        // A parameter a record field names directly is a field exactly `Null`.
+                        if held == KType::NULL && argument != KType::NULL {
+                            hides = true;
+                            break 'walk;
+                        }
+                        stack.push((argument, held));
                     }
                 }
             }

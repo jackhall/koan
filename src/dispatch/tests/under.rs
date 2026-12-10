@@ -465,7 +465,7 @@ EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 
 /// A header whose carried type spells no application, a meet over a run-bound name, records no
 /// picks: the run picks the covering overloads itself, which are what a fresh load with the name
-/// declared offers. Its units hold nothing.
+/// declared picks. Its units hold nothing.
 #[test]
 fn header_picks_over_a_carried_type_no_application_spells_are_a_fresh_load_s() {
     let source = format!("{PK}EXPR FOR ALL #[Elt] {MET_HEADER}");
@@ -485,12 +485,61 @@ fn header_picks_over_a_carried_type_no_application_spells_are_a_fresh_load_s() {
         }
     });
     assert!(carried.starts_with('('), "a derived name: {carried}");
-    for (call, declared) in [("\"a\"", "Str"), ("1", "Number")] {
+    for (call, declared, picked) in [("\"a\"", "Str", "s"), ("1", "Number", "n")] {
         let ran = super::run(&format!("{source}PRINT (SUBJECT {call})"));
         let restart = format!("{PK}LET Elt = :{declared}\nEXPR {MET_HEADER}PRINT (SUBJECT {call})");
-        // A header at a meet stalls the run today, closed or not; the two stall alike.
+        // The run picks what a fresh load with `Elt` declared picks.
+        assert_eq!(ran, picked, "under `Elt := {declared}`");
         assert_eq!(ran, super::run(&restart), "under `Elt := {declared}`");
     }
+}
+
+/// A header at a meet of signatures surfaces what each operand declares, a name two declare once;
+/// a header at a union declares no one set of names, and refuses at load.
+#[test]
+fn a_header_at_a_meet_surfaces_each_operand_s_names() {
+    let named2 = "SIG Named2 = #[(VAL name :Str) (VAL other :Str)]\n";
+    let pk = PK.replace(
+        "  LET name = \"pk\"\n",
+        "  LET name = \"pk\"\n  LET other = \"o\"\n",
+    );
+    let header = |operand: &str, body: &str| {
+        super::run(&format!(
+            "{pk}{named2}PRINT (USING (pk :! {operand}) SCOPE (\n  {body}\n))"
+        ))
+    };
+    assert_eq!(
+        header("((Pick WITH {Carrier = Str}) & Named)", "PICK \"a\""),
+        "s"
+    );
+    assert_eq!(
+        super::run(&format!(
+            "{PK}EXPR FOR ALL #[Elt] {MET_HEADER}PRINT (SUBJECT \"a\")\nPRINT (SUBJECT 1)"
+        )),
+        "s\nn"
+    );
+    assert_eq!(
+        header("(Named & (Pick WITH {Carrier = Str}))", "name"),
+        "pk"
+    );
+    assert_eq!(
+        header("(Named & Named2)", "name"),
+        "pk",
+        "a name both declare"
+    );
+    assert_eq!(
+        header(
+            "(Named & Named2 & (Pick WITH {Carrier = Str}))",
+            "PICK \"a\""
+        ),
+        "s",
+        "a three-way meet"
+    );
+    assert_eq!(
+        header("(Named | (Pick WITH {Carrier = Str}))", "PICK \"a\""),
+        "load: <test>:10:14: `USING` cannot tell which names this module surfaces; ascribe it \
+         here: `USING (m :! Sig) SCOPE (…)`"
+    );
 }
 
 /// The narrowing of the use `LET name = <use>` in `shape`, as `facts` holds it.

@@ -893,8 +893,10 @@ pub fn never_overlaps(
 
 /// `value` shown by the end that decides and `wanted` read through its bound, where no value of
 /// the static type `value` can ever satisfy `wanted`: its upper end, read through its bound, meets
-/// `wanted` at `Never`, or else its lower end, read below its variables, lies outside it. `None`
-/// where one might. The never-satisfies door's judgement, before it marks.
+/// `wanted` at `Never`, or else its lower end lies outside it at every binding
+/// ([`lower_end_outside_signed`]), by the lattice or by a member a closed signature `wanted` asks
+/// for that the lower end's signature lacks. `None` where one might. The never-satisfies door's
+/// judgement, before it marks.
 pub fn unsatisfiable(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -907,7 +909,7 @@ pub fn unsatisfiable(
     );
     match meet(types, scratch, upper, bound) == KType::NEVER {
         true => Some((upper.into(), bound)),
-        false => crate::type_lattice::lower_end_outside(types, scratch, value, bound).then(|| {
+        false => lower_end_outside_signed(types, scratch, value, wanted.into()).then(|| {
             let value = Interval {
                 upper: upper.into(),
                 ..value
@@ -920,7 +922,9 @@ pub fn unsatisfiable(
 /// `ty` read under a binding: each lexical variable `binds` binds replaced by its type, each path
 /// class's variable whose module binder it binds by the path's type off that module, and each
 /// derived name whose term reads one by what [`handed`] gives that term with the binding written
-/// in — a type, or the name of the term it leaves. Substitution commutes with the binding, so this
+/// in — a type, or the name of the term it leaves. Each is read through a point interval at what
+/// it is bound to, a scheme as a plain type, so a projection over a bound level reads as its piece,
+/// or as its own end where the binding lacks one. Substitution commutes with the binding, so this
 /// is no judgement.
 pub fn rebound(
     types: &Chain<'_, '_, '_, '_>,
@@ -928,53 +932,15 @@ pub fn rebound(
     ty: DeclaredType<Parametric>,
     binds: &dyn Binds,
 ) -> Closed {
+    if types.concrete_declared(ty).is_some() {
+        return Closed::Same;
+    }
     let mut changed = false;
-    let read = match ty {
-        DeclaredType::Type(typed) => {
-            if types.concrete(typed).is_some() {
-                return Closed::Same;
-            }
-            let read = read_through(types, scratch, typed, Side::Above, &mut |variable| {
-                let written = bound_variable(types, scratch, variable, binds)?;
-                changed = true;
-                Some(Interval::point(written))
-            });
-            DeclaredType::Type(read)
-        }
-        DeclaredType::Scheme(scheme) => {
-            let mut dense = BumpVec::new_in(scratch);
-            for variable in free_variables(types, scratch, ty) {
-                if let Variable::Lexical { level, .. } = variable
-                    && let Some(closed) = binds.level(types, level)
-                {
-                    if dense.len() <= level {
-                        dense.resize(level + 1, None);
-                    }
-                    dense[level] = Some(closed);
-                }
-            }
-            let mut scheme = crate::type_lattice::substitute_levels(types, scratch, scheme, &dense);
-            changed |= !dense.is_empty();
-            scheme = crate::type_lattice::substitute_derived(types, scratch, scheme, &mut |id| {
-                let written = bound_derived(types, scratch, id, binds)?;
-                changed = true;
-                Some(written)
-            });
-            scheme = crate::type_lattice::substitute_paths(
-                types,
-                scratch,
-                scheme,
-                &mut |class, name| {
-                    // A path variable's bound is `Any`: what a path reads is its class's alone.
-                    let written =
-                        path_bound(types, binds.class(types, scratch, class)?, name, KType::ANY);
-                    changed = true;
-                    Some(written)
-                },
-            );
-            DeclaredType::Scheme(scheme)
-        }
-    };
+    let read = read_through(types, scratch, ty, Side::Above, &mut |variable| {
+        let written = bound_variable(types, scratch, variable, binds)?;
+        changed = true;
+        Some(Interval::point(written))
+    });
     match (changed, types.concrete_declared(read)) {
         (false, _) => Closed::Same,
         (true, Some(closed)) => Closed::Type(closed),

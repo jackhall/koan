@@ -51,9 +51,11 @@
 //! return, with its own type-parameter solution substituted, retyped to it; a miss is an error
 //! value. When the frame's last unit is a statement that binds nothing, the runner asks for it in
 //! **tail position**, owing that [`Contract`]: a call there whose return keeps it hops, and any
-//! other value comes back to the runner, which holds it to the contract where the frame ends. A
-//! frame a tail hop reached is checked against its own return and retyped to the one the hop owed,
-//! so a chain of hops returns at the outermost contract. An `EVAL`'s frame owes the `EVAL`'s
+//! other value comes back to the runner, which holds it to the contract where the frame ends. Each
+//! frame owes its own contract: its value is retyped to its own return, then, where it was called
+//! through a wider type, to that type's return. A call hops only where its return and the calling
+//! frame's are one type, or the calling frame's re-stamps nothing, so a hop drops no retype; a
+//! frame called through a type other than its own never tails. An `EVAL`'s frame owes the `EVAL`'s
 //! declared return as a called frame owes its own. A block is in tail position only as a tail
 //! `MATCH` arm, which owes its frame's contract.
 //!
@@ -405,7 +407,6 @@ fn ran<'graph, 'here, 'scratch>(
                 kind,
                 contributed,
                 handed,
-                owed.map(|owed| owed.contract),
             )
             .and_then(|(activation, contract, barrier)| {
                 let activation =
@@ -934,10 +935,14 @@ impl<'graph, 'cell> Runner<'graph, 'cell> {
     /// Whether `unit` is a frame's last, or a block's owing a contract (a tail arm's), a statement
     /// binding nothing whose value is the body's — which the runner hands to the evaluator by a
     /// tail rather than waiting on. A frame called through a barrier never tails: its value
-    /// crosses the barrier where the frame ends.
+    /// crosses the barrier where the frame ends. Nor does one called through a type other than its
+    /// own: a hop would drop the retype to the return that type shows.
     fn tails(&self, unit: Unit, shape: &BodyShape<'_>) -> bool {
         self.tail_body()
             && self.barrier.is_none()
+            && self
+                .owed
+                .is_none_or(|owed| owed.contract.retype == owed.contract.returns)
             && self.yields(unit)
             && self.unit as usize + 1 == shape.units().len()
             && matches!(unit.work, UnitWork::Statement(_))
@@ -1017,7 +1022,6 @@ fn frame<'graph, 'here>(
     kind: CallKind,
     contributed: &[Option<KType>],
     handed: &[Handed],
-    owed: Option<Contract>,
 ) -> Result<
     (
         &'here KActivation<'graph, 'here>,
@@ -1286,23 +1290,17 @@ fn frame<'graph, 'here>(
     let returns = types.concrete(returns).expect(SOLVED);
     // A barrier's value is retyped to the shown return once it crosses out; any other callee's
     // through its contract, where the order does not promise the node's return lies under the
-    // shown one when either is quantified.
+    // shown one when either is quantified. Each frame owes its own contract, never a caller's.
     let (retype, checked) = match (outermost, shown_return) {
         (None, Some(shown_return)) => (
-            owed.map_or(shown_return, |outer| outer.retype),
+            shown_return,
             quantified || matches!(shown, DeclaredType::Scheme(_)),
         ),
-        _ => (owed.map_or(returns, |outer| outer.retype), false),
+        _ => (returns, false),
     };
-    // What the value is re-stamped at, read off the load's record where it closed the return the
-    // value is retyped to: a barrier's shown return is no record's.
-    let restamp = match (outermost, shown_return) {
-        (None, Some(_)) => owed.and_then(|outer| outer.restamp),
-        _ => owed.map_or_else(
-            || retypes.returned(types).or_else(|| derived(returns)),
-            |outer| outer.restamp,
-        ),
-    };
+    // What the value is re-stamped at as it is retyped to its own return, read off the load's
+    // record where it closed that return.
+    let restamp = retypes.returned(types).or_else(|| derived(returns));
     let contract = Contract {
         callee: Some(declared),
         returns,

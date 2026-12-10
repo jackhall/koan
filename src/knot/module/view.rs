@@ -505,6 +505,39 @@ fn hidden_by<'x>(
     hidden.leak()
 }
 
+/// `declared` read on one side of a view: under `bindings`, then each carrier among `hidden` read
+/// back as what it hides — the underlying's side of a view whose carriers `hidden` lists, or none.
+/// The run's coercion and the load's lay and tree read both sides of a slot through it.
+pub fn read_side(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    declared: DeclaredType<Parametric>,
+    bindings: Members<'_, TypeSymbol>,
+    hidden: &[(KType, KType)],
+) -> DeclaredType<Parametric> {
+    let read = substitute_parameters(types, scratch, declared, bindings);
+    if hidden.is_empty() {
+        return read;
+    }
+    substitute_carriers(types, scratch, read, &mut |carrier| {
+        crate::scope::hides(hidden, carrier)
+    })
+}
+
+/// Whether a view carries a slot's value as it is rather than rebuilding it, where its two sides
+/// read `alike`: always crossing inward, and outward unless `shown`, the view's side, can hand out
+/// a module at a signature leaving a head parameter of its own unpinned, which the view views. The
+/// one rule the coercion walk, the rehiding check, tree application and the walk's lay share.
+pub fn carries(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    alike: bool,
+    shown: DeclaredType<Parametric>,
+    outward: bool,
+) -> bool {
+    alike && !(outward && types.yields_unpinned_signature(scratch, shown))
+}
+
 /// What a module of signature `held` binds when re-viewed transparently, crossing a barrier inward,
 /// at a slot whose application reads `src` under the barrier's outer side and `dst` under the
 /// function's: *fits* solves the source's side against `src`, and the re-view, at `dst`'s
@@ -650,7 +683,7 @@ fn hides_again(
         pins: &[],
         up: None,
     };
-    walk.members(sig, &new, &old, &source)
+    walk.members(sig, &new, &old, &source, true)
 }
 
 /// One level of signature nesting a declared type is read at: its signature's head parameters,
@@ -698,10 +731,11 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
         nl: &Level<'_, '_>,
         old: &SigSchema<'_>,
         ol: &Level<'_, '_>,
+        outward: bool,
     ) -> Result<(), Revealed> {
         for (name, declared) in new.value_slots.iter().copied() {
             let rehidden = bound_member(old.value_slots, name)
-                .is_some_and(|held| self.rehides(declared, nl, held, ol));
+                .is_some_and(|held| self.rehides(declared, nl, held, ol, outward));
             if !rehidden {
                 return Err(Revealed::Slot(name));
             }
@@ -724,7 +758,7 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
             let shown = self.read(declared, nl, Reading::New);
             let shown = self.types.concrete_declared(shown).ok_or(refused)?;
             for at in layout::offered_at(&registered, shown, self.types, self.scratch) {
-                if !self.rehides(declared, nl, old.keyworded[at as usize], ol) {
+                if !self.rehides(declared, nl, old.keyworded[at as usize], ol, outward) {
                     return Err(refused);
                 }
             }
@@ -790,22 +824,33 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
         Some((schema, pinned))
     }
 
-    /// Whether the source sealed nothing in `old`, read at `ol`: its two sides read alike.
-    fn sealed_nothing(&self, old: DeclaredType<Parametric>, ol: &Level<'_, '_>) -> bool {
-        self.read(old, ol, Reading::SourceView) == self.read(old, ol, Reading::SourceUnderlying)
+    /// Whether the source sealed nothing in `old`, read at `ol`: its two sides read alike and,
+    /// where a value crosses `outward`, it hands out no module the source viewed, at a signature
+    /// leaving a parameter of its own unpinned, as the coercion walk views it.
+    fn sealed_nothing(
+        &self,
+        old: DeclaredType<Parametric>,
+        ol: &Level<'_, '_>,
+        outward: bool,
+    ) -> bool {
+        let shown = self.read(old, ol, Reading::SourceView);
+        let alike = shown == self.read(old, ol, Reading::SourceUnderlying);
+        carries(self.types, self.scratch, alike, shown, outward)
     }
 
     /// Whether `new`, read at `nl`, hides again everything the source seals in `old`, read at
-    /// `ol`. A false answer refuses the program, so each arm says exactly that.
+    /// `ol`, where a value crosses `outward`: a function's parameter is crossed inward. A false
+    /// answer refuses the program, so each arm says exactly that.
     fn rehides(
         &self,
         new: DeclaredType<Parametric>,
         nl: &Level<'_, '_>,
         old: DeclaredType<Parametric>,
         ol: &Level<'_, '_>,
+        outward: bool,
     ) -> bool {
         let types = self.types;
-        if self.sealed_nothing(old, ol) {
+        if self.sealed_nothing(old, ol, outward) {
             return true;
         }
         let node = new.view(types).body;
@@ -814,7 +859,7 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
             // what its pin is, over the level above.
             return match nl.pin(name) {
                 None => true,
-                Some(pin) => self.rehides(pin.into(), nl.up.unwrap_or(nl), old, ol),
+                Some(pin) => self.rehides(pin.into(), nl.up.unwrap_or(nl), old, ol, outward),
             };
         }
         // A carrier, written in the signature or a pin.
@@ -830,11 +875,18 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
             // level above. One a nested level leaves unpinned a nested view seals whole.
             return match ol.up {
                 None => (bound_member(self.to, name))
-                    .is_some_and(|bound| self.rehides(new, nl, bound.into(), ol)),
-                Some(up) => (ol.pin(name)).is_some_and(|pin| self.rehides(new, nl, pin.into(), up)),
+                    .is_some_and(|bound| self.rehides(new, nl, bound.into(), ol, outward)),
+                Some(up) => {
+                    (ol.pin(name)).is_some_and(|pin| self.rehides(new, nl, pin.into(), up, outward))
+                }
             };
         }
-        let each = |new: Parametric, old: Parametric| self.rehides(new.into(), nl, old.into(), ol);
+        let each = |new: Parametric, old: Parametric| {
+            self.rehides(new.into(), nl, old.into(), ol, outward)
+        };
+        // A function's parameter and a shape's slot are crossed inward.
+        let inward =
+            |new: Parametric, old: Parametric| self.rehides(new.into(), nl, old.into(), ol, false);
         match (node, old.view(types).body) {
             (TypeNode::List { element: new }, TypeNode::List { element: old }) => each(new, old),
             (TypeNode::Dict { value: new, .. }, TypeNode::Dict { value: old, .. }) => {
@@ -853,7 +905,7 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
                 },
             ) => {
                 (new.iter())
-                    .all(|(name, new)| old.get(name.symbol()).is_some_and(|old| each(new, old)))
+                    .all(|(name, new)| old.get(name.symbol()).is_some_and(|old| inward(new, old)))
                     && each(new_ret, old_ret)
             }
             (
@@ -879,7 +931,7 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
                     };
                 let (new, old) = (slots(&mut new.iter()), slots(&mut old.iter()));
                 new.len() == old.len()
-                    && (new.iter().zip(old.iter())).all(|(new, old)| each(*new, *old))
+                    && (new.iter().zip(old.iter())).all(|(new, old)| inward(*new, *old))
                     && each(new_ret, old_ret)
             }
             // A bare signature on either side is the application of it that pins nothing.
@@ -902,21 +954,22 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
                     pins: &old_pins,
                     up: Some(ol),
                 };
-                self.members(&new, &inner_new, &old, &inner_old).is_ok()
+                self.members(&new, &inner_new, &old, &inner_old, outward)
+                    .is_ok()
             }
             // Each member the source sealed something in, against the new union's member it reads
             // as over the source: paired by handle, never by position.
             (TypeNode::Union { members: new }, TypeNode::Union { members: old }) => {
                 old.iter().all(|old| {
                     let old: DeclaredType<Parametric> = old.into();
-                    if self.sealed_nothing(old, ol) {
+                    if self.sealed_nothing(old, ol, outward) {
                         return true;
                     }
                     let shown = self.read(old, ol, Reading::SourceView);
                     (new.iter())
                         .map(DeclaredType::from)
                         .find(|new| self.read(*new, nl, Reading::New) == shown)
-                        .is_some_and(|new| self.rehides(new, nl, old, ol))
+                        .is_some_and(|new| self.rehides(new, nl, old, ol, outward))
                 })
             }
             // A part the source sealed whole, at the new union's member it reads as over the
@@ -926,7 +979,7 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
                 (new.iter())
                     .map(DeclaredType::from)
                     .find(|new| self.read(*new, nl, Reading::New) == shown)
-                    .is_some_and(|new| self.rehides(new, nl, old, ol))
+                    .is_some_and(|new| self.rehides(new, nl, old, ol, outward))
             }
             _ => false,
         }

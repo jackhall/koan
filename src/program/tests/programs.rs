@@ -729,9 +729,10 @@ fn a_frame_retypes_each_argument_to_its_declared_type() {
 }
 
 #[test]
-fn a_tail_chain_returns_at_the_outermost_contract() {
-    // `outer`'s last statement calls `inner`, whose return lies within `outer`'s, so `outer`'s
-    // frame tails into `inner`'s, which is checked against its own return and retyped to `outer`'s.
+fn a_call_in_tail_position_is_retyped_to_its_callees_return_then_its_frames() {
+    // `outer`'s last statement calls `inner`, whose return lies within `outer`'s but re-stamps
+    // differently, so `outer`'s frame does not tail: `inner`'s value is retyped to its own return,
+    // then to `outer`'s.
     let mut substrate = loaded(
         "LET inner = (FN :{n :Number} -> (LIST OF Number) = #([1 2]))\n\
          LET outer = (FN :{n :Number} -> (LIST OF Any) = #(inner n))\n\

@@ -13,7 +13,8 @@
 //!   [`Apply::unfold`] a call's into its callee's summary; [`Apply::held`] gives the call leaf an
 //!   unfolded result is the `LET` binder holding the call whole.
 //! - [`Apply::retyped_tree`] and [`Apply::view_tree_held`] build a retype and a `:|` view over a
-//!   tree; [`Apply::view_of`] and [`Apply::operand_of`] read what a view binds and the operand a
+//!   tree, and [`Apply::nested_view_tree`] the view the run builds of a view's nested module
+//!   member; [`Apply::view_of`] and [`Apply::operand_of`] read what a view binds and the operand a
 //!   `:|` reads.
 //! - [`Apply::read_chain`] reads a tree through a chain of member labels.
 //!
@@ -127,8 +128,9 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     Apply<'_, 'p, 'x, 'g, 'tier, 'pair, 'reg, L, F>
 {
     /// `tree`'s value member `label`, read at the part at `site`: through a body, the member's
-    /// binding there; through a leaf, the leaf with its chain extended. `None` through anything
-    /// else.
+    /// binding there; through a leaf, the leaf with its chain extended; through a header, the
+    /// member at the type its carried signature declares; through a closed view, the member as
+    /// the run's view builds it. `None` through anything else.
     pub fn read_member(
         &mut self,
         tree: Tree<'o>,
@@ -219,10 +221,78 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                     _ => None,
                 }
             }
+            // Through a view the load knows, the member as the run's view builds it.
+            Tree::View { underlying, .. } if tree.closed() => {
+                self.view_member(tree, *underlying, label, rest, joined, site)?
+            }
             Tree::Digest(..) | Tree::TypeValue { .. } | Tree::Knot { .. } | Tree::View { .. } => {
                 None
             }
         })
+    }
+
+    /// The member `label` of `view`, a closed view over `underlying`, as the run's view builds it
+    /// from the underlying's: carried, retyped to the type the view declares, where its slot's two
+    /// sides read alike and hand out no module the view views; a nested module's own view,
+    /// retyped to that type, where the slot is a signature or an application of one. `None` where
+    /// the load does not know what the view binds, or the run rebuilds the member otherwise.
+    fn view_member(
+        &mut self,
+        view: Tree<'o>,
+        underlying: Tree<'o>,
+        label: ValueSymbol,
+        rest: &'o [ValueSymbol],
+        joined: &mut Option<&'o [ValueSymbol]>,
+        site: Site,
+    ) -> Read<'o, Option<Tree<'o>>> {
+        let Some(exposure) = self.view_of(view, site)? else {
+            return Ok(None);
+        };
+        let (Some(from), Some(built)) = (exposure.from, exposure.built) else {
+            return Ok(None);
+        };
+        let Some(declared) = crate::type_lattice::member(exposure.sig.value_slots, label) else {
+            return Ok(None);
+        };
+        let (types, scratch) = (self.types, self.scratch);
+        let hidden = built.record.hidden;
+        let side = |bindings, hidden| {
+            (view::read_side(types, scratch, declared, bindings, hidden).as_type())
+                .and_then(|side| judge::static_of(types, side))
+        };
+        let (Some(src), Some(dst)) = (side(from.bindings, hidden), side(built.to.bindings, &[]))
+        else {
+            return Ok(None);
+        };
+        let Some(member) = self.read_step(underlying, label, rest, joined, site)? else {
+            return Ok(None);
+        };
+        if view::carries(types, scratch, src == dst, dst.into(), true) {
+            return Ok(Some(self.retyped_tree(member, dst.into(), site)?));
+        }
+        if !matches!(
+            types.node(dst),
+            TypeNode::Signature { .. } | TypeNode::SignatureApply { .. }
+        ) {
+            return Ok(None);
+        }
+        let nested = self.nested_view_tree((dst, src), hidden, member, site)?;
+        Ok(Some(self.retyped_tree(nested, dst.into(), site)?))
+    }
+
+    /// The view the run builds of a nested module member whose content is `source`, at its slot's
+    /// application `dst` read on the view's side, admitted at `src` read on the underlying's,
+    /// under the enclosing view's carriers `context`: what a tree read and the lay of a view both
+    /// build, so the two compute one exposure.
+    pub fn nested_view_tree(
+        &mut self,
+        (dst, src): (KType, KType),
+        context: &[(KType, KType)],
+        source: Tree<'o>,
+        site: Site,
+    ) -> Read<'o, Tree<'o>> {
+        let context = collect(self.lay, context.iter().copied());
+        Ok((self.view_held_at((dst.into(), src.into()), context, source, site)?).0)
     }
 
     /// A leaf's `chain` extended by `label`, as [`read_step`](Self::read_step) reads it.
@@ -376,26 +446,50 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         source: Tree<'o>,
         site: Site,
     ) -> Read<'o, (Tree<'o>, Option<KType>, Option<Revealed>)> {
+        self.view_held_at((application, application), &[], source, site)
+    }
+
+    /// [`view_tree_held`](Self::view_tree_held) for a view at `application` admitted at
+    /// `admitted`, under the enclosing view's carriers `context`: a `:|`'s two are one and its
+    /// context empty; a nested module member's are its slot's two sides, as the run's coercion
+    /// views it. Only a `:|`'s fit is memoized, by `application` and the source's identity.
+    fn view_held_at(
+        &mut self,
+        (application, admitted): (Parametric, Parametric),
+        context: &'o [(KType, KType)],
+        source: Tree<'o>,
+        site: Site,
+    ) -> Read<'o, (Tree<'o>, Option<KType>, Option<Revealed>)> {
+        let (types, scratch) = (self.types, self.scratch);
         // An application written over names has no fit until a binding closes it: open, a view a
         // binding substitutes, so reading it closed judges nothing.
-        let Some(application) = judge::static_of(self.types, application) else {
+        let closed = (judge::static_of(types, application))
+            .and_then(|application| Some((application, judge::static_of(types, admitted)?)));
+        let Some((application, admitted)) = closed else {
             let underlying = resident(self.lay, underlying_tree(self.lay, source));
             let source = resident(self.lay, source);
             return Ok((
-                Tree::view(self.types, application, source, underlying, None),
+                Tree::view(
+                    types,
+                    (application, admitted),
+                    context,
+                    source,
+                    underlying,
+                    None,
+                ),
                 None,
                 None,
             ));
         };
         let key = (application, source.identity());
-        let (from, held, revealed, seed) = match self.facts.fitted(key) {
+        let memoized = admitted == application && context.is_empty();
+        let (from, held, revealed, seed) = match self.facts.fitted(key).filter(|_| memoized) {
             Some((from, held, revealed)) => (from, held, revealed, None),
             None => {
                 self.facts.note(Note::Fit);
-                let (types, scratch) = (self.types, self.scratch);
                 let operand = self.operand_of(source, site)?;
                 let (exposure, revealed) =
-                    match view::exposure(operand, application, application, &[], types, scratch) {
+                    match view::exposure(operand, application, admitted, context, types, scratch) {
                         Ok(exposure) => (Some(exposure), None),
                         Err(Unascribable::Reveals { member }) => (None, Some(member)),
                         Err(_) => (None, None),
@@ -404,7 +498,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                     .and_then(|exposure| exposure.from)
                     .map(|from| from.handle);
                 // A leaf no binder names is keyed on its site, which the identity does not tell apart.
-                if key.1 != Identity::Unnamed {
+                if memoized && key.1 != Identity::Unnamed {
                     self.facts.file_fit(key, (from, operand.held, revealed));
                 }
                 (from, operand.held, revealed, exposure)
@@ -413,8 +507,9 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         // Built over this source itself, which another of its identity may not be.
         let underlying = underlying_tree(self.lay, source);
         let tree = Tree::view(
-            self.types,
-            application.into(),
+            types,
+            (application.into(), admitted.into()),
+            context,
             resident(self.lay, source),
             resident(self.lay, underlying),
             from,
@@ -487,6 +582,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     pub fn view_of(&mut self, tree: Tree<'o>, site: Site) -> Read<'o, Option<Exposure<'o, 'p>>> {
         let Tree::View {
             application,
+            admitted,
+            context,
             source,
             identity,
             ..
@@ -503,14 +600,18 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         if let Some(viewed) = self.facts.viewed(identity) {
             return Ok(viewed);
         }
-        // A closed view's application is closed ([`Tree::view`]).
-        let Some(application) = judge::static_of(self.types, application) else {
+        // A closed view's application is closed ([`Tree::view`]), and so is the type it was
+        // admitted at.
+        let (Some(application), Some(admitted)) = (
+            judge::static_of(self.types, application),
+            judge::static_of(self.types, admitted),
+        ) else {
             return Ok(None);
         };
         self.facts.note(Note::Fit);
         let operand = self.operand_of(*source, site)?;
         let (types, scratch) = (self.types, self.scratch);
-        let viewed = view::exposure(operand, application, application, &[], types, scratch).ok();
+        let viewed = view::exposure(operand, application, admitted, context, types, scratch).ok();
         self.facts.file_viewed(identity, viewed);
         Ok(viewed)
     }
@@ -631,7 +732,11 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         let open = |ty: &Parametric| judge::static_of(self.types, *ty).is_none();
         let own = match tree {
             Tree::Knot { members, .. } => members.iter().any(|node| node.instance.iter().any(open)),
-            Tree::View { application, .. } => open(application),
+            Tree::View {
+                application,
+                admitted,
+                ..
+            } => open(application) || open(admitted),
             Tree::Retyped { carried, .. } => open(carried),
             Tree::Leaf(Leaf::Bound {
                 within: Some(Within::Call(call)),
@@ -714,12 +819,15 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
             }
             Tree::View {
                 application,
+                admitted,
+                context,
                 source,
                 ..
             } => {
                 let source = self.substituted(*source, by, site, done)?;
                 let application = self.substituted_type(application, by);
-                self.view_tree(application, source, site)?
+                let admitted = self.substituted_type(admitted, by);
+                (self.view_held_at((application, admitted), context, source, site)?).0
             }
             Tree::Retyped {
                 carried, source, ..

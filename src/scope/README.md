@@ -1657,7 +1657,5 @@ type outside the one error that lists names, and on a retired lifetime name.
   ([visibility](#visibility)).
 - [Dict defaults](../../roadmap/features/dict-defaults.md) — a value dict's `_`
   default, which lifts the dict-default refusal.
-- [A `USING` header at a meet of signatures](../../roadmap/types/bugfix-omnibus.md#a-using-header-at-a-meet-of-signatures)
-  — the block-shape reader walking each operand of `&`, and refusing a union.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — `CLOSE
   OVER`, and a warning for an unmarked keyworded use in a quote.

@@ -224,15 +224,20 @@ fn a_functor_body_on_one_line_unfolds_to_its_view() {
     );
 }
 
-/// A leaf a functor's body binds keys the path on the call's arguments: two calls of `BUILD` over
-/// one argument are one type, and over two of different content *maybe*.
+/// A functor's call keys its path on the call's arguments: two calls of `BUILD` over one argument
+/// are one type. Over two of different content, which the load reads through each argument's
+/// view, they are two views it knows, whose carriers no binding makes one: refused at load.
 #[test]
 fn a_leaf_a_call_binds_keys_its_path_on_the_arguments() {
     let calls = "LET one = (asc :| Ordered)\nLET two = (desc :| Ordered)\n\
                  LET a = (BUILD one)\nLET b = (BUILD one)\nLET c = (BUILD two)\n";
     let read = |pair: &str| narrowing(&format!("{ORDERED}{calls}LET s = (SAME {pair})"), "s");
     assert_eq!(read("a.zero AND b.zero"), "selected");
-    assert_eq!(read("a.zero AND c.zero"), "full");
+    let refused = run(&format!("{ORDERED}{calls}LET s = (SAME a.zero AND c.zero)"));
+    assert!(
+        refused.starts_with("load:") && refused.contains("(Carrier, Carrier), which can never"),
+        "{refused}"
+    );
     assert_eq!(
         run(&format!("{ORDERED}{calls}PRINT (SAME a.zero AND b.zero)")),
         "Carrier(1)"
@@ -424,9 +429,10 @@ fn each_open_path_reads_back_its_tree() {
             ),
             "p"
         );
-        // `a`'s `Carrier` reads the view `BUILD` builds, and each functor's `:|` over a body
-        // capturing its parameter writes a view in place whose head parameter is read through
-        // that site: `MAKESET`'s and `PICK`'s `Set`, and `BUILD`'s own `Carrier`.
+        // Each functor's `:|` over a body capturing its parameter writes a view in place whose
+        // head parameter is read through that site: `MAKESET`'s and `PICK`'s `Set`, and
+        // `BUILD`'s own `Carrier`. `a`'s `Carrier` is closed: `BUILD` reads `one.compare`
+        // through the view the load knows, so `a` is a view it knows too.
         let mut rest: Vec<_> = trees
             .map(|(held, tree)| {
                 // A call is retyped to the signature its function declares, over the view.
@@ -442,7 +448,7 @@ fn each_open_path_reads_back_its_tree() {
             })
             .collect();
         rest.sort();
-        assert_eq!(rest, ["Carrier", "Carrier", "Set", "Set"]);
+        assert_eq!(rest, ["Carrier", "Set", "Set"]);
     });
 }
 

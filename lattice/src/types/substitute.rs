@@ -21,7 +21,7 @@ use crate::symbols::TypeSymbol;
 use bumpstorage::{BumpAllocator, BumpVec};
 
 use super::chain::TypeChain;
-use super::node::{DerivedId, PathClass, TypeNode, Variable};
+use super::node::{PathClass, TypeNode, Variable};
 use super::schema::{Members, member};
 use super::stored::Linked;
 use super::tiers::Habitat;
@@ -51,25 +51,6 @@ pub(super) fn substitute_quantified<'run>(
     })
 }
 
-/// `kt` with every lexical variable whose level `bindings` binds replaced by its binding, under
-/// any scheme — no scheme captures one. What a run reads a load-time type through, each level bound
-/// to the type its coordinate holds. A level `bindings` leaves `None`, or past them, is kept, and a
-/// signature is opaque.
-pub(super) fn substitute_levels<'run>(
-    types: &TypeChain<'run, impl Habitat<'run>>,
-    scratch: BumpAllocator<'_>,
-    kt: Linked<'run>,
-    bindings: &[Option<Linked<'run>>],
-) -> Linked<'run> {
-    if bindings.is_empty() || !kt.contains_rigid() {
-        return kt;
-    }
-    rebuild(types, scratch, kt, &mut |_, node, _| match *node {
-        TypeNode::Lexical { level, .. } => bindings.get(level).copied().flatten(),
-        _ => None,
-    })
-}
-
 /// `kt` with every path variable `binding` answers for replaced by its answer, under any scheme —
 /// no scheme captures one. What a walk reads a load-time type through its paths' resolutions by.
 pub(super) fn substitute_paths<'run>(
@@ -83,24 +64,6 @@ pub(super) fn substitute_paths<'run>(
     }
     rebuild(types, scratch, kt, &mut |_, node, _| match *node {
         TypeNode::Path { class, name, .. } => binding(class, name),
-        _ => None,
-    })
-}
-
-/// `kt` with every derived name `binding` answers for replaced by its answer, under any scheme —
-/// no scheme captures one. What a binding reads a derived name through: the type its term gives,
-/// or the name of the term the binding leaves open.
-pub(super) fn substitute_derived<'run>(
-    types: &TypeChain<'run, impl Habitat<'run>>,
-    scratch: BumpAllocator<'_>,
-    kt: Linked<'run>,
-    binding: &mut impl FnMut(DerivedId) -> Option<Linked<'run>>,
-) -> Linked<'run> {
-    if !kt.contains_rigid() {
-        return kt;
-    }
-    rebuild(types, scratch, kt, &mut |_, node, _| match *node {
-        TypeNode::Derived { term, .. } => binding(term),
         _ => None,
     })
 }

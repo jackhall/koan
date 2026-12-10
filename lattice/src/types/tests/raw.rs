@@ -338,20 +338,6 @@ pub(super) mod substitute {
             .handle()
     }
 
-    pub(in crate::types::tests) fn substitute_levels<'ty, B: TypeHandle>(
-        types: &TypeChain<'ty, impl Habitat<'ty>>,
-        scratch: BumpAllocator<'_>,
-        kt: Handle,
-        bindings: &[Option<B>],
-    ) -> Handle {
-        let bindings: Vec<_> = bindings
-            .iter()
-            .map(|binding| binding.as_ref().map(|binding| types.enter(binding.raw())))
-            .collect();
-        crate::types::substitute::substitute_levels(types, scratch, types.enter(kt), &bindings)
-            .handle()
-    }
-
     pub(in crate::types::tests) fn substitute_paths<'ty>(
         types: &TypeChain<'ty, impl Habitat<'ty>>,
         scratch: BumpAllocator<'_>,
@@ -364,18 +350,6 @@ pub(super) mod substitute {
             types.enter(kt),
             &mut |class, _| binding(class).map(|answer| types.enter(answer)),
         )
-        .handle()
-    }
-
-    pub(in crate::types::tests) fn substitute_derived<'ty>(
-        types: &TypeChain<'ty, impl Habitat<'ty>>,
-        scratch: BumpAllocator<'_>,
-        kt: Handle,
-        binding: &mut impl FnMut(crate::types::node::DerivedId) -> Option<Handle>,
-    ) -> Handle {
-        crate::types::substitute::substitute_derived(types, scratch, types.enter(kt), &mut |term| {
-            binding(term).map(|answer| types.enter(answer))
-        })
         .handle()
     }
 
@@ -443,7 +417,6 @@ pub(super) mod unify {
     use super::*;
     use crate::types::unify::{Collector, UnifyFailure};
     use crate::types::walk::Variance;
-    use bumpstorage::BumpVec;
 
     pub(in crate::types::tests) fn admits<'run, T>(
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -462,32 +435,6 @@ pub(super) mod unify {
             collector,
         )
         .map_err(UnifyFailure::typed)
-    }
-
-    pub(in crate::types::tests) fn most_determined_first<'ty, 's>(
-        types: &TypeChain<'ty, impl Habitat<'ty>>,
-        scratch: BumpAllocator<'s>,
-        declared: &[Handle],
-        carried: Handle,
-    ) -> BumpVec<'s, Handle> {
-        let (order, _) = crate::types::unify::most_determined_first(
-            types,
-            scratch,
-            &enter_all(types, declared),
-            types.enter(carried),
-        );
-        let mut handles = BumpVec::with_capacity_in(order.len(), scratch);
-        handles.extend(order.iter().map(|member| member.handle()));
-        handles
-    }
-
-    pub(in crate::types::tests) fn ties<'ty>(
-        types: &TypeChain<'ty, impl Habitat<'ty>>,
-        scratch: BumpAllocator<'_>,
-        a: Handle,
-        b: Handle,
-    ) -> bool {
-        crate::types::unify::ties(types, scratch, types.enter(a), types.enter(b))
     }
 }
 

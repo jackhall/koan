@@ -973,8 +973,9 @@ where
 }
 
 /// The bucket entry of `registration`, a surfaced signature head whose `SIG` declares `shape`
-/// over `schema`'s head parameters, read through `reader` at the block: each head parameter at
-/// its pin among `pins` or, unpinned, at the block's own type parameter of that name.
+/// over `schema`'s head parameters, read through `reader` at the block: each head parameter the
+/// shape names at its pin among `pins` or, unpinned, at the block's own type parameter of that
+/// name.
 fn head_entry<'graph, 'o, C, X>(
     reader: &Reader<'_, '_, 'graph, 'o, '_, '_, '_, '_, '_, C, X>,
     lay: impl Lays<'o>,
@@ -989,8 +990,13 @@ where
 {
     let (types, scratch) = (reader.tools.types, reader.tools.scratch);
     let block = reader.shape;
+    // Only the head parameters the shape names are bound: one it never reads would read the
+    // block's own parameter rigid, and leave open a head that is closed.
     let mut bindings = BumpVec::with_capacity_in(schema.parameters.len(), scratch);
     for (name, _) in schema.parameters.iter() {
+        if !types.mentions_parameter(scratch, shape, *name) {
+            continue;
+        }
         let pinned = pins
             .iter()
             .find(|(pin, _)| *pin == BinderSymbol::Type(*name));

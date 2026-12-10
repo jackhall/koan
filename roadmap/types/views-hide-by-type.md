@@ -15,8 +15,8 @@ judgement open: a raw `0` where the load holds a carrier would read as
 and never read, and the run is unchanged
 ([opaque values](../../design/gradual-typing.md)).
 
-Three shapes reach no rebuilding arm, and the view refuses them where it is
-built, though a header (`:!`) carries the first two:
+Six shapes reach no rebuilding arm, and the view refuses them where it is
+built, though a header (`:!`) carries the first three:
 
 ```koan
 NEWTYPE Node = :{value :Number, peers :(LIST OF Node)}
@@ -46,15 +46,74 @@ PRINT (m :| Maybe).found
 prints `:(Some {Elem = Number})(1)`, then refuses the same way: no arm rebuilds
 a family application over a hidden parameter.
 
-The third is a dict whose key type names a hidden parameter, which
-[the bugfix omnibus](bugfix-omnibus.md#a-view-whose-dict-key-names-a-hidden-parameter)
-refuses so that a raw key cannot read through the view.
+The third is a dict whose key type names a hidden parameter. The view keeps a
+dict's keys as the module's own scalars, so a raw key would read through it,
+and it is refused instead:
+
+```koan
+SIG Table FOR ALL #[Carrier] = #[(VAL table :(MAP Carrier -> Number)) (VAL k :Carrier)]
+MODULE m = (
+  (LET Carrier = Number)
+  (LET table = {1: 10, 2: 20})
+  (LET k = 1)
+)
+PRINT (m :! Table).table
+LET v = (m :| Table)
+```
+
+prints `{1: 10, 2: 20}`, then refuses the same way.
+
+The last three hold a nested module whose signature leaves a head parameter
+of its own unpinned, which the view views, where no arm reaches it: inside a
+family application, a meet, or a quantified function's return:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = ((LET zero = 0))
+UNION (Elem -> Option) = #{Some: Elem, None: Null}
+SIG Maybe = #[(VAL found :(Option {Elem = Counter}))]
+MODULE m = ((LET found = (Option.Some ints)))
+PRINT (m :| Maybe).found
+```
+
+refuses the same way, and so do a slot declared `(Counter & Named)` and one
+declared `(FN FOR ALL #[Elt] :{x :Elt} -> :{got :Elt, c :Counter})`.
 
 A view that hides nothing is not a view at all as the program runs: a view's
 nested module member whose signature leaves no head parameter unpinned is the
 underlying member retyped, where
 [carriers and paths](../../design/modules.md#carriers-and-paths) makes every
-nested module member a view.
+nested module member a view. Two modules cross a view unsealed for that
+reason. One sits inside a signature's members: under
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Outer = #[(VAL inner :Counter)]
+SIG Top = #[(VAL o :Outer)]
+MODULE ints = ((LET zero = 0))
+MODULE outer = ((LET inner = ints))
+MODULE top = ((LET o = outer))
+PRINT (top :| Top).o.inner.zero
+PRINT (outer :| Outer).inner.zero
+```
+
+`Outer` hides nothing, so `o` is `outer` retyped and the first line prints
+`0`, where the second prints `Carrier(0)`. Viewing `o` needs a rule that
+enters a signature's members to find `inner`; three rules enter a signature
+today ([unary walks](../../lattice/src/types/README.md)). The other is a module
+a view's function member hands to a callback's parameter:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Feeder = #[(VAL feed :(FN :{sink :(FN :{c :Counter} -> Str)} -> Str))]
+MODULE ints = ((LET zero = 0))
+MODULE f = ((LET feed = (FN :{sink :(FN :{c :Counter} -> Str)} -> Str = #(sink {c = ints}))))
+LET v = (f :| Feeder)
+v.feed {sink = (FN :{c :Counter} -> Str = #(PRINT c.zero))}
+```
+
+prints `0`: `c` crosses the barrier inward, as a parameter does, where a
+module a function member returns crosses outward and is viewed.
 
 **Acceptance criteria.**
 
@@ -62,11 +121,14 @@ nested module member a view.
   through one: a view is a header over its module, carrying the view's
   signature with a carrier at each hidden parameter, and the load holds each
   member read through it at the member's type under the view.
-- The three shapes build their views. `(m :| Graph).peers` is typed
+- The six shapes build their views. `(m :| Graph).peers` is typed
   `:(LIST OF <carrier>)`, and no slot but one naming the carrier takes an
-  element of it; `(m :| Maybe).found` and the dict alike.
+  element of it; `(m :| Maybe).found`, the dict and the three nested modules
+  alike.
 - A view's nested module member is a view of the underlying's member, whether
-  or not its signature leaves a head parameter unpinned.
+  or not its signature leaves a head parameter unpinned, and so is a module
+  inside a signature's members or handed to a callback's parameter: over the
+  `Top` and `Feeder` programs above, the load holds `zero` at a carrier.
 - A frame called through a view's function member tails as any frame does.
 - A program that faults at run today only because of a seal is refused at
   load. This prints `start` and then faults with `Carrier, which can never
@@ -116,8 +178,6 @@ sources
 
 **Requires:**
 
-- [The bugfix omnibus](bugfix-omnibus.md) — its dict refusal and the run's
-  nested seal are what this replaces.
 - [A module passed through a view](../one-build/views-traced.md) — a view's
   judgement made at load.
 - [A module passed through a member of a view or of a body that captures](../one-build/view-members-traced.md)

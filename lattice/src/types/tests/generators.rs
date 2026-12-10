@@ -2505,3 +2505,207 @@ pub fn arb_instance_chain(
         )
         .boxed()
 }
+
+/// Make `kt`, built in `world`, resolve in `there` — a fresh chain over the world's frozen root —
+/// with every union it holds that `there` lays laid with its members in reverse order. A union's
+/// node stores its members in the order of first interning while its digest ignores that order, so
+/// interning each union reversed before adopting `kt` gives `there` the same handles over the
+/// other order. A union the root holds keeps its order in both. Children come first: a union's
+/// descendants follow it in a pre-order visit, so the reversed visit lays them before it.
+pub fn adopted_with_unions_reversed<'r>(
+    world: &World,
+    there: &TypeChain<'r, BumpHalf<'r>>,
+    scratch: BumpAllocator<'_>,
+    kt: Handle,
+) {
+    let mut unions: Vec<Handle> = Vec::new();
+    visit(&world.types, scratch, kt, &mut |at, node, _| {
+        if matches!(node, TypeNode::Union { .. }) {
+            unions.push(at);
+        }
+        Visit::Descend
+    });
+    for union in unions.into_iter().rev() {
+        let TypeNode::Union { members } = world.types.enter(union).view() else {
+            unreachable!("a union")
+        };
+        let mut reversed: Vec<Parametric> = Vec::new();
+        for member in members.iter().rev() {
+            there.adopt(world.branch(), wrap::<Parametric>(member.handle()));
+            reversed.push(wrap(member.handle()));
+        }
+        let laid = there.union_of(scratch, &reversed);
+        debug_assert_eq!(
+            laid.raw(),
+            union,
+            "a union's digest ignores its member order"
+        );
+    }
+    there.adopt(world.branch(), wrap::<Parametric>(kt));
+}
+
+/// A *fits* chain `a`, `b`, `c` of written-order expression shapes through a slot of `b` no value
+/// inhabits: `meet({x :Ground1}, {x :Ground2})` for two disjoint grounds, which is `{x :Never}`,
+/// held bare, as a list's element or as a dict's value. Every other slot of `b` is a ground. Each
+/// slot of `a` is `b`'s or `a`'s own variable; each slot of `c` is `b`'s or lies under it — `Never`
+/// or `{x :Never, y :Number}` held alike where `b`'s is uninhabited, or a variable of `c`'s own
+/// bounded by `b`'s slot, uninhabited or not. Every shape returns `Any`.
+pub fn arb_uninhabited_slot_chain(
+    world: World,
+) -> BoxedStrategy<(
+    DeclaredType<Parametric>,
+    DeclaredType<Parametric>,
+    DeclaredType<Parametric>,
+)> {
+    const DISJOINT: [(KType, KType); 3] = [
+        (KType::NUMBER, KType::STR),
+        (KType::NUMBER, KType::BOOL),
+        (KType::STR, KType::NULL),
+    ];
+    let grounds = [KType::NUMBER, KType::STR, KType::BOOL, KType::NULL];
+    (
+        0..DISJOINT.len(),
+        0..3u8,
+        prop::collection::vec(0..grounds.len(), 1..3),
+        0..3usize,
+        prop::collection::vec(any::<bool>(), 3),
+        prop::collection::vec(0..4u8, 3),
+    )
+        .prop_map(move |(pair, placement, others, at, from_a, from_c)| {
+            let types = &world.types;
+            with_scratch(|scratch| {
+                let (x, y) = (world.binders[0], world.binders[1]);
+                let (one, two) = DISJOINT[pair];
+                let place = |kt: KType| match placement {
+                    0 => kt,
+                    1 => types.list(kt),
+                    _ => types.dict(KType::STR, kt),
+                };
+                let field = |name, kt: KType| types.record(scratch, &[(name, kt)]);
+                let uninhabited = meet(types, scratch, field(x, one), field(x, two));
+                let mut slots: Vec<KType> = others.iter().map(|index| grounds[*index]).collect();
+                let at = at % (slots.len() + 1);
+                slots.insert(at, place(uninhabited));
+                let wider = types.quantified(0, KType::ANY);
+                let a_slots: Vec<Handle> = (slots.iter().zip(&from_a))
+                    .map(|(slot, own)| if *own { slot.raw() } else { wider.raw() })
+                    .collect();
+                let mut c_bounds = Vec::new();
+                let c_slots: Vec<Handle> = (slots.iter().enumerate().zip(&from_c))
+                    .map(|((index, slot), pick)| match (index == at, pick) {
+                        (_, 0) => slot.raw(),
+                        (true, 1) => place(KType::NEVER).raw(),
+                        (true, 2) => {
+                            place(types.record(scratch, &[(x, KType::NEVER), (y, KType::NUMBER)]))
+                                .raw()
+                        }
+                        (_, _) => {
+                            c_bounds.push(*slot);
+                            types.quantified(c_bounds.len() - 1, *slot).raw()
+                        }
+                    })
+                    .collect();
+                let shape = |slots: &[Handle], group: &[TypeSymbol], bounds: &[KType]| {
+                    let mut elements = vec![DispatchTokenElement::Keyword(world.keywords[0])];
+                    elements.extend(slots.iter().map(|slot| DispatchTokenElement::Slot(*slot)));
+                    let (shape, _) = types.shape_scheme_raw(
+                        scratch,
+                        group,
+                        bounds,
+                        &elements,
+                        &[],
+                        KType::ANY.raw(),
+                    );
+                    world.declared(shape)
+                };
+                let slot_handles: Vec<Handle> = slots.iter().map(|slot| slot.raw()).collect();
+                let a_group = if a_slots.contains(&wider.raw()) { 1 } else { 0 };
+                (
+                    shape(
+                        &a_slots,
+                        &world.type_names[..a_group],
+                        &[KType::ANY][..a_group],
+                    ),
+                    shape(&slot_handles, &[], &[]),
+                    shape(&c_slots, &world.type_names[..c_bounds.len()], &c_bounds),
+                )
+            })
+        })
+        .boxed()
+}
+
+/// A *fits* chain `a`, `b`, `c` of written-order expression shapes whose middle is a scheme: `a`'s
+/// slots are grounds, among them `{x :Number}`; each slot of `b` is `a`'s or a variable of `b`'s
+/// own bounded by it, so `a` fits `b`; `c` holds `a`'s slots but one, `{x :Number} & {x :Str}`,
+/// which is `{x :Never}`. `b` fits `c` only where that slot fits `b`'s, read with its variable free
+/// within its bound: where `a`'s slot there is `{x :Number}`. Every shape returns `Any`.
+pub fn arb_uninhabited_slot_under_a_scheme(
+    world: World,
+) -> BoxedStrategy<(
+    DeclaredType<Parametric>,
+    DeclaredType<Parametric>,
+    DeclaredType<Parametric>,
+)> {
+    (
+        prop::collection::vec(0..5usize, 1..4),
+        prop::collection::vec(any::<bool>(), 3),
+        0..3usize,
+    )
+        .prop_map(move |(picks, own, at)| {
+            let types = &world.types;
+            with_scratch(|scratch| {
+                let x = world.binders[0];
+                let field = |kt: KType| types.record(scratch, &[(x, kt)]);
+                let grounds = [
+                    KType::NUMBER,
+                    KType::STR,
+                    KType::BOOL,
+                    KType::NULL,
+                    field(KType::NUMBER),
+                ];
+                let slots: Vec<KType> = picks.iter().map(|pick| grounds[*pick]).collect();
+                let at = at % slots.len();
+                let mut b_bounds = Vec::new();
+                let b_slots: Vec<Handle> = (slots.iter().zip(&own))
+                    .map(|(slot, own)| {
+                        if *own {
+                            b_bounds.push(*slot);
+                            types.quantified(b_bounds.len() - 1, *slot).raw()
+                        } else {
+                            slot.raw()
+                        }
+                    })
+                    .collect();
+                let uninhabited = meet(types, scratch, field(KType::NUMBER), field(KType::STR));
+                let c_slots: Vec<Handle> = (slots.iter().enumerate())
+                    .map(|(index, slot)| {
+                        if index == at {
+                            uninhabited.raw()
+                        } else {
+                            slot.raw()
+                        }
+                    })
+                    .collect();
+                let shape = |slots: &[Handle], group: &[TypeSymbol], bounds: &[KType]| {
+                    let mut elements = vec![DispatchTokenElement::Keyword(world.keywords[0])];
+                    elements.extend(slots.iter().map(|slot| DispatchTokenElement::Slot(*slot)));
+                    let (shape, _) = types.shape_scheme_raw(
+                        scratch,
+                        group,
+                        bounds,
+                        &elements,
+                        &[],
+                        KType::ANY.raw(),
+                    );
+                    world.declared(shape)
+                };
+                let a_slots: Vec<Handle> = slots.iter().map(|slot| slot.raw()).collect();
+                (
+                    shape(&a_slots, &[], &[]),
+                    shape(&b_slots, &world.type_names[..b_bounds.len()], &b_bounds),
+                    shape(&c_slots, &[], &[]),
+                )
+            })
+        })
+        .boxed()
+}

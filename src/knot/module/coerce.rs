@@ -17,7 +17,10 @@
 //! union interns its members in a canonical order, so the source's substitution and the view's do
 //! not correspond position for position; only the declaration does. At each step the two
 //! substitutions of the *declared* type say what the member is coming from and going to, and where
-//! they agree there is nothing to do — which is the whole of `:!`, and every concrete slot of `:|`.
+//! they agree there is nothing to do — every concrete slot of `:|` — save outward a slot that can
+//! hand out a module at a signature leaving a head parameter of its own unpinned, which is viewed
+//! though nothing it names is hidden ([`view::carries`], the rule the load shares). A shape of
+//! such a slot no arm rebuilds is refused.
 //!
 //! A call through a barrier crosses it both ways: its arguments [`inward`] — the walk with the two
 //! substitutions swapped, where a carrier's side unseals a value sealed under it — and its result
@@ -30,7 +33,7 @@ use crate::symbols::{BinderSymbol, TypeSymbol};
 use crate::scope::{CoercionRefused, IMPLICIT, ParameterBinding};
 use crate::type_lattice::{
     DeclaredType, DispatchTokenElement, KType, Members, Parametric, Record as TypeRecord,
-    SchemaDraft, TypeNode, satisfied_by, substitute_carriers, substitute_parameters,
+    SchemaDraft, TypeNode, satisfied_by,
 };
 use crate::values::{Chain, Dict, List, Record, SealRefused, Tagged, Value, satisfies};
 
@@ -133,17 +136,16 @@ impl<'cell, 'x> Coercion<'_, '_, 'cell, 'x, '_> {
     /// `declared` read under the `from` bindings where `from`, else the `to` ones: on the
     /// underlying's side, each of the view's carriers as what it hides.
     fn side(&self, declared: DeclaredType<Parametric>, from: bool) -> DeclaredType<Parametric> {
-        let (types, scratch) = (self.types, self.scratch);
         let bindings = if from {
             self.from.bindings
         } else {
             self.to.bindings
         };
-        let read = substitute_parameters(types, scratch, declared, bindings);
-        if self.hidden.on_from != from || self.hidden.carriers.is_empty() {
-            return read;
-        }
-        substitute_carriers(types, scratch, read, &mut |carrier| self.hidden.of(carrier))
+        let hidden = match self.hidden.on_from == from {
+            true => self.hidden.carriers,
+            false => &[],
+        };
+        view::read_side(self.types, self.scratch, declared, bindings, hidden)
     }
 
     /// `declared` read under the source module's bindings.
@@ -167,9 +169,10 @@ pub fn coerce<'graph, 'cell>(
 ) -> Result<KValue<'graph, 'cell>, CoercionRefused> {
     let types = cx.types;
     let (src, dst) = (cx.side(declared, true), cx.side(declared, false));
-    // The two sides agree, so the member already has the type the view declares: the whole of
-    // `:!`, and every slot of `:|` that names no unpinned parameter.
-    if src == dst {
+    // The two sides agree, so the member already has the type the view declares: every slot of
+    // `:|` that names no unpinned parameter, save outward one that can hand out a module at a
+    // signature leaving a parameter of its own unpinned, which the view views.
+    if view::carries(types, cx.scratch, src == dst, dst, !cx.inward) {
         return Ok(value);
     }
     let unsupported = CoercionRefused::Unsupported(declared);
@@ -235,10 +238,16 @@ pub fn coerce<'graph, 'cell>(
                 cx.types,
             )))
         }
-        // Keys are untouched: a dict's key type names no parameter a view hides.
+        // A key type naming a parameter the view hides is refused, either way across: nothing
+        // rebuilds a key at a carrier yet, so a raw key would read through the view. A run-time
+        // stopgap for the type-level barrier of `roadmap/types/views-hide-by-type.md`.
         TypeNode::Dict {
-            value: cell_type, ..
+            key,
+            value: cell_type,
         } => {
+            if cx.side(key.into(), true) != cx.side(key.into(), false) {
+                return Err(unsupported);
+            }
             let (Value::Dict(dict), Some(dst)) = (value, dst_type) else {
                 return Err(unsupported);
             };
@@ -269,10 +278,10 @@ pub fn coerce<'graph, 'cell>(
             )))
         }
         // The member whose source side admits the value, by a rule blind to the union's member
-        // order: where several do, the one naming a head parameter the view reads otherwise — a
-        // slot declared `Carrier | Number` over a source binding `Carrier` to `Number` takes
-        // `Carrier` — and two such refuse. A member naming none reads alike either side, so any
-        // one of those carries the value as it is.
+        // order: where several do, the one naming a head parameter the view reads otherwise, or
+        // outward handing out a module the view views — a slot declared `Carrier | Number` over a
+        // source binding `Carrier` to `Number` takes `Carrier` — and two such refuse. A member
+        // naming none reads alike either side, so any one of those carries the value as it is.
         TypeNode::Union { members } => {
             let carried = value.ktype();
             let mut hiding = None;
@@ -282,7 +291,14 @@ pub fn coerce<'graph, 'cell>(
                 if !satisfied_by(cx.types, cx.scratch, cx.source_side(declared), carried) {
                     continue;
                 }
-                if cx.source_side(declared) == cx.view_side(declared) {
+                let alike = cx.source_side(declared) == cx.view_side(declared);
+                if view::carries(
+                    types,
+                    cx.scratch,
+                    alike,
+                    cx.side(declared, false),
+                    !cx.inward,
+                ) {
                     plain = plain.or(Some(declared));
                 } else if hiding.replace(declared).is_some() {
                     return Err(CoercionRefused::TiedUnion);
@@ -316,10 +332,9 @@ pub fn coerce<'graph, 'cell>(
         // application read on the view's side, admitted at it read on the underlying's: the
         // enclosing carriers arrive through the pins, and each parameter the application leaves
         // unpinned gets a carrier of the nested view's. Inward it is re-viewed transparently, the
-        // re-view its own underlying. An application naming none of the enclosing parameters
-        // never reaches here: its two sides agree, and the comparison above carried the module. A
-        // bare signature is the application of it that pins nothing, and reaches here where it
-        // names an enclosing carrier.
+        // re-view its own underlying. An application pinning every parameter at types naming no
+        // enclosing parameter never reaches here: its two sides agree, and the comparison above
+        // carried the module. A bare signature is the application of it that pins nothing.
         TypeNode::Signature { .. } | TypeNode::SignatureApply { .. } => {
             let Some(member) = value
                 .knot_member()

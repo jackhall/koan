@@ -652,6 +652,50 @@ fn a_slot_above_no_type_an_argument_can_carry_is_never() {
     assert_eq!(world.judge(has_a, &[bounded_below]).0, Verdict::Maybe);
 }
 
+/// A slot type no value inhabits stands for no call, as `Never` does: `{x :Number} & {x :Str}`,
+/// which meets to `{x :Never}`, solves no variable at the slot it fills, so a later class solves it.
+#[test]
+fn a_slot_no_value_inhabits_solves_no_variable() {
+    let bump = Bump::new();
+    let world = World::new(&bump);
+    let x = BinderSymbol::declared("x", &world.symbols).expect("a bindable token");
+    let field = |kt: KType| world.types.record(world.region, &[(x, kt)]);
+    let uninhabited = typed::meet(
+        &world.types,
+        world.region,
+        field(KType::NUMBER),
+        field(KType::STR),
+    )
+    .raw();
+    assert_ne!(uninhabited, Handle::NEVER, "a record keeps its shape");
+    let pair = world.head(
+        &["Elt"],
+        &[
+            Kw("PAIR"),
+            Slot(world.var(0)),
+            Kw("WITH"),
+            Slot(world.var(0)),
+        ],
+        &[],
+    );
+    for first in [Handle::NEVER, uninhabited] {
+        let over = world.head(
+            &[],
+            &[
+                Kw("PAIR"),
+                Slot(first),
+                Kw("WITH"),
+                Slot(KType::NUMBER.raw()),
+            ],
+            &[],
+        );
+        assert!(
+            fits(&world.types, world.region, pair, over),
+            "`Elt` is solved by the second class"
+        );
+    }
+}
+
 /// A slot is read by its group's solve where it names a variable its own class first mentions.
 #[test]
 fn a_solve_reads_the_slots_naming_its_own_classes_variables() {
