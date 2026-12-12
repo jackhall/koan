@@ -435,23 +435,24 @@ fixed:
   parameter's type and a call through it retypes its value to the return it
   shows, and at most that return otherwise. A return at an erasing type,
   `:(FN :{x :Number} -> Any)`'s, makes the call exactly that type, opaque,
-  whatever the load knows of the callee. A construction whose head projects
-  its variant off a union — `Maybe.Some`, or `Shape.Sized.Some` through
-  `Sized`'s payload — lies between what it builds and that union, a family's
-  applied at the arguments the construction over the payload's upper end
-  solves: `(Maybe.Some 3)` lies in `[Some, Maybe]` and `(Option.Some 3)` in
-  `[(Some {Elem = Number}), (Number -> Option)]`, while the value carries the
-  variant ([a union's variants](../elaborate/README.md#a-unions-variants)).
-  The load reads the union off the type the projection's owner part records;
-  a construction through a name bound to the variant itself spells no union and
-  is exactly what it builds;
+  whatever the load knows of the callee. A construction is exactly what it
+  builds, whatever path spells its head — `(Maybe.Some 3)` is `Some` and
+  `(Option.Some 3)` is `Some {Elem = Number}`, the type the value carries —
+  and a misfit's upper end is the bare head, since it faults
+  ([a union's variants](../elaborate/README.md#a-unions-variants));
 - `ATTR` over a record value is the named field's type in the record value's
   static type, read at each end: exactly that type where both ends name the field at one type
   the retype makes exact, since the run reads the field's value at it, and at
   most the upper end's otherwise — `Any` where the upper end names no such
   field. A field the upper end declares at an erasing type is read exactly at
   that type, whatever the lower end names there, so `box.p` over
-  `box :{p :Any}` is opaque. A lexical variable's field is its projection there, at either end:
+  `box :{p :Any}` is opaque. Over a tagged value — a newtype, a variant's
+  payload, a family's application — the field is read off the record its
+  layers peel to, as the run reads it: after `NEWTYPE Point = :{x :Number,
+  y :Number}` and `NEWTYPE Boxed = Point`, `b.x` over `b = (Boxed p)` is
+  exactly `Number`, a field declared there at an erasing type is opaque, and
+  `b.z` is refused at load with the run's wording, `Boxed has no field z`.
+  A lexical variable's field is its projection there, at either end:
   `x.f` over `x :Elt`, `Elt` bounded by `:{f :Number}`, is at most
   `(FIELD f OF Elt)`, and exact under a binding whose retype makes the piece
   exact. The rule asks no judgement over the variable, so where the bound rules
@@ -461,6 +462,8 @@ fixed:
   body reads a field only some bindings have through a `MATCH … WITH` guard
   naming the record type
   ([what a body may ask of a `FOR ALL` name](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name)).
+  A newtype bound declares its record's fields to such a read: under
+  `Elt: Box`, with `NEWTYPE Box = :{c :Number}`, `x.c` over `x :Elt` loads.
   Any other variable's field is read through its declared bound.
   A field's value keeps its own variant of a union, so an `ATTR` over an exact
   record value is exact only where its field's type is. A lower end lacking the
@@ -589,12 +592,12 @@ instance site's other argument — is one test, `never_satisfies`, which reads
 both ends of the value's static type: its upper end meets the type at `Never`,
 both read through their bounds, or else its lower end lies outside the type,
 since every type the run carries there lies above that end. The refusal names
-the end that decides, the lower one as `at least` it: after
-`UNION Maybe = #{Some: Number, None: Null}`,
+the end that decides, the lower one as `at least` it, and an exact type bare:
+after `UNION Maybe = #{Some: Number, None: Null}`,
 `LET x :(Maybe.None) = (Maybe.Some 3)` is refused with
 
 ```text
-this value is at least Some, which can never satisfy its annotation None
+this value is Some, which can never satisfy its annotation None
 ```
 
 A `MATCH` arm the same test judges *never* is dropped rather than refused
@@ -1541,9 +1544,8 @@ is read off the application the label reads in the upper end of the
 scrutinee's static type: that end itself, or its member the label names where
 it is a union of applications. `it` is exact only where the lower end is that
 same application, since a lower end bounds the application a scrutinee carries
-and not its payload: over `o` from `LET o = (Option.Some 2)`, at least
-`Some {Elem = Number}` and at most `Option {Elem = Number}`, `Some`'s `it` is
-exactly `Number`, and over
+and not its payload: over `o` from `LET o = (Option.Some 2)`, exactly
+`Some {Elem = Number}`, `Some`'s `it` is exactly `Number`, and over
 `r :(Result {Ok = Okay, Error = Bad})` under `FOR ALL` names, `Ok`'s is at
 most `Okay`. A scrutinee whose static type erased the
 payload, as a slot `r :Result` does, or one the load knows nothing of, reads
@@ -1865,10 +1867,12 @@ the fellow's own type — a lexical variable's field and `FROM` at its
 projection, checked at its bound, and the laws that reordering independent declarations,
 or independent statements of a callable's body, changes no fact; [constructions](tests/constructions.rs) — a
 construction's static type: a newtype's, a family's applied at its payload, and
-a union variant's between what it builds and the union its head's path reaches,
-a tag projection through a variant's payload, an annotation at the union
-settled at load, a generic call binding its name to that union, and the lower
-end's refusals, named `at least` it; [types](tests/types.rs) — the walk's
+a union variant's exactly what it builds however its head is spelled, a tag
+projection through a variant's payload, an annotation at the union settled at
+load, a generic call binding its name to the variant built and to a union only
+through a declared type, variants at one name in written order refused, a list
+of variants their join, and the laws that a construction is exact and a list of
+constructions exact and order-blind; [types](tests/types.rs) — the walk's
 [type half](../elaborate/README.md#testing);
 [generic](tests/generic.rs) — generic code at load: a nested callable
 substituted by level and agreeing with its load-time type where it is born, a
@@ -1949,7 +1953,9 @@ name, a check or instance its ends refute refused at load, and a union member
 dropped over a lexical variable chosen where the call runs;
 [rules](tests/rules.rs) — the law every native's type rule obeys over drawn
 argument intervals and names, and what `FROM`'s and `ATTR`'s rules make
-the load type and refuse and the run carry;
+the load type and refuse and the run carry, a field read through a newtype
+typed as over its record, a field its record lacks refused, and a newtype
+bound licensing its record's fields;
 [narrowing](tests/narrowing.rs) — the law that static narrowing is
 transparent: a drawn program the load accepts runs as it does loaded under the
 test-only `unnarrowed` switch, which leaves every use whole and refuses none,
@@ -2043,6 +2049,10 @@ capture, a retype, a member read or a surfaced name, and one whose binding
 gives its carried type alone, refusing the load where the text decides a
 refusal and instanced at the load where it does not, and a recursion passing
 a member of its parameter to itself building;
+[nominal](tests/nominal.rs) — a module a call passes through a record value,
+a variant or a `MATCH` arm's `it`, under `UNDER` and under `WITH`, refusing
+the load where the text decides a refusal, an arm the value misses passing
+nothing, and a closed building node's identity the digest its value computes;
 [held](tests/held.rs) — a part held in place answering as its `LET`
 spelling does, by a law over drawn pairs; [licensed](tests/licensed.rs) — a
 spelling over a run-bound name licensed by its bound at load;
@@ -2162,8 +2172,7 @@ evicted composition rebuilt with its functions' identity kept, and by a
 minted once per binding event and no term probed unread, a refusal worded as
 the load words it, nothing rested in the agent tier, a composition's own
 binding graph, and a recursion through its own callable building;
-[bounds](tests/bounds.rs) — build memory no frame holds within the budget, and
-what frames hold linear in distinct depot slots, not nesting depth; and
+[bounds](tests/bounds.rs) — build memory no frame holds within the budget; and
 [faults](tests/faults.rs) — no expression shape catching and no builtin
 `Error` type, `?` no suffix, a fault anywhere stopping the program with its
 trace, a part or a

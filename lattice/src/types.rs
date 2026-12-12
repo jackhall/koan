@@ -48,7 +48,7 @@
 //! # Laws, not shapes
 //!
 //! The lattice is tested by its laws, as properties over generated type trees interned into a live
-//! chain over two tiers ([`tests::properties`]). Hand-written tests remain only where a law cannot
+//! chain over two tiers (`tests::properties`). Hand-written tests remain only where a law cannot
 //! express the shape, and each says which.
 //!
 //! See [types/README.md](types/README.md).

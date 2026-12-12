@@ -313,9 +313,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The declared type of the value binder `binder`, read from the shape at `level`: a
     /// parameter's, as its body reads it, an annotated binder's annotation, or the application an
-    /// unannotated binder is exactly, pinning every head parameter ([`at_its_paths`]
-    /// (Self::at_its_paths)), so a path written through it is one class with a member read
-    /// through it.
+    /// unannotated binder is exactly, pinning every head parameter
+    /// ([`at_its_paths`](Self::at_its_paths)), so a path written through it is one class with a
+    /// member read through it.
     fn declared_root(&self, level: usize, binder: Binder) -> Option<Parametric> {
         let shape = self.shape_at(binder.body);
         let slot = binder.slot()?;
@@ -576,8 +576,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     ));
                 }
             },
-            Root::Inline { site, statement } => {
+            Root::Inline {
+                body,
+                site,
+                statement,
+            } => {
                 let shape = self.chain[level].shape;
+                debug_assert_eq!(body, shape.segment(), "an inline root is its shape's own");
                 let statement = statement as usize;
                 let node = &shape.body()[statement];
                 match part_of(shape, node, site) {
@@ -1166,8 +1171,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Option<R> {
         let first = self.chain_root(level);
         let mut at = level;
-        // A view written in place is a root of its own shape alone: a path entry names its site
-        // and statement, not its shape.
+        // A view written in place is a root of its own shape alone.
         let mut views = BumpVec::new_in(self.scratch);
         loop {
             let shape = self.chain[at].shape;
@@ -1190,7 +1194,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             if at == level {
                 for (site, tree, tag) in views.drain(..) {
                     let statement = self.statement_holding(level, site) as u32;
-                    if let Some(taken) = found(Root::Inline { site, statement }, tree, tag) {
+                    let root = Root::Inline {
+                        body,
+                        site,
+                        statement,
+                    };
+                    if let Some(taken) = found(root, tree, tag) {
                         return Some(taken);
                     }
                 }
@@ -1560,8 +1569,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             None => {
                 let site = self.site(level, operand);
                 let statement = self.statement_holding(level, site) as u32;
+                let body = self.chain[level].shape.segment();
                 (
-                    Root::Inline { site, statement },
+                    Root::Inline {
+                        body,
+                        site,
+                        statement,
+                    },
                     BumpVec::new_in(self.scratch),
                 )
             }

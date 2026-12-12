@@ -20,7 +20,7 @@ use crate::type_lattice::{
     scheme_slots,
 };
 use crate::values::{
-    Chain, construction, filled_union, may_hold_record, representation, retyped_to, under,
+    Chain, construction, filled_union, may_hold_record, representation, retyped_to, under, untagged,
 };
 
 use super::application::{
@@ -30,7 +30,7 @@ use super::application::{
 use super::heads::{
     applied, closed_variant, constructed_upper, declared_member, head_params, path_through,
     pin_outside_bound, pinned, shown_view, signature_lacks, signature_value, signature_value_below,
-    tag_union, variants,
+    variants,
 };
 use super::typed::rebuilt_scheme;
 
@@ -105,12 +105,12 @@ pub enum Rule {
     Pinned,
     /// An end of the construction `(head payload)`, operand 0 the head's type, operand 1 the
     /// payload's end: the lower end where `upper` is unset, the constructed type or `Never`; else
-    /// the upper end ([`constructed_upper`]), reached through the union operand 2's owner peels to
-    /// ([`tag_union`]) where the head is a tag projection, `projected`. One output.
-    Construction { upper: bool, projected: bool },
+    /// the upper end ([`constructed_upper`]). One output.
+    Construction { upper: bool },
     /// The variant `label` names of the union operand 0, a `MATCH … UNDER` clause
-    /// ([`variant_named`]). One output; no answer where it names none. Laid over names only where
-    /// the clause is a union declared over run-bound names, whose labels the load checks.
+    /// ([`variant_named`](super::variant_named)). One output; no answer where it names none. Laid
+    /// over names only where the clause is a union declared over run-bound names, whose labels the
+    /// load checks.
     Variant(Symbol),
     /// The payload of the variant `label` names of the union operand 0: its representation, `Any`
     /// for a variant with none. One output; no answer where `label` names no variant.
@@ -121,19 +121,21 @@ pub enum Rule {
     /// is no union.
     Uncovered,
     /// A type above the field `name` of every value under operand 0 ([`field_above`]): a record's
-    /// field type, joined over a union's members, `Never` at `Never`, `Any` where a value may hold
-    /// no such field. One output.
+    /// field type, read through a tagged value's layers and joined over a union's members, `Never`
+    /// at `Never`, `Any` where a value may hold no such field. One output.
     FieldAbove(BinderSymbol),
     /// A type under the field `name` of every value above operand 0, its lower end: a record's
-    /// field type, `Never` where it names no such field. One output.
+    /// field type, read through a tagged value's layers, `Never` where it names no such field. One
+    /// output.
     FieldUnder(BinderSymbol),
     /// Operand 0 itself where a value of it names fields — a record or a signature — or where it
     /// is an erasing type, an opaque value's lower end, so a field read narrows its need to a
     /// record holding the label. One output; no answer otherwise.
     Fielded,
-    /// Operand 0 itself where it is a record naming no field `name`, or a signature declaring no
-    /// member `name` ([`signature_lacks`]): what a field or member read whose need drops its
-    /// candidate names it lacks. One output; no answer otherwise.
+    /// Operand 0 itself where it is a record naming no field `name`, or a tagged value whose layers
+    /// peel to one ([`untagged`]), or a signature declaring no member `name`
+    /// ([`signature_lacks`]): what a field or member read whose need drops its candidate names it
+    /// lacks. One output; no answer otherwise.
     Lacks(BinderSymbol),
     /// The type the signature operand 0 declares its value member `name` at
     /// ([`signature_value`]): a read through a type a binding decides. One output, `Any` where it
@@ -152,7 +154,8 @@ pub enum Rule {
     PathThrough(TypeSymbol),
     /// `(head argument)` over a head written over names, operands its ends `[lower, upper]`, the
     /// argument's, then the `Result` family: a read where a binding gives a container
-    /// ([`read_closed`]), a call by name where it gives a function ([`call_closed`]), else
+    /// ([`read_closed`](super::application::read_closed)), a call by name where it gives a
+    /// function ([`call_closed`](super::application::call_closed)), else
     /// `[Never, Any]`. Two outputs, the lower end and the upper; no answer where the closed read
     /// or call refuses.
     Application,
@@ -313,23 +316,15 @@ impl Rule {
                 construction(types, scratch, *head, *payload).ok()?
             }
             (
-                Rule::Construction { upper, projected },
-                [
-                    DeclaredType::Type(head),
-                    DeclaredType::Type(payload),
-                    owner @ ..,
-                ],
+                Rule::Construction { upper },
+                [DeclaredType::Type(head), DeclaredType::Type(payload)],
             ) => {
                 let built = construction(types, scratch, *head, *payload);
                 if !upper {
                     return Some(scratch.alloc_slice_copy(&[built.unwrap_or(KType::NEVER)]));
                 }
-                let through = match (projected, owner) {
-                    (true, [DeclaredType::Type(owner)]) => tag_union(types, scratch, *owner),
-                    _ => None,
-                };
                 let built = built.map(Parametric::from);
-                types.concrete(constructed_upper(types, scratch, (*head, through), built))?
+                types.concrete(constructed_upper(*head, built))?
             }
             (Rule::Member(name), [DeclaredType::Type(owner)]) => {
                 declared_member(types, scratch, *owner, name)?
@@ -381,7 +376,9 @@ impl Rule {
             (Rule::FieldAbove(name), [DeclaredType::Type(ty)]) => {
                 field_above(types, scratch, *ty, name)
             }
-            (Rule::FieldUnder(name), [DeclaredType::Type(ty)]) => match types.node(*ty) {
+            (Rule::FieldUnder(name), [DeclaredType::Type(ty)]) => match types
+                .node(untagged(types, scratch, *ty))
+            {
                 TypeNode::Record { fields } => fields.get(name.symbol()).unwrap_or(KType::NEVER),
                 _ => KType::NEVER,
             },
@@ -395,11 +392,14 @@ impl Rule {
                 Rule::PathThrough(label),
                 [DeclaredType::Type(module), DeclaredType::Type(through)],
             ) => path_through(types, scratch, *module, label, *through)?,
-            (Rule::Lacks(name), [DeclaredType::Type(ty)]) => match types.node(*ty) {
-                TypeNode::Record { fields } if fields.get(name.symbol()).is_none() => *ty,
-                _ if signature_lacks(types, (*ty).into(), name) => *ty,
-                _ => return None,
-            },
+            // A tagged value lacks what the record its layers peel to lacks.
+            (Rule::Lacks(name), [DeclaredType::Type(ty)]) => {
+                match types.node(untagged(types, scratch, *ty)) {
+                    TypeNode::Record { fields } if fields.get(name.symbol()).is_none() => *ty,
+                    _ if signature_lacks(types, (*ty).into(), name) => *ty,
+                    _ => return None,
+                }
+            }
             (Rule::Fielded, [DeclaredType::Type(ty)]) => match types.node(*ty) {
                 TypeNode::Record { .. }
                 | TypeNode::Signature { .. }
@@ -573,22 +573,9 @@ impl Rule {
                 let bound = bounds.get(usize::from(output)).copied();
                 (KType::NEVER, bound.unwrap_or(KType::ANY))
             }
-            // A closed family's every construction lies under the bare family, or the union its
-            // owner peels to.
-            (
-                Rule::Construction {
-                    upper: true,
-                    projected,
-                },
-                [DeclaredType::Type(head), _, owner @ ..],
-            ) => {
+            // A closed family's every construction lies under the bare family.
+            (Rule::Construction { upper: true }, [DeclaredType::Type(head), _]) => {
                 let head = types.concrete(*head);
-                let through = match (projected, owner) {
-                    (true, [DeclaredType::Type(owner)]) => types
-                        .concrete(*owner)
-                        .and_then(|owner| tag_union(types, scratch, owner)),
-                    _ => None,
-                };
                 let constructible = head.and_then(|head| types.member_schema(head));
                 match (head, constructible) {
                     (
@@ -600,7 +587,7 @@ impl Rule {
                                 ..
                             },
                         ),
-                    ) => (KType::NEVER, through.unwrap_or(head)),
+                    ) => (KType::NEVER, head),
                     _ => (KType::NEVER, KType::ANY),
                 }
             }
@@ -805,7 +792,7 @@ impl Rule {
                 shown(f, *application)?;
                 f.write_str(")")
             }
-            (Rule::Construction { upper, .. }, [head, payload, ..]) => {
+            (Rule::Construction { upper }, [head, payload]) => {
                 f.write_str(if upper { "(UPPER " } else { "(LOWER " })?;
                 shown(f, *head)?;
                 f.write_str(" BUILT FROM ")?;
@@ -869,14 +856,15 @@ impl Rule {
 }
 
 /// [`Rule::FieldAbove`]'s closed function: the field `name` of a record, joined over a union's
-/// members, `Never` at `Never`, and `Any` where a value under `ty` may hold no such field.
+/// members, `Never` at `Never`, and `Any` where a value under `ty` may hold no such field. A tagged
+/// value's field is read through its layers ([`untagged`]), as the run reads it.
 fn field_above(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     ty: KType,
     name: BinderSymbol,
 ) -> KType {
-    match types.node(ty) {
+    match types.node(untagged(types, scratch, ty)) {
         TypeNode::Never => KType::NEVER,
         TypeNode::Record { fields } => fields.get(name.symbol()).unwrap_or(KType::ANY),
         TypeNode::Union { members } => {

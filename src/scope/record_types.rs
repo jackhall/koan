@@ -6,7 +6,7 @@
 //! Each record is destructured whole and each match lists every variant and field, so a
 //! type-bearing field a record gains does not compile until it is visited.
 
-use crate::memory::{BumpAllocator, BumpVec, Lays, resident};
+use crate::memory::{Bump, BumpAllocator, BumpVec, Lays, resident};
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, PathClass, Scheme};
 use crate::values::{Chain, Retype};
 
@@ -14,7 +14,10 @@ use super::keyed::Keyed;
 use super::records::{AtRun, Born, Closing, Restamp, Retypes, Typed, UnitFacts};
 use super::shape::{NeverSatisfied, Repeated, ShapeError};
 use super::site::{Passing, Selection};
-use super::tree::{Identity, KnotNode, Leaf, NodeCapture, Tree, Unfolded, ViewRecord, Within};
+use super::tree::{
+    ArmGuard, ArmNode, Built, Identity, KnotNode, Leaf, NodeCapture, Part, Tree, Unfolded,
+    ViewRecord, Within,
+};
 use super::typed::{
     Callable, Contribution, Elaboration, Holding, InstanceRead, Kept, MemberWanted, Narrowing,
     PathEntry, Point, Points, Rebounds, Registered, Resolution, Resolved, Static, StaticInstance,
@@ -309,13 +312,26 @@ pub(super) fn undecided_types(selection: &Selection<'_>, each: &mut Each<'_>) {
     }
 }
 
-/// Every type `tree` names, its subtrees' included.
+/// Every type `tree` names, its subtrees' included: walked over an explicit stack, so a deep tree
+/// — a chain of record values or variants each built over the last — grows no call stack. The
+/// stack allocates only once a node has subtrees.
 pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
+    let scratch = Bump::new();
+    let mut pending = BumpVec::new_in(&scratch);
+    tree_node_types(tree, each, &mut |at| pending.push(*at));
+    while let Some(tree) = pending.pop() {
+        tree_node_types(&tree, each, &mut |at| pending.push(*at));
+    }
+}
+
+/// The types `tree`'s own node names, handed to `each`, and each tree it is built over, handed to
+/// `push`.
+fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMut(&Tree<'a>)) {
     match tree {
         Tree::TypeValue { named, .. } => each((*named).into()),
         Tree::Leaf(Leaf::Call { call, .. }) => {
             undecided_types(&call.selection, each);
-            call.arguments.iter().for_each(|at| tree_types(at, each));
+            call.arguments.iter().for_each(&mut *push);
         }
         Tree::Digest(_, None) | Tree::Leaf(Leaf::Unnamed(_)) => {}
         Tree::Digest(_, Some(bare)) => {
@@ -342,7 +358,7 @@ pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
             body: _,
             captures,
             identity: _,
-        } => captures.iter().for_each(|(_, at)| tree_types(at, each)),
+        } => captures.iter().for_each(|(_, at)| push(at)),
         Tree::Knot {
             members,
             index: _,
@@ -358,7 +374,7 @@ pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
                 for (_, capture) in *captures {
                     match capture {
                         NodeCapture::Fellow(_) => {}
-                        NodeCapture::Tree(at) => tree_types(at, each),
+                        NodeCapture::Tree(at) => push(at),
                     }
                 }
             }
@@ -373,8 +389,8 @@ pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
         } => {
             each((*application).into());
             each((*admitted).into());
-            tree_types(source, each);
-            tree_types(underlying, each);
+            push(source);
+            push(underlying);
         }
         Tree::Retyped {
             carried,
@@ -382,7 +398,35 @@ pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
             identity: _,
         } => {
             each((*carried).into());
-            tree_types(source, each);
+            push(source);
+        }
+        Tree::Building {
+            built,
+            seen,
+            identity: _,
+        } => {
+            if let Built::Tagged { head, payload: _ } = built {
+                each((*head).into());
+            }
+            seen.iter().for_each(|ktype| each((*ktype).into()));
+            for Part { tree, own } in built.parts() {
+                own.iter().for_each(|ty| each((*ty).into()));
+                push(tree);
+            }
+        }
+        Tree::Arm { arm, identity: _ } => {
+            let ArmNode {
+                arms,
+                index: _,
+                clause,
+                scrutinee,
+                chain: _,
+            } = arm;
+            for ArmGuard { arm: _, admits } in *arms {
+                admits.iter().for_each(|ty| each((*ty).into()));
+            }
+            clause.union().iter().for_each(|ty| each((*ty).into()));
+            push(scrutinee);
         }
         Tree::Leaf(Leaf::Bound {
             binder: _,
@@ -392,14 +436,14 @@ pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
         }) => match within {
             None => {}
             Some(Within::Body(captures)) => {
-                captures.iter().for_each(|(_, at)| tree_types(at, each));
+                captures.iter().for_each(|(_, at)| push(at));
             }
             Some(Within::Call(Unfolded {
                 callee: _,
                 arguments,
                 solution,
             })) => {
-                arguments.iter().for_each(|(_, at)| tree_types(at, each));
+                arguments.iter().for_each(|(_, at)| push(at));
                 solution.iter().for_each(|(_, ktype)| each((*ktype).into()));
             }
         },
@@ -678,6 +722,12 @@ fn elaboration_types(error: &Elaboration, each: &mut Each<'_>) {
             spelling: _,
             site: _,
         } => each(name.into()),
+        Elaboration::NoPiece {
+            name: _,
+            member: _,
+            bound,
+            site: _,
+        } => each(bound.into()),
         Elaboration::NotAType { name: _, site: _ }
         | Elaboration::Unsupported { site: _ }
         | Elaboration::Bound { site: _ }

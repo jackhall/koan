@@ -184,8 +184,6 @@ sources
   — a member read past a view, typed at load.
 - [A callee read by a member path or a call's result](../one-build/callees-read-by-path.md)
   — a view's function member followed at load.
-- [A module passed through a nominal value](../one-build/nominal-values-traced.md)
-  — a view's value held in a record or variant, typed at load.
 - [A module read out of a nominal parameter](../one-build/nominal-parameters-traced.md)
   — a view read back out of a record or union parameter.
 - [An `EVAL` types its code before it runs](../one-build/eval-typed-at-entry.md)

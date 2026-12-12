@@ -14,6 +14,13 @@
 //! `GROUP` body's binder is keyed on the body's builder captures too, wherever it is read, since
 //! they say which run of the body its value is from.
 //!
+//! A record literal and a construction read on the chain are a **building node** over their parts'
+//! trees, each beside the type the walk typed it at, and a `MATCH` arm's `it` is an **arm node**
+//! over its scrutinee's tree, built from the arm's guard ([`arms.rs`](super::arms)). A field read
+//! through a building node is its part's tree, and a member read through an arm node extends the
+//! node's chain, as through a leaf. Read through a `MODULE` body's tree, a record literal and a
+//! construction are leaves, as a call is.
+//!
 //! A call on the chain **unfolds** ([design](../../../design/modules.md#a-call-unfolds)): a
 //! keyworded use the pass selected one registration at, its type closed or written over the run's
 //! variables, or a call by name whose head's tree is a closure, of an unquantified callee, one
@@ -58,6 +65,8 @@
 use crate::elaborate::judge::{self, NoMarks};
 use crate::memory::{BumpVec, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
+use crate::scope::Built as Building;
+use crate::scope::{ArmNode, IMPLICIT, Part};
 use crate::scope::{
     Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource, Coordinate,
     Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding, Passing, Point,
@@ -66,7 +75,7 @@ use crate::scope::{
     part_of,
 };
 use crate::symbols::BinderSymbol;
-use crate::type_lattice::{DeclaredType, Interval, KKind, KType, Parametric, TypeNode};
+use crate::type_lattice::{DeclaredType, Interval, KKind, KType, NodeSchema, Parametric, TypeNode};
 use crate::values::digest::literal_digest;
 
 use super::super::evaluate::{Form, Wanted, of_node, of_part, slots};
@@ -349,10 +358,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Scope::Body { .. } => Settled(self.fallback(scope, named, site)?),
             },
             Form::Apply(node) => match scope {
-                Scope::Chain(level) => match self.by_name(level, node)? {
-                    Some(unfolded) => Settled(unfolded),
-                    None => Provisional(self.fallback(scope, named, site)?),
+                Scope::Chain(level) => match self.construction_building(level, node, site)? {
+                    Some(built) => Settled(built),
+                    None => match self.by_name(level, node)? {
+                        Some(unfolded) => Settled(unfolded),
+                        None => Provisional(self.fallback(scope, named, site)?),
+                    },
                 },
+                Scope::Body { .. } => Settled(self.fallback(scope, named, site)?),
+            },
+            // Read through a `MODULE` body's tree, a record literal is a leaf, as a call is.
+            Form::Leaf(ExpressionPart::RecordLiteral(fields)) => match scope {
+                Scope::Chain(level) => Settled(self.record_building(level, fields, site)?),
                 Scope::Body { .. } => Settled(self.fallback(scope, named, site)?),
             },
             _ => Settled(self.fallback(scope, named, site)?),
@@ -531,6 +548,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             };
         }
         if shape.position_of(slot) == Position::PARAMETER {
+            if let Some(it) = self.arm_it(scope, slot, site)? {
+                return Ok(Settled(it));
+            }
             if let Some(read) = self.surfaced_tree(scope, slot, site)? {
                 return Ok(Settled(read));
             }
@@ -579,6 +599,111 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let through = self.part_tree(outer, part)?;
         self.applying().read_member(through, label, site)
+    }
+
+    /// The tree of an arm's `it`, the binder at `slot` of `scope`'s shape: an arm node over its
+    /// `MATCH`'s scrutinee's tree, reduced where the arm the run takes is known. `None` for any
+    /// other slot, and for an arm whose `MATCH` the chain did not type.
+    fn arm_it(
+        &mut self,
+        scope: Scope<'o, 'graph>,
+        slot: Slot,
+        site: Site,
+    ) -> Read<'o, Option<Tree<'o>>> {
+        let shape = self.scope_shape(scope);
+        let Scope::Chain(level) = scope else {
+            return Ok(None);
+        };
+        let it = BinderSymbol::Value(IMPLICIT.it.symbol());
+        if shape.arm().is_none() || shape.slot_name(slot) != it {
+            return Ok(None);
+        }
+        let Some(outer) = level.checked_sub(1) else {
+            return Ok(None);
+        };
+        let parent = self
+            .shapes
+            .parent(shape.segment())
+            .map(|(parent, _)| parent);
+        if parent != Some(self.chain[outer].shape.segment())
+            || !matches!(self.entering_of(outer, shape), super::Entering::Arm(..))
+        {
+            return Ok(None);
+        }
+        let Some((node, under)) = self.match_of(outer, shape) else {
+            return Ok(None);
+        };
+        let Some((clause, guards)) = self.arm_guards_read(outer, node, under) else {
+            return Ok(None);
+        };
+        let Some(index) = (guards.iter()).position(|guard| guard.arm == shape.segment()) else {
+            return Ok(None);
+        };
+        let scrutinee = self.part_tree(outer, &node.parts[1].value)?;
+        let arm = ArmNode {
+            arms: collect(self.lay, guards.iter().copied()),
+            index: index as u16,
+            clause,
+            scrutinee,
+            chain: &[],
+        };
+        self.applying().arm_tree(arm, site).map(Some)
+    }
+
+    /// A record literal's building node, read in the shape at `level` at the part at `site`: each
+    /// field's tree beside its own type, in symbol order.
+    fn record_building(
+        &mut self,
+        level: usize,
+        fields: &'graph [(BinderSymbol, ExpressionPart<'graph>)],
+        site: Site,
+    ) -> Read<'o, Tree<'o>> {
+        let mut parts = BumpVec::with_capacity_in(fields.len(), self.scratch);
+        for (name, value) in fields.iter() {
+            let tree = self.part_tree(level, value)?;
+            let own = self.point_of(level, value);
+            parts.push((*name, Part { tree, own }));
+        }
+        parts.sort_unstable_by_key(|(name, _)| name.symbol());
+        let fields = collect(self.lay, parts.iter().copied());
+        self.applying().built(Building::Record(fields), site)
+    }
+
+    /// The building node of the application `node` of the shape at `level`, read at the part at
+    /// `site`, where it is a construction: its head a type the load knows closed that builds a
+    /// tagged value, over its payload's tree. `None` for any other application.
+    fn construction_building(
+        &mut self,
+        level: usize,
+        node: &'graph KExpression<'graph>,
+        site: Site,
+    ) -> Read<'o, Option<Tree<'o>>> {
+        let [head, argument] = node.parts else {
+            return Ok(None);
+        };
+        let Some(head) = self.head_handle(level, &head.value) else {
+            return Ok(None);
+        };
+        let builds = match self.types.member_schema(head) {
+            Some(NodeSchema::NewType(_)) => true,
+            Some(NodeSchema::TypeConstructor { representation, .. }) => representation.is_some(),
+            _ => false,
+        };
+        if !builds {
+            return Ok(None);
+        }
+        let tree = self.part_tree(level, &argument.value)?;
+        let own = self.point_of(level, &argument.value);
+        let payload = Part { tree, own };
+        let built = Building::Tagged { head, payload };
+        self.applying().built(built, site).map(Some)
+    }
+
+    /// The type the walk typed `part` of the shape at `level` at, where it is one point, closed or
+    /// written over names.
+    fn point_of(&self, level: usize, part: &'graph ExpressionPart<'graph>) -> Option<Parametric> {
+        let typed = self.part_type(level, self.site(level, part))?;
+        judge::exact(self, self.types, self.scratch, typed).then_some(typed.upper)
     }
 
     /// The tree of the part held in place at `site` of the shape at `level`: its own, built as a
@@ -843,7 +968,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The tree of the keyworded use `node` of the shape at `level`, whose call an answer selects
     /// among `undecided`: the leaf keyed on its candidates' callees and its arguments' trees, held
     /// by the `LET` binder `named` where one holds it whole, resolved where its types close
-    /// ([`resolved_call`](Self::resolved_call)). `None` where a candidate is no callable body or
+    /// (`resolved_call`). `None` where a candidate is no callable body or
     /// an argument no evaluated part.
     fn call_leaf(
         &mut self,
@@ -1686,14 +1811,15 @@ fn keeps_scheme(shape: &BodyShape<'_>, slot: Slot) -> bool {
 /// Whether the load follows `tree`, a module's content tree a call passes: one whose term over the
 /// caller's names a binding can apply to the content a run binds. It is load content, a closed tree
 /// whose bare member is a body or a view; a retype at a closed type over a followed tree; a leaf on
-/// a binder of a body on the call's lexical chain, read through any chain of members; or the
-/// holder of a call the load does not unfold, which passes what an answer gives the holder.
+/// a binder of a body on the call's lexical chain, read through any chain of members; the holder
+/// of a call the load does not unfold, which passes what an answer gives the holder; an arm's `it`
+/// over a closed or followed scrutinee; or a record value or a variant whose every part is closed
+/// or followed.
 ///
-/// A leaf on a block's parameter — a `MATCH` arm's `it`, a surfaced name its operand's tree reads
-/// nothing for — is not followed, nor is a view over a leaf, a wrapping body or knot over one, or a
-/// leaf of another run. Those are the
-/// [view](../../../roadmap/one-build/views-traced.md),
-/// [nominal value](../../../roadmap/one-build/nominal-values-traced.md) and
+/// A leaf on a block's parameter — a surfaced name its operand's tree reads nothing for, an arm's
+/// `it` the walk could not build a node for — is not followed, nor is a view over a leaf, a
+/// wrapping body or knot over one, or a leaf of another run. Those are the
+/// [view](../../../roadmap/one-build/views-traced.md) and
 /// [partial evaluation](../../../roadmap/one-build/partial-evaluation.md) items'.
 fn followed(
     types: &crate::values::Chain<'_, '_, '_, '_>,
@@ -1720,6 +1846,10 @@ fn followed(
             chain: [],
             ..
         }) => !on_block_parameter(holder),
+        Tree::Arm { arm, .. } => arm.scrutinee.closed() || followed(types, shapes, arm.scrutinee),
+        Tree::Building { built, .. } => {
+            (built.parts()).all(|part| part.tree.closed() || followed(types, shapes, part.tree))
+        }
         _ => false,
     }
 }

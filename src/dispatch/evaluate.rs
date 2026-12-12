@@ -20,15 +20,15 @@
 //! - a **`USING … SCOPE`**: its body run as a block entered on the module, each surfaced name bound
 //!   to the member it names and each surfaced key to the module's functions there;
 //! - a **`MATCH`**: its scrutinee selecting an arm over what the load kept of them
-//!   ([`select::arm`](super::select::arm)), the arm run as a block entered on its `it`, owing
+//!   ([`select::arm`]), the arm run as a block entered on its `it`, owing
 //!   the evaluation's contract where the arm is in tail position;
 //! - a bucket declaration, which is `Null`;
-//! - a **keyworded call**, which evaluates its slots and runs what [`select`](super::select) picks
-//!   among the candidates [the load](super::statics) kept, or what the load selected: a builtin's
+//! - a **keyworded call**, which evaluates its slots and runs what [`select`] picks
+//!   among the candidates the load kept, or what the load selected: a builtin's
 //!   native, or a registration's function in a frame; a member read `ATTR <operand> <label>` with
 //!   its label bare is one, which the load reads as a possible instance site;
 //! - an **application** `(head argument)`: a construction when the head is a type, a read when it is
-//!   a list, a dict or a string ([`lookup`](super::lookup)), and otherwise a call by name of the
+//!   a list, a dict or a string ([`lookup`]), and otherwise a call by name of the
 //!   head over the argument record.
 //!
 //! A part the node needs is read in place when it is a literal, a name or a quote, and otherwise
@@ -63,7 +63,7 @@
 //! A call is handed to the drain with the depot slot its callee was born under, which its frame
 //! runs under ([`called`]).
 //!
-//! [`statics`](super::statics) reads nodes through this file's [`Form`], so the load types each node
+//! `statics` reads nodes through this file's [`Form`], so the load types each node
 //! as it evaluates. Debug builds check that a finished value's carried type lies within its node's
 //! static type; the narrowing law (`tests/narrowing.rs`) is what holds a narrowed call to full
 //! selection.

@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 # The bump tier every kept table and entry is laid through: the lent bumps, the digest tables
 # found by a content word, and the frozen twins.

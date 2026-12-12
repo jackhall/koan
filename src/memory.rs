@@ -1,14 +1,14 @@
 //! Where a value lives and how long — the shape of things in storage, in two tiers.
 //!
 //! The **cell tier** is `cellgraph`'s, and this module holds it: a call's storage is a cell, and
-//! what rests in it is laid down through the cell's [`Writer`](crate::memory::Writer). [`substrate`](crate::memory::substrate) re-exports the library under Koan's spelling
-//! and binds its width; [`SlotArray`](crate::memory::SlotArray) and [`Knot`](crate::memory::Knot) are the shapes here built in a cell's region.
-//! [`program`](crate::memory::program) is program storage: one `cellgraph` store, written through a
-//! [`Writer`](crate::memory::Writer) like a region.
+//! what rests in it is laid down through the cell's [`Writer`]. [`substrate`] re-exports the
+//! library under Koan's spelling and binds its width; [`SlotArray`] and [`Knot`] are the shapes
+//! here built in a cell's region. [`program`] is program storage: one `cellgraph` store, written
+//! through a [`Writer`] like a region.
 //!
-//! The **bump tier** is `bumpstorage`'s — storage outside the graph, [`Bump`](crate::memory::Bump), [`BumpAllocator`](crate::memory::BumpAllocator), [`BumpVec`](crate::memory::BumpVec) and
-//! [`BumpBackedMap`](crate::memory::BumpBackedMap), for the type lattice's registry and for the
-//! scratch a caller passes, with the [`strongly_connected_components`](crate::memory::strongly_connected_components)
+//! The **bump tier** is `bumpstorage`'s — storage outside the graph, [`Bump`], [`BumpAllocator`],
+//! [`BumpVec`] and [`BumpBackedMap`], for the type lattice's registry and for the
+//! scratch a caller passes, with the [`strongly_connected_components`]
 //! walk staged in it. It is
 //! re-exported here, so koan names it as `memory`'s.
 //!

@@ -14,14 +14,10 @@
 
 #![cfg_attr(not(test), deny(unsafe_code))]
 
-/// Symbol identity: the classified newtypes every syntactic name travels as, the interner that
-/// turns one back into text, and the `static_name!` declaration over them.
 pub mod symbols;
 /// Crate-wide test scaffolding: installs the counting global allocator from
 /// [`audit/counting_alloc.rs`](../../audit/counting_alloc.rs) for this crate's test binary — the
 /// lattice's heap contract — and the property-case share.
 #[cfg(test)]
 mod tests;
-/// The type lattice: the node vocabulary, the tiers types are interned in, the identity recipe, the
-/// relations between types and the unifier — a closed algebra over [`symbols`].
 pub mod types;

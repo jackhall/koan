@@ -1278,7 +1278,7 @@ impl<'graph> BodyShape<'graph> {
         self.candidates
     }
 
-    /// The candidates of the keyworded use whose node sits at `site` ([`Site::of_node`]).
+    /// The candidates of the keyworded use whose node sits at `site` ([`BodyShape::site_of_node`]).
     pub fn candidates(&self, site: Site) -> Option<&'graph CandidateList<'graph>> {
         self.candidates.get(site).map(|(_, list)| list)
     }

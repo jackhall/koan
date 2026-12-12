@@ -11,7 +11,7 @@
 //! equality, rendering and the deep copy read through ([`Resolved`]). The parameter defaults to [`Nothing`], so a value
 //! spelled without it holds no knot member. Every
 //! composite is born through a door that takes the region's
-//! [`Writer`](crate::memory::Writer), stores its type as a memoized lattice handle and its copy
+//! [`Writer`], stores its type as a memoized lattice handle and its copy
 //! [`Weight`], and is `Drop`-free, so a region releases it whole.
 //!
 //! A value borrows at `'cell`: what a writer laid down, through `memory`'s
@@ -25,7 +25,7 @@
 //!
 //! **Imports.** Outside doc comments and `#[cfg(test)]` this module names `crate::memory`,
 //! `crate::parse`, `crate::source` and `crate::type_lattice`, and nothing else in the crate;
-//! [`tests::boundary`] reads the source to hold it there.
+//! `tests::boundary` reads the source to hold it there.
 //!
 //! See [values/README.md](values/README.md).
 
@@ -60,6 +60,7 @@ pub(crate) mod tests;
 pub use admission::{
     ConstructionRefused, SealRefused, admits, admits_part, construction, dict_type, list_type,
     part_ktype, payload_of, record_type, representation, satisfies, sealing, solves_identity,
+    untagged,
 };
 pub use circular::{Binding, Circular, CodeView, FunctionIdentity, Resolved, binding_at};
 #[cfg(test)]
@@ -91,7 +92,7 @@ pub(crate) use surface::TARGETS;
 pub use surface::{
     PartPath, PathSegment, Restamping, Retype, Seen, Surface, applications, erasing, fit_solution,
     held_opaque, pinned_at_fit, retype_target, retype_target_as, retyped_to, retypes_by_header,
-    under, unknown,
+    retypes_data, under, unknown,
 };
 pub use tagged::Tagged;
 #[cfg(test)]

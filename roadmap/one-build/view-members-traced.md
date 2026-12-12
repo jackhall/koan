@@ -20,8 +20,8 @@ EXPR #(VIA o :Outer) -> Number = #(USE o.inner)
 PRINT "start"
 ```
 
-the first program below refuses the load and the second prints `start` and
-then faults:
+the first program below refuses the load and the other two print `start`
+and then fault:
 
 - **A parameter bound to a view.** Tree application reads a member through a
   view's tree as the run's view builds it, so the load sees `Carrier, which
@@ -45,6 +45,20 @@ then faults:
   PRINT (VIA built)
   ```
 
+- **A member bound to a record value or a construction in such a body.** A
+  record literal or a construction read through a body's tree is a leaf, as
+  a call is (`tree_read` in [the walk's trees](../../src/dispatch/walk/trees.rs)):
+
+  ```koan
+  SIG Boxed = #[(VAL inner :{c :Counter})]
+  EXPR #(THROUGH o :Boxed) -> Number = #(USE o.inner.c)
+  EXPR #(WRAP m :Counter) -> Boxed = #(
+    MODULE made OVER #[m] = ((LET inner = {c = m}))
+  )
+  LET wrapped = (WRAP strs)
+  PRINT (THROUGH wrapped)
+  ```
+
 The suite ignores
 `a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open`
 ([`bound_modules.rs`](../../src/dispatch/tests/bound_modules.rs)) for the
@@ -52,11 +66,12 @@ second.
 
 **Acceptance criteria.**
 
-- Both programs above refuse the load and print nothing.
+- The three programs above refuse the load and print nothing.
 - Under a binding of `o` to a view or to a module a capturing body built,
   applying the mapping's term
   ([tree application](../../src/dispatch/graph/README.md#the-domain)) gives
-  the member the run reads there, digest for digest.
+  the member the run reads there, digest for digest, through a record value
+  or a construction the body built as through a name.
 - `a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open`
   passes un-ignored.
 - The instance laws hold unchanged

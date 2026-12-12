@@ -49,8 +49,11 @@ the laid facts and the binding's content alone, the walk one caller of each:
 **module substitution** ([`classes.rs`](classes.rs)), what a binding makes a
 path class's variable and what a path reads off a module's content tree; and
 **tree application** ([`trees.rs`](trees.rs)), a content tree with a call or
-a binding written into its leaves and the views, retypes and member reads over
-it built again. [`modules.rs`](modules.rs) hands both what a question asked
+a binding written into its leaves and the views, retypes, member reads, record
+values and variants over it built again, and a `MATCH` arm's `it` reduced
+where it can tell the arm the run takes, by the run's own choice of arm: to
+the content the run binds `it` to, or, where the run takes another arm, to
+nothing that passes. [`modules.rs`](modules.rs) hands both what a question asked
 under a binding reads: the class recipes the fold laid and the contents the
 binding gives the names a recipe reads. Every function here is closed over
 its inputs and types no statement.

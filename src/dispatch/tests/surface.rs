@@ -128,18 +128,19 @@ fn a_field_read_sees_only_the_fields_the_type_names() {
 
 #[test]
 fn a_field_read_through_a_tagged_value_sees_its_representation() {
+    let point = "NEWTYPE Point = :{x :Number, y :Number}\n\
+                 LET p = (Point {x = 1, y = 2, z = 3})\n";
+    assert_eq!(run(&format!("{point}PRINT p.x")), "1");
     assert_eq!(
-        run("NEWTYPE Point = :{x :Number, y :Number}\n\
-             LET p = (Point {x = 1, y = 2, z = 3})\n\
-             PRINT p.x\n\
-             PRINT p.z"),
-        "1\nerror: Point has no field z"
+        run(&format!("{point}PRINT p.x\nPRINT p.z")),
+        "load: <test>:4:7: Point has no field z",
+        "the load reads the field off the representation, as the run does"
     );
     assert_eq!(
         run("NEWTYPE (Type -> Boxed)\n\
              LET b = ((Boxed {x = 1, y = 2}) :! (Boxed {Type = :{x :Number}}))\n\
              PRINT b.y"),
-        "error: :(Boxed {Type = :{x :Number}}) has no field y"
+        "load: <test>:3:7: :(Boxed {Type = :{x :Number}}) has no field y"
     );
 }
 

@@ -1,6 +1,7 @@
 //! **Derived names**: a type a typing rule needs written over run-bound names that no other lattice
 //! node spells — a piece the bound does not guarantee, a meet, the result of a rule whose case a
-//! binding decides — named by a [`TypeNode::Derived`] beside the **term** that types it
+//! binding decides — named by a [`TypeNode::Derived`](crate::type_lattice::TypeNode::Derived)
+//! beside the **term** that types it
 //! ([build/README.md § Derived names](../build/README.md#derived-names)).
 //!
 //! A derived name's term is one output of a [`Rule`] over operands written over names, given by the

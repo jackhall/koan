@@ -323,28 +323,17 @@ pub fn unbuilt(types: &Chain<'_, '_, '_, '_>, kind: KType) -> Option<KType> {
     Some(types.code_unbuilt(kind))
 }
 
-/// The upper end of a construction of the closed `head`, from `built`, what the construction gives:
-/// the constructed type, or through `through` — the union a tag projection head reaches its variant
-/// through — the union applied at the arguments the payload solves; `Any` where `head` constructs
-/// nothing; and the bare head, or the union, where the payload fits or solves no instance.
+/// The upper end of a construction of the closed `head`, from `built`: the constructed type;
+/// `Any` where `head` constructs nothing; and the bare head where the payload fits or solves no
+/// instance.
 pub fn constructed_upper<T: Copy + Into<Parametric>>(
-    types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
-    (head, through): (KType, Option<KType>),
+    head: KType,
     built: Result<Parametric, ConstructionRefused<T>>,
 ) -> Parametric {
-    match (built, through) {
-        (Err(ConstructionRefused::NotConstructible(_)), _) => KType::ANY.into(),
-        (Ok(constructed), Some(union)) => match types.node(constructed) {
-            TypeNode::ConstructorApply { arguments, .. } => {
-                let mut solved = BumpVec::with_capacity_in(arguments.len(), scratch);
-                solved.extend(arguments.iter());
-                applied_union(types, scratch, union, &solved)
-            }
-            _ => union.into(),
-        },
-        (Ok(constructed), None) => constructed,
-        (Err(_), _) => through.unwrap_or(head).into(),
+    match built {
+        Err(ConstructionRefused::NotConstructible(_)) => KType::ANY.into(),
+        Ok(constructed) => constructed,
+        Err(_) => head.into(),
     }
 }
 

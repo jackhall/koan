@@ -1709,6 +1709,25 @@ fn a_signature_in_a_recursive_group_types_a_list_of_modules() {
          Number)), next: Number): its representation is SIG (count: SIG FOR ALL #{Carrier: Any} \
          (zero: Carrier, succ: :(FN :{x :Carrier} -> Carrier)), next: :(End | More))"
     );
+    // Each hop passes the module its node's variant holds, so the load makes `WALK`'s instance
+    // under `first` and under `last`, and the run's instances answer nothing.
+    let walked = super::graphs::answered(&format!(
+        "{COUNTER}SIG Node = #[(VAL count :Counter) (VAL next :Link)]\n\
+         UNION Link = #{{More: Node, End: Null}}\n\
+         EXPR #(TELL x :Number) -> Str = #(\"n\")\n\
+         EXPR FOR ALL #[Other] #(TELL x :Other) -> Str = #(\"a\")\n\
+         EXPR #(CARRIER m :Counter) -> Number = #((LET v = (m :| Counter)) (7))\n\
+         EXPR #(WALK n :Node) -> Number = #(\n  (LET told = (TELL n.count.zero))\n  \
+         ((CARRIER n.count) + (MATCH n.next UNDER Link WITH #{{More: (WALK it), End: (0)}}))\n)\n\
+         MODULE last = ((LET count = ints) (LET next = (Link.End null)))\n\
+         MODULE first = ((LET count = ints) (LET next = (Link.More last)))\n\
+         PRINT (WALK first)"
+    ));
+    assert_eq!(walked.printed, "14");
+    assert!(
+        walked.answered_nothing(),
+        "the load makes WALK's instance under first and under last"
+    );
 }
 
 /// A value member read through a variable bounded by a signature declaring it lies under the

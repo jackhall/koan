@@ -13,8 +13,8 @@
 //! views, open or closed, costs the load O(k) view reads; every read of a member of such a view or
 //! of a rebuilt value is memoized on the pass too ([`ViewIdentity`]).
 //!
-//! What a `:|` reads of its operand is an [`Operand`] ([`operand_of`](super::super::graph::trees::Apply::operand_of), in
-//! tree application): the
+//! What a `:|` reads of its operand is an [`Operand`](crate::knot::module::view::Operand)
+//! ([`operand_of`](super::super::graph::trees::Apply::operand_of), in tree application): the
 //! type it carries, its bare member's digest, and that member as a view — a body a transparent
 //! view of itself, a closed view by what the load computed for it, and a module a frame binds by
 //! what the frame recorded beside its digest. Where no tree shows a cell — a container literal's,

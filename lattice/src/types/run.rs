@@ -2,11 +2,11 @@
 //!
 //! A node stores each run as a slice of references to its children's nodes in the run region. Read
 //! through a typed handle, the run hands its children back as that handle's
-//! [`Child`](TypeHandle::Child) — a concrete type's union members are concrete, a parametric type's
-//! are parametric — wrapping each one's handle as it is read, so a view copies nothing. Read inside
-//! the lattice, a run is its slice of references. A shape's element run is stored with each slot's
-//! priority class beside its reference, so [`Elements`] reads both the elements and the ranking off
-//! one slice.
+//! [`Child`](super::handle::TypeHandle::Child) — a concrete type's union members are concrete, a
+//! parametric type's are parametric — wrapping each one's handle as it is read, so a view copies
+//! nothing. Read inside the lattice, a run is its slice of references. A shape's element run is
+//! stored with each slot's priority class beside its reference, so [`Elements`] reads both the
+//! elements and the ranking off one slice.
 //!
 //! [`Record`](super::record::Record) is the third view, over a run of named fields.
 

@@ -6,18 +6,20 @@
 //! its text shows, a family applied at a run-bound name's among them, each written over the names
 //! its arguments read; the labels and coverage were checked at load
 //! ([`arms_under`](crate::elaborate::arms_under)). Its `it` is the
-//! scrutinee retyped to that type ([`retyped_to`]), as a parameter is retyped to its declared
-//! type — a label's the variant's payload at the variant's representation — and `_`'s the
-//! scrutinee as it is, or under `UNDER` a payload of a variant no label names. Under a bare
-//! family clause, `UNDER Option`, a label's `it` is read off the scrutinee's static type instead:
-//! the payload of the application its upper end shows, exact only where its lower end is that
-//! application, and re-stamped at the run at the application the scrutinee carries
+//! scrutinee retyped to that type ([`retyped_to`](crate::values::retyped_to)), as a parameter is
+//! retyped to its declared type — a label's the variant's payload at the variant's representation —
+//! and `_`'s the scrutinee as it is, or under `UNDER` a payload of a variant no label names. Under
+//! a bare family clause, `UNDER Option`, a label's `it` is read off the scrutinee's static type
+//! instead: the payload of the application its upper end shows, exact only where its lower end is
+//! that application, and re-stamped at the run at the application the scrutinee carries
 //! ([`Retype::Represented`](crate::values::Retype::Represented)); where the upper end shows none,
 //! the family's bounds. Each arm is typed as
 //! an inline block entered with `it` at that interval, which the `MATCH` also keeps at the arm's
 //! site for a walk rooted at the arm ([`entering_of`](super::Pass::entering_of)), beside how the
 //! run re-stamps `it`, which a binding decides as its restamp question does
 //! ([`SiteRule::ArmRestamp`]).
+//! The arm's `it` is a content tree too, an arm node over the scrutinee's tree, built from the
+//! guards [`arm_guards_read`](super::Pass::arm_guards_read) reads ([trees.rs](super::trees)).
 //!
 //! The arms are then narrowed against the scrutinee's static type as
 //! [static selection](super::super::select) narrows a keyworded use's candidates, reading both
@@ -45,16 +47,17 @@ use crate::elaborate::{
     applied_variant, arm_shapes, bare_family, variant_label, variant_named, variants,
 };
 use crate::memory::{BumpVec, Lays, collect, resident};
-use crate::parse::KExpression;
+use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
-    ArmChoice, Arms, ArmsLayout, AskedBy, BodyShape, Elimination, Guard, GuardAsks, GuardKind,
-    OpaqueUse, Payload, Question, Restamp, Rule, Run, Scalar, ShapeError, SiteAnswer, SiteRule,
-    Store, Table, first_ranked, guard_outranks,
+    ArmChoice, ArmClause, ArmGuard, Arms, ArmsLayout, AskedBy, BodyShape, Elimination, Guard,
+    GuardAsks, GuardKind, OpaqueUse, Payload, Question, Restamp, Rule, Run, Scalar, ShapeError,
+    SiteAnswer, SiteRule, Store, Table, first_ranked, guard_outranks,
 };
 use crate::symbols::Symbol;
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Verdict};
 use crate::values::{Restamping, payload_of, under, unknown};
 
+use super::super::evaluate::{Form, of_node};
 use super::{Entering, Pass};
 
 /// One arm as the walk reads it: what admits a value to it, and the interval its `it` lies in.
@@ -69,6 +72,66 @@ struct Read<'graph> {
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
 {
+    /// The `MATCH` node of the shape at `level` whose arms include `block`, beside whether it reads
+    /// its scrutinee under a union: in the statement holding `block`, at any depth.
+    pub(super) fn match_of(
+        &self,
+        level: usize,
+        block: &BodyShape<'graph>,
+    ) -> Option<(&'graph KExpression<'graph>, bool)> {
+        let shape = self.chain[level].shape;
+        let (_, statement) = self.shapes.parent(block.segment())?;
+        let holding = &shape.body()[statement as usize];
+        let arms_of = |node: &'graph KExpression<'graph>| match of_node(shape, node) {
+            Form::Match { under, .. }
+                if arm_shapes(shape, node).any(|arm| arm.segment() == block.segment()) =>
+            {
+                Some((node, under))
+            }
+            _ => None,
+        };
+        let mut found = arms_of(holding);
+        crate::scope::each_part(holding, |part| {
+            if let ExpressionPart::Expression(node) = part
+                && found.is_none()
+            {
+                found = arms_of(node);
+            }
+        });
+        found
+    }
+
+    /// The arms of the `MATCH` `node` of the shape at `level`, as an arm's `it` tree reads them,
+    /// beside how it reads its scrutinee (`under` a union or not): each arm's block, and a type
+    /// guard's type as [`read_arm`](Self::read_arm) reads it. `None` for a union clause the load
+    /// does not read.
+    pub(super) fn arm_guards_read(
+        &self,
+        level: usize,
+        node: &'graph KExpression<'graph>,
+        under: bool,
+    ) -> Option<(ArmClause, BumpVec<'p, ArmGuard>)> {
+        let shape = self.chain[level].shape;
+        let clause = match under {
+            true => match self.clause_of(self.declared(level, &node.parts[3].value)?) {
+                Clause::Family(union) => ArmClause::Family(union),
+                Clause::Shown(union) | Clause::Declared(union) => ArmClause::Under(union),
+                Clause::Unread => return None,
+            },
+            false => ArmClause::With,
+        };
+        let mut guards = BumpVec::new_in(self.scratch);
+        for arm in arm_shapes(shape, node) {
+            let admits = match arm.arm().expect("an arm knows it is one").guard {
+                Guard::Type(quote) => self.declared(level, quote),
+                Guard::Value(_) | Guard::Label(_) | Guard::Default => None,
+            };
+            let arm = arm.segment();
+            guards.push(ArmGuard { arm, admits });
+        }
+        Some((clause, guards))
+    }
+
     /// `MATCH <scrutinee> WITH <arms>`, or, `under`, `MATCH <scrutinee> UNDER <union> WITH
     /// <arms>`: each arm typed with its `it`, the arms narrowed, and the kept arms' types spanned.
     pub(super) fn matched(

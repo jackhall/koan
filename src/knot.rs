@@ -1,17 +1,17 @@
 //! The knot layer: functions, modules and circular data as values — what closes
-//! [`Value`](crate::values::Value)'s knot-member parameter.
+//! [`Value`]'s knot-member parameter.
 //!
-//! A knot member is one node of a [`Knot`](crate::memory::Knot) laid down in a cell's region.
+//! A knot member is one node of a [`Knot`] laid down in a cell's region.
 //! [`Knotted`] is that node, the `(knot, index)` pair, and [`Node`] is what one holds: a
-//! [function](crate::knot::function), a [builtin](crate::knot::builtin) overload, a quote's
-//! [code](crate::knot::code), a data node — a [`Circular`] over links — a
-//! [module](crate::knot::module), or a barrier over a function member of an opaque view. A function
+//! [function], a [builtin](mod@builtin) overload, a quote's
+//! [code], a data node — a [`Circular`] over links — a
+//! [module], or a barrier over a function member of an opaque view. A function
 //! or a quote that names no fellow is a one-node knot, and so is every builtin, every module and
 //! every barrier; a deferred-only component of value binders is born together as one
-//! knot by [`tie`], each mention of a fellow member an edge into it. A `FN` a data member holds that
-//! captures a fellow member is a node of that knot, and so is a quote whose `$` name reads one. Any
-//! other callable no binder names is born alone through [`lambda`], and any other quote through
-//! [`quote`], where the evaluator meets it.
+//! knot by [`tie`](fn@tie), each mention of a fellow member an edge into it. A `FN` a data member
+//! holds that captures a fellow member is a node of that knot, and so is a quote whose `$` name
+//! reads one. Any other callable no binder names is born alone through [`lambda`], and any other
+//! quote through [`quote`], where the evaluator meets it.
 //!
 //! A module's node is the carrier, not a claim about cycles: `m.f` is not a knot edge but an index
 //! into the run, and the run holds members of knots the module does not own. A mention reached from
@@ -32,10 +32,10 @@
 //! **What sits where.** This file is the vocabulary every node kind shares: the member, the node,
 //! the value and activation spelled at it, and the [`Supplied`] a birth answers with — and
 //! [`Untieable`](crate::scope::Untieable) where it refuses, which `scope` words beside every fault.
-//! [`function`], [`builtin`], [`code`] and [`module`] each own one node kind — its payload, its
-//! doors and, for a module, everything that reads one by name — and none names another; [`data`]
-//! owns the data node; [`tie`](crate::knot::tie()) births a component over them, and `copy` re-ties
-//! a whole knot.
+//! [`function`], [`builtin`](mod@builtin), [`code`] and [`module`] each own one node kind — its
+//! payload, its doors and, for a module, everything that reads one by name — and none names
+//! another; [`data`] owns the data node; [`tie`](fn@tie) births a component over them, and `copy`
+//! re-ties a whole knot.
 //! A submodule reaches this vocabulary through the facade, never a sibling.
 //!
 //! **Imports.** Outside doc comments and `#[cfg(test)]` this module names `crate::elaborate`,

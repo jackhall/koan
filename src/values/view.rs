@@ -344,7 +344,7 @@ pub(crate) fn concat<'cell, L: Leaf>(
     branch(writer, left, right)
 }
 
-/// [`concat`] over either side missing.
+/// [`concat()`] over either side missing.
 pub(crate) fn joined<'cell, L: Leaf>(
     writer: Writer<'cell, '_>,
     left: Option<&'cell Tree<'cell, L>>,

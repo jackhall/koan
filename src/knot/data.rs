@@ -628,7 +628,7 @@ pub(super) fn memos<'x>(
 }
 
 /// The type a staged part's value memoizes, by the rule the plain door of its kind derives its memo
-/// by — so a nested construction checked here is the one [`write`] builds — an edge its target's
+/// by — so a nested construction checked here is the one [`write()`] builds — an edge its target's
 /// memo, which is derived first. A construction through a family takes the application the rule
 /// solves, and one the rule refuses comes back with its site.
 fn staged_type(

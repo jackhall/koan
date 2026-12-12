@@ -68,7 +68,8 @@ PRINT seg.finish.x
 
 `.` must read off a name or a sub-expression result, not directly off a literal
 — write `LET n = 5` then `n.x` rather than `(5).x`, which is a parse error.
-Reading a field a record value doesn't have is an error that names the type:
+Reading a field a record value doesn't have is an error that names the type,
+found before the program runs:
 
 ```koan
 NEWTYPE Point = :{x :Number, y :Number}
@@ -77,7 +78,7 @@ p.w
 ```
 
 ```text
-error: Point has no field w
+error: <input>:3:1: Point has no field w
 ```
 
 ## Reading a field named at runtime
@@ -160,12 +161,20 @@ extra one is out of reach, both when printed and when read:
 NEWTYPE Point = :{x :Number, y :Number}
 LET p = (Point {x = 3, y = 4, z = 5})
 PRINT p
-PRINT p.z
 ```
 
 ```text
 Point({x = 3, y = 4})
-error: Point has no field z
+```
+
+```koan
+NEWTYPE Point = :{x :Number, y :Number}
+LET p = (Point {x = 3, y = 4, z = 5})
+PRINT p.z
+```
+
+```text
+error: <input>:3:7: Point has no field z
 ```
 
 ## Record values in a container

@@ -2,15 +2,19 @@
 //! at both ends, and the names a slot holds — the type each argument needs and the call's return
 //! interval.
 //!
-//! The rule types a call at the load. [`statics`](super::statics) hands it each slot's static type
+//! The rule types a call at the load. `statics` hands it each slot's static type
 //! and what the slot holds as written, types a builtin's call at [`typed`]'s return, and drops a
 //! candidate an argument's lower end lies outside a need of — the judge's own test,
-//! [`lower_end_outside`] — naming the field or member the argument lacks ([`Lacks`]). The run reads
-//! no rule: each native reads its operands through [the door](crate::values::Surface), so its value
-//! carries its rule's exact return, which the evaluator checks against the static type in debug
-//! builds. `FROM` and `ATTR` over a record have rules of their own; every other native takes its
-//! declared slots as its needs and a return at most its declared one. Over a lexical variable whose
-//! bound guarantees the field, both read its projection there (`(FIELD f OF Elt)`), which names the
+//! [`lower_end_outside`](crate::elaborate::judge::lower_end_outside) — naming the field or member
+//! the argument lacks ([`Lacks`]). The run reads no rule: each native reads its operands through
+//! [the door](crate::values::Surface), so its value carries its rule's exact return, which the
+//! evaluator checks against the static type in debug builds. `FROM` and `ATTR` over a record have
+//! rules of their own; every other native takes its declared slots as its needs and a return at
+//! most its declared one. `ATTR` over a tagged value reads the record its layers peel to, as the
+//! run's field read does, through the judge's doors
+//! ([`field_owner`](judge::field_owner), [`tagged_record`](judge::tagged_record)): its field types
+//! the read, and a field it lacks drops the candidate. Over a lexical variable whose bound
+//! guarantees the field, both read its projection there (`(FIELD f OF Elt)`), which names the
 //! variable rather than reading it through its bound.
 //!
 //! Every rule obeys a law, which `tests::rules` checks for every builtin: over argument intervals
@@ -47,7 +51,7 @@ pub(super) struct Given<'x> {
 /// What an argument whose lower end a need drops may lack ([`lacks`]): nothing the native names,
 /// what it lacks at every binding, or, its lower end a variable, the first of the names a field
 /// or member read reads, in the order written, that its binding declares none of
-/// ([`Rule::Lacks`](crate::scope::Rule::Lacks)).
+/// ([`Rule::Lacks`]).
 #[derive(Clone, Copy)]
 pub(super) enum Lackable<'x> {
     Nothing,
@@ -117,7 +121,7 @@ pub(super) fn typed<'x, U>(
         .position(|(given, need)| {
             judge::lower_end_outside(marks, types, scratch, given.typed, need.checked())
         })
-        .map(|slot| match lacks(native, given, slot, types) {
+        .map(|slot| match lacks(native, given, slot, types, scratch) {
             Lackable::Rigid(lacks) => (slot, Some(lacks)),
             Lackable::Nothing | Lackable::Named(_) => (slot, None),
         });
@@ -222,10 +226,11 @@ fn returns<U>(
 }
 
 /// The static type of a value member a module typed `operand` declares at `declared`: exactly
-/// where the retype makes it so ([`retyped_to`]) and the operand is exact at a signature type —
-/// its node itself, never a variable's bound, since the run reads the member through that very
-/// schema and retypes it to `declared` — and at most `declared` otherwise. Its lower end is the
-/// type on those two answers, so it is the same at load and under every binding.
+/// where the retype makes it so ([`retyped_to`](crate::values::retyped_to)) and the operand is
+/// exact at a signature type — its node itself, never a variable's bound, since the run reads the
+/// member through that very schema and retypes it to `declared` — and at most `declared` otherwise.
+/// Its lower end is the type on those two answers, so it is the same at load and under every
+/// binding.
 pub(super) fn member_read<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -284,6 +289,7 @@ pub(super) fn lacks<'x>(
     given: &[Given<'x>],
     slot: usize,
     types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
 ) -> Lackable<'x> {
     let Some(names) = named(given, native) else {
         return Lackable::Nothing;
@@ -292,7 +298,13 @@ pub(super) fn lacks<'x>(
         (native, slot),
         (Native::Project, 1) | (Native::Field, 0) | (Native::ModuleMember, 0)
     );
-    let Some(node) = judge::node_unless_variable(types, given[slot].typed.lower) else {
+    // A field read over a tagged value reads the record its layers peel to.
+    let lower = match (native, slot) {
+        (Native::Field, 0) => judge::tagged_record(types, scratch, given[slot].typed.lower)
+            .map_or(given[slot].typed.lower, Parametric::from),
+        _ => given[slot].typed.lower,
+    };
+    let Some(node) = judge::node_unless_variable(types, lower) else {
         return match read {
             true => Lackable::Named(names),
             false => Lackable::Nothing,
@@ -344,6 +356,24 @@ fn needs<'x>(
     };
     match (native, named(given, native)) {
         (Native::Project, Some(names)) => needs[1].need = holding(&distinct(names, scratch)),
+        // Over a tagged value the run reads the field off the record its layers peel to, so a
+        // field that record holds needs nothing narrower, and one it lacks drops the read.
+        (Native::Field, Some(names @ [name]))
+            if judge::tagged_record(types, scratch, given[0].typed.lower).is_some() =>
+        {
+            let operands = collect(
+                scratch,
+                [DeclaredType::Type(given[0].typed.lower)].into_iter(),
+            );
+            let rule = Rule::Lacks(*name);
+            let answered = judge::defined(marks, types, scratch, rule, operands).0;
+            needs[0].narrowed = (answered == Some(true)).then(|| Narrowed {
+                gate: Question::Defined { rule, operands },
+                answer: Answer::Bool(true),
+                need: holding(names),
+                taken: true,
+            });
+        }
         // Over a lower end no record, `ATTR` reads a type, a tagged value or a module, and faults
         // on its own. Over a module it never reads a field, so a record holding the label is what
         // it needs, which no module is. A variable whose bound guarantees the field has it at
@@ -468,20 +498,22 @@ fn upper_field<U>(
 
 /// Whether every record type `upper` may be — itself, or each member of a union of them — declares
 /// its field `name` at a closed type that erases what it holds, so a read of it is opaque. A record
-/// lacking the field leaves the read unknown, not opaque.
+/// lacking the field leaves the read unknown, not opaque. A tagged value's record is read through
+/// its layers ([`judge::field_owner`]).
 fn declared_erasing(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     upper: Parametric,
     name: BinderSymbol,
 ) -> bool {
-    let erasing_field = |ty: Parametric| match judge::node_unless_variable(types, ty) {
+    let peeled = |ty: Parametric| judge::field_owner(types, scratch, ty);
+    let erasing_field = |ty: Parametric| match judge::node_unless_variable(types, peeled(ty)) {
         Some(TypeNode::Record { fields }) => (fields.get(name.symbol()))
             .and_then(|field| judge::static_of(types, field))
             .is_some_and(|field| crate::values::erasing(types, scratch, field)),
         _ => false,
     };
-    match judge::node_unless_variable(types, upper) {
+    match judge::node_unless_variable(types, peeled(upper)) {
         Some(TypeNode::Union { members }) => members.iter().all(erasing_field),
         _ => erasing_field(upper),
     }

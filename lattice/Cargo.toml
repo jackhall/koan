@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 # Symbol identity and type identity are content digests.
 blake3 = "1.8.5"

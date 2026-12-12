@@ -11,7 +11,7 @@
 //! nodes of its own tier or a longer-lived one, by covariance alone. See [tiers.rs](super::tiers)
 //! for the tiers themselves.
 //!
-//! Each node is a [`StoredNode`](super::stored::StoredNode) laid alone in the half the chain
+//! Each node is a [`StoredNode`] laid alone in the half the chain
 //! writes, holding its own handle beside its content and a reference to each child's node. A
 //! [`Handle`] is the digest of its node under two flags, and the digest is already a uniformly
 //! distributed hash, so each tier's table finds a node by its digest's low word and compares

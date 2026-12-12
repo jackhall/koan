@@ -1250,6 +1250,14 @@ pub(super) enum Statement {
     /// `LET s = (USING (o :! Outer) SCOPE (GIVE inner))`: a module passed on through a surfaced
     /// name.
     PassSurfaced,
+    /// `LET pr = {c = m}` and `LET s = (GIVE pr.c)`: a module passed on through a record value.
+    PassRecord,
+    /// `LET pv = (Link.More m)` and `LET s = (MATCH pv UNDER Link WITH #{More: (GIVE it), End:
+    /// ("n")})`: a module passed on through a variant and its arm.
+    PassVariant,
+    /// `LET s = (MATCH m WITH #{:Counter: (GIVE it), _: ("n")})`: a module passed on through a
+    /// type guard's arm.
+    PassGuarded,
     /// `LET s = ((m :! Counter) :! Counter).zero`: a member read through a hold of a hold.
     HeldTwice,
     /// `(m :! Counter)` and `LET s = [(m :! Counter)]`: holds written in place, as a statement and
@@ -1288,9 +1296,9 @@ pub(super) enum Statement {
     /// at `Counter`, which every module they build refuses, where it `refuses`, else at `Zeroed`:
     /// a call only a binding of `Elt` selects among, two writes of which are one tree.
     UndecidedModule(bool),
-    /// A local registration building a `MODULE` over a record, called on a record literal, whose
-    /// tree no binder names, and an annotation through the module of its member: content whose
-    /// tree holds a leaf no binder names.
+    /// A local registration building a `MODULE` over a record, called on a record literal whose
+    /// field the load does not compute, and an annotation through the module of its member:
+    /// content whose tree holds a leaf no binder names.
     BuiltModule,
     /// A local callable over `Elt`, a call of it by name over a record literal of `x`, and one in
     /// the tail of a callable whose contract is `Number`; or, where it `solves`, a callable
@@ -1521,7 +1529,11 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
                 | Statement::PassAlias
                 | Statement::PassCaptured
                 | Statement::PassRetyped
+                | Statement::PassRecord
+                | Statement::PassGuarded
                 | Statement::Quote(Quoted::DollarModule) => module,
+                // The construction needs a payload at `Counter`.
+                Statement::PassVariant => counter,
                 Statement::PassMember | Statement::PassSurfaced => outer,
                 Statement::UsingHead => picks,
                 Statement::Call(Argument::NZero) => local,
@@ -1820,6 +1832,9 @@ fn statement() -> impl Strategy<Value = Statement> {
         1 => Just(Statement::PassRetyped),
         1 => Just(Statement::PassMember),
         1 => Just(Statement::PassSurfaced),
+        1 => Just(Statement::PassRecord),
+        1 => Just(Statement::PassVariant),
+        1 => Just(Statement::PassGuarded),
         1 => Just(Statement::HeldTwice),
         1 => Just(Statement::HeldInPlace),
         1 => Just(Statement::HeldPinned),
@@ -1875,7 +1890,8 @@ const RESUMABLE_PRELUDE: &str = "SIG Counter FOR ALL #[Carrier] = \
      SIG Outer = #[(VAL inner :Counter)]\n\
      EXPR #(TELLS x :Number) -> Str = #(\"n\")\n\
      EXPR FOR ALL #[Other] #(TELLS x :Other) -> Str = #(\"a\")\n\
-     EXPR #(GIVE c :Counter) -> Str = #(TELLS c.zero)\n";
+     EXPR #(GIVE c :Counter) -> Str = #(TELLS c.zero)\n\
+     UNION Link = #{More: Counter, End: Null}\n";
 
 impl Resumable {
     /// The program, `SUBJECT` written over every unknown — and, beside it, each type the binding
@@ -2130,6 +2146,16 @@ impl Statement {
             Statement::PassSurfaced => {
                 format!("LET s{index} = (USING (o :! Outer) SCOPE (GIVE inner))")
             }
+            Statement::PassRecord => {
+                format!("LET pr{index} = {{c = m}}\n  LET s{index} = (GIVE pr{index}.c)")
+            }
+            Statement::PassVariant => format!(
+                "LET pv{index} = (Link.More m)\n  \
+                 LET s{index} = (MATCH pv{index} UNDER Link WITH #{{More: (GIVE it), End: (\"n\")}})"
+            ),
+            Statement::PassGuarded => {
+                format!("LET s{index} = (MATCH m WITH #{{:Counter: (GIVE it), _: (\"n\")}})")
+            }
             Statement::HeldTwice => format!("LET s{index} = ((m :! Counter) :! Counter).zero"),
             Statement::HeldInPlace => format!("(m :! Counter)\n  LET s{index} = [(m :! Counter)]"),
             Statement::HeldPinned => {
@@ -2226,7 +2252,7 @@ impl Statement {
                 };
                 let holder = match (named, &restart.built) {
                     (true, Some(_)) => format!("LET {q} = {}", Resumable::stamped("hq")),
-                    _ => format!("LET {q} = (MKB{letter} {{x = 1}})"),
+                    _ => format!("LET {q} = (MKB{letter} {{x = (1 + 0)}})"),
                 };
                 format!(
                     "EXPR #(MKB{letter} r :{{x :Number}}) -> \

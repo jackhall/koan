@@ -400,7 +400,7 @@ impl Facts for GraphFacts<'_> {
                 mentions.to_vec()
             }
             GraphTerm::Name(name) => vec![(name, Nesting::Bare)],
-            // A leaf under a retype or a member chain deepens no content.
+            // A leaf under a retype, a member chain, a field read or an arm deepens no content.
             GraphTerm::Tree { binders, .. } => {
                 binders.iter().map(|name| (*name, Nesting::Bare)).collect()
             }
@@ -1517,6 +1517,19 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     && self.tree_reads(segment, *source, true, into, through)
             }
             Tree::TypeValue { named, .. } => ty(self, named, into, through),
+            Tree::Building { built, .. } => built.parts().all(|part| {
+                part.own.is_none_or(|own| ty(self, own, into, through))
+                    && self.tree_reads(segment, part.tree, true, into, through)
+            }),
+            Tree::Arm { arm, .. } => {
+                (arm.arms.iter())
+                    .all(|guard| guard.admits.is_none_or(|by| ty(self, by, into, through)))
+                    && arm
+                        .clause
+                        .union()
+                        .is_none_or(|union| ty(self, union, into, through))
+                    && self.tree_reads(segment, arm.scrutinee, true, into, through)
+            }
             Tree::Leaf(Leaf::Bound {
                 binder,
                 within: None,
@@ -1725,13 +1738,24 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         })
     }
 
-    /// The names the passed tree `tree` reads: its leaf's binder's carried then content name, or
-    /// none for load content. `None` for a tree the walk does not follow.
+    /// The names the passed tree `tree` reads: every leaf's binder's carried then content name, an
+    /// answer's holder's carried name alone, and none for load content. `None` for a tree the walk
+    /// does not follow.
     fn passed_names(&mut self, tree: Tree<'g>) -> Option<BumpVec<'x, NameId>> {
         let mut names = BumpVec::with_capacity_in(2, self.scratch);
+        self.passed_into(tree, &mut names).then_some(names)
+    }
+
+    /// Gather into `names` what [`passed_names`](Self::passed_names) gathers for `tree`: `false`
+    /// where the walk does not follow it.
+    fn passed_into(&mut self, tree: Tree<'g>, names: &mut BumpVec<'x, NameId>) -> bool {
         let (binder, kinds) = match tree {
-            _ if tree.closed() => return Some(names),
-            Tree::Retyped { source, .. } => return self.passed_names(*source),
+            _ if tree.closed() => return true,
+            Tree::Retyped { source, .. } => return self.passed_into(*source, names),
+            Tree::Arm { arm, .. } => return self.passed_into(arm.scrutinee, names),
+            Tree::Building { built, .. } => {
+                return (built.parts()).all(|part| self.passed_into(part.tree, names));
+            }
             Tree::Leaf(Leaf::Bound {
                 binder,
                 within: None,
@@ -1742,12 +1766,13 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 holder: Some(holder),
                 ..
             }) => (holder, &[NameKind::Carried][..]),
-            _ => return None,
+            _ => return false,
         };
         for kind in kinds {
-            names.push(self.site_name(binder.unknown(), *kind, KType::ANY));
+            let name = self.site_name(binder.unknown(), *kind, KType::ANY);
+            push_name(names, name);
         }
-        Some(names)
+        true
     }
 
     /// Where the use `question` sits at is written: the node at its site.

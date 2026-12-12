@@ -90,9 +90,7 @@ use super::super::signature::{
     body_of, callable_head, declare_family_parameters, declare_parameters, declare_quantifiers,
     pair_label, quantifier_bounds, quoted_body, read_head_reads, signature_run, traced_quote,
 };
-use super::super::spelling::{
-    SpelledRoot, path_spelling, tag_projection, type_of_operand, value_chain_root,
-};
+use super::super::spelling::{SpelledRoot, path_spelling, type_of_operand, value_chain_root};
 use super::super::tree::Binder as TreeBinder;
 use super::super::typed::Root;
 use super::{
@@ -838,7 +836,7 @@ impl Sealing<'_> {
     }
 }
 
-/// A type expression a draft records: see [`TypeExpression`](super::TypeExpression).
+/// A type expression a draft records: see [`TypeExpression`].
 #[derive(Clone, Copy)]
 struct Recorded<'graph> {
     part: &'graph ExpressionPart<'graph>,
@@ -848,7 +846,7 @@ struct Recorded<'graph> {
 }
 
 /// What the builder has found about one slot's binder so far; [`seal`](Builder::seal) freezes
-/// it into the shape's [`Binder`](super::Binder).
+/// it into the shape's [`Binder`].
 #[derive(Clone, Copy, Default)]
 struct DraftBinder<'graph> {
     /// The site of the body the binder's right-hand side births.
@@ -1879,13 +1877,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             ExpressionPart::SigiledTypeExpr(node) => {
                 if self.in_type == 0 {
                     self.record_type(level, statement, part, None);
-                    // A construction's head projecting a variant records its owner too: the load
-                    // reads the union the construction is reached through off it.
-                    if admits == Admits::Head
-                        && let Some((owner, _)) = tag_projection(node)
-                    {
-                        self.record_type(level, statement, owner, None);
-                    }
                 }
                 self.typed(|builder| builder.walk_node(level, statement, node, State::Eager))
             }
@@ -4311,7 +4302,7 @@ impl<'graph> Builder<'graph, '_, '_> {
     }
 
     /// Each path `draft`'s types spell, beside its statement and its identity: its root's landing on
-    /// the chain, or the expression written in place, its member chain and its label. A root
+    /// the chain, or the expression written in place in its shape, its member chain and its label. A root
     /// landing anywhere else — past a quote's code, at a hole — names no identity.
     fn spelled_paths(
         &self,
@@ -4328,6 +4319,7 @@ impl<'graph> Builder<'graph, '_, '_> {
             let spelling = path_spelling(node, self.scratch).expect("a recorded path spells one");
             let root = match spelling.root {
                 SpelledRoot::Inline(root) => Some(Root::Inline {
+                    body: chain.last().expect("the chain ends at the draft").segment,
                     site: draft.sites.site(root),
                     statement,
                 }),

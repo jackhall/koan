@@ -6,8 +6,8 @@
 //! in its group — and its refusal ([`Elaboration`]) live here, beside the shape whose facts the
 //! load's records hold. A fact is a [`Static`]: unknown, closed — a concrete value, the same at
 //! every run — or rigid over [`Variable`]s — a parametric value over the lexical variables the run
-//! supplies, a name's by level and a path class's by class — which [`solutions`] reads through an
-//! activation for one substitution.
+//! supplies, a name's by level and a path class's by class — which [`Points::solved`] reads through
+//! an activation for one substitution.
 //!
 //! The value channel's records live here too: the [`UseStatics`] the load's walk fixes for each
 //! keyworded use: its candidates' [`Narrowing`] and its
@@ -476,6 +476,14 @@ pub enum Elaboration {
         name: Symbol,
         site: Site,
     },
+    /// A projection `Name.member`, at `site`, in a head through its own `FOR ALL` name `name`,
+    /// whose bound `bound` guarantees no field `member` at every binding.
+    NoPiece {
+        name: TypeSymbol,
+        member: Symbol,
+        bound: Parametric,
+        site: Site,
+    },
     /// A read `elem.name`, at `site`, through a meet `owner` whose parts fix the member `name` at
     /// different types: no module has one `name`.
     MemberDisagrees {
@@ -567,6 +575,7 @@ impl Elaboration {
             | Elaboration::Unlicensed { site, .. }
             | Elaboration::Unsupported { site }
             | Elaboration::NoSuchMember { site, .. }
+            | Elaboration::NoPiece { site, .. }
             | Elaboration::MemberDisagrees { site, .. }
             | Elaboration::MemberUnsure { site, .. }
             | Elaboration::PinOutsideBound { site, .. }
@@ -706,6 +715,18 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
                 "{} has no member {}",
                 display_name(*owner, self.types, self.symbols),
                 self.symbols.display(*name)
+            ),
+            Elaboration::NoPiece {
+                name,
+                member,
+                bound,
+                ..
+            } => write!(
+                f,
+                "{} has no member {}: its bound {} declares none",
+                self.symbols.display(name.symbol()),
+                self.symbols.display(*member),
+                display_name(*bound, self.types, self.symbols)
             ),
             Elaboration::MemberDisagrees { owner, name, .. } => write!(
                 f,
@@ -879,7 +900,7 @@ pub enum PathName {
 /// The shape numbers one per distinct root, member chain and label its type expressions spell,
 /// and the walk mints one per path it pins a module's type through or roots a class's variable
 /// at, named by its content. The walk resolves each one in the unit that reads it first
-/// ([`LoadFacts::resolution`](super::LoadFacts::resolution)).
+/// (`TypeContext::resolution`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PathEntry<'graph> {
     pub root: Root,
@@ -981,12 +1002,16 @@ fn words(bits: u128) -> [u64; 2] {
     [bits as u64, (bits >> 64) as u64]
 }
 
-/// A path's root: the binder a name lands at, or an expression written in place, by its site and
-/// the statement of its shape's body it is written in.
+/// A path's root: the binder a name lands at, or an expression written in place, by its shape,
+/// its site and the statement of the shape's body it is written in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Root {
     Binder(Binder),
-    Inline { site: Site, statement: u32 },
+    Inline {
+        body: Segment,
+        site: Site,
+        statement: u32,
+    },
 }
 
 /// What the load pass fixed for a type, a callable or a registration: a concrete `C` where it is

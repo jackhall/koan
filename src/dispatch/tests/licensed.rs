@@ -97,6 +97,20 @@ fn a_spelling_its_bound_does_not_license_is_refused_at_load() {
     }
 }
 
+/// A projection in a head through its own `FOR ALL` name, which the name's bound does not license,
+/// is refused at load, worded over the name as written.
+#[test]
+fn a_head_projection_its_bound_does_not_license_names_the_name() {
+    for bound in ["Box", "Number"] {
+        let refusal = refused(&format!(
+            "NEWTYPE Box = :{{c :Number}}\n\
+             EXPR FOR ALL #{{Elt: {bound}}} #(GET x :Elt) -> :(Elt.c) = #(x)"
+        ));
+        let says = format!("Elt has no member c: its bound {bound} declares none");
+        assert!(refusal.contains(&says), "under `{bound}`: {refusal}");
+    }
+}
+
 /// A name with no declared bound licenses nothing: a projection off a `:Type` parameter, and a
 /// `MATCH … UNDER` over a path through a head parameter its signature leaves unpinned.
 #[test]

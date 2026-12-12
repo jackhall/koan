@@ -56,13 +56,14 @@ pub unsafe trait Reattachable<'graph> {
 ///
 /// # Safety
 ///
-/// An implementor asserts that `At<'cell>` is covariant in `'cell`. [`covariant!`] discharges it
-/// with a witness the compiler checks: its [`shorten`](Covariant::shorten) is the identity, which
-/// typechecks exactly when the form is covariant. A generic family's projection is opaque to that
-/// check, so the macro is written once per concrete family, and generic code states the bound as a
-/// where-clause its concrete use site satisfies. The trait names [`Reattachable`] rather than
-/// extending it for that where-clause's sake: a bound implying the supertrait would put it in the
-/// generic code's own environment, which shadows the family's impl, so its form stops normalizing.
+/// An implementor asserts that `At<'cell>` is covariant in `'cell`.
+/// [`covariant!`](crate::covariant!) discharges it with a witness the compiler checks: its
+/// [`shorten`](Covariant::shorten) is the identity, which typechecks exactly when the form is
+/// covariant. A generic family's projection is opaque to that check, so the macro is written once
+/// per concrete family, and generic code states the bound as a where-clause its concrete use site
+/// satisfies. The trait names [`Reattachable`] rather than extending it for that where-clause's
+/// sake: a bound implying the supertrait would put it in the generic code's own environment, which
+/// shadows the family's impl, so its form stops normalizing.
 ///
 /// [`Operand`]: crate::Operand
 /// [`alloc_here`]: crate::StepContext::alloc_here
@@ -88,7 +89,8 @@ pub unsafe trait Reattachable<'graph> {
 /// covariant!(Slots);
 /// ```
 pub unsafe trait Covariant<'graph> {
-    /// The form at a shorter brand. The witness: the only body [`covariant!`] writes is `form`.
+    /// The form at a shorter brand. The witness: the only body [`covariant!`](crate::covariant!)
+    /// writes is `form`.
     fn shorten<'long, 'short>(
         form: <Self as Reattachable<'graph>>::At<'long>,
     ) -> <Self as Reattachable<'graph>>::At<'short>

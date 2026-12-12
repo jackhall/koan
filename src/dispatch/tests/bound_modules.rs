@@ -904,6 +904,34 @@ fn a_view_written_in_place_is_the_view_rule_under_every_binding() {
     assert_eq!(under, restarted);
 }
 
+/// Two callables writing a view in place at the same site and statement index each root it at
+/// their own shape, so each is the view rule.
+#[test]
+fn views_written_in_place_alike_in_two_callables_are_each_the_view_rule() {
+    let body = "#(\n  (rr.c :| Counter)\n  (7)\n)\n";
+    let source = format!(
+        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         MODULE ints = ((LET zero = 0))\n\
+         EXPR #(REC rr :{{c :Counter}}) -> Number = {body}\
+         EXPR #(RECAGAIN rr :{{c :Counter}}) -> Number = {body}\
+         PRINT (REC {{c = ints}})\nPRINT (RECAGAIN {{c = ints}})\n"
+    );
+    let viewed = opened(&source, |door| {
+        (door.root().nested_shapes().iter())
+            .filter(|(_, nested)| nested.kind() == ShapeKind::Callable)
+            .map(|(_, callable)| {
+                let typed = (door.load().statement_type(door.types, callable, 0))
+                    .expect("the view's statement is typed");
+                display_name(typed.upper, door.types, door.symbols()).to_string()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(viewed.len(), 2, "{viewed:?}");
+    for view in viewed {
+        assert!(view.starts_with("(VIEW OF "), "{view}");
+    }
+}
+
 /// A local reading a view over a module parameter reads the view's own paths, which a binding of
 /// the parameter closes by tree substitution: under the parameter's binding it is typed as a fresh
 /// load types it.

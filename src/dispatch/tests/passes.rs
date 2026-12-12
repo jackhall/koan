@@ -13,7 +13,7 @@ use super::{Koan, output};
 
 /// `Counter`, two modules carrying a number and a string, and `USE`, whose body refuses a module
 /// carrying anything but a number.
-const REFUSING: &str = r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+pub(super) const REFUSING: &str = r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Outer = #[(VAL inner :Counter)]
 MODULE ints = ((LET zero = 0))
 MODULE strs = ((LET zero = "a"))
@@ -30,7 +30,7 @@ PRINT "start"
 
 /// Assert that `REFUSING` with `program` after it refuses the load in `USE`'s body, naming the
 /// call `call` passing the module.
-fn refuses_at(program: &str, call: &str) {
+pub(super) fn refuses_at(program: &str, call: &str) {
     let refusal = refused(&format!("{REFUSING}{program}"));
     assert!(
         refusal.contains("no overload of `NEEDS _` admits this argument")

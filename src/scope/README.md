@@ -857,13 +857,17 @@ vocabulary: what the load knows of a module-valued expression's content
 module as a view, what a view over it reads — a `MODULE` or `GROUP` body over
 the trees of what it composes, a knot of closures, an opaque view over its
 operand's tree and its underlying's,
-a retype — a knot member under a header — over its bare member's tree, or a
+a retype — a knot member under a header — over its bare member's tree, a
+**building** — a record value or a variant over its parts' trees, each beside
+the type the walk typed it at — an **arm** — a `MATCH` arm's `it` over its
+scrutinee's tree — or a
 **leaf** for what the load cannot see: a binder and a value-member chain read
 through it (`Leaf::Bound`), keyed too on which run of the binder's body holds
 it — a body's builder captures, or a call the load unfolded — or an expression
 no binder names (`Leaf::Unnamed`), unlike every tree, itself included. A tree
-with no leaf is closed, and its digest is the run's, computed through the run's
-own [recipes](../values/README.md#content-digests). `Tree::same_as` is the one
+with no leaf and no arm is closed, a building only where the load knows the
+type the run sees it at, and its digest is the run's, computed through the
+run's own [recipes](../values/README.md#content-digests). `Tree::same_as` is the one
 equality: closed trees by digest, any other structurally. Trees are `Copy`, and
 a tree names a body, and a binder its body, by segment.
 

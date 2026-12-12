@@ -892,17 +892,22 @@ under a binding or where the `MATCH` runs.
 A variant's identity is its name, kind and payload, not its union: it unifies
 with its standalone twin ([identity](../../lattice/src/types/identity.md)). So a
 one-variant `UNION` is the same type as its variant, and is refused where it is
-declared, and a lone variant is no union. The union a construction belongs to
-is a fact of the path that spells it: a construction through a union binder
-lies between what it builds and the union the path reaches the variant
-through — `(Maybe.Some 3)` between `Some` and `Maybe`, `(Shape.Sized.Some 3)`
-between `Some` and `Maybe` where `Sized`'s payload is `Maybe`, and a
-construction through a [family](#families)'s variant at most the union applied
-at what the payload's static upper end pins, each parameter the payload says
-nothing about at `Never` — while the value still carries the variant
-([static types](../dispatch/README.md#static-types)). So a `FOR ALL` name a
-call binds at such a construction is bound to the union: `PICK (Maybe.Some 3)`
-over `x :Un` binds `Un` to `Maybe`.
+declared, and a lone variant is no union. A construction is exactly what it
+builds, whatever path spells its head: `(Maybe.Some 3)`, `(Shape.Sized.Some 3)`
+where `Sized`'s payload is `Maybe`, and `(Sm 3)` after `LET Sm = Maybe.Some`
+are each exactly `Some`, and a construction through a [family](#families)'s
+variant is that variant applied at what the payload pins, each parameter the
+payload says nothing about at `Never`: `(Option.Some 3)` is exactly
+`Some {Elem = Number}`, the type the value carries
+([static types](../dispatch/README.md#static-types)). A union enters a static
+type only through a declared type — a slot, a return, an annotation, an
+ascription, a container's or a signature member's type — or as the join of
+several variants: `[(Maybe.Some 3) (Maybe.None null)]` is exactly
+`LIST OF (None | Some)`. So a `FOR ALL` name a call binds at a construction is
+bound to the variant, `PICK (Maybe.Some 3)` over `x :Un` binding `Un` to
+`Some`, and to the union only where the argument is ascribed to it,
+`PICK ((Maybe.Some 3) :! Maybe)`. Two variants at one name solved in written
+order are refused, as two unrelated types are, unless the slots rank alike.
 
 **Refusals.** A closed type that does not elaborate refuses the load as
 `ShapeError::Type`, located at the part the refusal is about, else at the type

@@ -25,7 +25,7 @@ pub(super) const PRELUDE: &str = "SIG Counter FOR ALL #[Carrier] = \
                        MODULE words = ((LET zero = \"\") \
                        (LET succ = (FN :{x :Str} -> Str = #(x))))\n\
                        SIG Holder FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
-                       NEWTYPE Link = :{next :Any}\n\
+                       NEWTYPE Link = :{next :(Link | Null)}\n\
                        MODULE empty = (LET unused = 0)\n";
 
 /// What one run left: the most any step left in each tier, how many nodes the run added to the

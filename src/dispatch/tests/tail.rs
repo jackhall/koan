@@ -17,7 +17,7 @@ use crate::values::BuildBudget;
 /// by keyword as its last statement.
 fn chain(depth: u32) -> String {
     let mut source = String::from(
-        "NEWTYPE Link = :{next :Any}\n\
+        "NEWTYPE Link = :{next :(Link | Null)}\n\
          EXPR #(WALK link :Link) -> Str = #(WALK (ATTR link next))\n\
          EXPR #(WALK end :Null) -> Str = #(\"done\")\n\
          LET link0 = null\n",
@@ -81,7 +81,7 @@ fn countdown(depth: u32, body: &str, call: bool) -> String {
     let mut source = format!(
         "SIG Holder FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
          SIG Plain = #[(VAL held :Any)]\n\
-         NEWTYPE Link = :{{next :Any}}\n\
+         NEWTYPE Link = :{{next :(Link | Null)}}\n\
          EXPR #(COUNTDOWN link :Link) -> Str = #({body} (COUNTDOWN (ATTR link next)))\n\
          EXPR #(COUNTDOWN end :Null) -> Str = #(\"done\")\n\
          LET link0 = null\n"

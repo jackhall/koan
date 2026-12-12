@@ -7,7 +7,7 @@
 //! container and tagged value carries a `hides` bit in its weight ([weight.rs](super::weight)): set
 //! whenever it, or a part below it, may hide a field. Types alone decide it, so it may be set where
 //! nothing is hidden, which costs only a visit. Construction ORs its parts' bits, a restamp from one
-//! type to another ORs in [`hides_more`](super::fill::hides_more), a walk of the two types alone,
+//! type to another ORs in [`hides_more`], a walk of the two types alone,
 //! and a holder rebuilt over a copy sets it where a cell it keeps still hides a field.
 //!
 //! Where a value with the bit set comes to be held at a new view — built into a container, or
@@ -401,7 +401,7 @@ struct Rebuilt<'a, 'cell, X> {
 }
 
 /// `part` rebuilt over its entered children's results, at its own type
-/// [narrowed](self::narrowed) by its old view: a copied record over the fields it stores that type
+/// [narrowed] by its old view: a copied record over the fields it stores that type
 /// names and it does not drop, at that type less the fields it drops. Its bit is set where a cell
 /// still hides a field at its view there.
 fn rebuilt<'cell, X: Knotted + 'cell>(

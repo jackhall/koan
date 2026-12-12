@@ -705,7 +705,7 @@ thread_local! {
 }
 
 /// Where one operand's home stands relative to its destination — the classification
-/// [`classify_crossing`](CellGraph::classify_crossing) takes before any price is asked for, and
+/// [`classify_crossing`](Cells::classify_crossing) takes before any price is asked for, and
 /// the whole of the **ancestry rule** an operand homed in a tree cell is held to.
 ///
 /// An operand homed in a slab cell or a sealed cell is always `Ordinary`: nothing about the tree
@@ -730,7 +730,7 @@ enum Crossing {
 /// back re-anchored under [`enter`](CellGraph::enter), and never calls. `S` is the family of the
 /// **scratch state**, what a cell parks in its scratch habitat: a family over both step brands, so
 /// its form names storage at `'here` and the habitat at `'scratch`. It defaults to
-/// [`NoScratch`](crate::NoScratch), whose form is `()`, so an embedder that parks nothing in
+/// [`NoScratch`], whose form is `()`, so an embedder that parks nothing in
 /// scratch never names it.
 ///
 /// `'graph` is storage the embedder owns outside the graph — program text, say — which every cell
@@ -815,7 +815,7 @@ struct Cells<
     slots: Box<[SlabCell<'graph, C, S, D, W>]>,
     free: Vec<u32>,
     /// The pin relation's slab half: row M is the set of live cells whose region storage M's own
-    /// dormant values read. Written only by [`CellGraph::mint`], which is the mint OR of
+    /// dormant values read. Written only by [`Cells::mint`], which is the mint OR of
     /// [graph/README.md § Reach as a hybrid
     /// mask](graph/README.md#reach-as-a-hybrid-mask).
     pins: Matrix<W>,
@@ -3818,8 +3818,8 @@ where
         self.executing_dest().mint_slot
     }
 
-    /// The executing cell as a placement destination — where [`alloc`](Self::alloc) builds and what
-    /// a successor store writes into.
+    /// The executing cell as a placement destination — where [`alloc_here`](Self::alloc_here)
+    /// builds and what a successor store writes into.
     fn executing_dest(&self) -> Destination {
         self.cells.destination(self.home)
     }
@@ -4747,7 +4747,7 @@ where
     /// The shape everything but a fresh operand-free result goes by: a result bound for the
     /// consumer's storage, built with [`alloc_into`](Self::alloc_into) and
     /// [`keep`](Self::keep)ed; one that borrows data already there; and one a tenant wrote at its
-    /// own `'here`, a brand a quantified build cannot see. A [`Dormant`](crate::Dormant) carries no
+    /// own `'here`, a brand a quantified build cannot see. A [`Dormant`] carries no
     /// region brand and no reach, so filing one reaches nothing and prices nothing — what the
     /// consumer's drain redeems is exactly what the producer's `keep` registered.
     pub fn deliver_carrier(
@@ -4892,7 +4892,7 @@ where
     ///
     /// `build` receives the destination's writer and the door onto its region header, both at the
     /// build's own brand. Each view crosses beside its home's header, a
-    /// [`HomeHeader`](crate::HomeHeader) at the view's brand, read only from a region the
+    /// [`HomeHeader`] at the view's brand, read only from a region the
     /// operand's reach names: a slab home's own region, a tree home's region, or, for a carrier
     /// redeemed out of sealed storage, the sealed cell's storage. An operand homed in the
     /// destination carries none — the build already has that header through its own door.
@@ -5093,7 +5093,7 @@ where
     /// The value is neither read nor moved — it stays where the placement wrote it. What changes is
     /// where its reach lives: off the carrier, which dies with this step, and into the reach table,
     /// where the seal transition rewrites it as the cells it names seal. The
-    /// [`Dormant`](crate::Dormant) that comes back names that entry and carries no mask of its own,
+    /// [`Dormant`] that comes back names that entry and carries no mask of its own,
     /// so nothing pairs a value with a reach outside the reach table.
     pub fn keep<T>(&mut self, carrier: Ready<'graph, 'step, T, W>) -> Dormant<'graph, T>
     where

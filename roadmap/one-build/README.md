@@ -26,8 +26,7 @@ from every entry under an opt-in flag, keeping only refusals;
 [an `EVAL` types its code before it runs](eval-typed-at-entry.md), so a
 refusal its text decides is made at the frame's entry; a module passed through
 [a view](views-traced.md),
-[a member of a view or of a body that captures](view-members-traced.md),
-[a nominal value](nominal-values-traced.md) or
+[a member of a view or of a body that captures](view-members-traced.md) or
 [a nominal parameter](nominal-parameters-traced.md), and
 [a callee read by a member path or a call's result](callees-read-by-path.md),
 widen what a `PassesName` edge carries and which callees get one;
@@ -59,7 +58,7 @@ hand.
 - [A callee read by a member path or a call's result](callees-read-by-path.md)
 - [An `EVAL` types its code before it runs](eval-typed-at-entry.md)
 - [An exhaustive check](exhaustive-check.md)
-- [A module passed through a nominal value](nominal-values-traced.md)
+- [A module read out of a nominal parameter](nominal-parameters-traced.md)
 - [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
 - [A refused program stays loaded](refused-programs-stay-loaded.md)
 - [The run reads site answers](run-reads-site-answers.md)

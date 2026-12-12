@@ -6,12 +6,12 @@
 //! that type instead — its static type's upper end, resolved where the call runs — so a call
 //! solves from what the load knows of each argument and from the carried type only where it knows
 //! nothing. The admitting candidates are eliminated class by class over a [`Table`] of the
-//! lattice's per-class verdicts ([`outranks`]), which the registry records the first time a pair
-//! meets, so dispatch compares no slot types of its own. A lone survivor runs; where several
-//! survive, a builtin among them wins, and otherwise the call is ambiguous, whichever scopes the
-//! survivors were declared in.
+//! lattice's per-class verdicts ([`outranks`](crate::elaborate::judge::outranks)), which the
+//! registry records the first time a pair meets, so dispatch compares no slot types of its own. A
+//! lone survivor runs; where several survive, a builtin among them wins, and otherwise the call is
+//! ambiguous, whichever scopes the survivors were declared in.
 //!
-//! Where the load [narrowed](super::statics) a use's candidates, a call selects among those it
+//! Where the load narrowed a use's candidates, a call selects among those it
 //! kept: it admits each *maybe* one, takes each *always* one as admitted, and ranks. A kept list
 //! of closed functions carries the table the load recorded, so the call ranks nothing; any other
 //! list's table is built at the call over what admitted. Where the load selected one, the call

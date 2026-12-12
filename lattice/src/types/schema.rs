@@ -130,7 +130,8 @@ pub struct SigSchema<'run> {
     pub value_slots: Members<'run, ValueSymbol, DeclaredType<Parametric>>,
     /// Keyworded (dispatch-bucket) members: the expression shapes the interface declares, each a
     /// type or a scheme, in [`canonical_overloads`] order. The bucket key is each member's own
-    /// element run with its slot types erased ([`elements_key_equal`]) — read off the member's type,
+    /// element run with its slot types erased
+    /// ([`elements_key_equal`](super::shape::elements_key_equal)) — read off the member's type,
     /// never stored beside it — so two overloads under one key are two entries here.
     pub keyworded: &'run [DeclaredType<Parametric>],
     /// Operator members: the chaining records the interface declares, in [`canonical_groups`]

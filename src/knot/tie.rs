@@ -1,10 +1,10 @@
 //! The tie: one component of value binders born together as one knot.
 //!
-//! A member is a callable binder, whose node is a [function](super::function); a `MODULE` or
-//! `GROUP` binder, whose node is a [module](super::module) — alone in its component, so it ties on
+//! A member is a callable binder, whose node is a [function]; a `MODULE` or
+//! `GROUP` binder, whose node is a [module] — alone in its component, so it ties on
 //! its own path; or a `LET` of a value name whose right-hand side is rooted at a constructor, whose
-//! node is [data](super::data), or at a quote reading a fellow member, whose node is
-//! [code](super::code); anything else refuses the tie before a member is read.
+//! node is [data], or at a quote reading a fellow member, whose node is
+//! [code]; anything else refuses the tie before a member is read.
 //!
 //! Everything a member needs is then read into scratch with no writer in reach — a function's
 //! body, its type elaborated from its signature and its captures; a code node's `$` bindings; a

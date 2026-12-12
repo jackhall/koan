@@ -166,12 +166,13 @@ pub struct Typed<'a> {
     /// Each `:|` over a body-born module whose content is closed, beside its keyworded members'
     /// picks.
     pub picks: Keyed<'a, (Site, &'a [Pick<'a>])>,
-    /// Each module binder's content tree, by slot, where the load read one.
+    /// Each module binder's content tree, by slot, where the load read one, and a `MODULE` or
+    /// `GROUP` body's value binder's where it holds a record value or a variant the load closed.
     pub contents: Keyed<'a, (Slot, Tree<'a>)>,
     /// The body's own minting sites.
     pub minting: Keyed<'a, Site>,
     /// Each part the walk holds in place: a call or an `EVAL` written inline whose value's type
-    /// is the name its holder gives it ([`Address::Held`](crate::scope::Address::Held)), beside
+    /// is the name its holder gives it ([`Address::Held`]), beside
     /// its content tree: what a class's variable is read through the part by.
     pub held: Keyed<'a, (Site, Tree<'a>)>,
     /// A `MODULE` or `GROUP` body's signature, written over names, where the walk typed one: the
@@ -2517,7 +2518,8 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.resolved_laying(types, scratch, shape.segment(), selected)
     }
 
-    /// The content tree of the module the binder at `slot` of `shape` holds, if the load read it.
+    /// The content tree of the module the binder at `slot` of `shape` holds, or of the record value
+    /// or variant a `MODULE` or `GROUP` body's binder holds, if the load read it.
     pub fn content(&self, shape: &BodyShape<'_>, slot: Slot) -> Option<Tree<'a>> {
         self.at_slot(shape, slot, |typed| typed.contents)
     }

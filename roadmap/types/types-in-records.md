@@ -47,8 +47,6 @@ A module's type member, by contrast, is read through a path, `m.Carrier`
 Where `:(r.Ty)` becomes a type, a path through a record value is reached by
 content as a module's is ([paths](../../src/dispatch/README.md#paths)).
 
-**Requires:**
-
-- [A module passed through a nominal value](../one-build/nominal-values-traced.md) — the building tree node a path through a record value reads.
+**Requires:** none — a record value's building tree node is laid.
 
 **Unblocks:** none.

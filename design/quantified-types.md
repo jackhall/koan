@@ -192,7 +192,12 @@ Quantifying the field instead, `x :{size :Size}`, re-stamps the argument at
 The value side agrees. `x.size` over `x :Elt` is typed by the same projection,
 so `LET n :(Elt.size) = (x.size)` holds at load, and a read of a field the
 bound does not declare is refused at load
-([static types](../src/dispatch/README.md#static-types)). A body that reads a
+([static types](../src/dispatch/README.md#static-types)). A newtype bound
+declares its record's fields to a value read, since every binding carries the
+newtype: under `Elt: Box`, with `NEWTYPE Box = :{c :Number}`, `x.c` loads. The
+type spelling `Elt.c` is still refused, as the table above refuses a projection
+under any bound but a record type; since a newtype bound's one binding is the
+newtype itself, a head spells the field's type `:(Box.c)`. A body that reads a
 field only where the value has one tests the value:
 
 ```koan

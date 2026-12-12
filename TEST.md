@@ -3,7 +3,7 @@
 Three layers, each with a distinct job:
 
 1. **`cargo test`** — every unit test in the workspace, run on every push and PR.
-2. **`cargo clippy` / `cargo fmt`** — lints and formatting.
+2. **`cargo clippy` / `cargo fmt` / `cargo doc`** — lints, formatting and warning-free rustdoc.
 3. **The Miri audit slate** — targeted memory-safety coverage for every unsafe
    site in the runtime, run under tree borrows.
 
@@ -17,7 +17,8 @@ tools/verify.sh --total    # total — what CI runs, and what you run before a m
 ```
 
 The **routine** tier answers "did this change break anything": the unsafe-site drift check, tests
-and doctests, the cellgraph surface checks, clippy, doc links. It measures nothing, so it costs
+and doctests, the cellgraph surface checks, clippy, rustdoc (private items included, warnings
+denied), doc links. It measures nothing, so it costs
 seconds. It also reads the changed paths and narrows itself — a Markdown-only change runs the link
 audit alone, and a change confined to `cellgraph/` runs that crate's slate and reports whether koan
 still compiles rather than gating on it.

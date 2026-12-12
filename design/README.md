@@ -27,9 +27,7 @@ list, and the design doc that owns it states it.
 ### How a `FOR ALL` group writes a constraint
 
 **Asked by** [what a group states of its names](../roadmap/types/group-constraints.md)
-(how a constraint is written),
-[a name bounded from below](../roadmap/types/bounds-from-below.md) (how a
-lower bound is written, which that item leaves to this decision) and
+(how a constraint is written, a bound from below among them) and
 [families as parameters](../roadmap/features/families-as-parameters.md) (the
 dict spelling).
 

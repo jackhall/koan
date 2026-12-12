@@ -22,8 +22,9 @@
 //!   member [lists](super::Knotted::held) the values its knot holds and
 //!   [hashes](super::Knotted::digest_held) the knot over their digests.
 //!
-//! Each recipe over digests is a function of its own — a literal's, a type value's, a knot's, a
-//! member's, a closure's, a body-born module's and a view's — which the run's walk calls and which
+//! Each recipe over digests is a function of its own — a literal's, a type value's, a record
+//! value's, a tagged value's, a knot's, a member's, a closure's, a body-born module's and a
+//! view's — which the run's walk calls and which
 //! the load calls over the digests it computes from the program's text, so the two cannot key one
 //! content two ways.
 //!
@@ -45,7 +46,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Edge, bump_table};
 use crate::parse::{ExpressionPart, KExpression, KLiteral, ListItem};
-use crate::symbols::BinderSymbol;
+use crate::symbols::{BinderSymbol, Symbol};
 use crate::type_lattice::{DeclaredType, KType};
 
 use super::surface::Parts;
@@ -501,16 +502,32 @@ fn composed<X: Knotted>(surface: &Surface<'_, '_, X>, parts: &[ContentDigest]) -
             (Tag::Dict, hasher.finished())
         }
         Parts::Record { .. } => {
-            let mut hasher = DigestHasher::new(Tag::Contents);
-            hasher.count(parts.len());
-            for (at, part) in parts.iter().enumerate() {
-                hasher.feed(surface.name(at)).digest(*part);
-            }
-            (Tag::Record, hasher.finished())
+            let fields = (0..parts.len()).map(|at| (surface.name(at), parts[at]));
+            return record_digest(surface.ktype(), fields);
         }
-        Parts::Tagged { .. } => (Tag::Tagged, parts[0]),
+        Parts::Tagged { .. } => return tagged_digest(surface.ktype(), parts[0]),
     };
     composite(tag, surface.ktype(), contents)
+}
+
+/// The digest of a record value seen at `seen`: each field it shows there, in symbol order, beside
+/// the digest of its cell seen at the field's type.
+pub fn record_digest(
+    seen: KType,
+    fields: impl ExactSizeIterator<Item = (Symbol, ContentDigest)>,
+) -> ContentDigest {
+    let mut hasher = DigestHasher::new(Tag::Contents);
+    hasher.count(fields.len());
+    for (name, part) in fields {
+        hasher.feed(name).digest(part);
+    }
+    composite(Tag::Record, seen, hasher.finished())
+}
+
+/// The digest of a tagged value seen at `seen`, over its payload's digest seen at `seen`'s
+/// representation.
+pub fn tagged_digest(seen: KType, payload: ContentDigest) -> ContentDigest {
+    composite(Tag::Tagged, seen, payload)
 }
 
 /// A knot member's digest: its knot's, beside its index there.

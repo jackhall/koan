@@ -127,6 +127,23 @@ pub fn representation(
     Some(types.concrete(read).expect(FAMILY))
 }
 
+/// The type the run reads a value's fields at, as `builtins::field` peels a tagged value: `ty`
+/// itself where it is no tagged identity, else the [`representation`] its tagged layers peel down
+/// to — a newtype's, a variant's payload, a family application's with its arguments substituted —
+/// stopping at a layer with none or one already peeled.
+pub fn untagged(types: &Chain<'_, '_, '_, '_>, scratch: BumpAllocator<'_>, ty: KType) -> KType {
+    let mut peeled = BumpVec::new_in(scratch);
+    let mut layer = ty;
+    while let Some(next) = representation(types, scratch, layer) {
+        if next == layer || peeled.contains(&next) {
+            break;
+        }
+        peeled.push(layer);
+        layer = next;
+    }
+    layer
+}
+
 /// [`representation`] of a variant written over names, `:(Elt -> Option)`'s `Some`: a family
 /// application's representation with its arguments, which may hold names, substituted.
 pub fn payload_of(

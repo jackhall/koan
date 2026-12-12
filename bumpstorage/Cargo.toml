@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 # The tier's arena: storage outside any cell graph, for the type registry, the binding graph's
 # instances and the scratch a caller passes. `allocator-api2` turns on `impl Allocator for &Bump`,

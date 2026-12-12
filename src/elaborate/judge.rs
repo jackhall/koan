@@ -32,7 +32,7 @@ pub use crate::scope::free_variables;
 use crate::scope::{
     Answer, Decider, DerivedId, DerivedTerm, NeverSatisfied, Nominals, OpenKind, Question,
     Rebounds, Restamp, Rule, Shaped, Showing, Signed, Unwalked, bare_variable, constructed_upper,
-    handed, is_module, is_variable, kind_varies, rigid_verdict, tag_union,
+    handed, is_module, is_variable, kind_varies, rigid_verdict,
 };
 pub use crate::scope::{rigid_answer, rigid_within, variable_outside};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
@@ -335,7 +335,7 @@ pub fn judged_verdict<'x, U>(
 /// to, the same at load and under every binding: the solve's own where its record is
 /// reproducible, so a binding written in gives the run's; where its report gives no reason, each
 /// conditional interval, its meets named, decided on whether every condition holds
-/// ([`conditional_intervals`]); else each end the output of [`Rule::Judged`] over the shape and the
+/// (`conditional.intervals`); else each end the output of [`Rule::Judged`] over the shape and the
 /// arguments, which a binding judges again, whether or not the load's judgement solved. `None`
 /// where none solves.
 pub fn judged_intervals<'x, U>(
@@ -873,37 +873,30 @@ pub fn construction<U>(
     ))
 }
 
-/// The upper end of `(head payload)` over a static payload type, reached through the union `owner`
-/// peels to where the head is its tag projection ([`constructed_upper`]). Where a run may solve the
-/// family otherwise, [`Rule::Construction`]'s upper output, the closed rule over both outcomes, so
-/// it is the same at load and under every binding.
+/// The upper end of `(head payload)` over a static payload type: what it builds
+/// ([`constructed_upper`]). Where a run may solve the family otherwise, [`Rule::Construction`]'s
+/// upper output, the closed rule over both outcomes, so it is the same at load and under every
+/// binding.
 pub fn construction_upper<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     (head, payload): (KType, Parametric),
-    owner: Option<KType>,
 ) -> Parametric {
-    let through = owner.and_then(|owner| tag_union(types, scratch, owner));
     let built = match built(types, scratch, (head, payload)) {
         Ok(Built::Typed(built)) => Ok(built),
         // A misfit faults, so the upper end is the type built whether or not the payload fits.
         Ok(Built::Conditioned { built, .. }) => Ok(built),
         Err(refused) => Err(refused),
         Ok(Built::Unreproduced(..)) => {
-            let mut operands = BumpVec::with_capacity_in(3, scratch);
-            operands.extend([DeclaredType::Type(head.into()), DeclaredType::Type(payload)]);
-            operands.extend(owner.map(|owner| DeclaredType::Type(owner.into())));
-            let rule = Rule::Construction {
-                upper: true,
-                projected: owner.is_some(),
-            };
-            let bare = Parametric::from(through.unwrap_or(head));
+            let operands = [DeclaredType::Type(head.into()), DeclaredType::Type(payload)];
+            let rule = Rule::Construction { upper: true };
+            let bare = Parametric::from(head);
             return ruled(marks, types, scratch, (rule, &operands), &[bare])
                 .map_or(bare, |upper| upper[0]);
         }
     };
-    constructed_upper(types, scratch, (head, through), built)
+    constructed_upper(head, built)
 }
 
 /// The value member `typed` reads off a module the load cannot see, beside the type the module
@@ -1487,10 +1480,38 @@ pub fn over_for_all_names(
     alone
 }
 
+/// The type a field read over a value of static type `ty` reads the field off: where `ty` is
+/// closed, the record or other type its tagged layers peel down to, as the run reads it
+/// ([`untagged`](crate::values::untagged)); else `ty` itself.
+pub fn field_owner(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> Parametric {
+    match types.concrete(ty) {
+        Some(closed) => crate::values::untagged(types, scratch, closed).into(),
+        None => ty,
+    }
+}
+
+/// The record a field read over a value of the closed tagged type `ty` reads, as the run peels it
+/// ([`field_owner`]); `None` where `ty` is no closed tagged identity over a record.
+pub fn tagged_record(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> Option<KType> {
+    let closed = types.concrete(ty)?;
+    let record = crate::values::untagged(types, scratch, closed);
+    (record != closed && matches!(types.node(record), TypeNode::Record { .. })).then_some(record)
+}
+
 /// Whether every module of `ty`, a type a binding decides, declares the member `name`, by the
 /// bound alone: an application declares what its signature does whatever its pins, a union where
-/// each member does, a meet where one does, and a name where its bound does. It reads bounds,
-/// which are closed, and derived names' terms, so it never marks.
+/// each member does, a meet where one does, and a name where its bound does. A newtype bound
+/// declares its record's fields: a nominal type has no subtype but `Never`, so every binding
+/// carries it, and the run reads the field through its layers. It reads bounds, which are closed,
+/// and derived names' terms, so it never marks.
 pub fn bound_declares(
     marks: &dyn Marks,
     types: &Chain<'_, '_, '_, '_>,
@@ -1527,6 +1548,12 @@ pub fn bound_declares(
             // some part leaves open included.
             if let TypeNode::SignatureMeet { .. } = types.node(bound) {
                 return bound_declares(marks, types, scratch, bound.into(), name);
+            }
+            let record = crate::values::untagged(types, scratch, bound);
+            if record != bound
+                && let TypeNode::Record { fields } = types.node(record)
+            {
+                return fields.get(name.symbol()).is_some();
             }
             super::members::signature_member(&NoMarks, types, scratch, bound.into(), name).is_some()
         }

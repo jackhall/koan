@@ -16,7 +16,7 @@
 //! **There is one recipe.** A node's digest is its tag byte, its own scalar payload, and its
 //! children's digests — which are already known, because a child is a handle or a node holding its
 //! digest. Nothing here walks
-//! a type: [`node_digest`] is one layer deep, and [`schema_content_digest`] reads a schema's
+//! a type: `node_digest` is one layer deep, and [`schema_content_digest`] reads a schema's
 //! members by their handles, each table straight through in the canonical order it is stored in.
 //! The only buffer a recipe needs is the symbol sort an order-blind record or union digests under,
 //! which stages in the caller's scratch. A signature's members read its head parameters by name,
@@ -722,8 +722,8 @@ fn feed_record<'run, H: Naming<'run>>(
 
 /// One member as the component recipe presents it: its name, its kind, and its schema with every
 /// sibling handle already re-encoded — intra-component references as a relative
-/// [`TypeNode::Sibling`] into the component's own canonical order, cross-component references as
-/// the referent's finished member handle.
+/// [`TypeNode::Sibling`](super::node::TypeNode::Sibling) into the component's own canonical order,
+/// cross-component references as the referent's finished member handle.
 #[derive(Clone, Copy)]
 pub struct ComponentMember<'m> {
     pub name: TypeSymbol,

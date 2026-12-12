@@ -561,7 +561,7 @@ fn a_tail_loop_passing_its_module_on_bare_caches() {
 fn a_keyworded_tail_loop_passing_its_module_on_caches() {
     let looping = |passed: &str| {
         let source = format!(
-            "NEWTYPE Link = :{{next :Any}}\n\
+            "NEWTYPE Link = :{{next :(Link | Null)}}\n\
              EXPR #(COUNTDOWN m :Counter link :Link) -> Number = \
              #((LET v = (m :| Counter)) (COUNTDOWN {passed} (ATTR link next)))\n\
              EXPR #(COUNTDOWN m :Counter end :Null) -> Number = #(0)"

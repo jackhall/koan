@@ -4,7 +4,7 @@
 //! ([`crate::elaborate::declarations`] and its siblings).
 //!
 //! A registration closed and unquantified is checked against the builtin overloads at its key
-//! where it is typed ([`overlap`](super::super::check::overlap)), outside a quote's code, whose
+//! where it is typed ([`overlap`]), outside a quote's code, whose
 //! closing record keeps its first overlap for the `EVAL` running it to report. A binding that makes
 //! a deferred body's part no code refuses it in its words ([`SiteRule::NeverCode`]).
 

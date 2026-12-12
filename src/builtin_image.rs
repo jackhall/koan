@@ -18,7 +18,7 @@
 //! builtin type or an overload leaves the generated file compiling; regenerate it
 //! with `UPDATE_IMAGE=1 cargo test -p koan --lib the_builtin_image_is_fresh`. A change to the
 //! stored layout stops it compiling: regenerate the seed first, then this image with
-//! `--features bootstrap-image` added, which compiles the hand-written [`stub`] in the generated
+//! `--features bootstrap-image` added, which compiles the hand-written `stub` in the generated
 //! file's place ([the lattice's image module](../lattice/src/types/image.rs) § Regenerating).
 
 #[cfg(test)]

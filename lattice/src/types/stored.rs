@@ -352,7 +352,7 @@ impl<'run> StoredNode<'run> {
     /// This node with its children read as `C` and its concrete fields as `C::Bound` — **the view
     /// table**, one exhaustive match, so a new variant is a compile error here. The caller answers
     /// for `C`'s promise: the chain reads a node as the handle it was named by, and a scheme's
-    /// positions as [`Parametric`](super::handle::Parametric).
+    /// positions as [`Parametric`].
     pub(super) fn view_as<C: Naming<'run>>(&self) -> TypeNode<'run, C> {
         match self.content {
             Content::Number => TypeNode::Number,

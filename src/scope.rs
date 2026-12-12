@@ -68,7 +68,7 @@ pub(crate) use signature::{
     pair_label, read_head_reads, read_type_parameters, signature_run, traced_quote,
 };
 pub(crate) use spelling::{
-    PathSpelling, SpelledRoot, path_spelling, tag_projection, type_of_operand, value_chain_root,
+    PathSpelling, SpelledRoot, path_spelling, type_of_operand, value_chain_root,
 };
 
 pub use crate::type_lattice::DerivedId;
@@ -141,8 +141,9 @@ pub use site::{
     Selecting, Selection, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule, decide,
 };
 pub use tree::{
-    Bare, Binder, BinderAt, Called, Callee, Identity, KnotNode, Leaf, NodeCapture, Revealed,
-    Sealing, Tree, Unfolded, ViewRecord, Within, hides,
+    ArmClause, ArmGuard, ArmNode, Bare, Binder, BinderAt, Built, Called, Callee, Identity,
+    KnotNode, Leaf, NodeCapture, Part, Revealed, Sealing, ShownParts, Tree, Unfolded, ViewRecord,
+    Within, hides,
 };
 pub use typed::{
     Arms, AsWritten, BodyClass, Caching, Callable, CandidateRoute, Contribution, Elaboration,

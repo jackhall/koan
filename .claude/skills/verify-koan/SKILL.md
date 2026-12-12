@@ -34,7 +34,8 @@ report which ran.
 
 - **Routine** (`tools/verify.sh`, the default and what the pre-commit hook runs): slate-audit,
   tests (unit, integration and doctests in one pass), a warning-free `--release` check of the
-  workspace, the tutorial snippets, the cellgraph surface pair, clippy, doclinks.
+  workspace, the tutorial snippets, the cellgraph surface pair, clippy, warning-free rustdoc over private
+  items, doclinks.
   Property laws run at 64 cases. It measures nothing — no coverage, no modgraph, no Miri — and
   costs seconds.
 - **Total** (`tools/verify.sh --total`, what CI runs): the routine steps plus coverage, Miri over
@@ -46,7 +47,7 @@ untracked) and narrows itself:
 
 - **Markdown only** — doclinks alone. A change that cannot reach a build gets the link audit and
   nothing else.
-- **`cellgraph/` only** — that crate's tests, clippy and doclinks, then it reports whether koan
+- **`cellgraph/` only** — that crate's tests, clippy, rustdoc and doclinks, then it reports whether koan
   still compiles **as information, never as a gate**. This is what lets a library change land
   ahead of its adoption: treat a reported error count as the size of the adoption debt now owed,
   not as a failure to fix before committing.
@@ -59,10 +60,10 @@ than reassembling one from the step lines. It names its own tier and scope, so a
 never mistaken for a full one:
 
 ```
-Verify (routine): slate ok, tests ok, release ok, snippets ok, surface ok under --release, surface profile-free, clippy clean, doclinks ok.
+Verify (routine): slate ok, tests ok, release ok, snippets ok, surface ok under --release, surface profile-free, clippy clean, rustdoc clean, doclinks ok.
 Verify (docs only): doclinks ok.
-Verify (cellgraph only): tests ok, surface ok under --release, surface profile-free, clippy clean, doclinks ok, koan compiles.
-Verify (total): slate ok, tests ok, doctests ok, release ok, snippets ok, surface ok under --release, surface profile-free, clippy clean, doclinks ok, miri ok, coverage 87.18% (Δ -0.00 vs 87.18%), modgraph tests ok, modgraph score 1809.79 (Δ +0.00 vs 1809.79).
+Verify (cellgraph only): tests ok, surface ok under --release, surface profile-free, clippy clean, rustdoc clean, doclinks ok, koan compiles.
+Verify (total): slate ok, tests ok, doctests ok, release ok, snippets ok, surface ok under --release, surface profile-free, clippy clean, rustdoc clean, doclinks ok, miri ok, coverage 87.18% (Δ -0.00 vs 87.18%), modgraph tests ok, modgraph score 1809.79 (Δ +0.00 vs 1809.79).
 ```
 
 Two things the line does not carry, which are worth adding in your own words

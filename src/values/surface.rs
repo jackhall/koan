@@ -3,7 +3,7 @@
 //!
 //! A read sees a value at a type ([`Seen`]): at the top, the value's own memo; below, what the
 //! holder's seen type names for the part there — a field, element or entry type, or a tagged
-//! value's [representation](super::representation) — narrowed as a retype narrows. A retype
+//! value's [representation] — narrowed as a retype narrows. A retype
 //! restamps the top node alone, so a read applies it on the way down, and a nested part obeys it
 //! all the same without the retype ever walking the value.
 //!
@@ -1122,6 +1122,22 @@ pub fn retypes_by_header(types: &Chain<'_, '_, '_, '_>, declared: KType) -> bool
     match types.node(declared) {
         TypeNode::Union { members } => members.iter().any(header),
         _ => header(declared),
+    }
+}
+
+/// Whether a retype to `declared` re-stamps a record or a tagged value: [`retyped_kind`] answers
+/// one of their kinds at `declared`, or at a member of the union `declared` is. What a content
+/// tree keys an open record value or variant at.
+pub fn retypes_data(types: &Chain<'_, '_, '_, '_>, declared: KType) -> bool {
+    let data = |member: KType| {
+        matches!(
+            retyped_kind(types, member.into()),
+            Some(Kind::Record | Kind::Tagged)
+        )
+    };
+    match types.node(declared) {
+        TypeNode::Union { members } => members.iter().any(data),
+        _ => data(declared),
     }
 }
 

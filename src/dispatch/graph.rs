@@ -831,7 +831,8 @@ struct Passed<'c> {
 
 /// The type a value carrying `leaf`, the type its binding gives the one leaf of `tree`, carries once
 /// retyped through each retype over the leaf, inside out, as tree application retypes a closed
-/// tree. `None` where the leaf is read through a member, or the tree is no such chain of retypes.
+/// tree. `None` where the leaf is read through a member, or the tree is no such chain of retypes:
+/// a record value, a variant or an arm's `it` among them.
 fn carried_through(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -845,7 +846,9 @@ fn carried_through(
         } => {
             let own = carried_through(types, scratch, *source, leaf)?;
             let to = types.concrete(carried)?;
-            match crate::values::retypes_by_header(types, to) {
+            let restamps = crate::values::retypes_by_header(types, to)
+                || crate::values::retypes_data(types, to);
+            match restamps {
                 true => crate::values::retype_target(types, scratch, own.into(), to).as_type(),
                 false => Some(own),
             }

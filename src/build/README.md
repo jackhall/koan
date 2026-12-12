@@ -624,7 +624,5 @@ its door and no more.
   — the view tree node in a call's mapping.
 - [A module passed through a member of a view or of a body that captures](../../roadmap/one-build/view-members-traced.md)
   — a member chain read past both.
-- [A module passed through a nominal value](../../roadmap/one-build/nominal-values-traced.md)
-  — a record value, a variant and an arm's `it` in a call's mapping.
 - [A callee read by a member path or a call's result](../../roadmap/one-build/callees-read-by-path.md)
   — a callee the text does not name reached by a call's edge.

@@ -81,7 +81,7 @@ b.z
 ```
 
 ```text
-error: Boxed has no field z
+error: <input>:5:1: Boxed has no field z
 ```
 
 ## Naming a field's type

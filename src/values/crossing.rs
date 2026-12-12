@@ -8,7 +8,7 @@
 //!
 //! The deep copy ([`Copying`]) reads the value through [the door](super::surface): it lays down only
 //! what each part's seen type names, and weighs what it lays down, so a copy drops what a retype
-//! hid. A list, dict or record is laid at its own type [narrowed](super::hiding::narrowed) by its
+//! hid. A list, dict or record is laid at its own type [narrowed] by its
 //! seen type, never at the seen type itself, so a copy reads as its source does under every later
 //! type, a fill's `Null`s included; a tagged value is laid at its seen type. A knot's data node
 //! seen at its own memo copies with its knot; one seen at another type is laid down as a plain
@@ -708,7 +708,7 @@ where
         }
     }
 
-    /// `own` [narrowed](super::hiding::narrowed) by `seen`, once per pair in a copy: the parts of
+    /// `own` [narrowed] by `seen`, once per pair in a copy: the parts of
     /// one container are mostly seen at a few pairs.
     fn narrowed(&mut self, own: KType, seen: KType) -> KType {
         if let Some(narrowed) = self.narrowings.get(&(own, seen)) {

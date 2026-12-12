@@ -64,7 +64,7 @@ fn an_annotation_the_value_misses_at_run_faults() {
 
 #[test]
 fn an_annotated_function_recurses_through_its_own_name() {
-    let source = "NEWTYPE Link = :{next :Any}\n\
+    let source = "NEWTYPE Link = :{next :(Link | Null)}\n\
                   EXPR #(NEXT l :Link WITH f :(FN :{l :(Link | Null)} -> Str)) -> Str = \
                   #(f {l = (ATTR l next)})\n\
                   EXPR #(NEXT l :Null WITH f :(FN :{l :(Link | Null)} -> Str)) -> Str = \

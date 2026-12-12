@@ -13,10 +13,11 @@
 //! the run region and never the heap. The seal writes the sealed member nodes and their component
 //! into the chain's own tier; its own working buffers stage in the scratch it is handed.
 //!
-//! Inside the window a reference to a co-declared member is a [`TypeNode::Sibling`] handle: a bare
-//! relative index, ordinary interned content, meaningful only against the window that minted it.
-//! The seal rewrites a cross-component one to the referent's member handle; one into the member's
-//! own component stays relative in the sealed component, and a read of the schema rewrites it.
+//! Inside the window a reference to a co-declared member is a
+//! [`TypeNode::Sibling`](super::node::TypeNode::Sibling) handle: a bare relative index, ordinary
+//! interned content, meaningful only against the window that minted it. The seal rewrites a
+//! cross-component one to the referent's member handle; one into the member's own component stays
+//! relative in the sealed component, and a read of the schema rewrites it.
 //!
 //! # Member identity is the computed component
 //!
@@ -75,8 +76,8 @@ use super::substitute::{collect_siblings, rewrite_siblings};
 use super::tiers::Habitat;
 
 /// A member's schema while its window is open: the same shape as [`NodeSchema`], but its handles
-/// may name a [`TypeNode::Sibling`] — a relative reference resolved only against this window. Its
-/// slices live in the window's own region, `'w`.
+/// may name a [`TypeNode::Sibling`](super::node::TypeNode::Sibling) — a relative reference resolved
+/// only against this window. Its slices live in the window's own region, `'w`.
 #[derive(Clone, Copy)]
 pub enum RelativeSchema<'w> {
     /// Fresh nominal over a transparent representation.

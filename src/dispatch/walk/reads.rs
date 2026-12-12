@@ -858,6 +858,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         );
     }
 
+    /// Record the content tree of the value binder at `slot` of the shape at `level`: a record value
+    /// or a variant the load closed, which a member read through the body reads. It holds no
+    /// module a binding binds.
+    pub(super) fn record_built(&mut self, level: usize, slot: Slot, tree: Tree<'o>) {
+        let tag = self.innermost();
+        let index = self.chain[level].contents.len();
+        self.chain[level].contents.push((slot, tree, tag));
+        self.wrote(level, tag, Wrote::Content(index));
+    }
+
     /// Record that the ascription or annotated binder's type part at `site` is settled.
     pub(super) fn record_settled(&mut self, level: usize, site: Site) {
         let tag = self.innermost();

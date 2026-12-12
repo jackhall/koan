@@ -30,19 +30,13 @@
 
 #![forbid(unsafe_code)]
 
-/// Handles, evaluation, views filed by digest, and the answers resting in lent bumps.
 mod bound;
-/// The facts and the domain, the answer function, bindings and the doors an answer asks through.
 mod domain;
-/// The laid graph: bases, site order, ownership, edges, the refusal of a growing recursion, and
-/// where a knot can form.
 mod graph;
-/// The id newtypes and [`Site`].
 mod id;
 /// The toy domain, generated texts, hand-written cases and the crate's laws.
 #[cfg(test)]
 mod tests;
-/// The description of the text, and what makes one malformed.
 mod text;
 
 #[cfg(feature = "perf")]

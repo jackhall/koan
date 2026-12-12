@@ -15,7 +15,7 @@
 //!
 //! **Imports.** Outside doc comments and `#[cfg(test)]` this module names `crate::knot`,
 //! `crate::memory`, `crate::scope`, `crate::type_lattice` and `crate::values`, and nothing else in
-//! the crate; [`tests::boundary`] reads the source to hold it there. It names `scope` for the
+//! the crate; `tests::boundary` reads the source to hold it there. It names `scope` for the
 //! header a graph keeps per habitat half ([`RegionHeader`](crate::scope::RegionHeader)). Neither `values`, `knot` nor `scope` names this
 //! module, and `cellgraph` names neither it nor koan.
 //!

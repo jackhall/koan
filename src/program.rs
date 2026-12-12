@@ -16,7 +16,7 @@
 //!
 //! **Imports.** Outside `#[cfg(test)]` this module names `crate::build`, `crate::builtin_image`,
 //! `crate::knot`, `crate::memory`, `crate::parse`, `crate::scheduler`, `crate::scope`,
-//! `crate::symbols`, `crate::type_lattice` and `crate::values`; [`tests::boundary`] reads the
+//! `crate::symbols`, `crate::type_lattice` and `crate::values`; `tests::boundary` reads the
 //! source to hold it there.
 //!
 //! See [program/README.md](program/README.md).

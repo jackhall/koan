@@ -11,7 +11,7 @@
 //! **No step names a place that is not its own.** No method takes or returns a handle, and none is
 //! a carrier door: a step holds values at its own brands and nothing else, and says what it needs —
 //! a child, a wait, a successor, a result — beside the hints that place it. What it keeps of a
-//! value at the value's true home is an opaque, brand-free [`Kept`](super::Kept), which only the
+//! value at the value's true home is an opaque, brand-free [`Kept`], which only the
 //! veneer redeems: a finish hands such a value on from there ([`Step::finish`]). A depot slot
 //! reaches a step only as an opaque [`DepotRef`], which the scheduler alone opens.
 //!

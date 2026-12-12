@@ -20,7 +20,16 @@ Six things a body needs of a name have no bound that says them:
 
   the body needs `Number` under `Elt`, and the call is refused inside
   `CALLS`: "this argument is `:{x :Number}`, which can never satisfy the
-  parameters `:{x :Str}`".
+  parameters `:{x :Str}`". In
+
+  ```koan
+  EXPR FOR ALL #{Elt: :{size :Number}} #(FRESH x :Elt) -> Elt = #({size = 1})
+  PRINT (FRESH {size = 5, width = 2})
+  ```
+
+  the body needs `:{size :Number}` under `Elt`, and the call is refused
+  inside `FRESH`: "this body returns `:{size :Number}`, which can never
+  satisfy its declared return `:{size :Number width :Number}`".
 - **A type the name shares no value with.** No bound says `Elt` is anything
   but `Number`. `EXPR FOR ALL #[Elt] #(x :Elt + y :Elt) -> Str = #("mine")`,
   written for what the builtin `+` does not take, meets it at `Number`, so
@@ -82,6 +91,14 @@ Six things a body needs of a name have no bound that says them:
 - *How a constraint is written — open.* A group's dict maps each name to one
   bound quote today. The spelling is the designer's to rule, and none is
   proposed here.
+- *What carries a bound from below to a call — open.* (1) A quantified
+  variable gains a lower end beside its bound, as a lexical variable has
+  ([the node vocabulary](../../lattice/src/types/vocabulary.md#the-node-vocabulary)),
+  and the solve joins it into the variable's lower contributions. (2) The
+  declaration keeps the lower bound beside its scheme, and admission checks
+  the solution against it. Either changes the
+  [type lattice](../../lattice/src/types/README.md) or what a scheme's
+  identity is.
 - *A shape — open.* A constraint on the name that names its family and
   leaves its pieces open; or the piece quantified in the slot,
   `xs :(LIST OF Elem)`, which re-stamps the argument at the slot's type.
@@ -106,8 +123,9 @@ Six things a body needs of a name have no bound that says them:
 
 ## Dependencies
 
-[Bounded from below](bounds-from-below.md) leaves its spelling to this
-ruling, and reaches it through the item below.
+[Bounded from below](bounds-from-below.md) leaves its spelling and what
+carries its bound to a call to this ruling, and reaches it through the item
+below.
 
 **Requires:** none.
 

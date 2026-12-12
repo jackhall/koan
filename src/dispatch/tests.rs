@@ -34,6 +34,7 @@ mod matching;
 mod modules;
 mod named_code;
 mod narrowing;
+mod nominal;
 mod opaque;
 mod owners;
 mod passes;

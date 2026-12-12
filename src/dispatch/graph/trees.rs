@@ -17,6 +17,9 @@
 //!   member; [`Apply::view_of`] and [`Apply::operand_of`] read what a view binds and the operand a
 //!   `:|` reads.
 //! - [`Apply::read_chain`] reads a tree through a chain of member labels.
+//! - [`Apply::built`] settles a record value or a variant built over closed parts, seen at the
+//!   type the run constructs it at, and [`Apply::arm_tree`] reduces an arm's `it` where the arm the
+//!   run takes is known, by the run's own choice of arm.
 //!
 //! A view's fit and what a closed view binds are memoized through the facts, so each caller keeps
 //! them where it keeps its other facts.
@@ -25,17 +28,37 @@ use crate::elaborate::judge::{self, Derives};
 use crate::elaborate::signature_member;
 use crate::knot::module::view::{self, Exposure, Operand, Unascribable};
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
+use crate::parse::KLiteral;
 use crate::scope::{
-    Address, Bare, Binder, BodyShape, Bound, Called, Closed, Identity, KnotNode, Leaf, NodeCapture,
-    Position, Revealed, Sealing, Segment, ShapeError, ShapeKind, Shapes, Site, Slot, Static,
-    StaticCallable, Tree, Unfolded, Unknown, Within,
+    Address, ArmClause, ArmGuard, ArmNode, Arms, Bare, Binder, BodyShape, Bound, Built, Called,
+    Closed, Elimination, Guard, Identity, KnotNode, Leaf, NodeCapture, Part, Position, Revealed,
+    Sealing, Segment, ShapeError, ShapeKind, Shapes, ShownParts, Site, Slot, Static,
+    StaticCallable, Tree, Unfolded, Unknown, Within, closed_variant, declared_field,
 };
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
-use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Side, TypeNode, Variable};
-use crate::values::digest::type_digest;
-use crate::values::{Chain, retype_target, retypes_by_header};
+use crate::type_lattice::{
+    DeclaredType, Interval, KType, NodeSchema, Parametric, Side, TypeNode, Variable, Verdict,
+    satisfied_by,
+};
+use crate::values::digest::{literal_digest, type_digest};
+use crate::values::{
+    Chain, construction, record_type, representation, retype_target, retypes_by_header,
+    retypes_data,
+};
+
+use super::super::select;
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
+
+/// What the run binds an arm's `it` to, as far as the load can tell.
+enum Taken<'o> {
+    /// The run takes the arm, and binds `it` to this content.
+    It(Tree<'o>),
+    /// The run takes another arm, or faults.
+    Missed,
+    /// The load cannot tell.
+    Undecided,
+}
 
 /// What [`Apply::substituted`] writes into a tree's leaves: a call the load unfolds, or a binding,
 /// read from the segment of the record holding the tree, which the binding also writes into each
@@ -198,7 +221,55 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 self.extended(chain, label, rest, joined),
             )),
             Tree::Leaf(Leaf::Unnamed(site)) => Some(Tree::Leaf(Leaf::Unnamed(site))),
-            // Through a header, the member at the type its carried signature declares it.
+            Tree::Building { built, seen, .. } => {
+                let (types, scratch) = (self.types, self.scratch);
+                match *built {
+                    Built::Record(fields) => {
+                        let field = fields
+                            .iter()
+                            .find(|(name, _)| name.symbol() == label.symbol());
+                        match (field, seen) {
+                            (None, _) => None,
+                            // A record literal's field is seen at its own type.
+                            (Some((_, part)), None) => Some(part.tree),
+                            // The run re-stamps a field it reads at the type the record's seen
+                            // type gives it.
+                            (Some((_, part)), Some(seen)) => {
+                                match declared_field(types, scratch, seen, label.symbol()) {
+                                    Some(field) => {
+                                        Some(self.retyped_tree(part.tree, field.into(), site)?)
+                                    }
+                                    None => None,
+                                }
+                            }
+                        }
+                    }
+                    // Through a tagged value, the run reads its payload at the representation.
+                    Built::Tagged { head, payload } => {
+                        let represented = match seen {
+                            Some(seen) => representation(types, scratch, seen),
+                            // A family's representation is over what its payload solves.
+                            None => match types.member_schema(head) {
+                                Some(NodeSchema::NewType(represented)) => Some(represented),
+                                _ => return Ok(None),
+                            },
+                        };
+                        let through = match represented {
+                            Some(represented) => {
+                                self.retyped_tree(payload.tree, represented.into(), site)?
+                            }
+                            None => payload.tree,
+                        };
+                        self.read_step(through, label, rest, joined, site)?
+                    }
+                }
+            }
+            Tree::Arm { arm, .. } => {
+                let chain = self.extended(arm.chain, label, rest, joined);
+                Some(Tree::arm(resident(self.lay, ArmNode { chain, ..*arm })))
+            }
+            // Through a header, the member at the type its carried signature declares it; through
+            // a record value or a variant re-stamped, the field its record type declares.
             Tree::Retyped {
                 carried, source, ..
             } => {
@@ -210,7 +281,11 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                     carried,
                     BinderSymbol::Value(label),
                 )
-                .and_then(|read| read.declared.as_type());
+                .and_then(|read| read.declared.as_type())
+                .or_else(|| {
+                    let carried = judge::static_of(types, carried)?;
+                    declared_field(types, scratch, carried, label.symbol()).map(Parametric::from)
+                });
                 match (
                     self.read_step(*source, label, rest, joined, site)?,
                     declared,
@@ -347,7 +422,9 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     /// which the run retypes one value to one way and a binding closes by retyping again; a closed
     /// one whose own type the load does not know is a leaf no binder names, at `site`. A digest is
     /// a scalar, which keeps its type, a type value, which a kind may re-stamp — its tree is then
-    /// such a leaf — or a module a frame binds, retyped as a body is.
+    /// such a leaf — or a module a frame binds, retyped as a body is. A record value or a variant
+    /// is re-stamped where the run re-stamps it: a building node the load closed at what the
+    /// retype targets, and an open one, an arm's `it` or a leaf keyed at `declared`.
     pub fn retyped_tree(
         &mut self,
         tree: Tree<'o>,
@@ -376,6 +453,34 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         let Some(declared) = judge::static_of(types, declared) else {
             return Ok(Tree::retyped(types, declared, resident(self.lay, tree)));
         };
+        // A record value or a variant is re-stamped where the run re-stamps it: a building node
+        // the load closed, at what the retype targets; an open one, an arm's `it` or a leaf keyed
+        // at `declared`, which a binding re-stamps once it substitutes.
+        if let Tree::Building {
+            built,
+            seen: Some(seen),
+            ..
+        } = tree
+        {
+            return match retype_target(types, scratch, seen.into(), declared).as_type() {
+                Some(target) if target == seen => Ok(tree),
+                Some(target) => self.building_at(built, target, site),
+                None => Ok(unnamed),
+            };
+        }
+        if retypes_data(types, declared)
+            && !tree.closed()
+            && matches!(
+                tree.bare(),
+                Tree::Building { .. } | Tree::Arm { .. } | Tree::Leaf(_)
+            )
+        {
+            return Ok(Tree::retyped(
+                types,
+                declared.into(),
+                resident(self.lay, tree),
+            ));
+        }
         if !retypes_by_header(types, declared) {
             return Ok(tree);
         }
@@ -573,7 +678,225 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 .closed()
                 .then(|| judge::static_of(self.types, carried))
                 .flatten(),
+            // A settled record value or variant, by the type the run sees it at.
+            Tree::Building { seen, .. } => seen,
             _ => None,
+        })
+    }
+
+    /// The building node of `built`, read at the part at `site`: settled where every part is
+    /// closed and the load knows the type each carries, seen at the type the run constructs it at;
+    /// else open. A construction the run refuses is a leaf no binder names, since nothing passes.
+    pub fn built(&mut self, built: Built<'o>, site: Site) -> Read<'o, Tree<'o>> {
+        let built = resident(self.lay, built);
+        if !built.parts().all(|part| part.tree.closed()) {
+            return Ok(Tree::building_open(built));
+        }
+        let (types, scratch) = (self.types, self.scratch);
+        let mut owns = BumpVec::new_in(scratch);
+        for part in built.parts() {
+            let own = match self.carried(part.tree, site)? {
+                Some(own) => Some(own),
+                None => part.own.and_then(|own| judge::static_of(types, own)),
+            };
+            match own {
+                Some(own) => owns.push(own),
+                // A guessed type would key two contents the run tells apart as one.
+                None => return Ok(Tree::building_open(built)),
+            }
+        }
+        let seen = match *built {
+            Built::Record(fields) => Ok(record_type(
+                types,
+                scratch,
+                (fields.iter().map(|(name, _)| *name)).zip(owns.iter().copied()),
+            )),
+            Built::Tagged { head, .. } => construction(types, scratch, head, owns[0]),
+        };
+        match seen {
+            Ok(seen) => self.building_at(built, seen, site),
+            Err(_) => Ok(Tree::Leaf(Leaf::Unnamed(site))),
+        }
+    }
+
+    /// The building node of `built`, every part closed, seen at `seen`: each part the run's digest
+    /// reads, seen at the type `seen` shows it at.
+    fn building_at(&mut self, built: &'o Built<'o>, seen: KType, site: Site) -> Read<'o, Tree<'o>> {
+        let (types, scratch) = (self.types, self.scratch);
+        let unnamed = Tree::Leaf(Leaf::Unnamed(site));
+        match *built {
+            Built::Record(fields) => {
+                let TypeNode::Record { fields: shows } = types.node(seen) else {
+                    return Ok(unnamed);
+                };
+                let mut shown = BumpVec::with_capacity_in(shows.len(), scratch);
+                shown.extend(shows.iter());
+                shown.sort_unstable_by_key(|(name, _)| name.symbol());
+                let mut identities = BumpVec::with_capacity_in(shown.len(), scratch);
+                for (name, field) in shown.iter().copied() {
+                    let part = fields
+                        .iter()
+                        .find(|(held, _)| held.symbol() == name.symbol());
+                    let identity = match part {
+                        // The run reads a field seen at exactly `Null` as `null`, stored or not.
+                        _ if field == KType::NULL => {
+                            Identity::Closed(literal_digest(&KLiteral::Null))
+                        }
+                        Some((_, part)) => {
+                            (self.retyped_tree(part.tree, field.into(), site)?).identity()
+                        }
+                        None => return Ok(unnamed),
+                    };
+                    identities.push((name.symbol(), identity));
+                }
+                Ok(Tree::building(built, seen, ShownParts::Fields(&identities)))
+            }
+            Built::Tagged { payload, .. } => {
+                let identity = match representation(types, scratch, seen) {
+                    Some(represented) => {
+                        (self.retyped_tree(payload.tree, represented.into(), site)?).identity()
+                    }
+                    None => payload.tree.identity(),
+                };
+                Ok(Tree::building(built, seen, ShownParts::Payload(identity)))
+            }
+        }
+    }
+
+    /// The `it` of `arm`, read at the part at `site`: where the load can tell the arm the run
+    /// takes, the content the run binds `it` to, read through the arm's chain, or a leaf no binder
+    /// names where the run takes another arm, so a missed arm passes nothing; else the arm node.
+    pub fn arm_tree(&mut self, arm: ArmNode<'o>, site: Site) -> Read<'o, Tree<'o>> {
+        let unnamed = Tree::Leaf(Leaf::Unnamed(site));
+        Ok(match self.taken(&arm, site)? {
+            Taken::It(it) => (self.read_chain(it, arm.chain, site)?).unwrap_or(unnamed),
+            Taken::Missed => unnamed,
+            Taken::Undecided => Tree::arm(resident(self.lay, arm)),
+        })
+    }
+
+    /// What the run binds `arm`'s `it` to, as the run's `MATCH` chooses its arm: by the type a
+    /// construction carries under `UNDER` — its head, or a family's application its building node
+    /// was seen at — else by the type the scrutinee carries.
+    fn taken(&mut self, arm: &ArmNode<'o>, site: Site) -> Read<'o, Taken<'o>> {
+        let (types, scratch, shapes) = (self.types, self.scratch, self.shapes);
+        let (union, family) = match arm.clause {
+            ArmClause::With => (None, false),
+            ArmClause::Under(union) | ArmClause::Family(union) => {
+                match judge::static_of(types, union) {
+                    Some(union) => (Some(union), matches!(arm.clause, ArmClause::Family(_))),
+                    None => return Ok(Taken::Undecided),
+                }
+            }
+        };
+        let guard_of = |at: usize| {
+            let block = shapes.shape_at(arm.arms[at].arm);
+            block.arm().expect("an arm knows it is one").guard
+        };
+        let (index, count) = (usize::from(arm.index), arm.arms.len());
+        // A construction carries its head, or for a family the application the payload solves,
+        // which a settled building node was seen at: the label arm whose variant it satisfies
+        // admits it, no other label arm does, and a label arm outranks `_`.
+        if let (
+            Some(union),
+            Tree::Building {
+                built: Built::Tagged { head, payload },
+                seen,
+                ..
+            },
+        ) = (union, arm.scrutinee.bare())
+        {
+            let constructor = matches!(
+                types.member_schema(*head),
+                Some(NodeSchema::TypeConstructor { .. })
+            );
+            let carried = match (constructor, seen) {
+                (false, _) => *head,
+                (true, Some(seen)) => seen,
+                (true, None) => return Ok(Taken::Undecided),
+            };
+            let label_admits = |at: usize| match guard_of(at) {
+                Guard::Label(label) => closed_variant(types, union, label)
+                    .filter(|variant| satisfied_by(types, scratch, *variant, carried)),
+                _ => None,
+            };
+            let labelled = (0..count).find(|at| label_admits(*at).is_some());
+            let taken = labelled.or_else(|| {
+                (0..count)
+                    .find(|at| matches!(guard_of(*at), Guard::Default))
+                    .filter(|_| satisfied_by(types, scratch, union, carried))
+            });
+            if taken != Some(index) {
+                return Ok(Taken::Missed);
+            }
+            // A label's `it` is the payload at the variant's representation, under a bare family
+            // at the application the construction carries, as the run re-stamps it.
+            let restamped = labelled.and_then(|at| match family {
+                true => Some(carried),
+                false => label_admits(at),
+            });
+            return Ok(Taken::It(
+                match restamped.and_then(|variant| representation(types, scratch, variant)) {
+                    Some(represented) => {
+                        self.retyped_tree(payload.tree, represented.into(), site)?
+                    }
+                    None => payload.tree,
+                },
+            ));
+        }
+        // Under a bare family, a label arm's payload is the application's the run carries, which
+        // only a construction shows.
+        if family {
+            return Ok(Taken::Undecided);
+        }
+        let Some(carried) = self.carried(arm.scrutinee, site)? else {
+            return Ok(Taken::Undecided);
+        };
+        let mut guards = BumpVec::with_capacity_in(count, scratch);
+        for at in 0..count {
+            let guard = guard_of(at);
+            let admits = match guard {
+                Guard::Type(_) => {
+                    match (arm.arms[at].admits).and_then(|by| judge::static_of(types, by)) {
+                        Some(by) => Some(by),
+                        None => return Ok(Taken::Undecided),
+                    }
+                }
+                Guard::Label(label) => union.and_then(|union| closed_variant(types, union, label)),
+                Guard::Value(_) | Guard::Default => None,
+            };
+            guards.push((guard, admits));
+        }
+        let admits = |at: usize| match guards[at] {
+            // A value whose type the load knows is a module, a record value or a tagged value:
+            // no scalar equals it.
+            (Guard::Value(_), _) => false,
+            (Guard::Default, _) => {
+                union.is_none_or(|union| satisfied_by(types, scratch, union, carried))
+            }
+            (_, Some(by)) => satisfied_by(types, scratch, by, carried),
+            (_, None) => false,
+        };
+        // Every arm kept as *maybe*: `select::arm` asks each, as the run does of the arms the load
+        // kept, and ranks the admitting ones.
+        let mut kept = BumpVec::with_capacity_in(count, scratch);
+        kept.extend((0..count as u16).map(|at| (at, Verdict::Maybe)));
+        let arms = Arms {
+            kept: &kept,
+            ranking: Elimination::Open,
+            chosen: None,
+        };
+        match select::arm(types, scratch, arms, &guards, admits) {
+            Ok(chosen) if chosen == index => {}
+            _ => return Ok(Taken::Missed),
+        }
+        Ok(match guards[index] {
+            (Guard::Type(_), Some(by)) => {
+                Taken::It(self.retyped_tree(arm.scrutinee, by.into(), site)?)
+            }
+            (Guard::Default, _) if union.is_none() => Taken::It(arm.scrutinee),
+            // The payload of a value the load did not build is no tree.
+            _ => Taken::Undecided,
         })
     }
 
@@ -738,6 +1061,13 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 ..
             } => open(application) || open(admitted),
             Tree::Retyped { carried, .. } => open(carried),
+            Tree::Building { built, .. } => built
+                .parts()
+                .any(|part| part.own.is_some_and(|own| open(&own))),
+            Tree::Arm { arm, .. } => {
+                (arm.arms.iter()).any(|guard| guard.admits.is_some_and(|by| open(&by)))
+                    || arm.clause.union().is_some_and(|union| open(&union))
+            }
             Tree::Leaf(Leaf::Bound {
                 within: Some(Within::Call(call)),
                 ..
@@ -836,6 +1166,44 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 let carried = self.substituted_type(carried, by);
                 self.retyped_tree(source, carried, site)?
             }
+            // Each part substituted and its own type closed under `by`, then settled.
+            Tree::Building { built, .. } => {
+                let built = match *built {
+                    Built::Record(fields) => {
+                        let mut parts = BumpVec::with_capacity_in(fields.len(), self.scratch);
+                        for (name, part) in fields {
+                            parts.push((*name, self.substituted_part(*part, by, site, done)?));
+                        }
+                        Built::Record(collect(self.lay, parts.iter().copied()))
+                    }
+                    Built::Tagged { head, payload } => Built::Tagged {
+                        head,
+                        payload: self.substituted_part(payload, by, site, done)?,
+                    },
+                };
+                self.built(built, site)?
+            }
+            // The scrutinee substituted and each type closed under `by`, then reduced.
+            Tree::Arm { arm, .. } => {
+                let scrutinee = self.substituted(arm.scrutinee, by, site, done)?;
+                let guards = (arm.arms.iter()).map(|guard| ArmGuard {
+                    admits: guard.admits.map(|admits| self.substituted_type(admits, by)),
+                    ..*guard
+                });
+                let arms = collect(self.lay, guards);
+                let clause = match arm.clause {
+                    ArmClause::With => ArmClause::With,
+                    ArmClause::Under(union) => ArmClause::Under(self.substituted_type(union, by)),
+                    ArmClause::Family(union) => ArmClause::Family(self.substituted_type(union, by)),
+                };
+                let arm = ArmNode {
+                    arms,
+                    clause,
+                    scrutinee,
+                    ..*arm
+                };
+                self.arm_tree(arm, site)?
+            }
             Tree::Leaf(Leaf::Bound {
                 binder,
                 chain,
@@ -853,6 +1221,21 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
             done.insert(identity, substituted);
         }
         Ok(substituted)
+    }
+
+    /// [`substituted`](Self::substituted) for a building node's part: its tree, and its own type
+    /// with `by` written in.
+    fn substituted_part(
+        &mut self,
+        part: Part<'o>,
+        by: Substitution<'_, 'o>,
+        site: Site,
+        done: &mut BumpBackedMap<'_, Identity, Tree<'o>>,
+    ) -> Read<'o, Part<'o>> {
+        Ok(Part {
+            tree: self.substituted(part.tree, by, site, done)?,
+            own: part.own.map(|own| self.substituted_type(own, by)),
+        })
     }
 
     /// [`substituted`](Self::substituted) for a leaf on `binder` read through `chain`, in the run
@@ -1042,8 +1425,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     }
 
     /// The tree of the result of `called`, held whole by `holder`, read through `chain`: the
-    /// candidate its selection over its types closed selects ([`Selection::selected`]) unfolded, as a fresh load
-    /// unfolds the call it selects; else the leaf keyed on the call.
+    /// candidate its selection over its types closed selects (`Selection::selected`) unfolded, as a
+    /// fresh load unfolds the call it selects; else the leaf keyed on the call.
     pub fn resolved_call(
         &mut self,
         called: &'o Called<'o>,

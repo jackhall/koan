@@ -290,7 +290,7 @@ pub fn scheme_return<'ty>(
 /// `-> er.Carrier`. It holds only the hashable surface shadow: a bare name's lifetime-free
 /// [`TypeSymbol`], or an expression's canonical render, which the chain lays into its half
 /// region when the node is interned. Identity is syntactic, so a
-/// [`TypeNode::DeferredReturn`](super::node::TypeNode::DeferredReturn) compares, hashes and
+/// [`TypeNode::DeferredReturn`] compares, hashes and
 /// digests by surface form.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DeferredReturnSurface<'run> {

@@ -24,7 +24,7 @@ use super::shape::{
     each_part, follow, source_of,
 };
 use super::signature::declare_quantifiers;
-use super::typed::{AsWritten, Handoff, Root, Unwalked, ViewSlots};
+use super::typed::{AsWritten, Handoff, Unwalked, ViewSlots};
 
 mod memos;
 mod tails;
@@ -520,15 +520,13 @@ fn number_chain<'graph>(
     let mut order = BumpVec::new_in(scratch);
     let top = number_names(writer, scratch, root, true, 0, levels, &mut order);
     // Each path identity's index, handed out in first-spelling order.
-    let mut identities: BumpBackedMap<'_, (Option<Segment>, PathId<'graph>), usize> =
-        bump_table(scratch);
+    let mut identities: BumpBackedMap<'_, PathId<'graph>, usize> = bump_table(scratch);
     for shape in order.iter() {
         let mut paths = BumpVec::with_capacity_in(shape.spelled().len(), scratch);
         for spelled in shape.spelled() {
             paths.push(spelled.id.map(|id| {
-                let inline = matches!(id.root, Root::Inline { .. }).then_some(shape.segment());
                 let next = identities.len();
-                top + *identities.entry((inline, id)).or_insert(next)
+                top + *identities.entry(id).or_insert(next)
             }));
         }
         levels[shape.segment().index() as usize].paths = collect(writer, paths.iter().copied());

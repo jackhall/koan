@@ -545,7 +545,7 @@ impl<'graph, H: HabitatHeader<'graph>> Regions<'graph, H> {
 ///
 /// Invariant in its brand: a writer at one habitat half's brand cannot stand in for another's, so
 /// a value meant for a shorter-lived half is never laid in a longer-lived one's bytes, and a writer
-/// is never paired with a [`Header`](crate::Header) of another half.
+/// is never paired with a [`Header`] of another half.
 ///
 /// **A door dies with its step.** A writer is branded twice: `'cell` is the half it writes and
 /// the brand of what it hands back, and `'door` is its own life, which may only shorten. Every

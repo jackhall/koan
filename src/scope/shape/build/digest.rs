@@ -28,7 +28,7 @@
 //!
 //! The same pass records which captures read the program's top level: the run reads those where
 //! they live, so a closure's or a module's digest composes only the others
-//! ([`BodyShape::composed_captures`](super::super::BodyShape::composed_captures)).
+//! (`composed_captures`).
 
 use crate::memory::BumpVec;
 use crate::parse::{ExpressionPart, KExpression, KLiteral, ListItem, Mark};

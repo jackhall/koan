@@ -191,6 +191,12 @@ def iter_src_files() -> list[Path]:
     return sorted(set(files))
 
 
+RUSTDOC_DISAMBIGUATED = re.compile(
+    r"(struct|enum|union|trait|type|mod|module|const|constant|static|fn|function|method"
+    r"|derive|field|variant|macro|prim|primitive|value|tyalias|foreigntype|keyword)@"
+)
+
+
 def _accept_link(path: Path, target: str, is_rust: bool) -> Path | None:
     """Resolve a raw `[text](target)` target to a filesystem path, or return None
     if it's not a path-style link the checker should follow (URLs, mail, rustdoc
@@ -198,7 +204,8 @@ def _accept_link(path: Path, target: str, is_rust: bool) -> Path | None:
     fs_part = target.split("#", 1)[0].split("?", 1)[0]
     if not fs_part or fs_part.startswith(("http://", "https://", "mailto:")):
         return None
-    if is_rust and "::" in fs_part:
+    # A rustdoc path (`a::b`) or a disambiguated name (`mod@unit`, `fn@tie`) is an intra-doc link.
+    if is_rust and ("::" in fs_part or RUSTDOC_DISAMBIGUATED.match(fs_part)):
         return None
     return (path.parent / fs_part).resolve()
 

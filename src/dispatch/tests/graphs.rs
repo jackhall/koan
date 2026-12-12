@@ -578,6 +578,11 @@ impl Answered {
         let found = calls.clone().count() > 0 && calls.all(|(_, selected)| *selected);
         found && self.runs == 0
     }
+
+    /// Whether the run's instances ran no answer: the load made every instance the run reached.
+    pub(super) fn answered_nothing(&self) -> bool {
+        self.runs == 0
+    }
 }
 
 /// Load and run `source`, as [`Answered`] shows it.

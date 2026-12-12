@@ -6,13 +6,13 @@
 //! string or code is read as that container, its element, key and value its projections there
 //! (`(ELEMENT OF Ll)`), which name the variable and judge nothing. Any other run-bound name is
 //! read by what a binding gives it — a read, a call by name or neither — through one closed rule
-//! ([`Rule::Application`](crate::scope::Rule::Application)); a head typed by a signature's head
+//! ([`Rule::Application`]); a head typed by a signature's head
 //! parameter or a path stays unknown: a view's carrier lies under `Any` alone. Where only the lower end is a container, the upper end's element, key and
 //! value are `Any`. The argument's lower end decides the refusals: a list or a string refuses one
 //! lying outside `Number | {}`, a record naming a bound outside `Number`, a record naming
 //! neither bound, and over code a record naming a `path` outside `LIST OF Number`; a dict refuses a key outside `Str | Number | Bool` or outside its key type, a
 //! variable's read at its bound's key, which every binding's lies under. Each refusing check is
-//! laid as a binding's ([`SiteRule::ReadRefusal`](crate::scope::SiteRule::ReadRefusal)). The
+//! laid as a binding's ([`SiteRule::ReadRefusal`]). The
 //! read's upper end is `Result {Ok = O, Error = E}`: an index reads the element (`Str` for a
 //! string), a slice the container's own type, either `E = Number`; an argument that may be either
 //! reads their union. Code reads `Code` either way: a part or a slice is code no load can type, so

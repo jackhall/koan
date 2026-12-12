@@ -777,6 +777,22 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         Some(Ok(head.piece((types, symbols), &base, bound, binding)))
     }
 
+    /// The name `owner` is written as, beside its bound, where `owner` is one of the head's own
+    /// written `FOR ALL` names: a refusal names it so, since the bare variable has no name.
+    fn head_name(
+        &self,
+        owner: Parametric,
+        groups: &Groups<'_, 'graph>,
+    ) -> Option<(TypeSymbol, Parametric)> {
+        if judge::node_unless_variable(self.types, owner).is_some() {
+            return None;
+        }
+        let TypeNode::Quantified { index, bound } = judge::own_variable(self.types, owner) else {
+            return None;
+        };
+        Some((*groups.head?.written.get(index)?, bound.into()))
+    }
+
     /// A parenthesized or sigiled type expression, refusing a scheme as [`part`](Self::part) does.
     pub(super) fn node(
         &self,
@@ -916,10 +932,18 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                     if let Some(piece) = self.field_piece(site, owner, name, groups) {
                         return piece.map(DeclaredType::Type);
                     }
-                    let refused = Elaboration::NoSuchMember {
-                        owner,
-                        name: name.symbol(),
-                        site,
+                    let refused = match self.head_name(owner, groups) {
+                        Some((variable, bound)) => Elaboration::NoPiece {
+                            name: variable,
+                            member: name.symbol(),
+                            bound,
+                            site,
+                        },
+                        None => Elaboration::NoSuchMember {
+                            owner,
+                            name: name.symbol(),
+                            site,
+                        },
                     };
                     Ok(DeclaredType::Type(self.member(site, owner, name, refused)?))
                 }
@@ -1141,11 +1165,12 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
     /// a head parameter and some operand is no signature type: the meet relates concrete types
     /// only, and each call solves the variable. A meet of signature types is a set of applications,
     /// compared by their pins' handles, so one over a variable stays symbolic: built whole
-    /// through the lattice's signature meet. Otherwise each operand past the first is met through the rule ([`Rule::Meet`](crate::scope::Rule::Meet)):
-    /// closed operands meet, and over a run-bound name the meet is a derived name whose term meets
-    /// what the binding gives each: `Elt & Number` is `Number` where `Elt` is `Number`, and a path's
-    /// variable is met so, a binding closing it by module substitution. One over names outside a
-    /// walk, where no binding is written in, is left for the run.
+    /// through the lattice's signature meet. Otherwise each operand past the first is met through
+    /// the rule ([`Rule::Meet`]): closed operands meet, and over a run-bound name the meet is a
+    /// derived name whose term meets what the binding gives each: `Elt & Number` is `Number` where
+    /// `Elt` is `Number`, and a path's variable is met so, a binding closing it by module
+    /// substitution. One over names outside a walk, where no binding is written in, is left for the
+    /// run.
     fn meet(&self, site: Site, operands: &[Parametric]) -> Result<Parametric, Elaboration> {
         use judge::Names;
         let unbound = (operands.iter())

@@ -421,3 +421,67 @@ fn a_field_no_record_holds_refuses_the_load() {
         "load: <test>:1:41: :{a :Number} has no field b"
     );
 }
+
+/// A field read through a tagged value is typed as over the record its layers peel to, as the run
+/// reads it: a newtype's, a newtype's over another, a variant's payload and a family variant's
+/// with its arguments substituted.
+#[test]
+fn a_field_read_through_a_newtype_is_typed_as_over_its_record() {
+    let exact = |ty: &str| (ty.to_string(), ty.to_string());
+    let source = "NEWTYPE Pt = :{x :Number, y :(Number | Str)}\n\
+                  NEWTYPE Boxed = Pt\n\
+                  UNION Sh = #{Circle: :{r :Number}, Dot: Null}\n\
+                  UNION (Elem -> Cell) = #{Full: :{v :Elem}, Empty: Null}\n\
+                  LET p = (Pt {x = 1, y = 2})\n\
+                  LET b = (Boxed p)\n\
+                  LET c = (Sh.Circle {r = 2})\n\
+                  LET f = (Cell.Full {v = 1})\n\
+                  LET px = p.x\n\
+                  LET py = p.y\n\
+                  LET bx = b.x\n\
+                  LET cr = c.r\n\
+                  LET fv = f.v\n";
+    loaded(source, |program| {
+        let shape = program.shape();
+        assert_eq!(ends(program, shape, "px"), exact("Number"));
+        assert_eq!(
+            ends(program, shape, "py"),
+            ("Never".to_string(), ":(Number | Str)".to_string()),
+            "a union field keeps its variant, as over a record"
+        );
+        assert_eq!(ends(program, shape, "bx"), exact("Number"), "two layers");
+        assert_eq!(ends(program, shape, "cr"), exact("Number"), "a variant");
+        assert_eq!(ends(program, shape, "fv"), exact("Number"), "a family");
+    });
+}
+
+#[test]
+fn a_field_no_newtype_s_record_holds_refuses_the_load() {
+    assert_eq!(
+        run("NEWTYPE Point = :{x :Number, y :Number}\n\
+             NEWTYPE Boxed = Point\n\
+             LET b = (Boxed (Point {x = 1, y = 2}))\n\
+             PRINT \"start\"\n\
+             PRINT b.z"),
+        "load: <test>:5:7: Boxed has no field z"
+    );
+    assert_eq!(
+        run("UNION Sh = #{Circle: :{r :Number}, Dot: Null}\n\
+             LET c = (Sh.Circle {r = 2})\n\
+             PRINT \"start\"\n\
+             PRINT c.q"),
+        "load: <test>:4:7: Circle has no field q"
+    );
+}
+
+/// A `FOR ALL` name bounded by a newtype reads the fields of the newtype's record: every binding
+/// carries the newtype.
+#[test]
+fn a_field_read_through_a_newtype_bound_is_licensed() {
+    assert_eq!(
+        run("NEWTYPE Box = :{c :Number}\n\
+             EXPR FOR ALL #{Elt: Box} #(GET x :Elt) -> Number = #(x.c)\n\
+             PRINT (GET (Box {c = 1}))"),
+        "1"
+    );
+}

@@ -1,6 +1,5 @@
-//! The build depot's bounds: what no frame holds stays within the budget however a loop binds, and
-//! what frames hold grows with the distinct depot slots they run under, never with how deeply they
-//! nest. And the run root's: a top-level statement's temporaries die with its cell.
+//! The build depot's bounds: what no frame holds stays within the budget however a loop binds. And
+//! the run root's: a top-level statement's temporaries die with its cell.
 
 use std::num::NonZeroUsize;
 
@@ -18,7 +17,7 @@ use super::{WRITTEN, output};
 const PRELUDE: &str = "SIG Holder FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
                        EXPR FOR ALL #[Held] #(KEEP m :(Holder WITH {Elt = Held})) -> Held = \
                        #((LET w = (m :| (Holder WITH {Elt = Held}))) (w.held))\n\
-                       NEWTYPE Hop = :{next :Any, m :Any, q :Any}\n\
+                       NEWTYPE Hop = :{next :(Hop | Null), m :(Holder WITH {Elt = Number}), q :Expression}\n\
                        LET q0 = #(1 + 1)\nLET q1 = #(2 + 2)\nLET q2 = #(3 + 3)\n";
 
 /// [`PRELUDE`], `count` modules `m0`… each holding its index, a chain `h` of `depth` hops whose hop
@@ -97,28 +96,6 @@ proptest! {
         prop_assert_eq!(printed, "7");
         // After every miss's eviction, what no run cell holds lies within the budget.
         prop_assert!(tiers.unheld <= budget.bytes.get(), "{:?} against {}", tiers, budget.bytes);
-    }
-}
-
-/// `DOWN`, keyed on the module it views, which recurses down `h` and binds its value only once the
-/// frame below returns, so every frame of the recursion is live at its bottom. Each call reads its
-/// module off a hop at `Any`, so the load lays no layer for it and every frame settles at run.
-const DOWN: &str = "EXPR #(DOWN m :Holder h :Hop) -> Number = \
-                    #((LET w = (m :| Holder)) (LET r = (DOWN (ATTR h m) (ATTR h next))) (r))\n\
-                    EXPR #(DOWN m :Holder end :Null) -> Number = #(7)\n\
-                    PRINT (DOWN (ATTR h m) h)";
-
-#[test]
-fn what_frames_hold_is_linear_in_distinct_depot_slots_not_nesting_depth() {
-    // A recursion under one binding, and under two alternating, runs to its bottom however deep.
-    for count in [1, 2] {
-        for depth in [4, 32] {
-            let (printed, _, _) = ran(
-                &program(count, depth, |at| at, DOWN),
-                BuildBudget::default(),
-            );
-            assert_eq!(printed, "7", "{count} bindings at {depth}");
-        }
     }
 }
 

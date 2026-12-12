@@ -16,16 +16,17 @@
 //! binder's capture is written over that capture, and any other reads as its source does, so a
 //! candidate it reaches across the code's root is rigid over the chain's names.
 //!
-//! Each keyworded use **judges** each candidate class by class ([`judge_by_class`]): *never*
-//! drops it, *always* means it admits whatever the run carries, and a *maybe* one the call admits.
-//! An argument at a slot whose class solves a variable ([`solving_slots`]) **contributes** its
-//! static upper end to the solve, unless that is `Any`: the judge reads it as exactly that type, and
-//! the use records it for the call. A contribution naming a lexical variable records where the use
-//! reads it — a hop per block, and a **type capture** per callable or module between the use and the
-//! variable's home, which the shape lays down past its builder's captures; a module body's `OVER`
-//! list must name each one it holds, as it names a capture the builder made. A path a shape's type
-//! expressions spell, read through a declared application naming a lexical variable, records where
-//! the shape reads each one the same way, so the run can fit the module to it.
+//! Each keyworded use **judges** each candidate class by class
+//! ([`judge_by_class`](crate::type_lattice::judge_by_class)): *never* drops it, *always* means it
+//! admits whatever the run carries, and a *maybe* one the call admits. An argument at a slot whose
+//! class solves a variable ([`solving_slots`]) **contributes** its static upper end to the solve,
+//! unless that is `Any`: the judge reads it as exactly that type, and the use records it for the
+//! call. A contribution naming a lexical variable records where the use reads it — a hop per block,
+//! and a **type capture** per callable or module between the use and the variable's home, which the
+//! shape lays down past its builder's captures; a module body's `OVER` list must name each one it
+//! holds, as it names a capture the builder made. A path a shape's type expressions spell, read
+//! through a declared application naming a lexical variable, records where the shape reads each one
+//! the same way, so the run can fit the module to it.
 //!
 //! The pass resolves each path variable off its module's content tree ([`paths`]) and reads every
 //! fact the type half fixed through those resolutions. A member read through a name chain reads
@@ -59,9 +60,9 @@
 //! `Never`; one whose operand's static upper end lies under its type is **settled**, and the run
 //! checks nothing. An annotated binder, `LET <name> <type> = <value>`, is held to its type as an
 //! ascription holds its operand, settled by its type part's site. Where the type is closed, the
-//! walk records what the retype re-stamps at ([`Retype`]) by that site, as it does for a module
-//! member read over an exact module and, in a callable's closing, for each parameter and its
-//! return: the run re-stamps by the record and computes no target.
+//! walk records what the retype re-stamps at ([`Retype`](crate::values::Retype)) by that site, as
+//! it does for a module member read over an exact module and, in a callable's closing, for each
+//! parameter and its return: the run re-stamps by the record and computes no target.
 //!
 //! A call by name of an exact callee is judged as a keyworded use of its lone candidate: the
 //! callee's parameters laid out as one class, in symbol order, and its argument's static type laid
@@ -85,17 +86,17 @@
 //! beside the guards, where the walk closes the union clause.
 //!
 //! A `MODULE` or `GROUP` binder's body is typed where its binder is, since it runs inline, and the
-//! binder is exactly the signature the run ties where every member is exact ([`module_signature`]),
-//! else at most `Module`. A `:|` ascription is a view: refused where every run's
-//! view door refuses it — an operand that can never be a module, a closed type that is no one
-//! application of a signature — or where an exact operand can never fit it; exactly the view's
-//! signature over a tree the load sees all of, and at most the type otherwise. A `:!` is a retype,
-//! held to its type as an annotation is; a module exact at a closed type is exactly the
-//! application the run pins it at ([`pinned_at_fit`]), and refused where it fits none. A member
-//! read `m.f` is typed by its [rule](super::rules), which reads the member off the operand's
-//! signature, and refused where a signature its lower end is lacks the member. A value the run
-//! retypes by its fit at a signature leaving a head parameter unpinned is typed exactly at that
-//! signature pinned at the paths through the binder it is rooted at ([`paths`]). A
+//! binder is exactly the signature the run ties where every member is exact
+//! ([`module_signature`](crate::elaborate::module_signature)), else at most `Module`. A `:|`
+//! ascription is a view: refused where every run's view door refuses it — an operand that can never
+//! be a module, a closed type that is no one application of a signature — or where an exact operand
+//! can never fit it; exactly the view's signature over a tree the load sees all of, and at most the
+//! type otherwise. A `:!` is a retype, held to its type as an annotation is; a module exact at a
+//! closed type is exactly the application the run pins it at ([`pinned_at_fit`]), and refused where
+//! it fits none. A member read `m.f` is typed by its [rule](super::rules), which reads the member
+//! off the operand's signature, and refused where a signature its lower end is lacks the member. A
+//! value the run retypes by its fit at a signature leaving a head parameter unpinned is typed
+//! exactly at that signature pinned at the paths through the binder it is rooted at ([`paths`]). A
 //! `USING … SCOPE` body is typed as a block, each surfaced name at the member read it names; a key
 //! it surfaces is a spread typed by the one head its operand declares there, at most *maybe*, since
 //! a view carries every overload its member admits.
@@ -107,15 +108,15 @@
 //! an annotation's, an ascription's, a callable body's declared return for its last statement, a
 //! container's element type where that is the container's own type, a call by name's parameter
 //! record, and an argument's slot at each candidate — and the site is instantiated at the least
-//! instance under it ([`instance_under`]). A member read of a quantified member is a site too,
-//! where its operand is a name or a chain of member reads rooted at one; one over a head parameter
-//! its signature leaves unpinned is refused there, and read only at a call's head, whose site the
-//! instance table records as read as it is ([`InstanceRead::AsIs`]). A quantified callee's other
-//! arguments solve its group first, each read as the solve reads it — a contributing one exactly at
-//! its upper end — and the slot is read through that solve: a variable a class before the slot's
-//! solves is taken from that class's solving slots at their contributions, as the call solves it —
-//! class by class, each pinned to what the classes before it solved — where a run reproduces the
-//! solve.
+//! instance under it ([`instance_under`](crate::type_lattice::instance_under)). A member read of a
+//! quantified member is a site too, where its operand is a name or a chain of member reads rooted
+//! at one; one over a head parameter its signature leaves unpinned is refused there, and read only
+//! at a call's head, whose site the instance table records as read as it is
+//! ([`InstanceRead::AsIs`]). A quantified callee's other arguments solve its group first, each read
+//! as the solve reads it — a contributing one exactly at its upper end — and the slot is read
+//! through that solve: a variable a class before the slot's solves is taken from that class's
+//! solving slots at their contributions, as the call solves it — class by class, each pinned to
+//! what the classes before it solved — where a run reproduces the solve.
 //! The candidates a use keeps must agree on each instance. A name's solution is recorded by its
 //! site and a literal's in its body's born-instance cell; a site the wanted type fixes nothing at
 //! refuses the load. A solution naming a lexical variable records where the site reads it, as a
@@ -137,7 +138,7 @@
 //! module whose content tree reaches no view, no closure, no module body holding a minting site
 //! and no leaf but a value the body received. A builtin's
 //! native runs in the caller's step and enters no frame. Any other body is sealed, and caches
-//! where it is a callable or a quote's code that mints at run ([`caching`]). The walk records each
+//! where it is a callable or a quote's code that mints at run (`caching`). The walk records each
 //! `:|` ascription and each component of nominal declarations the load leaves unknown as a
 //! **minting site**, which the run's doors check in debug builds.
 //!
@@ -184,7 +185,7 @@
 //! as a template over names, worded as the walk refuses under that binding: a use's
 //! `NoAdmittingCandidate`, `NoInstanceAtCandidates`, `Ambiguous` at each count, a lone
 //! candidate's own instance refusal and what a need's argument lacks, one per name a field read
-//! reads ([`Rule::NoField`]); a call by name's `CallNeverSatisfied`; an instance's `NoInstance`.
+//! reads (`Rule::NoField`); a call by name's `CallNeverSatisfied`; an instance's `NoInstance`.
 //!
 //! This file is the walk's driver: it enters and leaves each body and unit, and lays each unit's
 //! record in the store as the unit ends. Every fact a rule reads or writes goes through the façade,
@@ -201,9 +202,7 @@
 use std::cell::Cell;
 
 use crate::elaborate::judge::{self, Derives, NoMarks};
-use crate::elaborate::{
-    SignatureMember, declares_nominal, module_signing, signature_member, tag_union,
-};
+use crate::elaborate::{SignatureMember, declares_nominal, module_signing, signature_member};
 use crate::knot::module::layout;
 use crate::knot::module::view::{self, Ascription, Exposure, Operand};
 use crate::knot::{BuiltinFunction, KBuiltins};
@@ -222,7 +221,7 @@ use crate::scope::{
     Position, Resolution, Restamp, Retypes, Root, Route, Segment, ShapeError, ShapeKind, Shaped,
     Shapes, Site, Slot, Static, StaticInstance, StaticRegistered, StaticType, Store, SurfacedHead,
     Traced, Tree, Typed, UnitFacts, UnitId, UnitIndex, UnitRecord, UnitWork, Unknown, UseStatics,
-    Variable as Located, Within, follow, part_of, source_of, tag_projection, traced_quote,
+    Variable as Located, Within, follow, part_of, source_of, traced_quote,
 };
 use crate::scope::{
     Answer, AskedBy, Holder, Payload, Posed, Question, Rule, Run, Selection, SiteAnswer,
@@ -989,7 +988,7 @@ type InstanceAt<'graph, 'o> = (Instanced<'graph>, Instancing<'o>, SourceRef);
 /// What an instance site instances: a quantified function of a scheme, beside the bounds its group
 /// writes over names; or the value member `name` of a module the load cannot see, which carries
 /// `carried`, read at `typed`, whose scheme, if it has one, a binding gives
-/// ([`Rule::MemberInstance`](crate::scope::Rule::MemberInstance)).
+/// ([`Rule::MemberInstance`]).
 #[derive(Clone, Copy)]
 enum Instancing<'o> {
     Scheme(Scheme, crate::scope::Rebounds<'o>),
@@ -2163,15 +2162,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// 5. Each module binder the unit `index` of the shape at `level` binds: its content tree, which
-    ///    a binding of it is read against.
+    ///    a binding of it is read against; and each value binder of a `MODULE` or `GROUP` body
+    ///    holding a record value or a variant the load closes.
     fn contents(&mut self, level: usize, index: UnitIndex) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
         for slot in shape.holds(index).slots.iter().copied() {
-            if shape.position_of(slot) == Position::PARAMETER
-                || self
-                    .module_unknown(level, slot, self.binder_fact(level, slot))
-                    .is_none()
-            {
+            if shape.position_of(slot) == Position::PARAMETER {
+                continue;
+            }
+            if (self.module_unknown(level, slot, self.binder_fact(level, slot))).is_none() {
+                self.built_content(level, slot)?;
                 continue;
             }
             let site = match (shape.rhs(slot), shape.birth_site(slot)) {
@@ -2181,6 +2181,38 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             };
             let tree = self.slot_tree(trees::Scope::Chain(level), slot, site)?;
             self.record_content(level, slot, tree, site);
+        }
+        Ok(())
+    }
+
+    /// Record the content of the value binder at `slot` of the shape at `level` where it is a record
+    /// value or a variant the load closes, of a `MODULE` or `GROUP` body: a member read through the
+    /// body reads it off the load's records. No reader reads the top level's so, and a chain of
+    /// values each built over the last would cost its unit records' type visits the square of its
+    /// length.
+    fn built_content(&mut self, level: usize, slot: Slot) -> Result<(), ShapeError<'o>> {
+        let shape = self.chain[level].shape;
+        if shape.kind() != ShapeKind::Module
+            || !matches!(shape.slot_name(slot), BinderSymbol::Value(_))
+        {
+            return Ok(());
+        }
+        let Some(rhs) = shape.rhs(slot) else {
+            return Ok(());
+        };
+        let builds = match of_part(shape, rhs) {
+            Form::Leaf(ExpressionPart::RecordLiteral(_)) => true,
+            Form::Apply(node) => (node.parts.first())
+                .is_some_and(|head| self.head_handle(level, &head.value).is_some()),
+            _ => false,
+        };
+        if !builds {
+            return Ok(());
+        }
+        let site = self.site(level, rhs);
+        let tree = self.slot_tree(trees::Scope::Chain(level), slot, site)?;
+        if matches!(tree, Tree::Building { .. }) && tree.closed() {
+            self.record_built(level, slot, tree);
         }
         Ok(())
     }
@@ -2262,9 +2294,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The static type of a `MODULE` or `GROUP` binder whose body is `body`, nested in the shape at
     /// `level`. The body runs inline before its binder is tied, so it is typed here. Exactly the
-    /// signature the run ties ([`module_signature`]) where the load knows every member exactly —
-    /// each value binder at a closed point or a closed scheme, each type binder and each
-    /// registration closed — and at most `Module` otherwise.
+    /// signature the run ties ([`module_signature`](crate::elaborate::module_signature)) where the
+    /// load knows every member exactly — each value binder at a closed point or a closed scheme,
+    /// each type binder and each registration closed — and at most `Module` otherwise.
     fn module(
         &mut self,
         level: usize,
@@ -3173,9 +3205,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// interval is exactly a closed type, rigid where it is exactly one over the run's lexical
     /// variables — which the layer binding them closes before any run reads it — and the carried
     /// type where the variable is the whole type of one slot, which solves it alone — no other slot
-    /// of its class or an earlier one names it — and [`judge_by_class`] admits as *always* at the
-    /// variable's bound, and that slot's argument contributes nothing. `None` where a variable has
-    /// none of the three.
+    /// of its class or an earlier one names it — and
+    /// [`judge_by_class`](crate::type_lattice::judge_by_class) admits as *always* at the variable's
+    /// bound, and that slot's argument contributes nothing. `None` where a variable has none of the
+    /// three.
     fn points(
         &mut self,
         level: usize,
@@ -5134,7 +5167,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             None if matches!(form, Form::Ascribe(..)) => {
                 let site = written.site();
                 let statement = self.statement_holding(level, site) as u32;
-                Some(Root::Inline { site, statement })
+                Some(Root::Inline {
+                    body: self.chain[level].shape.segment(),
+                    site,
+                    statement,
+                })
             }
             None => None,
         };
@@ -5777,9 +5814,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// A value of the static type `typed` held to the type part `part`: that type, exactly where
-    /// the retype makes it so ([`retyped_to`]), pinned at the paths `at` names
-    /// ([`at_its_paths`](Self::at_its_paths)), and settled at `site` where `typed`'s upper end
-    /// lies under it. What the retype re-stamps at is recorded at `site`. A module exact at a
+    /// the retype makes it so ([`retyped_to`](crate::values::retyped_to)), pinned at the paths `at`
+    /// names ([`at_its_paths`](Self::at_its_paths)), and settled at `site` where `typed`'s upper
+    /// end lies under it. What the retype re-stamps at is recorded at `site`. A module exact at a
     /// closed type is exactly what the run retypes it to, pinned by the run's own
     /// [`pinned_at_fit`]. A refusal is worded by `refused`, and where a binding may make the value
     /// opaque, which a `:!` retypes nowhere, by `opaque`. A binding decides the refusal and the
@@ -5981,8 +6018,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// `EVAL <code> -> <Type>`: its declared type, exactly where the retype makes it so
-    /// ([`retyped_to`]), as a registration's call is. An operand that can never be code refuses the
-    /// load, and so does traced code whose type meets the declared one at `Never`.
+    /// ([`retyped_to`](crate::values::retyped_to)), as a registration's call is. An operand that
+    /// can never be code refuses the load, and so does traced code whose type meets the declared
+    /// one at `Never`.
     fn eval(
         &mut self,
         level: usize,
@@ -6589,8 +6627,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
     }
 
-    /// `(head argument)`: a construction's identity when the head is a type the load knows, at
-    /// most the union a tag projection head reaches its variant through; a read's `Result` when
+    /// `(head argument)`: a construction's identity when the head is a type the load knows,
+    /// exactly what it builds; a read's `Result` when
     /// it is a list, a dict or a string ([lookups.rs](walk/lookups.rs)); a call by name's
     /// [judged](Self::called) return when the head is a function; else `[Never, Any]`.
     fn apply(
@@ -6610,12 +6648,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return Err(self.opaque_use(level, head, OpaqueUse::Applied, node.source));
         }
         if let Some(identity) = self.head_handle(level, head) {
-            let owner = self.reached_owner(level, head);
             let payload = self.part(level, argument)?;
-            // An unsolved family lies under the bare family or union; a misfit faults, so its
-            // upper end is the bare head.
-            let upper =
-                judge::construction_upper(self, types, scratch, (identity, payload.upper), owner);
+            // An unsolved family lies under the bare family; a misfit faults, so its upper end is
+            // the bare head.
+            let upper = judge::construction_upper(self, types, scratch, (identity, payload.upper));
             let never = Parametric::from(KType::NEVER);
             let lower = judge::construction(self, types, scratch, (identity, payload.lower))
                 .unwrap_or(never);
@@ -6625,7 +6661,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             value: head_type, ..
         }) = self.head_typed(level, head)
         {
-            return self.built_over_names(level, (head, head_type), argument);
+            return self.built_over_names(level, head_type, argument);
         }
         if let Bound::Type(typed) = callee
             && self.applies_over_names(typed)
@@ -6827,12 +6863,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// A call by name `node` of `callee` over `argument`, judged as a keyworded use of its lone
     /// candidate: the argument [laid out](Self::laid_out) onto the slots, each solving slot's
     /// contribution recorded by the argument's site for the frame, and the shape judged class by
-    /// class ([`judge_by_class`]). Refused where the argument can never name the parameters or
-    /// fit them; `Never` where a field never arrives. Only an exact callee is judged: one known at
-    /// most may bind a function admitting more, or naming other parameters, so its call is at most
-    /// its return. A quantified callee's record literal types each field that is an instance site
-    /// at its slot read through the group the other fields solve. A porous value at a porous slot
-    /// is an exit unless it [holds nothing](Self::holds_nothing_minted) the body minted.
+    /// class ([`judge_by_class`](crate::type_lattice::judge_by_class)). Refused where the argument
+    /// can never name the parameters or fit them; `Never` where a field never arrives. Only an
+    /// exact callee is judged: one known at most may bind a function admitting more, or naming
+    /// other parameters, so its call is at most its return. A quantified callee's record literal
+    /// types each field that is an instance site at its slot read through the group the other
+    /// fields solve. A porous value at a porous slot is an exit unless it
+    /// [holds nothing](Self::holds_nothing_minted) the body minted.
     fn called(
         &mut self,
         level: usize,
@@ -7260,7 +7297,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// `CallNeverSatisfied` for the call by name `node` of `callee`, read through its bounds, over
-    /// an argument of the static type `payload` [shown against](self::shown_against) its
+    /// an argument of the static type `payload` [shown against](crate::scope::shown_against) its
     /// parameters, which the refusal names beside it unless `callee` is quantified and names them
     /// itself.
     fn never(
@@ -7314,27 +7351,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             DeclaredType::Scheme(scheme) => scheme_return(scheme, self.types),
         };
         self.through(ret.expect("a registered shape returns"), intervals)
-    }
-
-    /// The owner a construction's head `head` reaches its variant through: where it is a tag
-    /// projection whose owner the load knows closed and peels to a union ([`tag_union`]). `None`
-    /// for every other head.
-    fn reached_owner(&self, level: usize, head: &'graph ExpressionPart<'graph>) -> Option<KType> {
-        let ExpressionPart::SigiledTypeExpr(node) = head else {
-            return None;
-        };
-        let (owner, label) = tag_projection(node)?;
-        // Read only where the head names a closed variant, whose owner is closed too.
-        let owner = self
-            .declared(level, owner)
-            .and_then(|owner| judge::static_of(self.types, owner))?;
-        let union = tag_union(self.types, self.scratch, owner)?;
-        debug_assert_eq!(
-            self.types.union_member_named(union, label.symbol()),
-            self.head_handle(level, head),
-            "the variant a tag projection names is a member of the union it reaches"
-        );
-        Some(owner)
     }
 
     /// The type an application's head denotes, where the load knows it closed.
@@ -7458,30 +7474,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// `(head argument)` where the head denotes `head_type`, a type written over run-bound names:
     /// each end the construction of the type a binding gives the head over the payload's end
-    /// ([`Rule::Construction`]), reached through the union a tag projection head's owner peels to,
-    /// so it is the type a fresh load with the binding declared constructs.
+    /// ([`Rule::Construction`]), so it is the type a fresh load with the binding declared
+    /// constructs.
     fn built_over_names(
         &mut self,
         level: usize,
-        (head, head_type): (&'graph ExpressionPart<'graph>, Parametric),
+        head_type: Parametric,
         argument: &'graph ExpressionPart<'graph>,
     ) -> Result<Interval, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
         let payload = self.part(level, argument)?;
-        let owner = match head {
-            ExpressionPart::SigiledTypeExpr(node) => {
-                tag_projection(node).and_then(|(owner, _)| self.declared(level, owner))
-            }
-            _ => None,
-        };
         let end = |upper: bool, end: Parametric| {
-            let mut operands = BumpVec::with_capacity_in(3, scratch);
-            operands.extend([DeclaredType::Type(head_type), DeclaredType::Type(end)]);
-            operands.extend(owner.map(DeclaredType::Type));
-            let rule = Rule::Construction {
-                upper,
-                projected: owner.is_some(),
-            };
+            let operands = [DeclaredType::Type(head_type), DeclaredType::Type(end)];
+            let rule = Rule::Construction { upper };
             let undecided = Parametric::from(if upper { KType::ANY } else { KType::NEVER });
             judge::ruled(self, types, scratch, (rule, &operands), &[undecided])
                 .map_or(undecided, |ended| ended[0])
@@ -7834,7 +7839,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                                 _ => lacking(lower, Lacks::Field(name), node.source),
                             };
                             let lacks: &[Lacking<'_, '_>] =
-                                match rules::lacks(native, given_here, slot, types) {
+                                match rules::lacks(native, given_here, slot, types, scratch) {
                                     Lackable::Nothing => &[],
                                     Lackable::Rigid(lacks) => scratch.alloc_slice_copy(&[(
                                         None,
@@ -8837,6 +8842,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     }
                 }
                 Tree::Retyped { source, .. } => stack.push(*source),
+                // A record value reaches what its fields do. A variant's head, or an arm's guard,
+                // may be a type the frame minted.
+                Tree::Building {
+                    built: crate::scope::Built::Record(fields),
+                    ..
+                } => stack.extend(fields.iter().map(|(_, part)| part.tree)),
+                Tree::Building { .. } | Tree::Arm { .. } => return true,
                 Tree::Body { body, captures, .. } => {
                     let shape = self.shape_at(body);
                     let mints = self.module_mints.get(&address(shape)).copied();
@@ -9302,7 +9314,7 @@ fn list_interval<U>(
 
 /// The ends of a container literal's element type over `filled`, its elements' static types, and
 /// `gates`, the static types of what else must be exact for the run to fill it — a dict's keys:
-/// [`Rule::Fill`](crate::scope::Rule::Fill) through its door, so the run's fill where every one
+/// [`Rule::Fill`] through its door, so the run's fill where every one
 /// is exact and the plain ends otherwise are one type at load and under every binding. Outside a
 /// walk, `Never` up to the union of the uppers, which the fill only narrows.
 fn filled_ends<U>(

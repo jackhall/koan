@@ -2,23 +2,25 @@
 //! composition's miss walks its code. The run elaborates none.
 //!
 //! A type expression is syntax in program storage; its type names are mentions the shape builder
-//! already resolved to coordinates. [`type_expression`](expression::type_expression) turns one into a [`KType`] by reading each
-//! name through a [`Reads`] and building lattice nodes over what it reads. [`callable_type`](signature::callable_type) reads
-//! a callable's function type off the builtin shape node its body sits in and — born for a
-//! registration — what the registration's bucket holds: the expression shape ranked by the
-//! registration's classes, and how a keyworded call binds its slots. [`type_declarations`](declaration::type_declarations) takes a
-//! whole component of type binders and hands back one handle per member, sealing a group of
+//! already resolved to coordinates. [`type_expression`](expression::type_expression) turns one into
+//! a [`KType`](crate::type_lattice::KType) by reading each name through a [`Reads`] and building
+//! lattice nodes over what it reads. [`callable_type`](signature::callable_type) reads a callable's
+//! function type off the builtin shape node its body sits in and — born for a registration — what
+//! the registration's bucket holds: the expression shape ranked by the registration's classes, and
+//! how a keyworded call binds its slots. [`type_declarations`](declaration::type_declarations)
+//! takes a whole component of type binders and hands back one handle per member, sealing a group of
 //! mutually recursive declarations in one window. In tests alone, `builtin_shape_types` interns a
 //! builtin bucket's own overloads — the `static` slot types of a
 //! [`BUILTIN_SHAPES`](crate::parse::BUILTIN_SHAPES) entry — as one handle apiece, and
-//! `builtin_result` and `builtin_fault` seal the builtin `Result` and `Fault`: the recipe the builtin image is
-//! generated from, which every load rests on.
-//! [`self_signature`] reads a module's own signature off the activation its body ran in.
+//! `builtin_result` and `builtin_fault` seal the builtin `Result` and `Fault`: the recipe the
+//! builtin image is generated from, which every load rests on. [`self_signature`] reads a module's
+//! own signature off the activation its body ran in.
 //!
-//! The load's walk runs each of those doors unit by unit through the type half ([`unit`]): a
-//! reader that reads no activation, over a [`TypeContext`] the walk implements, which fixes each
-//! fact closed, rigid over the names a run binds, or unknown. [`self_signature`] alone reads an
-//! activation, where a type binding holds a [`TypeValue`](crate::values::TypeValue).
+//! The load's walk runs each of those doors unit by unit through the type half
+//! ([`unit`](mod@unit)): a reader that reads no activation, over a [`TypeContext`] the walk
+//! implements, which fixes each fact closed, rigid over the names a run binds, or unknown.
+//! [`self_signature`] alone reads an activation, where a type binding holds a
+//! [`TypeValue`](crate::values::TypeValue).
 //!
 //! Elaborated: a bare type name, `LIST OF Elem`, `MAP Key -> Val`, `FN :{…} -> Ret`,
 //! `EXPR #(head) -> Ret` with and without `FOR ALL` and ranked where a signature member writes an

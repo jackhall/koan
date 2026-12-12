@@ -3,11 +3,20 @@ members = ["bindgraph", "bumpstorage", "cellgraph", "lattice", "sexlex"]
 default-members = [".", "bindgraph", "bumpstorage", "cellgraph", "lattice", "sexlex"]
 resolver = "2"
 
+# The docs are read with private items in (`cargo doc --document-private-items`, the verify slate's
+# rustdoc step), where a public item's doc linking a private one resolves: these crates have no
+# outside readers for whom that link would dangle.
+[workspace.lints.rustdoc]
+private_intra_doc_links = "allow"
+
 [package]
 name = "koan"
 version = "0.1.0"
 edition = "2024"
 default-run = "koan"
+
+[lints]
+workspace = true
 
 [lib]
 name = "koan"

@@ -4,7 +4,8 @@
 #     tools/verify.sh            # routine — the per-commit slate the pre-commit hook runs
 #     tools/verify.sh --total    # total   — the deep slate CI runs, and a human runs on demand
 #
-# The routine tier answers "did this change break anything": tests, doctests, lints, doc links.
+# The routine tier answers "did this change break anything": tests, doctests, lints, rustdoc, doc
+# links.
 # It is meant to cost seconds, so it measures nothing — no coverage instrumentation, no module
 # graph, no Miri, no benchmark sweep. The total tier is where the expensive readings live:
 # coverage, the fractal complexity score, the Miri leak/UB audit, the cellgraph verb sweep, and a
@@ -219,6 +220,16 @@ snippets_step() {
     ok snippets "$matched matched, $pending" 'snippets ok'
 }
 
+# rustdoc over the private items too, since that is how the crates' docs are read, with every
+# warning an error: a broken intra-doc link, a redundant link target, an ambiguous one. `$@` is the
+# package selection. The lint that would flag a public item's doc linking a private one is allowed
+# workspace-wide in Cargo.toml.
+rustdoc_step() {
+    run rustdoc 'rustdoc WARNS' env RUSTDOCFLAGS='-D warnings' \
+        cargo doc --no-deps --document-private-items --quiet "$@"
+    ok rustdoc 'clean, private items included' 'rustdoc clean'
+}
+
 # --gates-only drops the informational source-tree changes report; the four
 # gating audits (links, deps, orphans, next-items) still run and still gate.
 doclinks_step() {
@@ -261,6 +272,7 @@ if [ "$TIER" = routine ]; then
 
         cellgraph_surface
         clippy_step -p cellgraph --all-targets --features perf
+        rustdoc_step -p cellgraph
         doclinks_step
 
         # Informational, never gating: koan failing to compile against cellgraph HEAD is the
@@ -294,6 +306,7 @@ if [ "$TIER" = routine ]; then
     cellgraph_surface
     # koan's `perf` compiles the binding graph's counter report, which no default build reaches.
     clippy_step --workspace --all-targets --features koan/perf
+    rustdoc_step --workspace
     doclinks_step
 
     summary
@@ -326,6 +339,7 @@ cellgraph_surface
 # from clippy, so the total tier's lint turns all three on — the same reason the cellgraph-only
 # routine scope does.
 clippy_step --workspace --all-targets --features koan/perf,cellgraph/perf,bindgraph/perf
+rustdoc_step --workspace
 doclinks_step
 
 # The leak/UB audit over the slate the `slate-audit` step just proved current. Minutes, and the

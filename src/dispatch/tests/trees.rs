@@ -3,7 +3,7 @@
 
 use crate::program::tests::digest_back;
 use crate::program::{CellSubstrate, Program, Ran};
-use crate::scope::{BodyShape, Leaf, Tree};
+use crate::scope::{BodyShape, Leaf, ShapeKind, Slot, Tree};
 
 use super::statics::{body, loaded, slot};
 use super::{Koan, assert_linear, load_counts, output};
@@ -530,7 +530,7 @@ fn a_module_read_through_a_module_from_many_sites_lays_its_captures_once() {
 
 /// Each module binder named in `names` whose load tree is closed: its tree's identity is the
 /// digest its value computes at the run, and the load finds the tree by that identity.
-fn closed_identities_are_run_digests(source: &str, names: &[&str]) {
+pub(super) fn closed_identities_are_run_digests(source: &str, names: &[&str]) {
     let (identities, mut substrate) = ran(source, |program| {
         let shape = program.shape();
         (names.iter())
@@ -550,6 +550,48 @@ fn closed_identities_are_run_digests(source: &str, names: &[&str]) {
     });
     for (name, identity) in names.iter().zip(identities) {
         assert_eq!(identity, digest_back(&mut substrate, name), "`{name}`");
+    }
+}
+
+/// Each `(member, read)` pair: the load's content tree of the value member `member` of a top-level
+/// `MODULE` body is closed, its identity is the digest the run computes for the top-level binding
+/// `read` reading that member, and the load finds the tree by that identity.
+pub(super) fn closed_member_identities_are_run_digests(source: &str, pairs: &[(&str, &str)]) {
+    let (identities, mut substrate) = ran(source, |program| {
+        let names = |shape: &BodyShape<'_>| {
+            (0..shape.slots())
+                .map(|index| {
+                    program
+                        .symbols()
+                        .display(shape.slot_name(Slot(index as u32)).symbol())
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        (pairs.iter())
+            .map(|(member, _)| {
+                let body = (program.shape().nested_shapes().iter())
+                    .map(|(_, nested)| *nested)
+                    .find(|nested| {
+                        nested.kind() == ShapeKind::Module
+                            && names(nested).iter().any(|name| name == member)
+                    })
+                    .unwrap_or_else(|| panic!("a module body binds `{member}`"));
+                let tree = (program.facts())
+                    .content(body, slot(program, body, member))
+                    .unwrap_or_else(|| panic!("the load records `{member}`'s content"));
+                let digest = tree
+                    .digest()
+                    .unwrap_or_else(|| panic!("`{member}` is closed: {tree:?}"));
+                let found = (program.facts().tree_of(digest))
+                    .unwrap_or_else(|| panic!("the load indexes `{member}`'s tree"));
+                assert!(found.same_as(&tree));
+                format!("{digest:?}")
+            })
+            .collect::<Vec<_>>()
+    });
+    for ((member, read), identity) in pairs.iter().zip(identities) {
+        assert_eq!(identity, digest_back(&mut substrate, read), "`{member}`");
     }
 }
 
@@ -629,7 +671,6 @@ fn the_load_finds_every_closed_module_tree_by_its_identity() {
 #[test]
 fn a_surfaced_name_s_tree_is_the_member_read_it_names() {
     use super::under::{opened, slot, subject};
-    use crate::scope::ShapeKind;
     let prelude = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
                    SIG Outer = #[(VAL inner :Counter)]\n\
                    MODULE ints = ((LET zero = 0))\n\

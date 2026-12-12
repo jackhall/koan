@@ -334,7 +334,7 @@ pub struct ModuleContent(ContentDigest);
 
 impl ModuleContent {
     /// A body-born module's content: its body's `code` digest, then each capture the code digest
-    /// does not name, beside its slot, as [`composed`](super::composed) yields them.
+    /// does not name, beside its slot, as [`composed`] yields them.
     pub fn body(
         code: ContentDigest,
         captures: impl Iterator<Item = (usize, ContentDigest)>,

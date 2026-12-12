@@ -1,6 +1,9 @@
-//! A construction's static type: a newtype's, a family's, and a union variant's through the path
-//! that reaches it.
+//! A construction's static type: exactly what it builds — a newtype's, a family's applied at its
+//! payload, a union variant's however its head is spelled.
 
+use proptest::prelude::*;
+
+use super::generate::{Desc, NOMINALS, value_under};
 use super::run;
 use super::statics::{ends, interval, loaded, slot};
 
@@ -17,31 +20,24 @@ fn constructed(source: &str) -> String {
 }
 
 #[test]
-fn a_construction_through_a_union_lies_between_its_variant_and_the_union() {
-    for (body, expected) in [
-        ("LET v = (Maybe.Some 3)", "[Some, :(None | Some)]"),
-        ("LET v = (:(Maybe.Some) 3)", "[Some, :(None | Some)]"),
-        (
-            "LET Alias = Maybe\nLET v = (Alias.Some 7)",
-            "[Some, :(None | Some)]",
-        ),
-        ("LET v = (Maybe.Some \"s\")", "[Never, :(None | Some)]"),
+fn a_construction_is_exactly_what_it_builds_whatever_spells_its_head() {
+    for body in [
+        "LET v = (Maybe.Some 3)",
+        "LET v = (:(Maybe.Some) 3)",
+        "LET Alias = Maybe\nLET v = (Alias.Some 7)",
+        "LET Sm = Maybe.Some\nLET v = (Sm 3)",
     ] {
-        assert_eq!(constructed(&format!("{MAYBE}\n{body}")), expected, "{body}");
+        assert_eq!(constructed(&format!("{MAYBE}\n{body}")), "Some", "{body}");
     }
     assert_eq!(
-        constructed("MODULE m = (UNION Mb = #{Some: Number, None: Null})\nLET v = (m.Mb.Some 3)"),
-        "[Some, :(None | Some)]",
-        "a module path reaches its union"
+        constructed(&format!("{MAYBE}\nLET v = (Maybe.Some \"s\")")),
+        "[Never, Some]",
+        "a misfit faults, so its upper end is the bare head"
     );
-}
-
-#[test]
-fn a_construction_through_no_union_is_its_variant() {
     assert_eq!(
-        constructed(&format!("{MAYBE}\nLET Sm = Maybe.Some\nLET v = (Sm 3)")),
+        constructed("MODULE m = (UNION Mb = #{Some: Number, None: Null})\nLET v = (m.Mb.Some 3)"),
         "Some",
-        "a variant alias spells no union"
+        "a module path"
     );
     assert_eq!(
         constructed("NEWTYPE Some = Number\nLET v = (Some 4)"),
@@ -50,14 +46,14 @@ fn a_construction_through_no_union_is_its_variant() {
 }
 
 #[test]
-fn a_family_construction_is_at_most_its_union_applied_at_the_payload() {
+fn a_family_construction_is_its_variant_applied_at_the_payload() {
     assert_eq!(
         constructed(&format!("{OPTION}\nLET v = (Option.Some 3)")),
-        "[:(Some {Elem = Number}), :((None {Elem = Number}) | (Some {Elem = Number}))]"
+        ":(Some {Elem = Number})"
     );
     assert_eq!(
         constructed(&format!("{TREE}\nLET v = (Tree.Leaf null)")),
-        "[:(Leaf {Elem = Never}), :((Leaf {Elem = Never}) | (Node {Elem = Never}))]",
+        ":(Leaf {Elem = Never})",
         "a parameter the payload says nothing about is `Never`"
     );
 }
@@ -66,13 +62,13 @@ fn a_family_construction_is_at_most_its_union_applied_at_the_payload() {
 fn a_tag_projection_reads_through_a_variant_s_payload() {
     assert_eq!(
         constructed(&format!("{MAYBE}\n{SHAPE}\nLET v = (Shape.Sized.Some 3)")),
-        "[Some, :(None | Some)]"
+        "Some"
     );
     assert_eq!(
         constructed(&format!(
             "{MAYBE}\n{SHAPE}\nLET v = (Shape.Sized (Maybe.Some 3))"
         )),
-        "[Sized, :(Flat | Sized)]"
+        "Sized"
     );
     assert_eq!(
         run(&format!("{MAYBE}\n{SHAPE}\nPRINT (Shape.Sized.Some 3)")),
@@ -104,20 +100,17 @@ fn an_annotation_at_the_union_is_settled_at_load() {
     }
 }
 
+/// A `FOR ALL` name a call binds at a construction is bound to the variant built, and to a union
+/// only where a declared type puts one in the argument's static type.
 #[test]
-fn a_generic_call_binds_its_name_to_the_union_reached() {
+fn a_generic_call_binds_its_name_to_the_variant_built() {
     let what = "EXPR FOR ALL #[Un] #(WHAT x :Un) -> Str = #(PRINT Un)";
     for (call, expected) in [
-        ("WHAT (Maybe.Some 3)", ":(None | Some)"),
-        (
-            "WHAT (Option.Some 3)",
-            ":((None {Elem = Number}) | (Some {Elem = Number}))",
-        ),
-        (
-            "WHAT (Tree.Leaf null)",
-            ":((Leaf {Elem = Never}) | (Node {Elem = Never}))",
-        ),
+        ("WHAT (Maybe.Some 3)", "Some"),
+        ("WHAT (Option.Some 3)", ":(Some {Elem = Number})"),
+        ("WHAT (Tree.Leaf null)", ":(Leaf {Elem = Never})"),
         ("LET Sm = Maybe.Some\nWHAT (Sm 3)", "Some"),
+        ("WHAT ((Maybe.Some 3) :! Maybe)", ":(None | Some)"),
     ] {
         assert_eq!(
             run(&format!("{MAYBE}\n{OPTION}\n{TREE}\n{what}\n{call}")),
@@ -128,26 +121,83 @@ fn a_generic_call_binds_its_name_to_the_union_reached() {
 }
 
 #[test]
-fn the_lower_end_still_refuses_what_the_variant_never_fits() {
+fn a_variant_refuses_what_it_never_fits() {
     assert_eq!(
         run(&format!(
             "{MAYBE}\nEXPR #(NONEONLY x :(Maybe.None)) -> Str = #(\"empty\")\n\
              PRINT (NONEONLY (Maybe.Some 1))"
         )),
-        "load: <test>:3:7: no overload of `NONEONLY _` admits this argument:\n  at least Some, which \
-         can never satisfy None"
+        "load: <test>:3:7: no overload of `NONEONLY _` admits this argument:\n  Some, which can \
+         never satisfy None"
     );
     assert_eq!(
         run(&format!(
             "{MAYBE}\nLET f = (FN :{{r :(Maybe.None)}} -> Str = #(\"yes\"))\n\
              PRINT (f {{r = (Maybe.Some 1)}})"
         )),
-        "load: <test>:3:7: this argument is at least :{r :Some}, which can never satisfy the \
+        "load: <test>:3:7: this argument is :{r :Some}, which can never satisfy the \
          parameters :{r :None} of :(FN :{r :None} -> Str)"
     );
     assert_eq!(
         run(&format!("{MAYBE}\nLET x :(Maybe.None) = (Maybe.Some 3)")),
-        "load: <test>:2:1: this value is at least Some, which can never satisfy its annotation None"
+        "load: <test>:2:1: this value is Some, which can never satisfy its annotation None"
+    );
+}
+
+/// A union reaches a `FOR ALL` name through a declared type or a join, never through the path a
+/// construction's head is spelled by: written in order, two variants at one name are refused, as
+/// two unrelated types are.
+#[test]
+fn variants_at_one_name_in_written_order_need_a_declared_union() {
+    let pair = "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> :(LIST OF Elt) = #([x y])";
+    let refused = run(&format!(
+        "{MAYBE}\n{pair}\nPRINT (PAIR (Maybe.Some 3) WITH (Maybe.None null))"
+    ));
+    assert_eq!(
+        refused,
+        "load: <test>:3:7: no overload of `PAIR _ WITH _` admits these arguments:\n  (Some, None), \
+         which can never satisfy :(EXPR FOR ALL #[Elt] #(PAIR _ :Elt WITH _ :Elt) -> :(LIST OF \
+         Elt))"
+    );
+    assert_eq!(
+        run(&format!(
+            "{MAYBE}\n{pair}\nPRINT (PAIR ((Maybe.Some 3) :! Maybe) WITH (Maybe.None null))"
+        )),
+        "[Some(3), None(null)]"
+    );
+    assert_eq!(
+        run(&format!(
+            "{MAYBE}\nEXPR #(PAIR 1 WITH 1)\n{pair}\n\
+             PRINT (PAIR (Maybe.Some 3) WITH (Maybe.None null))"
+        )),
+        "[Some(3), None(null)]",
+        "slots ranked alike join their variants"
+    );
+}
+
+/// A variant construction selects as its variant, through a generic call that hands it back too.
+#[test]
+fn a_variant_construction_selects_as_its_variant_through_a_generic_call() {
+    let source = format!(
+        "{MAYBE}\n\
+         LET Sm = Maybe.Some\n\
+         EXPR FOR ALL #[Elem] #(INSIDE xs :(LIST OF Elem)) -> :(LIST OF Elem) = #(xs)\n\
+         EXPR #(SHOW xs :(LIST OF (Maybe.Some))) -> Str = #(\"somes\")\n\
+         EXPR #(SHOW xs :(LIST OF Maybe)) -> Str = #(\"maybes\")\n\
+         PRINT (SHOW [(Maybe.Some 3)])\n\
+         PRINT (SHOW (INSIDE [(Maybe.Some 3)]))\n\
+         PRINT (SHOW (INSIDE [(Sm 3)]))"
+    );
+    assert_eq!(run(&source), "somes\nsomes\nsomes");
+}
+
+#[test]
+fn a_list_of_variants_is_their_join() {
+    assert_eq!(
+        constructed(&format!(
+            "{MAYBE}\nLET v = [(Maybe.Some 3) (Maybe.None null)]"
+        )),
+        ":(LIST OF :(None | Some))"
     );
 }
 
@@ -259,4 +309,80 @@ fn a_recursive_family_is_held_at_other_arguments() {
         ),
         ":(Link {Elem = Number})({next = :(End {Elem = :(LIST OF Number)})(null)})"
     );
+}
+
+/// The declarations [`construction`]'s heads read: the generators' nominal types, a union whose
+/// variant's payload is `Maybe`, an alias of `Maybe`, one of its variant, and a union a module
+/// declares.
+const HEADS: &str = "UNION Shape = #{Sized: Maybe, Flat: Null}\n\
+                     LET Alias = Maybe\n\
+                     LET Sm = Maybe.Some\n\
+                     MODULE m = (UNION Mb = #{Some: Number, None: Null})";
+
+/// A construction, its head spelled each way a program may spell one, over a payload it admits:
+/// a number, `null`, or for `Option.Some`, a value of any of several types.
+fn construction() -> impl Strategy<Value = String> {
+    let number = || value_under(&Desc::Number);
+    let any = prop_oneof![
+        value_under(&Desc::Number),
+        value_under(&Desc::Str),
+        value_under(&Desc::Null),
+        value_under(&Desc::Boxed),
+        value_under(&Desc::Maybe),
+    ];
+    let over = |head: &'static str, payload: BoxedStrategy<String>| {
+        payload.prop_map(move |payload| format!("({head} {payload})"))
+    };
+    prop_oneof![
+        over("Maybe.Some", number().boxed()),
+        over(":(Maybe.Some)", number().boxed()),
+        over("Alias.Some", number().boxed()),
+        over("Sm", number().boxed()),
+        over("m.Mb.Some", number().boxed()),
+        over("Shape.Sized.Some", number().boxed()),
+        over("Maybe.None", Just("null".to_string()).boxed()),
+        over("Option.Some", any.boxed()),
+        over("Option.None", Just("null".to_string()).boxed()),
+        over("Boxed", number().boxed()),
+    ]
+}
+
+/// `body` after the declarations the drawn constructions read.
+fn declared(body: &str) -> String {
+    format!("{NOMINALS}\n{HEADS}\n{body}")
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: crate::tests::case_share(1, 4),
+        ..ProptestConfig::default()
+    })]
+
+    /// A construction is exactly what it builds, whatever path spells its head: its static type
+    /// is one type, and the evaluator's net checks the run carries that type.
+    #[test]
+    fn a_construction_is_exact(built in construction()) {
+        let source = declared(&format!("LET v = {built}"));
+        let ends = constructed(&source);
+        prop_assert!(!ends.starts_with('['), "{} is {}", built, ends);
+        let output = run(&format!("{source}\nPRINT [v]"));
+        prop_assert!(
+            !output.starts_with("load: ") && !output.contains("error: "),
+            "{}\nin\n{}",
+            output,
+            source
+        );
+    }
+
+    /// A list of constructions is exactly the list of their join, whatever their order.
+    #[test]
+    fn a_list_of_constructions_is_exact_and_order_blind(
+        a in construction(),
+        b in construction(),
+    ) {
+        let forward = constructed(&declared(&format!("LET v = [{a} {b}]")));
+        let backward = constructed(&declared(&format!("LET v = [{b} {a}]")));
+        prop_assert!(!forward.starts_with('['), "[{} {}] is {}", a, b, forward);
+        prop_assert_eq!(forward, backward);
+    }
 }

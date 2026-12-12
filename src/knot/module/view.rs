@@ -33,7 +33,7 @@
 //! load sees all of, it recorded that pick by registration position ([`picks`]), and the build
 //! takes it.
 //!
-//! A nested module member is a view too ([`coerce`](super::coerce::coerce)): outward an opaque
+//! A nested module member is a view too ([`coerce`]): outward an opaque
 //! view of the underlying's member through the same [`exposure`] and [`build`], inward a
 //! transparent re-view ([`nested_types`]).
 //!
@@ -995,7 +995,7 @@ impl<'run, 'x> Rehiding<'_, 'run, '_, '_, '_, 'x> {
 /// the carriers its members' types read back on the underlying's side.
 ///
 /// Two callers: an ascription and an outward nested slot ([`built_over`]), and an inward nested
-/// slot ([`coerce`](super::coerce::coerce)). Satisfaction is the caller's.
+/// slot ([`coerce`]). Satisfaction is the caller's.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build<'graph, 'tier, 'cell, 'x>(
     writer: Writer<'cell, '_>,

@@ -16,7 +16,7 @@
 //! is the one conversion. [`Variable`] views the five variable variants as one, and owns the rule
 //! for their two ends. A [`Step`] names the piece a [`TypeNode::Projection`] reads.
 //!
-//! Interning and node reads live on [`TypeChain`](super::chain::TypeChain); the digest
+//! Interning and node reads live on [`TypeChain`]; the digest
 //! recipe per variant lives in [`digest`](super::digest).
 //!
 //! See [README.md](README.md) § The node vocabulary.

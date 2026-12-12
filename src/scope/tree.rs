@@ -6,7 +6,12 @@
 //! closures tied into one knot, a **view** is an ascription's application over its operand's tree
 //! and its underlying's, a **retype** is a knot member under a header over its bare member's
 //! tree, and a **digest** is a value the load computes outright — for a module a frame binds,
-//! beside the module as a view over it reads it ([`Bare`]). A **leaf** is keyed on the binder that
+//! beside the module as a view over it reads it ([`Bare`]). A **building** is a record value or a
+//! variant built over its parts' trees, each part as the value stores it; it is closed where its
+//! parts are and the load knows the type the run sees it at, and digests by the run's recipe for a
+//! record value or a tagged value. An **arm** is a `MATCH` arm's `it` over its scrutinee's tree,
+//! read through a chain of value members: it is never closed, and tree application reduces it
+//! where it can tell the arm the run takes. A **leaf** is keyed on the binder that
 //! names it and a value-member chain read through it, and on what says which run of the binder's
 //! body holds it: a `MODULE` or `GROUP` body's captures, or the substitution of a call the load
 //! unfolds. A leaf no binder names is unlike every tree, itself included.
@@ -28,11 +33,11 @@
 use std::fmt;
 
 use crate::memory::{BumpAllocator, BumpBackedSet, BumpVec, Lays, bump_set, collect};
-use crate::symbols::{KeySymbol, ValueSymbol};
+use crate::symbols::{BinderSymbol, KeySymbol, Symbol, ValueSymbol};
 use crate::type_lattice::{DeclaredType, KType, Parametric};
 use crate::values::digest::{
     DigestHasher, Operator, Tag, body_content, edge_at, function_content, knot_digest, lone_member,
-    member_digest, retyped_content, view_content,
+    member_digest, record_digest, retyped_content, tagged_digest, view_content,
 };
 use crate::values::{Chain, ContentDigest};
 
@@ -80,7 +85,8 @@ pub enum Tree<'graph> {
     /// A value retyped to `carried` over its bare member's tree: a knot member under a header.
     /// Where the load knows the source's own type it is built only where `carried` differs from
     /// it; otherwise it keys an open source at the type it was retyped to, which may be written
-    /// over names.
+    /// over names. It also keys an open record value, variant, arm's `it` or leaf at the record or
+    /// nominal type the run re-stamps it at.
     Retyped {
         carried: Parametric,
         source: &'graph Tree<'graph>,
@@ -91,7 +97,96 @@ pub enum Tree<'graph> {
         named: Parametric,
         identity: Identity,
     },
+    /// A record value or a variant built over content, seen at `seen` where the load knows it:
+    /// closed exactly where `seen` is known and every part is ([`Tree::building`]).
+    Building {
+        built: &'graph Built<'graph>,
+        seen: Option<KType>,
+        identity: Identity,
+    },
+    /// A `MATCH` arm's `it`, read through its node's chain: never closed.
+    Arm {
+        arm: &'graph ArmNode<'graph>,
+        identity: Identity,
+    },
     Leaf(Leaf<'graph>),
+}
+
+/// What a building node is built of, each part as the value stores it.
+#[derive(Clone, Copy)]
+pub enum Built<'graph> {
+    /// A record literal's fields, in symbol order.
+    Record(&'graph [(BinderSymbol, Part<'graph>)]),
+    /// A construction `(head payload)`: the type its head names, and its payload.
+    Tagged { head: KType, payload: Part<'graph> },
+}
+
+impl<'graph> Built<'graph> {
+    /// Each part, in order.
+    pub fn parts(&self) -> impl Iterator<Item = &Part<'graph>> {
+        let (fields, payload) = match self {
+            Built::Record(fields) => (*fields, None),
+            Built::Tagged { payload, .. } => (&[][..], Some(payload)),
+        };
+        fields.iter().map(|(_, part)| part).chain(payload)
+    }
+}
+
+/// One part of a building node: its tree, beside the type the walk typed it at where that type is
+/// one point, closed or written over names. What the part carries where its tree does not say, as
+/// a scalar literal's digest does not.
+#[derive(Clone, Copy)]
+pub struct Part<'graph> {
+    pub tree: Tree<'graph>,
+    pub own: Option<Parametric>,
+}
+
+/// A `MATCH` arm's `it`: every arm of its `MATCH`, this one's position among them, how the `MATCH`
+/// reads its scrutinee, the scrutinee's tree, and the value members read through `it`.
+#[derive(Clone, Copy)]
+pub struct ArmNode<'graph> {
+    pub arms: &'graph [ArmGuard],
+    pub index: u16,
+    pub clause: ArmClause,
+    pub scrutinee: Tree<'graph>,
+    pub chain: &'graph [ValueSymbol],
+}
+
+/// One arm of a `MATCH`, as tree application reads it: its block's segment, and a type guard's
+/// type, closed or written over names. `None` for every other guard: a label's variant is read off
+/// the clause's union once it is closed, as the run reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ArmGuard {
+    pub arm: Segment,
+    pub admits: Option<Parametric>,
+}
+
+/// How a `MATCH` reads its scrutinee: by type and value (`WITH`); as a variant of a union whose
+/// text shows its variants, or that is declared over names (`UNDER`); or as a variant of a bare
+/// family, whose label arm re-stamps `it` at the application the scrutinee carries. Each union is
+/// closed or written over names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArmClause {
+    With,
+    Under(Parametric),
+    Family(Parametric),
+}
+
+impl ArmClause {
+    /// The union the clause reads its scrutinee under, where it reads one.
+    pub fn union(self) -> Option<Parametric> {
+        match self {
+            ArmClause::With => None,
+            ArmClause::Under(union) | ArmClause::Family(union) => Some(union),
+        }
+    }
+}
+
+/// The parts a settled building node shows at its seen type, each by its identity seen there: each
+/// field the seen record type shows, in symbol order, or a tagged value's payload.
+pub enum ShownParts<'a> {
+    Fields(&'a [(Symbol, Identity)]),
+    Payload(Identity),
 }
 
 /// A tree's identity: the digest the run computes where the tree is closed; the run's recipes
@@ -547,11 +642,98 @@ impl<'graph> Tree<'graph> {
         Tree::TypeValue { named, identity }
     }
 
+    /// A record value or a variant built of `built` whose seen type the load does not know: open
+    /// however closed its parts, keyed on each part's identity and on its head.
+    pub fn building_open(built: &'graph Built<'graph>) -> Self {
+        let identity = Identity::over(built.parts().map(|part| part.tree.identity()), |digests| {
+            let mut hasher = DigestHasher::new(Tag::Leaf);
+            hasher.count(5);
+            match built {
+                Built::Record(fields) => {
+                    hasher.count(0).count(fields.len());
+                    for ((name, _), digest) in fields.iter().zip(digests) {
+                        hasher.feed(name.symbol()).digest(digest);
+                    }
+                }
+                Built::Tagged { head, .. } => {
+                    hasher.count(1).feed(head);
+                    hasher.digest(digests.next().expect("the payload's identity"));
+                }
+            }
+            hasher.finished()
+        });
+        Tree::Building {
+            built,
+            seen: None,
+            identity: identity.opened(true),
+        }
+    }
+
+    /// A record value or a variant built of `built`, seen at `seen`, showing `shown` there:
+    /// digested by the run's recipe where every part it shows is closed, and else
+    /// [open](Self::building_open).
+    pub fn building(built: &'graph Built<'graph>, seen: KType, shown: ShownParts<'_>) -> Self {
+        let identity = match shown {
+            ShownParts::Fields(fields) => {
+                Identity::over(fields.iter().map(|(_, identity)| *identity), |digests| {
+                    let digests: smallvec::SmallVec<[ContentDigest; 8]> = digests.collect();
+                    let names = fields.iter().map(|(name, _)| *name);
+                    record_digest(seen, names.zip(digests))
+                })
+            }
+            ShownParts::Payload(payload) => Identity::over(std::iter::once(payload), |digests| {
+                tagged_digest(seen, digests.next().expect("the payload's identity"))
+            }),
+        };
+        match identity {
+            Identity::Closed(_) => Tree::Building {
+                built,
+                seen: Some(seen),
+                identity,
+            },
+            _ => Tree::building_open(built),
+        }
+    }
+
+    /// The `it` of the arm `arm` names: open, keyed on the arm, the guards, the clause, the chain
+    /// and the scrutinee's identity.
+    pub fn arm(arm: &'graph ArmNode<'graph>) -> Self {
+        let identity = Identity::over(std::iter::once(arm.scrutinee.identity()), |digests| {
+            let mut hasher = DigestHasher::new(Tag::Leaf);
+            hasher
+                .count(6)
+                .count(arm.arms[arm.index as usize].arm.index() as usize);
+            hasher.count(arm.arms.len());
+            for guard in arm.arms {
+                hasher.feed(guard.admits);
+            }
+            match arm.clause {
+                ArmClause::With => hasher.count(0),
+                ArmClause::Under(union) => hasher.count(1).feed(union),
+                ArmClause::Family(union) => hasher.count(2).feed(union),
+            };
+            hasher.count(arm.chain.len());
+            for label in arm.chain {
+                hasher.feed(label);
+            }
+            hasher.digest(digests.next().expect("the scrutinee's identity"));
+            hasher.finished()
+        });
+        // An arm's `it` is open however closed its scrutinee.
+        let identity = match identity {
+            Identity::Closed(digest) => Identity::Open(digest),
+            identity => identity,
+        };
+        Tree::Arm { arm, identity }
+    }
+
     /// The tree's identity.
     pub fn identity(&self) -> Identity {
         match *self {
             Tree::Digest(digest, _) => Identity::Closed(digest),
-            Tree::Body { identity, .. }
+            Tree::Building { identity, .. }
+            | Tree::Arm { identity, .. }
+            | Tree::Body { identity, .. }
             | Tree::Knot { identity, .. }
             | Tree::View { identity, .. }
             | Tree::Retyped { identity, .. }
@@ -615,6 +797,8 @@ impl<'graph> Tree<'graph> {
                 each(underlying);
             }
             Tree::Retyped { source, .. } => each(source),
+            Tree::Building { built, .. } => built.parts().for_each(|part| each(&part.tree)),
+            Tree::Arm { arm, .. } => each(&arm.scrutinee),
             Tree::Leaf(Leaf::Call { call, .. }) => call.arguments.iter().for_each(each),
             Tree::Leaf(Leaf::Bound { within, .. }) => match within {
                 None => {}
@@ -736,6 +920,23 @@ impl fmt::Debug for Tree<'_> {
                 .field("chain", chain)
                 .finish(),
             Tree::TypeValue { named, .. } => f.debug_tuple("TypeValue").field(named).finish(),
+            Tree::Building { built, seen, .. } => f
+                .debug_struct("Building")
+                .field(
+                    "built",
+                    &match built {
+                        Built::Record(fields) => fields.len(),
+                        Built::Tagged { .. } => 1,
+                    },
+                )
+                .field("seen", seen)
+                .finish(),
+            Tree::Arm { arm, .. } => f
+                .debug_struct("Arm")
+                .field("index", &arm.index)
+                .field("chain", &arm.chain)
+                .field("scrutinee", &arm.scrutinee)
+                .finish(),
             Tree::Leaf(Leaf::Call { call, chain, .. }) => f
                 .debug_struct("Call")
                 .field("callees", &call.callees)

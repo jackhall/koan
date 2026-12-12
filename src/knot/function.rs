@@ -20,10 +20,11 @@
 //! lambda door, [`lambda`], which births a callable no binder names as a one-node knot.
 //!
 //! A quantified function is made concrete where the load solved its group at the type it is wanted
-//! at: born so, where its body shape holds the solution ([`BodyShape::born_instance`]), or read so
-//! through [`instance`], a one-node knot over the same body and captures. Either way the solution is
-//! closed where the site runs — the load, or a layer the site reads, fixed it — the typing record
-//! carries it, and a frame binds the body's `FOR ALL` names from it.
+//! at: born so, where its body shape holds the solution
+//! ([`LoadFacts::born_instance`](crate::scope::LoadFacts::born_instance)), or read so through
+//! [`instance`], a one-node knot over the same body and captures. Either way the solution is closed
+//! where the site runs — the load, or a layer the site reads, fixed it — the typing record carries
+//! it, and a frame binds the body's `FOR ALL` names from it.
 
 use std::cell::Cell;
 
@@ -669,8 +670,8 @@ where
 }
 
 /// The lambda door: birth the callable whose body `activation`'s shape holds at `site` — a `FN` no
-/// binder names, found by [`Site::of_body`] — as a one-node knot in `writer`'s region. Its type is
-/// read as the tie's is, and its captures are read through `activation`, which finds every one
+/// binder names, found by `SlotLayout::of_body` — as a one-node knot in `writer`'s region. Its type
+/// is read as the tie's is, and its captures are read through `activation`, which finds every one
 /// bound because the body runner performs a statement after every unit it reads. A signature the
 /// load left unknown that does not elaborate refuses `Type`, and writes nothing.
 ///

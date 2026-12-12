@@ -212,7 +212,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
     /// What the binding makes the variable of `class`, named by a record of `segment`'s: where the
     /// class's paths read through a module binder the binding binds, the path read off the module
     /// it carries, as a walk resolving the path under that binding reads it
-    /// ([`resolve_entry`](Self::resolve_entry)) — module substitution; a view's own class, the
+    /// (`resolve_entry`) — module substitution; a view's own class, the
     /// carrier the view the binding substitutes hides its label behind; otherwise the class the
     /// paths fall in with the binding written into their application and tree, where it differs
     /// ([`Resolved::class_of`]). `None` where the walk holds no path of the class, or the binding

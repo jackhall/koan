@@ -441,16 +441,17 @@ fn a_field_read_through_a_guaranteeing_bound_names_its_variable() {
 }
 
 /// What the generator's `BuiltModule` binds is content whose tree holds a leaf no binder names: a
-/// call of a registration building a module over a record literal.
+/// call of a registration building a module over a record literal whose field the load does not
+/// compute.
 #[test]
-fn a_module_built_over_a_record_literal_holds_a_leaf_no_binder_names() {
+fn a_module_built_over_an_uncomputed_field_holds_a_leaf_no_binder_names() {
     let source = r#"SIG Built = #[(VAL zero :Number)]
 EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
   EXPR #(MKB r :{x :Number}) -> Built = #(
     (MODULE built OVER #[r] = ((LET Zero = Number) (LET zero = r.x)))
     built
   )
-  LET hq = (MKB {x = 1})
+  LET hq = (MKB {x = (1 + 0)})
   x
 )
 "#;

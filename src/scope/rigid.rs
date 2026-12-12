@@ -136,10 +136,10 @@ fn closed(types: &Chain<'_, '_, '_, '_>, question: &Question<'_>) -> bool {
 }
 
 /// Whether `value`'s lower end lies outside `bound` at every binding: its lower end read below its
-/// variables lies outside `bound` read above its own ([`lower_end_outside`]
-/// (crate::type_lattice::lower_end_outside)), or, under a closed bound, by the names a signature
-/// declares, which it declares at every pin though the lattice reads it below as `Never`
-/// ([`signature_outside`]).
+/// variables lies outside `bound` read above its own
+/// ([`lower_end_outside`](crate::type_lattice::lower_end_outside)), or, under a closed bound,
+/// by the names a signature declares, which it declares at every pin though the lattice reads it
+/// below as `Never` ([`signature_outside`]).
 pub fn lower_end_outside_signed(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,

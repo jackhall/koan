@@ -623,11 +623,10 @@ site to say so, and the body can use `Elt` as an ordinary type name. A name your
 arguments never mention has nothing to be worked out from, so it stands for its
 [bound](#bounding-a-type-parameter) — `Any`, unless you give it another.
 
-An argument built through a union's variant reads as the union its head names:
-with the `Maybe` of [Tagged unions](05-tagged-unions.md), `BOX (Maybe.Some 3)`
-reads `Elt = Maybe`, so a body can `MATCH x UNDER Elt`, though the value is
-still a `Some`. Built through a name bound to the variant itself, as after
-`LET Sm = Maybe.Some`, `(Sm 3)` reads `Elt = Some`.
+An argument built through a union's variant reads as that variant, however you
+spell its head: with the `Maybe` of [Tagged unions](05-tagged-unions.md),
+`BOX (Maybe.Some 3)` reads `Elt = Some`. To read it as the union, say so:
+`BOX ((Maybe.Some 3) :! Maybe)` reads `Elt = Maybe`.
 
 Two arguments at one type parameter need not share a type: `Elt` becomes the
 smallest type holding both. A head's slots are read in **priority classes**,

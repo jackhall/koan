@@ -13,7 +13,7 @@
 //!
 //! - [`Header`], onto one of a step's own halves, at that half's brand: the step's `'here` and
 //!   `'scratch`, or a build closure's own brand for the half it writes, handed out beside the
-//!   [`Writer`](crate::Writer) into the same half. Invariant, like the writer, so a writer and a
+//!   [`Writer`] into the same half. Invariant, like the writer, so a writer and a
 //!   header of different halves never meet in one call. Like the writer, it also carries the
 //!   brand of the step that minted it, so it cannot outlive that step.
 //! - [`HomeHeader`], an operand's home header at the operand's brand, which a build reads through
