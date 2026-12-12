@@ -380,3 +380,46 @@ fn a_slot_no_value_inhabits_fits_only_the_slots_its_type_fits() {
         "loaded"
     );
 }
+
+/// A signature declaring `wrap` at `declared`, and a module `w` whose `wrap` returns the piece
+/// `m.Carrier` of its own `FOR ALL` name, ascribed to it and called over `strs`.
+fn wrapped(declared: &str) -> String {
+    format!(
+        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         LET StrCounter = (Counter WITH {{Carrier = Str}})\n\
+         SIG Wraps = #[(VAL wrap :{declared})]\n\
+         MODULE strs = ((LET zero = \"s\"))\n\
+         MODULE w = (\n  \
+         LET wrap = (FN FOR ALL #{{Outer: Counter}} :{{m :Outer}} -> m.Carrier = #(m.zero))\n\
+         )\n\
+         LET v = (w :| Wraps)\n\
+         PRINT (v.wrap {{m = strs}})"
+    )
+}
+
+#[test]
+fn a_function_over_a_piece_fits_a_signature_by_its_piece() {
+    // The base solves to a closed signature type, whose piece is `Str`.
+    assert_eq!(run(&wrapped("(FN :{m :StrCounter} -> Str)")), "s");
+    // A scheme reading its own piece fits itself.
+    assert_eq!(
+        run(&wrapped(
+            "(FN FOR ALL #{Outer: Counter} :{m :Outer} -> m.Carrier)"
+        )),
+        "s"
+    );
+    // Against a closed base whose piece is `Str`, a `Number` return never holds.
+    let closed = run(&wrapped("(FN :{m :StrCounter} -> Number)"));
+    assert!(
+        closed.contains("can never satisfy its ascription"),
+        "{closed}"
+    );
+    // A base solved to the signature's rigid `Outer` has no piece the return names.
+    let rigid = run(&wrapped(
+        "(FN FOR ALL #{Outer: Counter} :{m :Outer} -> Number)",
+    ));
+    assert!(
+        rigid.contains("can never satisfy its ascription"),
+        "{rigid}"
+    );
+}

@@ -7,14 +7,19 @@
 //! where the head admits no such spelling, the refusal the elaborator words. The signature an
 //! opaque view carries over the application it shows ([`shown_view`]) is here too: the view's
 //! rule, and the knot's view, build it through one door. So is a value member a closed signature
-//! declares ([`signature_value`]), which a read through a `:Module` binder's carried type reads.
+//! declares ([`signature_value`]), which a read through a `:Module` binder's carried type reads,
+//! and a type member a closed module reads through what it is fit at ([`path_through`]), which a
+//! path and a head's read through a `FOR ALL` name's bound read, as a frame's fill of a head read
+//! does. A run pins a piece variable to its base's piece as the lattice's solve does
+//! ([`pin_pieces`]).
 
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, Interval, Judged, KType, Members, NodeSchema, Parametric, SchemaDraft, SigOrigin,
-    SigSchema, SolveRecord, TypeNode, Verdict, constructor_param_names, judge_by_class, member,
-    scheme_slots, shape_slots, substitute_parameters,
+    DeclaredType, Group, Interval, Judged, KType, MeetMember, Members, NodeSchema, Parametric,
+    PieceStep, SchemaDraft, SigOrigin, SigSchema, SolveRecord, TypeNode, Verdict,
+    constructor_param_names, judge_by_class, meet_member, member, piece, pin_within_bound,
+    scheme_slots, shape_slots, substitute_parameters, under_pins,
 };
 use crate::values::{Chain, ConstructionRefused};
 
@@ -262,6 +267,43 @@ pub fn pinned(
     Some(types.signature_apply(scratch, signature, pins))
 }
 
+/// The bound of `signature`'s head parameter `label`: what every module fitting it solves the
+/// parameter under. `None` where `signature` is no signature naming `label` a head parameter.
+fn parameter_bound(
+    types: &Chain<'_, '_, '_, '_>,
+    signature: KType,
+    label: TypeSymbol,
+) -> Option<KType> {
+    let TypeNode::Signature { schema, .. } = types.node(signature) else {
+        return None;
+    };
+    match types.node(member(schema.parameters, label)?) {
+        TypeNode::Parameter { bound, .. } => Some(bound),
+        _ => unreachable!("a head parameter is a parameter node"),
+    }
+}
+
+/// The first of `pins` that is closed and lies outside the bound of the head parameter of
+/// `signature` it pins, a view's carrier read at the bound it was sealed under
+/// ([`pin_within_bound`]), with that pin and bound: an application no module fits. A pin over a
+/// variable is the call's solve to check.
+pub fn pin_outside_bound(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    signature: KType,
+    pins: &[(BinderSymbol, Parametric)],
+) -> Option<(BinderSymbol, KType, KType)> {
+    pins.iter().find_map(|(name, pin)| {
+        let BinderSymbol::Type(label) = name else {
+            return None;
+        };
+        let closed = types.concrete(*pin)?;
+        let within = pin_within_bound(types, scratch, signature, *label, *pin)?;
+        let bound = parameter_bound(types, signature, *label)?;
+        (!within).then_some((*name, closed, bound))
+    })
+}
+
 /// The code kind `kind` needing `names`: `None` where `kind` is no code kind below `Code`.
 pub fn needing(
     types: &Chain<'_, '_, '_, '_>,
@@ -413,6 +455,98 @@ fn value_unread(
             Declared::Unread
         ),
     }
+}
+
+/// The type member `label` the closed module type `module` reads where it is fit through the
+/// closed `through`: where `through` — a signature, an application of one, or a meet with such a
+/// part — names `label` a head parameter, the member piece the lattice's solve pins
+/// ([`piece`]), which over a meet is the one type at which `module` fits every part declaring
+/// it; otherwise the module's own member ([`own_member`]). Over a union of modules, the union of
+/// each one's. `None` where the module does not fit or has no such member. The empty signature as
+/// `through` reads the module's own member.
+pub fn path_through(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    module: KType,
+    label: TypeSymbol,
+    through: KType,
+) -> Option<KType> {
+    if names_parameter(types, through, label) {
+        return piece(types, scratch, module, PieceStep::Member { through, label });
+    }
+    if let TypeNode::Union { members } = types.node(module) {
+        let mut each = BumpVec::with_capacity_in(members.len(), scratch);
+        for held in members.iter() {
+            each.push(own_member(types, scratch, held, label)?);
+        }
+        return Some(types.union_of(scratch, &each));
+    }
+    own_member(types, scratch, module, label)
+}
+
+/// Pin each piece variable of `group` in `solution`, a closed solution in group order, to the
+/// piece of its base's entry, as the lattice's solve pins it ([`piece`]). The solution is a
+/// selected call's, and selection admits a call only where each piece exists.
+pub fn pin_pieces(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    group: Group<'_>,
+    solution: &mut [KType],
+) {
+    for variable in 0..solution.len() {
+        let Some((of, step)) = group.piece_of(variable) else {
+            continue;
+        };
+        solution[variable] = piece(types, scratch, solution[of], step)
+            .expect("a selected call's solution has each piece");
+    }
+}
+
+/// The type member `label` the closed `module`, a signature, an application of one or a meet of
+/// such, declares itself: the pin, where it is an application pinning `label`, else its manifest
+/// member, read under the application's pins ([`under_pins`]); over a meet, the one type its parts
+/// fix it at, as the lattice reads a meet's member ([`meet_member`]). `None` where it declares no
+/// such member at a closed type, or a meet's parts fix it at none.
+fn own_member(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    module: KType,
+    label: TypeSymbol,
+) -> Option<KType> {
+    if let Some(member) = meet_member(types, scratch, module, label, &mut |a, b| a == b) {
+        return match member {
+            MeetMember::Declared { fixed, .. } => fixed,
+            _ => None,
+        };
+    }
+    let (signature, pins) = match types.node(module) {
+        TypeNode::SignatureApply { signature, pins } => (signature, Some(pins)),
+        _ => (module, None),
+    };
+    if let Some(pin) = pins.and_then(|pins| pins.get(BinderSymbol::Type(label).symbol())) {
+        return Some(pin);
+    }
+    let TypeNode::Signature { schema, .. } = types.node(signature) else {
+        return None;
+    };
+    let fixed = member(schema.manifest_members, label)?;
+    let mut held = BumpVec::new_in(scratch);
+    held.extend(pins.iter().flat_map(|pins| pins.iter()));
+    types.concrete(under_pins(types, scratch, signature, &held, fixed).0)
+}
+
+/// Whether the closed `through`, a signature or an application of one, names `label` a head
+/// parameter, pinned or open; a meet, where some part does.
+fn names_parameter(types: &Chain<'_, '_, '_, '_>, through: KType, label: TypeSymbol) -> bool {
+    if let TypeNode::SignatureMeet { members } = types.node(through) {
+        return (members.iter()).any(|part| names_parameter(types, part, label));
+    }
+    let signature = match types.node(through) {
+        TypeNode::SignatureApply { signature, .. } => signature,
+        _ => through,
+    };
+    matches!(types.node(signature), TypeNode::Signature { schema, .. }
+        if member(schema.parameters, label).is_some())
 }
 
 /// What every module under the closed `signature` declares its value member `name` at, a scheme

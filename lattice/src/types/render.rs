@@ -11,13 +11,11 @@
 
 use std::fmt::Write as _;
 
-use crate::symbols::{
-    BinderSymbol, KeywordSymbol, Symbol, SymbolDisplay, SymbolInterner, TypeSymbol,
-};
+use crate::symbols::{BinderSymbol, KeywordSymbol, Symbol, SymbolDisplay, SymbolInterner};
 
 use super::chain::TypeChain;
 use super::handle::{DeclaredType, Handle, KType, MODULE_NAME, Parametric, TypeHandle, leaf_name};
-use super::node::{Group, Step, TypeNode};
+use super::node::{Binding, Group, PieceStep, Step, TypeNode};
 use super::operators::{FoldDirection, ReductionMode};
 use super::record::Record;
 use super::run::Elements;
@@ -44,7 +42,7 @@ struct NameIn<'x, 'run, H> {
     kt: Linked<'run>,
     types: &'x TypeChain<'run, H>,
     symbols: &'x SymbolInterner,
-    binder: &'x [TypeSymbol],
+    binder: Group<'x>,
 }
 
 impl<'run, H: Habitat<'run>> std::fmt::Display for NameIn<'_, 'run, H> {
@@ -81,7 +79,7 @@ fn write_name_in<'run>(
     f: &mut std::fmt::Formatter<'_>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
-    binder: &[TypeSymbol],
+    binder: Group<'_>,
 ) -> std::fmt::Result {
     let node = kt.view();
     match &node {
@@ -164,8 +162,12 @@ fn write_name_in<'run>(
         // A quantified position renders as the name its enclosing scheme bound it to. The
         // placeholder is diagnostic-only: a bare leaf outside a scheme is unreachable from any
         // spelling, since the only doors that mint one are the two scheme doors.
-        TypeNode::Quantified { index, .. } => match binder.get(*index) {
-            Some(name) => write!(f, "{}", display_symbol(name.symbol(), symbols)),
+        // A piece variable renders as its piece over its base's name.
+        TypeNode::Quantified { index, .. } => match binder.names.get(*index) {
+            Some(name) => match binder.piece_of(*index) {
+                Some((of, step)) => write_piece(f, binder, of, step, symbols),
+                None => write!(f, "{}", display_symbol(name.symbol(), symbols)),
+            },
             None => write!(f, "<quantified {index}>"),
         },
         TypeNode::DeferredReturn(surface) => surface.write_surface(f, symbols),
@@ -285,8 +287,36 @@ pub struct TypeNameDisplay<'r, 'run, H> {
 
 impl<'run, H: Habitat<'run>> std::fmt::Display for TypeNameDisplay<'_, 'run, H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write_name_in(self.ktype, f, self.types, self.symbols, &[])
+        write_name_in(self.ktype, f, self.types, self.symbols, Group::EMPTY)
     }
+}
+
+/// A piece variable's spelling: its step over its base's name in `group`, `(FIELD size OF Elt)`
+/// as a projection's, or `(MEMBER Carrier OF Outer)`.
+fn write_piece(
+    f: &mut std::fmt::Formatter<'_>,
+    group: Group<'_>,
+    of: usize,
+    step: PieceStep,
+    symbols: &SymbolInterner,
+) -> std::fmt::Result {
+    let base = group.names.get(of).map(|name| name.symbol());
+    let base = |f: &mut std::fmt::Formatter<'_>| match base {
+        Some(base) => write!(f, "{})", display_symbol(base, symbols)),
+        None => write!(f, "<quantified {of}>)"),
+    };
+    match step {
+        PieceStep::Step(Step::Field(name)) => {
+            write!(f, "(FIELD {} OF ", display_symbol(name.symbol(), symbols))?
+        }
+        PieceStep::Step(Step::Element) => f.write_str("(ELEMENT OF ")?,
+        PieceStep::Step(Step::Key) => f.write_str("(KEY OF ")?,
+        PieceStep::Step(Step::Value) => f.write_str("(VALUE OF ")?,
+        PieceStep::Member { label, .. } => {
+            write!(f, "(MEMBER {} OF ", display_symbol(label.symbol(), symbols))?
+        }
+    }
+    base(f)
 }
 
 /// `(ELEMENT OF base)`: the spelling of `base`'s `step` piece. A projection is render-only: no
@@ -297,7 +327,7 @@ fn write_projection<'run>(
     f: &mut std::fmt::Formatter<'_>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
-    binder: &[TypeSymbol],
+    binder: Group<'_>,
 ) -> std::fmt::Result {
     match step {
         Step::Field(name) => write!(f, "(FIELD {} OF ", display_symbol(name.symbol(), symbols))?,
@@ -319,7 +349,14 @@ pub struct ProjectionDisplay<'r, 'run, H> {
 
 impl<'run, H: Habitat<'run>> std::fmt::Display for ProjectionDisplay<'_, 'run, H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write_projection(self.base, self.step, f, self.types, self.symbols, &[])
+        write_projection(
+            self.base,
+            self.step,
+            f,
+            self.types,
+            self.symbols,
+            Group::EMPTY,
+        )
     }
 }
 
@@ -383,7 +420,7 @@ fn write_function<'run>(
     ret: Linked<'run>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
-    binder: &[TypeSymbol],
+    binder: Group<'_>,
 ) -> std::fmt::Result {
     // A variable a parameter binds is written as that parameter's label.
     let mut sorted: Vec<BinderSymbol> = params.iter().map(|(name, _)| name).collect();
@@ -391,7 +428,7 @@ fn write_function<'run>(
     let mut renamed = group.names.to_vec();
     for (variable, name) in renamed.iter_mut().enumerate() {
         if let Some(BinderSymbol::Type(label)) = group
-            .binding_of(variable)
+            .named_by(variable)
             .and_then(|slot| sorted.get(usize::from(slot)))
         {
             *name = *label;
@@ -404,7 +441,7 @@ fn write_function<'run>(
     let inner = if group.names.is_empty() {
         binder
     } else {
-        group.names
+        group
     };
     f.write_str(":(FN ")?;
     write_quantifier_group(f, group, types, symbols)?;
@@ -421,7 +458,7 @@ fn write_shape<'run>(
     kt: Linked<'run>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
-    binder: &[TypeSymbol],
+    binder: Group<'_>,
 ) -> std::fmt::Result {
     f.write_str(":(EXPR ")?;
     let shape = Shape::of(kt).expect("a shape or a shape scheme");
@@ -455,7 +492,7 @@ fn write_param_record<'run>(
     params: Record<'run, Linked<'run>>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
-    binder: &[TypeSymbol],
+    binder: Group<'_>,
 ) -> std::fmt::Result {
     for (index, (key, kt)) in params.iter().enumerate() {
         if index > 0 {
@@ -483,15 +520,14 @@ fn write_shape_surface<'run>(
     shape: Shape<'run>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
-    binder: &[TypeSymbol],
+    binder: Group<'_>,
 ) -> std::fmt::Result {
-    let quantifiers = shape.quantifiers;
-    let inner = if quantifiers.is_empty() {
+    let group = shape.group();
+    let inner = if group.names.is_empty() {
         binder
     } else {
-        quantifiers
+        group
     };
-    let group = shape.group();
     write_quantifier_group(f, group, types, symbols)?;
     write_shape_head(
         f,
@@ -518,7 +554,7 @@ fn write_quantifier_group<'ty>(
     symbols: &SymbolInterner,
 ) -> std::fmt::Result {
     let (quantifiers, bounds) = (group.names, group.bounds);
-    let listed = |index: &usize| group.binding_of(*index).is_none();
+    let listed = |index: &usize| group.binding_of(*index) == Binding::Solved;
     if !(0..quantifiers.len()).any(|index| listed(&index)) {
         return Ok(());
     }
@@ -535,7 +571,13 @@ fn write_quantifier_group<'ty>(
         write!(f, "{}", display_symbol(name.symbol(), symbols))?;
         if bounded {
             f.write_str(": ")?;
-            write_name_in(types.enter(bound_of(index).raw()), f, types, symbols, &[])?;
+            write_name_in(
+                types.enter(bound_of(index).raw()),
+                f,
+                types,
+                symbols,
+                Group::EMPTY,
+            )?;
         }
     }
     f.write_str(if bounded { "} " } else { "] " })
@@ -552,7 +594,7 @@ fn write_shape_head<'run>(
     group: Group<'_>,
     types: &TypeChain<'run, impl Habitat<'run>>,
     symbols: &SymbolInterner,
-    binder: &[TypeSymbol],
+    binder: Group<'_>,
 ) -> std::fmt::Result {
     f.write_str("#(")?;
     let ranked = !classes.is_written_order();
@@ -721,7 +763,7 @@ struct ShapeSurface<'r, 'run, H> {
 
 impl<'run, H: Habitat<'run>> std::fmt::Display for ShapeSurface<'_, 'run, H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write_shape_surface(f, self.shape, self.types, self.symbols, &[])
+        write_shape_surface(f, self.shape, self.types, self.symbols, Group::EMPTY)
     }
 }
 
@@ -943,6 +985,16 @@ pub fn render_fits_failure<'ty>(
         FitsFailure::Unsolved { parameter } => format!(
             "what the module offers solves parameter `{}` to no type",
             render_symbol(parameter.symbol(), symbols)
+        ),
+        FitsFailure::PinOutsideBound {
+            parameter,
+            pin,
+            bound,
+        } => format!(
+            "the pin of `{}`, `{}`, does not lie within its bound `{}`",
+            render_symbol(parameter.symbol(), symbols),
+            show((*pin).into()),
+            show((*bound).into())
         ),
         FitsFailure::SelfSignature { expected } => format!(
             "only the module whose own signature is `{}` fits it",

@@ -413,15 +413,13 @@ fn pins<'x>(
     named: &[Option<KType>],
 ) -> &'x [Option<KType>] {
     let group = shape.view(types).group;
-    if group.binding.iter().all(Option::is_none) {
+    if (0..group.binding.len()).all(|variable| group.named_by(variable).is_none()) {
         return &[];
     }
-    scratch.alloc_slice_fill_iter(
-        group
-            .binding
-            .iter()
-            .map(|slot| slot.and_then(|slot| named.get(usize::from(slot)).copied().flatten())),
-    )
+    scratch.alloc_slice_fill_iter((0..group.binding.len()).map(|variable| {
+        let slot = group.named_by(variable)?;
+        named.get(usize::from(slot)).copied().flatten()
+    }))
 }
 
 /// The points law's check: whether the solution the load's points give is what admitting `shape`

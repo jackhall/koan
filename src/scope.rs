@@ -64,8 +64,12 @@ pub(crate) mod tests;
 
 pub(crate) use relay::relaid_error;
 pub(crate) use shape::IMPLICIT;
-pub(crate) use signature::{pair_label, read_type_parameters, signature_run, traced_quote};
-pub(crate) use spelling::{PathSpelling, SpelledRoot, path_spelling, tag_projection};
+pub(crate) use signature::{
+    pair_label, read_head_reads, read_type_parameters, signature_run, traced_quote,
+};
+pub(crate) use spelling::{
+    PathSpelling, SpelledRoot, path_spelling, tag_projection, type_of_operand, value_chain_root,
+};
 
 pub use crate::type_lattice::DerivedId;
 pub use activation::{Activation, ActivationView, Reading};
@@ -92,9 +96,9 @@ pub use groups::{BuiltinGroup, GroupFrame, is_equal, is_equality, is_unequal};
 pub use header::{HalfHeader, RegionHeader};
 pub use heads::{
     applied, applied_union, applied_variant, bare_family, closed_variant, constructed_upper,
-    declared_field, declared_member, declared_variant, head_params, judge_signed, needing, pinned,
-    shown_view, signature_outside, tag_union, unbuilt, variant_label, variant_named, variants,
-    view_signature,
+    declared_field, declared_member, declared_variant, head_params, judge_signed, needing,
+    path_through, pin_outside_bound, pin_pieces, pinned, shown_view, signature_outside, tag_union,
+    unbuilt, variant_label, variant_named, variants, view_signature,
 };
 pub use keyed::{Keyed, KeyedEntry};
 pub use nominal::{Handed, Nominals, Schema, Showing, sealed_nominals};
@@ -121,8 +125,8 @@ pub use rule::STORED_RUNS;
 pub use runs::{GuardKind, Run, first_ranked, guard_outranks, never_runs, solve_read, winner};
 pub use shape::{
     Arm, BodyShape, BuiltinIndex, Candidate, CandidateList, CaptureChain, CaptureSlot,
-    CaptureSource, CaptureSpec, Component, ComponentIndex, Coordinate, Guard, Lands, Listed,
-    ListedMember, Located, Mention, MentionClass, NeverSatisfied, Offer, PathId, Position,
+    CaptureSource, CaptureSpec, Component, ComponentIndex, Coordinate, Guard, HeadReadSlot, Lands,
+    Listed, ListedMember, Located, Mention, MentionClass, NeverSatisfied, Offer, PathId, Position,
     QuotedPart, Ranking, Registration, Repeated, Scalar, Segment, ShapeError, ShapeKind, Shown,
     Site, Sites, Slot, SpelledPath, SurfacedHead, Target, TopLevel, TypeExpression, Unit,
     UnitHolds, UnitIndex, UnitWork, ViewRefused, Which, arm_refused, each_part, follow, in_body_of,

@@ -114,12 +114,15 @@ second walk can drift from it.
 not identity, and equal types have equal handles: comparing two types is
 comparing two integers, with no structural fallback. So every canonical shape is part of identity — a union is flat,
 deduplicated and holds no member under another; a record type's digest ignores
-field order; a quantifier group is numbered by position, so two alpha-variants
-are one node; a union of the three family tops is `Any`.
+field order; a quantifier group is numbered by position, and a piece
+variable's base renumbered with it, so two alpha-variants are one node; a
+union of the three family tops is `Any`.
 
 **What rests on it.** Handle equality stands for type equality everywhere: the
 verdict table's key, a repeated-guard check, a manifest member, a pinned
-application, an overload set's deduplication, and antisymmetry itself.
+application, an overload set's deduplication, and antisymmetry itself. A
+piece variable's base is read by its index, so the solve also rests on the
+index naming the base in group order.
 
 **What breaks.** A door that interns a non-canonical node makes a second handle
 for a type that already has one.
@@ -134,11 +137,20 @@ for a type that already has one.
 - A group numbered by declaration order instead of first occurrence makes
   `FOR ALL #[Left Right] :{x :Right, y :Left}` and its renaming two types,
   which fit each other and share no handle.
+- A piece's base left at the index its declaration gave it, while the door
+  numbers the group by first occurrence, makes
+  `FOR ALL #{Elt: :{size :Number}, Key: Any}` and
+  `FOR ALL #{Key: Any, Elt: :{size :Number}}` over
+  `#(SIZE n :(Elt.size) OF x :Elt AND k :Key)` two types, since the two
+  declare `Elt` at different indices. They fit each other and share no handle,
+  and in at least one of them the stored index, read in group order, names a
+  variable other than `Elt`, so the piece is read off the wrong base.
 
 **What enforces it.** Every composite is built through the chain's doors,
 which canonicalize before they digest. `equal_content_interns_once`,
 `union_of_is_canonical`, `a_union_holding_the_three_family_tops_is_any`,
-`a_projection_is_canonical` and the two fixed-point laws over shapes and function types state it;
+`a_projection_is_canonical`, `alpha_variants_with_a_renumbered_base_intern_once`
+and the two fixed-point laws over shapes and function types state it;
 `a_handles_flags_are_not_its_identity` states that a handle's two flags never
 reach its equality, hash or order, and `a_handles_flags_are_true` that each
 names what its node is; [tests/golden.rs](tests/golden.rs) pins the builtin
@@ -237,13 +249,26 @@ was declared first and drop the other's registration; a union canonicalized by
 `Counter`. Were `Counter`'s own `Carrier` read at its bound, `Counter` would
 fit `#[(VAL zero :Number)]`, while the view, whose carrier lies under `Any`
 alone, does not: a module passed as a `Counter` would reach a slot its own
-signature refuses. So a bound is read only where an asked head parameter's
-bound is checked, for a carrier and an offered unknown alike — and there as
-the upper end of an interval, by variance. Were the carrier read as its bound
+signature refuses. So a bound is read only where a type is checked against an
+asked head parameter's bound — a solved parameter, an asked application's pin
+and a pin a solve reaches, through one door — for a carrier and an offered
+unknown alike, and there as the upper end of an interval, by variance. Were the carrier read as its bound
 at a contravariant position too, a view offering `k :(FN (x :Carrier) -> Null)`
 would fit a signature asking `k` at `(FN (x :Number) -> Null)`, and a caller
 holding it as that signature would pass a bare `5` to a function that accepts
 only values sealed under the view.
+
+**What breaks when a pin's bound is not read.** Under `Carrier: Number`, no
+module fits `Counter WITH {Carrier = (Number | Str)}`: every module fitting
+`Counter` has a `Carrier` within `Number`. Let *fits* compare members alone,
+and a module whose `zero` is `0` fits it, so a function over that application
+is handed a module whose `Carrier` its own signature says is a `Number`, and
+reads it as `Number | Str`. Let the solve admit a pin by its occurrence alone,
+and a call by name over `:{m :Counter, x :(m.Carrier)}` admits
+`{m = ints, x = "s"}`, solving `Carrier` past its bound. So *fits* refuses an
+asked pin outside its bound unless the offered side pins the parameter alike,
+which keeps it reflexive, and the solve checks each pin it admitted over a
+variable once every variable has its answer.
 
 **What enforces it.** `fits_is_reflexive`, `fits_is_transitive`,
 `fits_is_transitive_through_a_bounded_head_parameter`,
@@ -251,12 +276,23 @@ only values sealed under the view.
 `fits_is_transitive_through_an_uninhabited_slot`,
 `fits_is_transitive_through_a_scheme_to_an_uninhabited_slot`,
 `fits_contains_the_order`,
-`fits_bounds_the_signature_meet`, and, for
+`fits_bounds_the_signature_meet`,
+`a_pin_outside_its_bound_fits_by_the_order_alone`,
+`a_pin_at_a_carrier_reads_the_bound_it_was_sealed_under`, and, for
 [`instance_under`](relations.md#quantified-binders),
 `an_instance_exists_where_its_scheme_fits`,
-`an_instance_fits_the_type_it_is_wanted_at` and, over a wanted type naming
-lexical variables bound as a run binds them,
-`an_instance_over_lexical_variables_holds_at_every_binding`. The typed handles keep a scheme out of every
+`an_instance_fits_the_type_it_is_wanted_at`,
+`a_call_by_name_solves_as_an_instance_is_taken`, which ties a call by name to
+it, and, over a wanted type naming lexical variables bound as a run binds
+them, `an_instance_over_lexical_variables_holds_at_every_binding`. Their generators,
+and those of the specificity laws ranking rests on,
+`specificity_flips_when_its_arguments_swap` and
+`a_shape_below_another_admits_what_it_admits`, draw schemes whose groups hold
+piece variables, function schemes' and shapes' alike, since *fits*' clause
+for two shapes and the ranking pin a piece at its base's class
+([priority classes](solving.md#priority-classes)) and its clause for two
+function types, with `instance_under`, pins one off its base's solution
+([quantified binders](relations.md#quantified-binders)). The typed handles keep a scheme out of every
 construction: the order, `join` and `meet` take `KType`s.
 
 ## A solve does not depend on the order of its slots
@@ -266,11 +302,21 @@ collects every contribution to a variable before it solves any. Each variable
 is solved to a pair — the join of its lower contributions and the meet of its
 upper ones with its bound — and the solve fails only where that pair denotes
 no type. A call takes the pair's **least instance**; a relation asks only that
-the pair denote some type.
+the pair denote some type. A
+[piece variable](solving.md#a-piece-of-another-variable) is solved to the
+piece of its base's solution, and no slot typed at it solves it, so a slot
+typed at a piece admits the same calls written before its base's slot as
+after it, but for the one case below where a union mentions the piece.
 
 **What rests on it.** A call by name, whose argument record has no order;
 *fits*' instantiation clause; a static solve, whose intervals must hold every
-binding a call can reach.
+binding a call can reach. A head reading a piece of its own `FOR ALL` name
+writes its slots in the order its sentence reads, so
+`SIZE n :(Elt.size) OF x :Elt` reads the piece before its base, and its body
+reads the piece off its base's lexical variable
+([a head reading its parameters](../../../src/elaborate/README.md#a-head-reading-its-parameters)),
+which a call's instance, writing in the piece variable's solution, must agree
+with.
 
 **What breaks.** Bind a variable to the first argument that reaches it, and
 `FOR ALL #[Elt] :{x :Elt, y :Elt} -> Elt` over `{x = 1, y = "s"}` binds `Elt`
@@ -295,6 +341,28 @@ specific that one argument both admits each keep theirs as well
 ([solving](solving.md#the-unifier-collects-it-does-not-bind)), so no union,
 inside a pin or out, is refused for the order its members are stored in.
 
+Where a slot typed at pieces alone is written, before its base's slot or
+after, is another order the solve must not read. Let the first class typed at a piece
+solve it, as it solves any variable. Under
+`EXPR FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) OF x :Elt) -> :(Elt.size) = #(x.size)`,
+`SIZE 5 OF {size = "s"}` solves the piece to `Number` and `Elt` to
+`{size :Str}`: the call's instance returns `Number`, and the body returns
+`"s"`. Check the base's piece against that solution, and the answer depends
+on which slot is written first: under
+`FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) AND m :(Elt.size) OF x :Elt)`,
+`SIZE [1] AND [] OF {size = [1, 2]}` is admitted, while
+`SIZE [] AND [1] OF {size = [1, 2]}`, which swaps only the arguments of `n`
+and `m`, is refused, since `[]` solves the piece to `LIST OF Never`, under
+which `[1]` does not lie. So no class solves a piece: each is pinned off its
+base when the base's class fixes it, and every slot typed at it is admitted
+against the pin, wherever it is written
+([priority classes](solving.md#priority-classes)). Both calls over `n` and
+`m` then admit, and `SIZE 5 OF {size = "s"}` does not, since the piece is
+`Str`. A slot typed at both a piece and another variable solves that other
+variable in its own class, as any slot does, so its place counts as any
+solving slot's does; a union in it that mentions the piece can make the walk
+miss an admission, never admit a wrong one.
+
 A static solve over lexical variables is taken as the call's own only where the
 collector reports it
 [reproducible](solving.md#the-unifier-collects-it-does-not-bind): binding each
@@ -315,8 +383,16 @@ run fails.
 `a_conditional_solve_commutes_with_binding`,
 `a_solve_over_a_carried_lexical_variable_contributes_its_projection`,
 `a_pin_over_a_variable_solves_it_at_the_fit`,
-`a_union_admits_alike_in_any_order` and
-`a_carried_union_solves_alike_in_either_interning_order`.
+`a_pin_over_a_variable_admits_every_type_its_fit_does`,
+`a_union_admits_alike_in_any_order`,
+`a_carried_union_solves_alike_in_either_interning_order`,
+`a_piece_variable_solves_to_the_piece_of_its_base`, which reads each piece's
+solution off its base's,
+`a_meet_piece_is_the_least_type_its_base_fits_every_part_at` and
+`a_meet_piece_survives_below_its_base_and_shrinks`, which read a member piece
+through a meet, and `a_piece_slot_admits_as_it_does_after_its_base`,
+which moves a slot typed at pieces alone to just after its base's slot, in its
+base's class or a later one, and compares what the two shapes admit and solve.
 
 ## A load-time verdict holds at every binding
 
@@ -365,6 +441,19 @@ ascription retypes without checking. Each is sound only if the verdict was.
   *never* a call that runs. A pin's two reads must agree for it to stay; read
   from above, a pin they disagree on drops, and read from below, the
   application is `Never`.
+- *A path through a meet a fitting module lacks the member of.* `odd`, whose
+  `zero` is `0` and `count` is `"c"`, fits
+  `(Counter WITH {Carrier = Number}) & Tally`, but at no one `Carrier`. A
+  body path `m.Carrier` over `m` declared at that meet is then a type at load
+  and nothing at that binding. So the load admits a path through a meet only
+  where every module fitting it has the member
+  ([paths](../../../src/elaborate/README.md#what-a-type-expression-is)), as
+  [`meet_member`](typed.rs) decides it off the meet's parts.
+- *A fit trusted over a meet a binding can lift.* `(Number | Str) & Lex` is
+  `Never` by the rigid rule, which fits any value slot; at `Lex := Any` it is
+  `Number | Str`, which does not fit `LIST OF Any`. So *fits* keeps each offer
+  of a value slot rather than such a meet
+  ([the solver's meet](relations.md#the-relations)).
 
 **What enforces it.** `a_carried_solution_lies_in_its_static_interval`,
 `a_verdict_holds_of_every_call_within_its_static_types`,
@@ -375,7 +464,23 @@ ascription retypes without checking. Each is sound only if the verdict was.
 `reading_through_bounds_brackets_every_instance`, which draw carried types within the
 static ones and bind each lexical variable as a run does; and
 `a_type_read_below_its_variables_fits_itself_read_above`, which reads one type,
-a nested binder included, at both ends of its variables as the judge does. Debug builds check
+a nested binder included, at both ends of its variables as the judge does; and
+`a_piece_slot_judges_as_it_does_after_its_base`, which moves a slot typed at
+pieces alone to just after its base's slot and judges the same static types,
+permuted alike, to the same verdict; `a_fit_holds_at_every_binding`, which
+binds both sides of a *fits* that holds over lexical variables; and
+`a_guaranteed_meet_member_is_total`, which draws a base and checks it has the
+piece through every meet it fits whose member `meet_member` calls guaranteed,
+that a meet with a part reading the member contravariantly or both ways is
+not called so, that a pin beside a manifest member over a parameter its part
+leaves open is called varying and a base may fit that meet with no piece, and
+that a closed manifest member beside a pin or a manifest member over an open
+parameter, and manifest members over open parameters alone, are called
+guaranteed, each fitted by a drawn base; and
+`a_disagreeing_meet_member_is_absent`, which checks that meets whose parts
+fix the member apart — two pins, and a pin beside a closed manifest member —
+are called so, each fitted by a drawn base, and that no drawn base has the
+piece through them. Debug builds check
 it on every run: a finished value's carried type lies within its node's static
 type, under its upper end alone where that type's lower end is an erasing type, and a call the load decided runs what selection over the full candidate
 list would.
@@ -409,10 +514,14 @@ stated up to equivalence. *Fits*' laws run over every generated type,
 parametric ones and schemes included (`arb_any`). Laws about the lattice's
 machinery — the unifier, ranking, substitution, interning — read their draws
 raw. The generators draw signatures over head parameters, applications pinning
-some of them and meets of two applications, and put carried unions under
+some of them and meets of two applications, plant pins over parameters read
+contravariantly, bounded or read by no member, and put carried unions under
 quantified positions, where a solve joins and meets; a drawn type re-laid with
 each union's members interned in the other order lets a law compare two
-storage orders. The interval and verdict
+storage orders. A drawn scheme's group holds piece variables, of every step
+kind a drawn bound guarantees — a field of a record type, an element of a
+list, a key or value of a dict, a type member through a signature — so the
+laws over *fits*, ranking and the verdicts read pieces too. The interval and verdict
 laws draw their carried types within the static ones, binding each lexical
 variable as a run does. Three laws hold the crossing doors over any generated
 type: an adopted type reads in a fresh branch at its source's digest, view,

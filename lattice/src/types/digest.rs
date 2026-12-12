@@ -34,7 +34,7 @@ use super::handle::{KType, Naming};
 use super::kind::KKind;
 #[cfg(any(test, feature = "generator"))]
 use super::node::TypeNode;
-use super::node::{ContentKey, DerivedId, NodeSchema, PathClass, Step};
+use super::node::{Binding, ContentKey, DerivedId, NodeSchema, PathClass, PieceStep, Step};
 use super::schema::{SigOrigin, SigSchema};
 use super::shape::{DeferredReturnSurface, DispatchTokenElement};
 
@@ -460,29 +460,33 @@ pub(super) fn shape_digest<'run, H: Naming<'run>>(
 }
 
 /// A scheme: its group's arity and each variable's bound in group order — never the names, so
-/// alpha-variants are one type — then its body's digest. A variable no position names carries its
-/// bound nowhere but here.
-pub(super) fn scheme_digest(
-    bounds: &[KType],
-    binding: &[Option<u16>],
-    body: TypeDigest,
-) -> TypeDigest {
+/// alpha-variants are one type — then each variable's binding, then its body's digest. A variable
+/// no position names carries its bound nowhere but here.
+pub(super) fn scheme_digest(bounds: &[KType], binding: &[Binding], body: TypeDigest) -> TypeDigest {
     let mut h = DigestHasher::new(TAG_SCHEME);
     h.count(bounds.len());
     for bound in bounds {
         h.digest(bound.digest());
     }
-    // A variable a slot binds is identity: the same body bound at another slot is another type. A
-    // group no slot binds hashes as it did before slots could bind, so its digest is unchanged.
-    let bound = binding.iter().flatten().count();
-    if bound > 0 {
-        h.count(bound);
-        for (variable, slot) in binding.iter().enumerate() {
-            if let Some(slot) = slot {
-                h.count(variable);
-                h.count(usize::from(*slot));
+    // A binding is identity: the same body bound at another slot, or with a variable a piece of
+    // another, is another type. A piece's base is a group index.
+    for variable in 0..bounds.len() {
+        match binding.get(variable).copied().unwrap_or(Binding::Solved) {
+            Binding::Solved => h.byte(0),
+            Binding::Names(slot) => h.byte(1).count(usize::from(slot)),
+            Binding::Piece { of, step } => {
+                h.byte(2).count(usize::from(of));
+                match step {
+                    PieceStep::Step(Step::Field(name)) => h.byte(0).symbol(name.symbol()),
+                    PieceStep::Step(Step::Element) => h.byte(1),
+                    PieceStep::Step(Step::Key) => h.byte(2),
+                    PieceStep::Step(Step::Value) => h.byte(3),
+                    PieceStep::Member { through, label } => {
+                        h.byte(4).digest(through.digest()).symbol(label.symbol())
+                    }
+                }
             }
-        }
+        };
     }
     h.digest(body).finish()
 }

@@ -22,11 +22,6 @@
 //! The reader records no mention and pushes no capture: it only reads names. The operand itself is
 //! walked as an ordinary eager argument by the mention pass.
 //!
-//! It also answers how a value name is bound to a quantified function ([`Quantified`]): a module
-//! body's member, read unmarked anywhere the load's walk instantiates it; a keyworded form's name
-//! or a surfaced member, read only at a call's head; or any other binding, the load's walk's to
-//! instantiate or refuse.
-//!
 //! See [README.md § Names that arrive at run time](../../README.md#names-that-arrive-at-run-time).
 
 use crate::memory::{BumpAllocator, BumpVec, collect, resident};
@@ -34,7 +29,7 @@ use crate::parse::BuiltinShapeId;
 use crate::parse::quantifier_entries;
 use crate::parse::{BinderSurface, BucketKeys, fn_def_binder_bucket, op_def_binder_bucket};
 use crate::parse::{BodyKind, DefinitionKind, Role};
-use crate::parse::{ExpressionPart, KEYWORDS, KExpression, KeyElement, Mark};
+use crate::parse::{ExpressionPart, KEYWORDS, KExpression, KeyElement};
 use crate::symbols::{BinderSymbol, KeywordSymbol, StaticName};
 use crate::type_lattice::DeclaredGroup;
 
@@ -43,7 +38,6 @@ use super::super::super::groups::{
 };
 use super::super::{Position, ShapeError, ShapeKind, Site, Slot, SurfacedHead, Which};
 use super::{Builder, body_of, quoted_body};
-use crate::scope::signature::reads_type_parameters;
 use crate::source::SourceRef;
 
 /// The meet connector, `&`, whose operands a header surfaces together.
@@ -56,8 +50,6 @@ static MEET: StaticName<KeywordSymbol> = crate::static_name!(KeywordSymbol, "&")
 pub(super) struct Surfaced<'x, 'graph> {
     pub names: BumpVec<'x, BinderSymbol>,
     pub groups: BumpVec<'x, &'graph DeclaredGroup<'graph>>,
-    /// The names among `names` bound to quantified functions, read only at the head of a call.
-    pub quantified: BumpVec<'x, BinderSymbol>,
     /// Each surfaced head, under each bucket key a definition with that head registers at.
     pub heads: BumpVec<'x, SurfacedKey<'graph>>,
     /// The draft level the block will be built at, which each head's places count hops from.
@@ -79,7 +71,6 @@ impl<'x, 'graph> Surfaced<'x, 'graph> {
         Surfaced {
             names: BumpVec::new_in(scratch),
             groups: BumpVec::new_in(scratch),
-            quantified: BumpVec::new_in(scratch),
             heads: BumpVec::new_in(scratch),
             body: 0,
         }
@@ -119,10 +110,8 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
                 site: self.site(level, operand),
             })?;
         // A name two operands of a meet both declare is surfaced once.
-        for names in [&mut out.names, &mut out.quantified] {
-            names.sort_unstable();
-            names.dedup();
-        }
+        out.names.sort_unstable();
+        out.names.dedup();
         Ok(())
     }
 
@@ -347,9 +336,6 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
                         return Err(());
                     };
                     out.names.push(BinderSymbol::Value(name));
-                    if role_part(line, Role::TypeExpression).is_some_and(quantified_type) {
-                        out.quantified.push(BinderSymbol::Value(name));
-                    }
                 }
                 Some(
                     BuiltinShapeId::GroupHeadFoldLeft
@@ -404,73 +390,6 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
         Ok(())
     }
 
-    /// How the value `name`, read through `mark` in the draft at `level` at `at`, is bound to a
-    /// quantified function: see [`Quantified`]. [`Builder::resolve`]'s walk, with nothing recorded:
-    /// a `$` name skips each local up to its code and reads outward from there, unmarked, and any
-    /// other name stops at its code, since a `\` name is what an `EVAL` offers, checked there.
-    pub(super) fn quantified(
-        &self,
-        level: usize,
-        name: BinderSymbol,
-        at: Position,
-        mark: Option<Mark>,
-    ) -> Quantified {
-        if !matches!(name, BinderSymbol::Value(_)) {
-            return Quantified::No;
-        }
-        let (mut level, mut at, mut mark) = (level, at, mark);
-        loop {
-            let draft = &self.chain[level];
-            let names = draft.channels();
-            if !mark.is_some_and(Mark::is_bound)
-                && let Some(index) = names.find(name)
-                && at.sees(names.get(index))
-            {
-                return match names.get(index).0.checked_sub(1) {
-                    Some(statement) => {
-                        let statement = draft.nodes[statement as usize].statement_spine();
-                        match statement.cache().builtin_shape().map(|shape| shape.id) {
-                            Some(BuiltinShapeId::CombinedQuantifiedExpression) => {
-                                Quantified::CallOnly
-                            }
-                            Some(BuiltinShapeId::CombinedExpression)
-                                if binds_own_variable(statement) =>
-                            {
-                                Quantified::CallOnly
-                            }
-                            _ if draft.kind == ShapeKind::Module
-                                && quantified_statement(statement) =>
-                            {
-                                Quantified::Member
-                            }
-                            _ => Quantified::No,
-                        }
-                    }
-                    None if draft.quantified.contains(&name) => Quantified::CallOnly,
-                    None => Quantified::No,
-                };
-            }
-            match (draft.named, draft.kind, mark) {
-                // A traced body's `$` name reads where its quote is written, and its `\` name
-                // outside it; an unmarked one stops at it.
-                (Some(written), _, Some(Mark::Written(_) | Mark::Filled(_))) => {
-                    (level, at, mark) = (written, self.chain[written].end(), None);
-                    continue;
-                }
-                (Some(_), _, Some(Mark::Built)) => mark = None,
-                (Some(_), _, None) => return Quantified::No,
-                (None, ShapeKind::Code, Some(Mark::Written(_) | Mark::Filled(_))) => mark = None,
-                (None, ShapeKind::Program | ShapeKind::Code, _) => return Quantified::No,
-                _ => {}
-            }
-            let Some(parent) = level.checked_sub(1) else {
-                return Quantified::No;
-            };
-            level = parent;
-            at = self.chain[level].boundary();
-        }
-    }
-
     /// The draft level, the position a read there takes, the slot `name` binds and the statement
     /// declaring it — [`Builder::resolve`]'s walk with nothing recorded. `None` for a builtin, a
     /// parameter (which declares no statement), a hole of a quote's code, and a name with no
@@ -503,8 +422,7 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
 }
 
 /// The names the body of a `MODULE` or `GROUP` binder binds, read through the very call the binders
-/// pass makes, so the two cannot drift, which of them are bound to quantified functions, and each
-/// definition's keys, the binder lying at `module`.
+/// pass makes, so the two cannot drift, and each definition's keys, the binder lying at `module`.
 fn body_binders<'graph>(
     statement: &KExpression<'graph>,
     module: (u32, Slot),
@@ -517,9 +435,6 @@ fn body_binders<'graph>(
         };
         if let Some(name) = plan.name {
             out.names.push(name);
-            if quantified_statement(line) {
-                out.quantified.push(name);
-            }
         }
         if let Some(keys) = plan.buckets {
             let definition = line.statement_spine();
@@ -549,98 +464,6 @@ fn push_keys<'graph>(
             which: Which::of(keys.count(), which),
             operator,
         });
-    }
-}
-
-/// How a value name is bound to a quantified function, which decides where it may be read.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Quantified {
-    /// Not quantified, or a plain `LET` of a quantified `FN` outside a module body: the load's walk
-    /// instantiates that binding or refuses it.
-    No,
-    /// A module body's plain `LET` of a quantified `FN`: read at the head of a call, or unmarked
-    /// where the load's walk instantiates it.
-    Member,
-    /// A keyworded form's name, or a quantified member a `USING … SCOPE` body surfaces: read only at
-    /// the head of a call.
-    CallOnly,
-}
-
-/// Whether `statement`'s value is a quantified function a keyworded form binds: a
-/// `LET … = FN EXPR FOR ALL …`, or a bare `EXPR FOR ALL …` definition.
-pub(super) fn quantified_value(statement: &KExpression<'_>) -> bool {
-    match statement.cache().builtin_shape().map(|shape| shape.id) {
-        Some(
-            BuiltinShapeId::CombinedQuantifiedExpression
-            | BuiltinShapeId::QuantifiedExpressionDefinition,
-        ) => true,
-        Some(BuiltinShapeId::CombinedExpression | BuiltinShapeId::ExpressionDefinition) => {
-            binds_own_variable(statement)
-        }
-        _ => false,
-    }
-}
-
-/// Whether `statement` binds a quantified function: a `LET` of a quantified `FN`, or a
-/// `LET … = FN EXPR FOR ALL …`, or either spelled without `FOR ALL` over a slot binding a variable.
-fn quantified_statement(statement: &KExpression<'_>) -> bool {
-    match statement.cache().builtin_shape().map(|shape| shape.id) {
-        Some(BuiltinShapeId::CombinedQuantifiedExpression) => true,
-        Some(BuiltinShapeId::CombinedExpression) => binds_own_variable(statement),
-        Some(BuiltinShapeId::LetValue) => role_part(statement, Role::Rhs).is_some_and(|rhs| {
-            written_as(rhs, BuiltinShapeId::QuantifiedLambda)
-                || form_node(rhs, BuiltinShapeId::Lambda).is_some_and(binds_own_variable)
-        }),
-        _ => false,
-    }
-}
-
-/// Whether a signature member's type part is a quantified function type or expression shape: one
-/// written with a `FOR ALL`, or one a slot of which binds a variable.
-fn quantified_type(part: &ExpressionPart<'_>) -> bool {
-    written_as(part, BuiltinShapeId::QuantifiedLambdaType)
-        || written_as(part, BuiltinShapeId::QuantifiedExpressionHead)
-        || form_node(part, BuiltinShapeId::LambdaType).is_some_and(binds_own_variable)
-        || form_node(part, BuiltinShapeId::ExpressionHead).is_some_and(binds_own_variable)
-}
-
-/// Whether the callable or callable type `node` declares has a slot binding a variable: a type
-/// parameter its signature's own types or its return read ([`reads_type_parameters`]), which makes
-/// it quantified as a `FOR ALL` does — decided by the head's syntax alone.
-pub(super) fn binds_own_variable(node: &KExpression<'_>) -> bool {
-    let (Some(signature), Some(ret)) = (
-        role_part(node, Role::Signature).or_else(|| role_part(node, Role::Head)),
-        role_part(node, Role::TypeExpression),
-    ) else {
-        return false;
-    };
-    reads_type_parameters(signature, ret)
-}
-
-/// `part`, through one-part wrappers and a sigil, where it is a node of the form `id`.
-fn form_node<'n, 'g>(
-    part: &'n ExpressionPart<'g>,
-    id: BuiltinShapeId,
-) -> Option<&'n KExpression<'g>> {
-    let (ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node)) = part else {
-        return None;
-    };
-    match (node.cache().builtin_shape(), node.parts) {
-        (Some(form), _) => (form.id == id).then_some(node),
-        (None, [only]) => form_node(&only.value, id),
-        _ => None,
-    }
-}
-
-/// Whether `part`, through one-part wrappers and a sigil, is a node of the form `id`.
-fn written_as(part: &ExpressionPart<'_>, id: BuiltinShapeId) -> bool {
-    let (ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node)) = part else {
-        return false;
-    };
-    match (node.cache().builtin_shape(), node.parts) {
-        (Some(form), _) => form.id == id,
-        (None, [only]) => written_as(&only.value, id),
-        _ => false,
     }
 }
 

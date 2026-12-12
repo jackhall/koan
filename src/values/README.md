@@ -197,9 +197,11 @@ fields; only a container fills.
 type tier and walks nothing. It answers a
 [`DeclaredType`](../../lattice/src/types/identity.md#typed-handles): a concrete `KType`
 for every value but a quantified callable, which answers its `Scheme`. A
-quantified callable is read only at the head of a call or as a `MODULE` or
-`GROUP` member's binding, and the load makes every other read of one an instance with a concrete
-type ([resolution](../scope/README.md#resolution)), so every other reader —
+quantified callable is read only at the head of a call or as the binding of a
+binder that keeps its scheme, and the load makes every other read of one an
+instance with a concrete type
+([where a quantified callable is read](../dispatch/README.md#static-types)), so
+every other reader —
 a container's type, a construction, a diagnostic — takes
 `Value::concrete_ktype`, which names that rule where it narrows. A key's
 candidates — the functions a `USING` hole or an `EVAL` offer gathers at one

@@ -81,3 +81,13 @@ as surprises, not scheduled.
   would read the callee's return too, and must still refuse
   `(LIST OF Number)` into `(LIST OF (Number | Str)) | Null`, whose elements a
   retype re-stamps.
+- **How a head parameter occurs is walked again at every read.** How a
+  signature's head parameter occurs in its members — only covariantly, only
+  contravariantly, or both — is a fact of the signature alone, but
+  `parameter_occurs` ([`sig_relations.rs`](../../lattice/src/types/sig_relations.rs))
+  computes it by walking every value slot, keyworded member, manifest member
+  and other parameter's bound. The unifier asks it on every open pin's
+  admission, at the load and at every call a run admits; an interval's reading
+  of a pin asks it again, and so does the load's classification of a path read
+  through a meet. Recorded on the signature node when it is interned, it would
+  be one read.

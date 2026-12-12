@@ -66,8 +66,8 @@ pub use members::{
     type_members, value_count,
 };
 pub use module::{module_signature, module_signing, self_signature};
-pub use paths::{declared_through, path_binding};
-pub use reads::{Reads, TypeAt};
+pub use paths::{declared_through, lacks_through, path_binding, unsure_through};
+pub use reads::{Reads, TypeAt, ValueAt};
 pub use unit::{
     Reader, Repeats, Signatures, Stop, Tools, TypeContext, callable, declarations, expression,
     guards, named, own_levels, registration,

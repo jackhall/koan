@@ -513,4 +513,7 @@ pub trait Store<'o> {
     fn write(&self, unit: UnitId, record: UnitRecord<'o>);
 
     fn write_close(&self, body: Segment, closing: &'o Closing<'o>, frontier: Frontier<'o>);
+
+    /// The door its walk records texts through: the render names an elaboration mints.
+    fn spellings(&self) -> super::Spellings<'_>;
 }

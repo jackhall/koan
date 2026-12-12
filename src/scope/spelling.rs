@@ -10,11 +10,17 @@
 //! `Shape.Sized.Some`, `m.Mb.Some`. The shape builder records the owner of one heading a
 //! construction, and the load reads the union the construction is reached through off it.
 //!
+//! `TYPE OF x` reads the type of a value: its operand is a value name or a chain of member reads
+//! rooted at one ([`type_of_operand`], [`value_chain_root`]).
+//!
 //! [`BodyShape::path_spellings`]: super::BodyShape::path_spellings
 
 use crate::memory::{BumpAllocator, BumpVec};
-use crate::parse::{BuiltinShapeId, ExpressionPart, KExpression};
-use crate::symbols::{TypeSymbol, ValueSymbol};
+use crate::parse::{BuiltinShapeId, ExpressionPart, KEYWORDS, KExpression};
+use crate::symbols::{KeywordSymbol, StaticName, TypeSymbol, ValueSymbol};
+
+/// The `OF` of `TYPE OF x`.
+static OF: StaticName<KeywordSymbol> = crate::static_name!(KeywordSymbol, "OF");
 
 /// A path's spelling: its root, the value members read from it in written order, and its label.
 pub(crate) struct PathSpelling<'graph, 'x> {
@@ -92,6 +98,43 @@ pub(crate) fn tag_projection<'graph>(
                 _ => None,
             }
         }
+        _ => None,
+    }
+}
+
+/// `node` as `TYPE OF <operand>` by its tokens alone: its operand part. `None` for any other node.
+pub(crate) fn type_of_operand<'graph>(
+    node: &KExpression<'graph>,
+) -> Option<&'graph ExpressionPart<'graph>> {
+    let keyword = |part: &ExpressionPart<'_>, expected: &StaticName<KeywordSymbol>| matches!(part, ExpressionPart::Keyword(symbol) if *symbol == expected.symbol());
+    match node.parts {
+        [head, of, operand]
+            if node.cache().builtin_shape().is_none()
+                && keyword(&head.value, &KEYWORDS.type_)
+                && keyword(&of.value, &OF) =>
+        {
+            Some(&operand.value)
+        }
+        _ => None,
+    }
+}
+
+/// The value name `part` is, or the name the chain of value member reads `part` is roots at, beside
+/// whether `part` is that name alone: `(elem, true)` for `elem`, `(elem, false)` for
+/// `elem.inner`. `None` for any other part.
+pub(crate) fn value_chain_root(part: &ExpressionPart<'_>) -> Option<(ValueSymbol, bool)> {
+    match part {
+        ExpressionPart::Identifier(name) => Some((*name, true)),
+        ExpressionPart::Expression(node) => match (node.cache().builtin_shape(), node.parts) {
+            (Some(form), [_, owner, label])
+                if form.id == BuiltinShapeId::Attribute
+                    && matches!(label.value, ExpressionPart::Identifier(_)) =>
+            {
+                value_chain_root(&owner.value).map(|(root, _)| (root, false))
+            }
+            (None, [only]) => value_chain_root(&only.value),
+            _ => None,
+        },
         _ => None,
     }
 }

@@ -991,120 +991,6 @@ fn a_lambdas_body_is_found_by_its_forms_body_site() {
     });
 }
 
-const PICK: &str = "LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))";
-
-/// A keyworded form's name and a surfaced quantified member are read only at the head of a call; a
-/// module body's quantified member is read unmarked anywhere, the load's walk instantiating it, and
-/// any other quantified binding is the load's walk's to instantiate or refuse.
-#[test]
-fn a_call_only_quantified_function_is_read_only_at_the_head_of_a_call() {
-    let module = "MODULE m = (LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))";
-    let identity = "SIG Ident = #[(VAL identity :(FN FOR ALL #[Item] :{x :Item} -> Item))]";
-    let member = |rest: &str| format!("MODULE lib = (({PICK}) ({rest}))");
-    for (source, name) in [
-        (
-            "LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x)\nLET keep = [pick]"
-                .to_string(),
-            "pick",
-        ),
-        (
-            "(LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x))\nLET keep = [pick]"
-                .to_string(),
-            "pick",
-        ),
-        (format!("{module}\nUSING m SCOPE (pick)"), "pick"),
-        (
-            format!("{module}\n{identity}\nUSING (m :! Ident) SCOPE (identity)"),
-            "identity",
-        ),
-        // A `$` name reads where the quote is written, and is never an instance site.
-        (member("LET q = #($pick)"), "pick"),
-        (
-            member("LET q = #(LET f = (FN :{} -> :(LIST OF Number) = #([$pick])))"),
-            "pick",
-        ),
-        // An `EVAL` offering the name passes its value into the code.
-        (
-            member(
-                "LET run = (FN :{body :(Expression NEEDING #[pick])} -> Number = \
-                 #(EVAL body -> Number))",
-            ),
-            "pick",
-        ),
-    ] {
-        shaped(&source, |_, _, shape| {
-            let name = BinderSymbol::classify(name).unwrap();
-            assert!(
-                matches!(
-                    shape.err(),
-                    Some(ShapeError::QuantifiedRead { name: read, .. }) if read == name
-                ),
-                "`{source}` refuses the read"
-            );
-        });
-    }
-    for source in [
-        format!("{PICK}\nLET keep = [(FN :{{x :Number}} -> Number = #(pick {{x = x}}))]"),
-        format!("{PICK}\nPRINT (pick {{x = 1}})"),
-        format!("{PICK}\nPRINT ((pick) {{x = 1}})"),
-        format!("{PICK}\nLET keep = [pick]"),
-        member("LET keep = [pick]"),
-        member("LET f = (FN :{} -> :(LIST OF Number) = #([pick]))"),
-        format!("{module}\nUSING m SCOPE (pick {{x = 1}})"),
-        format!("{module}\n{identity}\nUSING (m :! Ident) SCOPE (identity {{x = 1}})"),
-        // A quantified function calling itself by name.
-        "LET loop = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(loop {x = x}))".to_string(),
-        member("LET q = #($pick {x = 1})"),
-        "LET keep = [(FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))]".to_string(),
-        "PRINT ((FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)) {x = 1})".to_string(),
-    ] {
-        shaped(&source, |fixture, _, shape| {
-            if let Err(error) = shape {
-                panic!(
-                    "`{source}` shapes: {}",
-                    error.display(fixture.symbols, fixture.types)
-                );
-            }
-        });
-    }
-}
-
-/// A body whose value is read takes its last statement's, so one binding a quantified function by a
-/// keyworded form there would hand on a value read only at a call's head; a plain `LET` there is
-/// the load's walk's to instantiate at the body's return.
-#[test]
-fn a_body_s_value_binds_no_keyworded_quantified_function() {
-    let expression = "EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)";
-    let combined = "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)";
-    for source in [
-        format!("LET f = (FN :{{}} -> Number = #({expression}))"),
-        format!("LET f = (FN :{{}} -> Number = #({combined}))"),
-        format!("LET f = (FN :{{}} -> Number = #(\n  LET y = 1\n  {expression}\n))"),
-    ] {
-        shaped(&source, |_, _, shape| {
-            assert!(
-                matches!(shape.err(), Some(ShapeError::QuantifiedValue { .. })),
-                "`{source}` refuses the body's value"
-            );
-        });
-    }
-    for source in [
-        PICK.to_string(),
-        format!("LET f = (FN :{{}} -> Number = #(\n  {PICK}\n  pick {{x = 1}}\n))"),
-        format!("LET f = (FN :{{}} -> Number = #({PICK}))"),
-        format!("MODULE m = ({PICK})"),
-    ] {
-        shaped(&source, |fixture, _, shape| {
-            if let Err(error) = shape {
-                panic!(
-                    "`{source}` shapes: {}",
-                    error.display(fixture.symbols, fixture.types)
-                );
-            }
-        });
-    }
-}
-
 /// An `OVER` entry the body never reads is captured all the same, and a top-level one counts by
 /// its binding, which the run reads where it lives.
 #[test]
@@ -1285,4 +1171,33 @@ LET q = #(PRINT $f)";
             );
         })
     })
+}
+
+#[test]
+fn a_head_read_twice_declares_one_hidden_binder() {
+    use crate::symbols::{HeadRead, TypeSymbol};
+    shaped(
+        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         EXPR #(ECHO elem :Counter AND other :(elem.Carrier)) -> elem.Carrier = #(elem.zero)",
+        |fixture, _, shape| {
+            let shape = shape.expect("the program shapes");
+            let echo = (shape.registrations().iter())
+                .find_map(|registration| shape.births(registration.slot))
+                .expect("`ECHO` births its body");
+            let [read] = echo.head_reads() else {
+                panic!("one head read: {:?}", echo.head_reads().len())
+            };
+            assert_eq!(read.parameter, value_name("elem", fixture.symbols));
+            assert_eq!(
+                read.read,
+                HeadRead::Member(type_name("Carrier", fixture.symbols))
+            );
+            let key = BinderSymbol::Type(TypeSymbol::head_read(read.parameter, read.read));
+            assert_eq!(echo.slot_name(read.slot), key);
+            let hidden = (0..echo.slots())
+                .filter(|index| echo.slot_name(Slot(*index as u32)) == key)
+                .count();
+            assert_eq!(hidden, 1, "both reads share one hidden binder");
+        },
+    );
 }

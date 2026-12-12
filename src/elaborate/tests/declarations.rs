@@ -1078,6 +1078,7 @@ fn a_function_type_inside_a_quantified_head_reads_the_heads_variable() {
                     &[],
                     quantified,
                 )
+                .expect("a group the door admits")
                 .handle;
             assert_eq!(schema_of(&program, "Applies").keyworded, [expected]);
         },

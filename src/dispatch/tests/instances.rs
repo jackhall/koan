@@ -646,6 +646,29 @@ fn an_earlier_argument_read_through_a_lexical_bound_fixes_the_instance_at_its_so
     assert_eq!(run(&source), "1");
 }
 
+/// A piece of a solve stored whole is opaque, its own derived name read through its bound, so an
+/// instance argument at the piece is refused at load: the bound fixes nothing a binding could not
+/// narrow.
+#[test]
+fn an_instance_argument_at_a_piece_of_a_stored_solve_is_refused_at_load() {
+    let apply = "EXPR FOR ALL #{Holder: :{size :(FN :{v :Number} -> Number)}, Res: Any} \
+                 #(APPLY x :Holder AND h :(FN :{v :Number} -> Res) WITH f :(Holder.size)) -> \
+                 :(Holder.size) = #(f)\n";
+    let source = format!(
+        "{apply}{}",
+        module(
+            "(EXPR FOR ALL #{Outer: :(FN :{v :Number} -> Number)} #(GO g :Outer) -> Number = \
+             #((LET k = (APPLY {size = (FN :{v :Number} -> Number = #(v + 1))} AND g WITH pick)) \
+             (k {v = 1}))) (PRINT (GO (FN :{v :Number} -> Number = #(v))))"
+        )
+    );
+    let refused = run(&source);
+    assert!(
+        refused.starts_with("load: ") && refused.contains("does not fix `Elt`"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_candidate_over_a_lexical_variable_fixes_an_instance_argument() {
     let source = module(&format!(
@@ -795,4 +818,264 @@ MODULE lib = (
 )
 "#;
     assert_eq!(run(listed), "1\n1");
+}
+
+/// Whether loading `source` refuses with a diagnostic ending in `message`; a refused load prints
+/// nothing.
+fn refuses(source: &str, message: &str) -> bool {
+    let printed = run(source);
+    printed.starts_with("load: ") && printed.ends_with(message)
+}
+
+/// The refusal of a call-only `name` read as a value.
+fn call_only(name: &str) -> String {
+    format!(
+        "`{name}` is quantified, so it is read only at the head of a call; wrap it in an \
+         unquantified `FN` to pass it"
+    )
+}
+
+/// The refusal of a quantified function `name` a splice or an `EVAL`'s offer passes into code.
+fn passed(name: &str) -> String {
+    format!(
+        "`{name}` is quantified, and a splice or an `EVAL`'s offer passes its value into code, \
+         where no instance of it is made; wrap it in an unquantified `FN` to pass it"
+    )
+}
+
+/// The refusal of a quantified `name` read as a value by a fellow member of its own component.
+fn fellow(name: &str) -> String {
+    format!(
+        "`{name}` is generic, and a binding in the same cycle reads it as a value before any \
+         instance of it exists; call it inside a `FN` that writes its types instead"
+    )
+}
+
+/// A keyworded form's name and a surfaced quantified member are read only at the head of a call,
+/// a `$` read included; a splice or an `EVAL`'s offer passes any quantified function's value, and
+/// refuses it. Any other read of a plain `LET` is an instance site, in a module body or not.
+#[test]
+fn a_call_only_quantified_function_is_read_only_at_the_head_of_a_call() {
+    let pick = "LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))";
+    let in_module = "MODULE m = (LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))";
+    let identity = "MODULE n = (LET identity = (FN FOR ALL #[Item] :{x :Item} -> Item = #(x)))\n\
+                    SIG Ident = #[(VAL identity :(FN FOR ALL #[Item] :{x :Item} -> Item))]";
+    let member = |rest: &str| format!("MODULE lib = (({pick}) ({rest}))");
+    for (source, name) in [
+        (
+            "LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x)\nLET keep = [pick]"
+                .to_string(),
+            "pick",
+        ),
+        (
+            "(LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x))\nLET keep = [pick]"
+                .to_string(),
+            "pick",
+        ),
+        (format!("{in_module}\nUSING m SCOPE (pick)"), "pick"),
+        (
+            format!("{identity}\nUSING (n :! Ident) SCOPE (identity)"),
+            "identity",
+        ),
+    ] {
+        assert!(
+            refuses(&source, &call_only(name)),
+            "`{source}` refuses the read: {}",
+            run(&source)
+        );
+    }
+    // An `EVAL` offering the name passes its value into the code.
+    let offered = member(
+        "LET run = (FN :{body :(Expression NEEDING #[pick])} -> Number = #(EVAL body -> Number))",
+    );
+    assert!(
+        refuses(&offered, &passed("pick")),
+        "`{offered}` refuses the offer: {}",
+        run(&offered)
+    );
+    for source in [
+        format!("{pick}\nLET keep = [(FN :{{x :Number}} -> Number = #(pick {{x = x}}))]"),
+        format!("{pick}\nPRINT (pick {{x = 1}})"),
+        format!("{pick}\nPRINT ((pick) {{x = 1}})"),
+        format!("{pick}\nLET keep :(LIST OF (FN :{{x :Number}} -> Number)) = [pick]"),
+        member("LET keep :(LIST OF (FN :{x :Number} -> Number)) = [pick]"),
+        member("LET f = (FN :{} -> :(LIST OF (FN :{x :Number} -> Number)) = #([pick]))"),
+        format!("{in_module}\nUSING m SCOPE (pick {{x = 1}})"),
+        format!("{identity}\nUSING (n :! Ident) SCOPE (identity {{x = 1}})"),
+        // A quantified function calling itself by name.
+        "LET loop = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(loop {x = x}))".to_string(),
+        // A `$` read of a plain `LET` is an instance site inside the code.
+        member("LET q = #($pick)"),
+        member("LET q = #($pick {x = 1})"),
+        "LET keep :(LIST OF (FN :{x :Number} -> Number)) = [(FN FOR ALL #[Elt] :{x :Elt} -> Elt = \
+         #(x))]"
+            .to_string(),
+        "PRINT ((FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)) {x = 1})".to_string(),
+    ] {
+        let printed = run(&source);
+        assert!(
+            !printed.starts_with("load: "),
+            "`{source}` loads: {printed}"
+        );
+    }
+}
+
+/// A body whose value is read takes its last statement's, so one binding a quantified function by a
+/// keyworded form there would hand on a value read only at a call's head; a plain `LET` there is
+/// instantiated at the body's return.
+#[test]
+fn a_body_s_value_binds_no_keyworded_quantified_function() {
+    let expression = "EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)";
+    let combined = "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)";
+    let refusal = "this keyworded form binds a quantified function as the body's value, which is \
+                   read only at the head of a call; end the body with another statement";
+    for source in [
+        format!("LET f = (FN :{{}} -> Number = #({expression}))"),
+        format!("LET f = (FN :{{}} -> Number = #({combined}))"),
+        format!("LET f = (FN :{{}} -> Number = #(\n  LET y = 1\n  {expression}\n))"),
+        format!("LET f = (FN :{{}} -> Number = #(\n  LET y = 1\n  (({combined}))\n))"),
+    ] {
+        assert!(
+            refuses(&source, refusal),
+            "`{source}` refuses the body's value: {}",
+            run(&source)
+        );
+    }
+    let pick = "LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))";
+    for source in [
+        pick.to_string(),
+        format!("LET f = (FN :{{}} -> Number = #(\n  {pick}\n  pick {{x = 1}}\n))"),
+        format!("LET f = (FN :{{}} -> :(FN :{{x :Number}} -> Number) = #({pick}))"),
+        format!("MODULE m = ({pick})"),
+    ] {
+        let printed = run(&source);
+        assert!(
+            !printed.starts_with("load: "),
+            "`{source}` loads: {printed}"
+        );
+    }
+}
+
+/// A quantified function read as a value by a binding in its own cycle refuses the load, at the
+/// top level, in a callable body and in a module alike; an alias in the cycle reads eagerly, and
+/// refuses as the cycle it is.
+#[test]
+fn a_quantified_read_inside_its_own_cycle_refuses_at_load() {
+    let pick = "LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(\n  LET h = holder\n  x\n))";
+    let holder = "LET holder :(LIST OF (FN :{x :Number} -> Number)) = [pick]";
+    for source in [
+        format!("{pick}\n{holder}\nPRINT ((pick {{x = 3}}))"),
+        format!(
+            "EXPR #(RUN n :Number) -> Number = #(\n{}\n  {holder}\n  (pick {{x = n}})\n)\n\
+             PRINT (RUN 3)",
+            indented(pick)
+        ),
+        format!("MODULE lib = (\n{}\n  {holder}\n)\nPRINT 1", indented(pick)),
+    ] {
+        assert!(
+            refuses(&source, &fellow("pick")),
+            "`{source}` refuses the fellow read: {}",
+            run(&source)
+        );
+    }
+    let alias = "MODULE lib = (\n  LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(\n    \
+                 LET h = also\n    x\n  ))\n  LET also = pick\n)\nPRINT 1";
+    assert!(
+        refuses(
+            alias,
+            "these bindings need each other's values before any of them exists: `pick` `also`"
+        ),
+        "{}",
+        run(alias)
+    );
+}
+
+/// `source` with each line indented two spaces deeper.
+fn indented(source: &str) -> String {
+    let lines: Vec<String> = source.lines().map(|line| format!("  {line}")).collect();
+    lines.join("\n")
+}
+
+/// A module member is read as an instance by a member written before it.
+#[test]
+fn a_module_member_is_instantiated_by_an_earlier_member() {
+    assert_eq!(
+        run("MODULE lib = (\n  \
+             LET holder :(LIST OF (FN :{x :Number} -> Number)) = [pick]\n  \
+             LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))\n\
+             )\nPRINT 1"),
+        "1"
+    );
+}
+
+/// A `$` read of a call-only name refuses the load as the program's error; one of a plain `LET`
+/// is an instance site inside the code.
+#[test]
+fn a_dollar_read_of_a_call_only_name_refuses_the_load() {
+    let source = "LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x)\n\
+                  LET q = #([$pick])\nPRINT 1";
+    assert!(refuses(source, &call_only("pick")), "{}", run(source));
+    assert_eq!(
+        run("LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))\n\
+             LET q = #(\n  LET keep :(LIST OF (FN :{x :Number} -> Number)) = [$pick]\n  keep\n)\n\
+             PRINT (EVAL q -> :(LIST OF (FN :{x :Number} -> Number)))"),
+        "[:(FN :{x :Number} -> Number)]"
+    );
+}
+
+/// A splice passes its operand's value, where no instance is wanted: a quantified function there
+/// refuses the load, whatever binds it.
+#[test]
+fn a_splice_of_a_generic_function_refuses_the_load() {
+    for pick in [
+        "LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))",
+        "LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x)",
+    ] {
+        let source = format!("{pick}\nLET q = #($..pick)\nPRINT 1");
+        assert!(refuses(&source, &passed("pick")), "{}", run(&source));
+    }
+}
+
+/// An `EVAL`'s offer passes the name's value into the code: a quantified function's refuses the
+/// load.
+#[test]
+fn an_offered_generic_function_refuses_the_load() {
+    let source = "LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))\n\
+                  EXPR #(RUN body :(Expression NEEDING #[pick])) -> Number = \
+                  #(EVAL body -> Number)\n\
+                  PRINT (RUN #(\\pick {x = 1}))";
+    assert!(refuses(source, &passed("pick")), "{}", run(source));
+}
+
+/// A body's last statement written in parentheses is typed as the statement inside them.
+#[test]
+fn a_parenthesised_tail_is_typed_as_its_statement() {
+    let refusal = ":(FN FOR ALL #[Elt] :{x :Elt} -> Elt) has no instance under \
+                   :(FN :{x :Number} -> Str)";
+    for tail in [
+        "LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))",
+        "((LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))))",
+    ] {
+        let source = format!(
+            "LET f = (FN :{{}} -> :(FN :{{x :Number}} -> Str) = #(\n  LET y = 1\n  {tail}\n))\n\
+             LET g = (f {{}})\nPRINT (g {{x = 3}})"
+        );
+        assert!(refuses(&source, refusal), "{}", run(&source));
+    }
+}
+
+/// A module's alias of a generic function is typed at the function's scheme: a member read of it
+/// is an instance site, and a surfaced read of it is call-only.
+#[test]
+fn a_module_alias_of_a_generic_function_keeps_its_scheme() {
+    let m = "MODULE m = (\n  LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))\n  \
+             LET also = pick\n)";
+    assert_eq!(
+        run(&format!(
+            "{m}\nLET keep :(LIST OF (FN :{{x :Number}} -> Number)) = [m.also]\nPRINT keep"
+        )),
+        "[:(FN :{x :Number} -> Number)]"
+    );
+    let surfaced = format!("{m}\nUSING m SCOPE (\n  LET keep = [also]\n  PRINT 1\n)");
+    assert!(refuses(&surfaced, &call_only("also")), "{}", run(&surfaced));
 }

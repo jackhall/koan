@@ -541,3 +541,209 @@ mod reproducible {
         );
     }
 }
+
+/// A pin is solved within its parameter's bound, a view's carrier read at the bound it was sealed
+/// under: the worked examples over `SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]`,
+/// the module `ints` whose `zero` is a `Number`, and `c`, the view `ints :| Counter`, whose `zero`
+/// is a carrier sealed under `Number`. `Cr` is the one variable of the solving group.
+mod pinned {
+    use super::super::raw::RawRegistry;
+    use super::super::raw::order::fits;
+    use super::super::raw::sig_relations::sig_fits;
+    use super::*;
+    use crate::symbols::{TypeSymbol, ValueSymbol};
+    use crate::types::node::ContentKey;
+    use crate::types::schema::{SchemaDraft, SigOrigin};
+    use crate::types::sig_relations::FitsFailure;
+    use crate::types::unify::{Reasons, UnifyFailure};
+
+    /// `Counter`, `ints`, `c`, and `c`'s carrier.
+    struct Counter {
+        signature: KType,
+        label: TypeSymbol,
+        ints: Handle,
+        view: Handle,
+        carrier: Handle,
+    }
+
+    impl Counter {
+        /// `Counter`, with `succ :(FN :{x :Carrier} -> Carrier)` beside `zero` where `succ`: its
+        /// members then read `Carrier` both ways.
+        fn new(world: &World<'_>, succ: bool) -> Self {
+            let (types, region) = (&world.types, world.region);
+            let label = TypeSymbol::declared("Carrier", &world.symbols).expect("a Type token");
+            let value = |text: &str| ValueSymbol::declared(text, &world.symbols).expect("a name");
+            let members = |at: Handle| {
+                let mut draft = SchemaDraft::new(region);
+                draft.insert_value_slot(value("zero"), types.declared(at));
+                if succ {
+                    let step = world.function("x", at, at);
+                    draft.insert_value_slot(value("succ"), types.declared(step));
+                }
+                draft
+            };
+            let parameter = types.head_parameter(label, KType::NUMBER);
+            let mut declared = members(parameter.raw());
+            declared.origin = SigOrigin::Declared;
+            declared.insert_parameter(label, parameter);
+            let carrier = types.carrier(label, KType::NUMBER, ContentKey(1));
+            let mut view = members(carrier.raw());
+            view.origin = SigOrigin::Module;
+            view.insert_manifest(label, carrier);
+            Counter {
+                signature: types.signature(region, declared),
+                label,
+                ints: types.signature(region, members(KType::NUMBER.raw())).raw(),
+                view: types.signature(region, view).raw(),
+                carrier: carrier.raw(),
+            }
+        }
+
+        /// `Counter WITH {Carrier = <pin>}`.
+        fn at(&self, world: &World<'_>, pin: Handle) -> Handle {
+            let pins = [(BinderSymbol::Type(self.label), pin)];
+            (world.types).signature_apply::<Handle>(world.region, self.signature, &pins)
+        }
+    }
+
+    /// `Cr`, bounded by `bound`, solved over each `(declared, carried)` pair, and whether a run
+    /// reproduces the solve.
+    fn solve(
+        world: &World<'_>,
+        bound: KType,
+        pairs: &[(Handle, Handle)],
+    ) -> (Result<Handle, UnifyFailure<Handle>>, bool) {
+        let mut collector = Collector::<Handle>::new(&world.types, world.region, &[bound]);
+        for (declared, carried) in pairs {
+            let (types, region) = (&world.types, world.region);
+            admits(
+                types,
+                region,
+                *declared,
+                *carried,
+                Variance::Co,
+                &mut collector,
+            )
+            .expect("each pair admits before the solve");
+        }
+        let reported = collector.solve_reporting(&world.types, true);
+        (
+            reported.solution.map(|solution| solution[0]),
+            reported.report.is_none(),
+        )
+    }
+
+    /// `FOR ALL #[Cr] #(STEP m :(Counter WITH {Carrier = Cr})) -> Cr`: `STEP ints` solves `Cr` to
+    /// `Number`, and `STEP c` to `c`'s carrier, though the carrier lies under `Any` alone.
+    #[test]
+    fn a_pin_over_a_variable_is_solved_at_a_views_carrier() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        for succ in [false, true] {
+            let counter = Counter::new(&world, succ);
+            let step = counter.at(&world, world.types.quantified(0, KType::ANY).raw());
+            let ints = solve(&world, KType::ANY, &[(step, counter.ints)]);
+            assert_eq!(ints, (Ok(KType::NUMBER.raw()), true));
+            let view = solve(&world, KType::ANY, &[(step, counter.view)]);
+            assert_eq!(view, (Ok(counter.carrier), true));
+        }
+    }
+
+    /// `FOR ALL #{Cr: Number} #(BUMP m :(Counter WITH {Carrier = Cr})) -> Number`: `Cr`'s own bound
+    /// is one its body reads, so `BUMP ints` solves and `BUMP c` does not.
+    #[test]
+    fn a_variable_under_the_parameters_bound_refuses_a_carrier() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        for succ in [false, true] {
+            let counter = Counter::new(&world, succ);
+            let bump = counter.at(&world, world.types.quantified(0, KType::NUMBER).raw());
+            let ints = solve(&world, KType::NUMBER, &[(bump, counter.ints)]);
+            assert_eq!(ints, (Ok(KType::NUMBER.raw()), true));
+            let (view, reproducible) = solve(&world, KType::NUMBER, &[(bump, counter.view)]);
+            assert!(view.is_err() && reproducible);
+        }
+    }
+
+    /// `FN :{m :(Counter WITH {Carrier = Cr}), x :Cr}`, the twin of `FN :{m :Counter, x
+    /// :(m.Carrier)}`: `{m = ints, x = 5}` solves `Cr` to `Number`; `{m = ints, x = "s"}` would
+    /// solve it to `Number | Str`, past `Counter`'s bound, and is refused, as a run would refuse it;
+    /// and `{m = c, x = 5}` solves it beside `c`'s carrier, read at the bound it was sealed under.
+    #[test]
+    fn a_pin_solved_past_its_bound_is_refused() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        let counter = Counter::new(&world, false);
+        let cr = world.types.quantified(0, KType::ANY).raw();
+        let m = counter.at(&world, cr);
+        let (number, text) = (KType::NUMBER.raw(), KType::STR.raw());
+        let pair = |module: Handle, x: Handle| solve(&world, KType::ANY, &[(m, module), (cr, x)]);
+        assert_eq!(pair(counter.ints, number), (Ok(number), true));
+        assert_eq!(
+            pair(counter.ints, text),
+            (
+                Err(UnifyFailure::Disagree {
+                    index: 0,
+                    lower: world.union(&[number, text]),
+                    upper: number,
+                }),
+                true
+            )
+        );
+        let beside = world.union(&[counter.carrier, number]);
+        assert_eq!(pair(counter.view, number), (Ok(beside), true));
+        // Over a lexical variable a binding may put within the bound, the refusal is the run's.
+        let name = TypeSymbol::declared("Outer", &world.symbols).expect("a Type token");
+        let outer = world.types.lexical(0, name, KType::ANY).raw();
+        let mut collector = Collector::<Handle>::new(&world.types, world.region, &[KType::ANY]);
+        for (declared, carried) in [(m, counter.ints), (cr, outer)] {
+            let (types, region) = (&world.types, world.region);
+            admits(
+                types,
+                region,
+                declared,
+                carried,
+                Variance::Co,
+                &mut collector,
+            )
+            .expect("admits");
+        }
+        let reported = collector.solve_reporting(&world.types, true);
+        assert!(reported.solution.is_err());
+        assert!(
+            reported
+                .report
+                .is_some_and(|report| report.reasons.contains(Reasons::FAILED_FIT))
+        );
+    }
+
+    /// `LET w :(Counter WITH {Carrier = (Number | Str)}) = ints` is refused: no module fits a pin
+    /// outside the bound, so only a type holding that very pin lies under it. `c` fits `Counter`
+    /// pinned at its own carrier.
+    #[test]
+    fn no_module_fits_a_pin_outside_its_bound() {
+        let bump = Bump::new();
+        let world = World::new(&bump);
+        let counter = Counter::new(&world, false);
+        let (types, region) = (&world.types, world.region);
+        let outside = counter.at(
+            &world,
+            world.union(&[KType::NUMBER.raw(), KType::STR.raw()]),
+        );
+        assert!(matches!(
+            sig_fits(types, region, counter.ints, outside),
+            Err(FitsFailure::PinOutsideBound { .. })
+        ));
+        assert!(fits(types, region, outside, outside));
+        assert!(fits(types, region, outside, counter.signature.raw()));
+        let number = counter.at(&world, KType::NUMBER.raw());
+        assert!(fits(types, region, counter.ints, number));
+        assert!(fits(
+            types,
+            region,
+            counter.view,
+            counter.at(&world, counter.carrier)
+        ));
+        assert!(!fits(types, region, counter.view, number));
+    }
+}

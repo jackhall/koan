@@ -42,18 +42,47 @@ use super::unify::Interval;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct ContentKey(pub u128);
 
-/// A scheme's quantifier group: each variable's name, bound and binding slot, in group order — the
+/// A scheme's quantifier group: each variable's name, bound and binding, in group order — the
 /// order the scheme door numbered them in. The names are render-only; the arity, the bounds and the
-/// binding slots are identity. A variable's **binding slot** is the slot whose argument is a type the
-/// call solves the variable to (`AS Ty :Type` under `-> Ty`): a shape's slot by its position among
-/// the slots, a function type's parameter by its index in symbol-sorted key order. No relation reads
-/// it. Laid in the region when its scheme is first interned.
+/// bindings are identity. A variable's [`Binding`] says how a call solves it: from the slots typed
+/// at it, from the slot that binds it, or as a piece of another variable. The order, `join` and
+/// `meet` never read it; the class walk does, and so the solve, *fits* between two expression
+/// shapes and between two function types, and the overload ranking do. Laid in the region when its
+/// scheme is first interned.
 #[derive(Clone, Copy, Debug)]
 pub struct Group<'run> {
     pub names: &'run [TypeSymbol],
     pub bounds: &'run [KType],
-    /// One entry per variable: the slot binding it, or `None` where its slots solve it.
-    pub binding: &'run [Option<u16>],
+    /// One entry per variable: how a call solves it.
+    pub binding: &'run [Binding],
+}
+
+/// How a call solves one variable of a scheme's group. Identity: two schemes differing only here
+/// are two types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Binding {
+    /// The slots typed at it solve it, as they solve any `FOR ALL` name.
+    Solved,
+    /// The slot at this position binds it: a call solves it to the type that slot's argument
+    /// names (`AS Ty :Type` under `-> Ty`). A shape's slot by its position among the slots; a
+    /// function type's parameter by its index in symbol-sorted key order.
+    Names(u16),
+    /// The piece `step` of the solution of variable `of`, by group index. `of`'s own binding is
+    /// never a piece. `of`'s bound guarantees a structural piece; a member piece is one a binding
+    /// may lack, and a call whose solution lacks it does not admit.
+    Piece { of: u16, step: PieceStep },
+}
+
+/// The piece a [`Binding::Piece`] reads off its base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PieceStep {
+    /// A structural piece, as a projection reads it.
+    Step(Step),
+    /// The type member `label` that the base fits the signature or application `through` at: what
+    /// [`fits_application`](super::sig_relations::fits_application) solves `label` to. Through a
+    /// meet, the one type at which the base fits every part declaring `label`
+    /// ([`meet_piece`](super::sig_relations::meet_piece)).
+    Member { through: KType, label: TypeSymbol },
 }
 
 impl Group<'_> {
@@ -64,16 +93,41 @@ impl Group<'_> {
         binding: &[],
     };
 
-    /// The slot binding `variable`, or `None` where its slots solve it.
-    pub fn binding_of(&self, variable: usize) -> Option<u16> {
-        self.binding.get(variable).copied().flatten()
+    /// How a call solves `variable`: [`Binding::Solved`] past the group.
+    pub fn binding_of(&self, variable: usize) -> Binding {
+        self.binding
+            .get(variable)
+            .copied()
+            .unwrap_or(Binding::Solved)
+    }
+
+    /// The slot binding `variable`, where a slot does.
+    pub fn named_by(&self, variable: usize) -> Option<u16> {
+        match self.binding_of(variable) {
+            Binding::Names(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// The base and step of `variable`, where it is a piece of another variable.
+    pub fn piece_of(&self, variable: usize) -> Option<(usize, PieceStep)> {
+        match self.binding_of(variable) {
+            Binding::Piece { of, step } => Some((usize::from(of), step)),
+            _ => None,
+        }
+    }
+
+    /// Whether some variable is solved otherwise than by the slots typed at it: a slot binds it, or
+    /// it is a piece of another.
+    pub fn binds_otherwise(&self) -> bool {
+        (self.binding.iter()).any(|binding| *binding != Binding::Solved)
     }
 
     /// The variable `slot` binds, if any.
     pub fn bound_by(&self, slot: usize) -> Option<usize> {
         self.binding
             .iter()
-            .position(|binding| binding.is_some_and(|at| usize::from(at) == slot))
+            .position(|binding| matches!(binding, Binding::Names(at) if usize::from(*at) == slot))
     }
 }
 

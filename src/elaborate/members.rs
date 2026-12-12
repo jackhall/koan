@@ -20,7 +20,8 @@
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::symbols::{BinderSymbol, TypeSymbol};
 use crate::type_lattice::{
-    DeclaredType, KType, Members, Parametric, SigSchema, TypeNode, substitute_parameters,
+    DeclaredType, KType, MeetMember, Members, Parametric, SigSchema, TypeNode, meet_member,
+    under_pins,
 };
 use crate::values::Chain;
 
@@ -186,7 +187,24 @@ pub fn signature_member<U>(
                 unpinned: None,
             });
         }
-        // A meet's member is the meet of the types each application declaring it reads it at.
+        // A meet's type member is the one its parts fix it at, as the lattice reads it, two types
+        // over variables one where a binding would make them one.
+        TypeNode::SignatureMeet { .. } if let BinderSymbol::Type(label) = name => {
+            let mut same = |a, b| judge::same(marks, types, scratch, a, b);
+            return match meet_member(types, scratch, upper, label, &mut same)? {
+                MeetMember::Declared {
+                    fixed: Some(read),
+                    open: false,
+                    ..
+                } => Some(SignatureMember {
+                    declared: DeclaredType::Type(read),
+                    unpinned: None,
+                }),
+                _ => None,
+            };
+        }
+        // A meet's value member is the meet of the types each application declaring it reads it
+        // at.
         TypeNode::SignatureMeet { members } => {
             let mut met: Option<DeclaredType<Parametric>> = None;
             for each in members.iter() {
@@ -198,13 +216,11 @@ pub fn signature_member<U>(
                 }
                 met = Some(match met {
                     None => read.declared,
-                    Some(held) => match (name, held.as_type(), read.declared.as_type()) {
-                        // A value member is read at the meet of the types each declares it at.
-                        (BinderSymbol::Value(_), Some(a), Some(b)) => {
+                    Some(held) => match (held.as_type(), read.declared.as_type()) {
+                        (Some(a), Some(b)) => {
                             DeclaredType::Type(judge::met(marks, types, scratch, a, b).ok()?)
                         }
-                        // Two applications declaring a type member, or a scheme, otherwise
-                        // disagree.
+                        // Two applications declaring a scheme otherwise disagree.
                         _ if judge::same(marks, types, scratch, held, read.declared) => held,
                         _ => return None,
                     },
@@ -234,21 +250,6 @@ pub fn applied_member(
 ) -> Option<SignatureMember> {
     let schema = schema_of(signature, types)?;
     let (_, read) = schema_member(&schema, scratch, name)?;
-    let mut pins = BumpVec::new_in(scratch);
-    let mut open = BumpVec::new_in(scratch);
-    for (parameter, _) in schema.parameters.iter() {
-        let pin = (pinned.iter()).find(|(pin, _)| *pin == BinderSymbol::Type(*parameter));
-        match pin {
-            Some((_, pin)) => pins.push((*parameter, *pin)),
-            None => open.push(*parameter),
-        }
-    }
-    let read = substitute_parameters(types, scratch, read, Members::from_table(pins));
-    let unpinned = open
-        .into_iter()
-        .find(|parameter| types.mentions_parameter(scratch, read, *parameter));
-    Some(SignatureMember {
-        declared: read,
-        unpinned,
-    })
+    let (declared, unpinned) = under_pins(types, scratch, signature, pinned, read);
+    Some(SignatureMember { declared, unpinned })
 }

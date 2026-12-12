@@ -19,7 +19,7 @@ use crate::scope::{
 };
 use crate::symbols::{BinderSymbol, KeywordSymbol, Symbol, TypeSymbol};
 use crate::type_lattice::{
-    DeclaredType, DispatchTokenElement, GroupIntern, KType, Parametric, TypeNode,
+    Binding, DeclaredType, DispatchTokenElement, GroupIntern, KType, Parametric, TypeNode,
 };
 
 use super::expression::{Elaborator, Fellows, Groups, HeadElement, QuantifierGroup, walk_head};
@@ -55,11 +55,7 @@ pub fn callable_type<'graph, 'x, R: Reads<'graph> + ?Sized>(
         locals: &[],
         binder: Cell::new(false),
     };
-    let top = Groups {
-        names: &[],
-        bounds: &[],
-        outer: None,
-    };
+    let top = Groups::TOP;
     let mut body = None;
     let mut signature = None;
     let mut group = None;
@@ -96,7 +92,7 @@ pub fn callable_type<'graph, 'x, R: Reads<'graph> + ?Sized>(
             // A type parameter the signature's own types read joins the group, bound by its
             // parameter: each arm types the callable by its function type.
             let group = group.reading(signature, ret, true, scratch);
-            let (interned, head) = match shape.id {
+            let ((interned, hidden), head) = match shape.id {
                 BuiltinShapeId::Lambda | BuiltinShapeId::QuantifiedLambda => {
                     (elaborator.function(&group, signature, ret, &top)?, None)
                 }
@@ -113,13 +109,18 @@ pub fn callable_type<'graph, 'x, R: Reads<'graph> + ?Sized>(
                 _ => return Err(unsupported),
             };
             erasing_slots(&elaborator, signature, interned.handle)?;
-            let mut map = BumpVec::with_capacity_in(group.names.len(), scratch);
+            // A hidden variable is keyed by its hidden slot's key, past the written names; a
+            // piece of a written name has none.
+            let mut map = BumpVec::with_capacity_in(group.names.len() + hidden.len(), scratch);
             map.extend(
-                group
+                (group
                     .names
                     .iter()
-                    .zip(interned.quantifier_map)
-                    .map(|(name, index)| (*name, *index)),
+                    .copied()
+                    .map(Some)
+                    .chain(hidden.iter().copied()))
+                .zip(interned.quantifier_map)
+                .filter_map(|(name, index)| Some((name?, *index))),
             );
             let map = FunctionGroupMap(map.leak());
             let registered = registration.map(|registration| {
@@ -201,7 +202,7 @@ pub(super) fn operator_shape<'graph, R: Reads<'graph> + ?Sized>(
     symbol: &ExpressionPart<'graph>,
     operand: &ExpressionPart<'graph>,
     ret: Option<&ExpressionPart<'graph>>,
-    groups: &Groups<'_>,
+    groups: &Groups<'_, 'graph>,
 ) -> Result<(DeclaredType<Parametric>, Option<DeclaredType<Parametric>>), Elaboration> {
     let (symbol, function, operand) =
         operator_function(elaborator, unary, symbol, operand, ret, groups)?;
@@ -228,7 +229,7 @@ fn operator_function<'graph, R: Reads<'graph> + ?Sized>(
     symbol: &ExpressionPart<'graph>,
     operand: &ExpressionPart<'graph>,
     ret: Option<&ExpressionPart<'graph>>,
-    groups: &Groups<'_>,
+    groups: &Groups<'_, 'graph>,
 ) -> Result<(KeywordSymbol, Parametric, Parametric), Elaboration> {
     let unsupported = Elaboration::Unsupported {
         site: elaborator.reader.shape().site(symbol),
@@ -397,7 +398,8 @@ fn registered_shape<'x>(
             ParameterBinding::Operands
         }
     };
-    // A variable a parameter binds is bound by the slot that names the parameter.
+    // A variable a parameter binds is bound by the slot that names the parameter; a piece stays
+    // the piece of its base, which the shape door renumbers with the group.
     let mut sorted = BumpVec::with_capacity_in(params.len(), scratch);
     sorted.extend(params.iter().map(|(name, _)| name));
     sorted.sort_by_key(|name| name.symbol());
@@ -406,22 +408,28 @@ fn registered_shape<'x>(
         ParameterBinding::Operands => &[],
     };
     let mut binding = BumpVec::with_capacity_in(view.group.binding.len(), scratch);
-    binding.extend(view.group.binding.iter().map(|bound| {
-        bound.and_then(|at| {
+    binding.extend((0..view.group.binding.len()).map(|variable| {
+        if let piece @ Binding::Piece { .. } = view.group.binding[variable] {
+            return piece;
+        }
+        let slot = view.group.named_by(variable).and_then(|at| {
             let name = sorted[usize::from(at)];
             let slot = slot_names.iter().position(|slot| *slot == name)?;
             Some(u16::try_from(slot).expect("a head has fewer than 65536 slots"))
-        })
+        });
+        slot.map_or(Binding::Solved, Binding::Names)
     }));
-    let shape = types.shape_scheme(
-        scratch,
-        view.group.names,
-        view.group.bounds,
-        &binding,
-        &elements,
-        classes,
-        ret,
-    );
+    let shape = types
+        .shape_scheme(
+            scratch,
+            view.group.names,
+            view.group.bounds,
+            &binding,
+            &elements,
+            classes,
+            ret,
+        )
+        .expect("the function's group pieces its own names alone");
     (shape, parameters)
 }
 

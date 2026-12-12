@@ -38,8 +38,8 @@ pub use crate::scope::{rigid_answer, rigid_within, variable_outside};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     Collector, Condition, DeclaredType, Interval, Judged, KType, MeetOver, Parametric, PathClass,
-    Report, Scheme, Side, Solution, SolveRecord, Step, TypeNode, Variable, Variance, Verdict,
-    admits_with, instance_under, read_through, select_by_class,
+    PieceStep, Report, Scheme, Side, Solution, SolveRecord, Step, TypeNode, Variable, Variance,
+    Verdict, admits_with, instance_under, read_through, select_by_class,
 };
 use crate::values::Chain;
 
@@ -1180,6 +1180,32 @@ pub fn piece<U>(
     (ruled_one(marks, types, scratch, Rule::Piece(step), &operand).ok()).flatten()
 }
 
+/// The piece `step` of `base`, as a piece variable's binding reads it ([`PieceStep`]): of a
+/// closed `base`, the lattice's [`piece`](crate::type_lattice::piece), which a call's solve pins;
+/// else a structural piece through [`piece`], and a member piece by D's rule,
+/// [`Rule::PathThrough`], the derived name a binding of `base` answers. `None` where it
+/// has none.
+pub fn piece_of<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    base: Parametric,
+    step: PieceStep,
+) -> Result<Option<Parametric>, U> {
+    // A closed base's piece is the one the lattice's solve pins, so the load wants what a call
+    // admits at.
+    if let Some(base) = types.concrete(base) {
+        return Ok(crate::type_lattice::piece(types, scratch, base, step).map(Parametric::from));
+    }
+    match step {
+        PieceStep::Step(step) => Ok(piece(marks, types, scratch, base, step)),
+        PieceStep::Member { through, label } => {
+            let operands = [DeclaredType::Type(base), DeclaredType::Type(through.into())];
+            ruled_one(marks, types, scratch, Rule::PathThrough(label), &operands)
+        }
+    }
+}
+
 /// `ty`'s node where it is no variable, where a rule declines a variable rather than judges what
 /// a binding gives it, so it never marks: `None` for a variable.
 pub fn node_unless_variable<'n>(
@@ -1497,6 +1523,11 @@ pub fn bound_declares(
         }
         _ => {
             let bound = crate::type_lattice::bound_above(types, scratch, ty);
+            // A meet bound declares what any of its parts does, a member over a head parameter
+            // some part leaves open included.
+            if let TypeNode::SignatureMeet { .. } = types.node(bound) {
+                return bound_declares(marks, types, scratch, bound.into(), name);
+            }
             super::members::signature_member(&NoMarks, types, scratch, bound.into(), name).is_some()
         }
     }
@@ -1529,6 +1560,16 @@ pub fn own_variable<'n>(
     variable: Parametric,
 ) -> TypeNode<'n, Parametric> {
     types.node(variable)
+}
+
+/// The bound of `ty` where it is a `FOR ALL` name's variable — a lexical variable, as a body reads
+/// the name, or a scheme's own, as its head does — read only to choose the application a path
+/// through it is fit at: what the path reads is computed per binding, so it never marks.
+pub fn name_bound(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> Option<KType> {
+    match types.node(ty) {
+        TypeNode::Lexical { bound, .. } | TypeNode::Quantified { bound, .. } => Some(bound),
+        _ => None,
+    }
 }
 
 /// A closed type's node: it holds no variable, so it never marks.

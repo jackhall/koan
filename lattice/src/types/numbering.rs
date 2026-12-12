@@ -27,35 +27,36 @@ use bumpstorage::{BumpAllocator, BumpVec};
 
 use super::chain::TypeChain;
 use super::handle::{Handle, KType, TypeHandle};
-use super::node::TypeNode;
+use super::node::{Binding, PieceStep, Step, TypeNode};
 use super::stored::Linked;
 use super::substitute::substitute_quantified;
 use super::tiers::Habitat;
 use super::walk::Variance;
 use super::walk::unary::{Visit, visit, visit_free_quantified};
-use crate::symbols::BinderSymbol;
+use crate::symbols::{BinderSymbol, Symbol};
 
 /// The declaration indices of a group bounded by `bounds`, in group order, numbered over
 /// `positions`, the types the scheme binds in the order its doors walk them. A variable a slot
-/// binds (`binding`, by declaration index; empty for none) occurs at that slot, before its type.
+/// binds (`binding`, by declaration index; empty for none) occurs at that slot, before its type; a
+/// piece variable is numbered where it first occurs, as a solved one is.
 pub(super) fn group_order<'s, 't>(
     types: &TypeChain<'t, impl Habitat<'t>>,
     scratch: BumpAllocator<'s>,
     bounds: &[KType],
-    binding: &[Option<u16>],
+    binding: &[Binding],
     positions: &[Linked<'t>],
 ) -> BumpVec<'s, usize> {
     let mut numbering = Numbering::new(scratch, bounds.len());
     for (at, position) in positions.iter().enumerate() {
-        for (index, slot) in binding.iter().enumerate() {
-            if slot.is_some_and(|slot| usize::from(slot) == at) {
+        for (index, each) in binding.iter().enumerate() {
+            if matches!(each, Binding::Names(slot) if usize::from(*slot) == at) {
                 numbering.number(index);
             }
         }
         numbering.walk(scratch, position);
     }
     let settled = settle(types, scratch, bounds, positions, numbering);
-    settled.order(scratch, bounds)
+    settled.order(scratch, bounds, binding)
 }
 
 /// How far a group's numbering has got: each declared variable's number (`usize::MAX` until it
@@ -179,12 +180,35 @@ impl<'s, 't> Numbering<'s, 't> {
         open
     }
 
-    /// Declaration indices in group order: numbered variables by number, the rest by bound.
-    fn order(&self, scratch: BumpAllocator<'s>, bounds: &[KType]) -> BumpVec<'s, usize> {
+    /// Declaration indices in group order: numbered variables by number, the rest by bound, then
+    /// a piece by its base's number and its step, which no declaration order reaches.
+    fn order(
+        &self,
+        scratch: BumpAllocator<'s>,
+        bounds: &[KType],
+        binding: &[Binding],
+    ) -> BumpVec<'s, usize> {
+        let piece = |index: usize| match binding.get(index) {
+            Some(Binding::Piece { of, step }) => {
+                Some((self.ranks[usize::from(*of)], step_key(*step)))
+            }
+            _ => None,
+        };
         let mut order = BumpVec::with_capacity_in(self.ranks.len(), scratch);
         order.extend(0..self.ranks.len());
-        order.sort_by_key(|index| (self.ranks[*index], bounds[*index].raw()));
+        order.sort_by_key(|index| (self.ranks[*index], bounds[*index].raw(), piece(*index)));
         order
+    }
+}
+
+/// A piece's step as a key no declaration order reaches.
+fn step_key(step: PieceStep) -> (u8, Option<Symbol>, Option<Handle>) {
+    match step {
+        PieceStep::Step(Step::Field(name)) => (0, Some(name.symbol()), None),
+        PieceStep::Step(Step::Element) => (1, None, None),
+        PieceStep::Step(Step::Key) => (2, None, None),
+        PieceStep::Step(Step::Value) => (3, None, None),
+        PieceStep::Member { through, label } => (4, Some(label.symbol()), Some(through.raw())),
     }
 }
 
@@ -304,7 +328,7 @@ fn score<'s, 't>(
     positions: &[Linked<'t>],
     numbering: &Numbering<'s, 't>,
 ) -> BumpVec<'s, Handle> {
-    let order = numbering.order(scratch, bounds);
+    let order = numbering.order(scratch, bounds, &[]);
     let mut ranks = BumpVec::with_capacity_in(order.len(), scratch);
     ranks.resize(order.len(), 0);
     for (rank, declared) in order.iter().enumerate() {

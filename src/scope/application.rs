@@ -271,7 +271,9 @@ pub fn call_closed(
             .map(|(_, param)| DispatchTokenElement::Slot(Parametric::from(*param))),
     );
     let classes = scratch.alloc_slice_fill_copy(sorted.len(), 0u16);
-    let shape = types.shape_scheme(scratch, &[], &[], &[], &elements, classes, ret.into());
+    let shape = types
+        .shape_scheme(scratch, &[], &[], &[], &elements, classes, ret.into())
+        .expect("a group of no names is never refused");
     if judge_by_class(types, scratch, shape.handle, &[], &laid).verdict == Verdict::Never {
         return Some(None);
     }
@@ -435,15 +437,17 @@ pub fn scheme_call_closed(
             .map(|(_, param)| DispatchTokenElement::Slot(*param)),
     );
     let classes = scratch.alloc_slice_fill_copy(sorted.len(), 0u16);
-    let shape = types.shape_scheme(
-        scratch,
-        view.group.names,
-        view.group.bounds,
-        view.group.binding,
-        &elements,
-        classes,
-        ret,
-    );
+    let shape = types
+        .shape_scheme(
+            scratch,
+            view.group.names,
+            view.group.bounds,
+            view.group.binding,
+            &elements,
+            classes,
+            ret,
+        )
+        .expect("a scheme's own group is never refused");
     let judged = judge_by_class(types, scratch, shape.handle, &[], &laid_over);
     if judged.verdict == Verdict::Never {
         return Some(None);

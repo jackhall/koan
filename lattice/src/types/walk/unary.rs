@@ -363,8 +363,9 @@ fn reassemble<'run>(
         TypeNode::Scheme { group, .. } => {
             let mut bounds = BumpVec::with_capacity_in(group.bounds.len(), scratch);
             bounds.extend(new[1..].iter().map(|bound| KType::read(bound)));
-            types
-                .bind_group(scratch, group.names, &bounds, group.binding, new[0])
+            let rebuilt = types.bind_group(scratch, group.names, &bounds, group.binding, new[0]);
+            rebuilt
+                .expect("a rebuild keeps the bounds its pieces read")
                 .0
         }
         TypeNode::Union { .. } => types.union_of(scratch, new),

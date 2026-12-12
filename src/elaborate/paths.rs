@@ -3,14 +3,18 @@
 //!
 //! A path through a root whose declared type is an application naming the path's label a head
 //! parameter is what the module fits that application at: the solution *fits* gives, as the view
-//! door's does — the pin, where the application pins the label. Every other path reads the
-//! module's own type member. The load records
+//! door's does — the pin, where the application pins the label. A root declared at a `FOR ALL`
+//! name is read through the name's bound, so it is what the binding fits the bound at. Every other
+//! path reads the module's own type member, and one through a bound declaring no such member is
+//! refused ([`lacks_through`]). The load records
 //! the application once per path, as [`declared_through`] reads it off the root's declared type,
 //! and resolves the path through [`path_binding`] wherever a layer knows the module exactly.
 
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
-use crate::type_lattice::{DeclaredType, KType, Parametric, TypeNode, fits_application, member};
+use crate::type_lattice::{
+    DeclaredType, KType, MeetMember, Parametric, TypeNode, meet_member, member,
+};
 use crate::values::Chain;
 
 use super::judge::{self, Derives, NoMarks};
@@ -18,8 +22,9 @@ use super::members::{SignatureMember, schema_of, signature_member};
 
 /// The application a path is read through: `declared`, a root's declared type, walked through the
 /// value members `chain` names, where the walk ends at an application of a signature naming
-/// `label` a head parameter. `None` where it ends anywhere else, and the path reads the module's
-/// own type member.
+/// `label` a head parameter. A `FOR ALL` name's variable is read through its bound, which every
+/// binding fits. `None` where it ends anywhere else, and the path reads the module's own type
+/// member.
 pub fn declared_through<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -28,7 +33,40 @@ pub fn declared_through<U>(
     chain: &[ValueSymbol],
     label: TypeSymbol,
 ) -> Option<Parametric> {
-    let mut held = declared;
+    let held = walked(marks, types, scratch, declared, chain)?;
+    // Any other variable — the type a `:Module` binder carries, a view's name — is a signature
+    // pinning every head parameter at every binding, so no application: the path reads its own
+    // member.
+    let signature = match judge::node_unless_variable(types, held)? {
+        // A signature is closed content, which no substitution enters.
+        TypeNode::Signature { .. } => judge::static_of(types, held)?,
+        TypeNode::SignatureApply { signature, .. } => signature,
+        // A meet is fit through whole where a part names `label` a head parameter: the one type
+        // at which a module fits every part declaring it, as a head's piece reads it. A module
+        // fitting the meet may have no such type ([`unsure_through`]).
+        TypeNode::SignatureMeet { members } => {
+            let names = |part| declared_through(marks, types, scratch, part, &[], label).is_some();
+            return members.iter().any(names).then_some(held);
+        }
+        _ => return None,
+    };
+    let schema = schema_of(signature, types)?;
+    member(schema.parameters, label).is_some().then_some(held)
+}
+
+/// `declared`, a root's declared type, walked through the value members `chain` names: a `FOR ALL`
+/// name's variable read through its bound. `None` where a step names no member at one type.
+fn walked<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    declared: Parametric,
+    chain: &[ValueSymbol],
+) -> Option<Parametric> {
+    let mut held = match judge::name_bound(types, declared) {
+        Some(bound) => bound.into(),
+        None => declared,
+    };
     for step in chain {
         match signature_member(marks, types, scratch, held, BinderSymbol::Value(*step))? {
             SignatureMember {
@@ -38,22 +76,77 @@ pub fn declared_through<U>(
             _ => return None,
         }
     }
-    // A variable — the type a `:Module` binder carries, a view's name — is a signature pinning
-    // every head parameter at every binding, so no application: the path reads its own member.
-    let signature = match judge::node_unless_variable(types, held)? {
-        // A signature is closed content, which no substitution enters.
-        TypeNode::Signature { .. } => judge::static_of(types, held)?,
-        TypeNode::SignatureApply { signature, .. } => signature,
-        _ => return None,
-    };
-    let schema = schema_of(signature, types)?;
-    member(schema.parameters, label).is_some().then_some(held)
+    Some(held)
+}
+
+/// The meet a path through `declared`, walked through the value members `chain` names, reads its
+/// member `label` through, with what that member is for the modules fitting it, where the meet
+/// does not guarantee it ([`MeetMember`]): the load refuses the path, since a module fitting the
+/// meet may lack the member at run. `None` where the walk ends at no meet naming `label` a head
+/// parameter.
+pub fn unsure_through<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    declared: Parametric,
+    chain: &[ValueSymbol],
+    label: TypeSymbol,
+) -> Option<(Parametric, MeetMember<Parametric>)> {
+    let held = walked(marks, types, scratch, declared, chain)?;
+    let member = meet_member(types, scratch, held, label, &mut |a, b| a == b)?;
+    declared_through(marks, types, scratch, held, &[], label)?;
+    match member {
+        MeetMember::Declared {
+            guaranteed: true, ..
+        }
+        | MeetMember::Varies { guaranteed: true } => None,
+        refused => Some((held, refused)),
+    }
+}
+
+/// The bound of the `FOR ALL` name `declared` is, where a path through it, walked through the
+/// value members `chain` names, reads a `label` the module signature the walk ends at neither
+/// names a head parameter nor declares: no binding of the name has the member. `None` for any
+/// other root, and where a step names no member, which the read refuses on its own.
+pub fn lacks_through<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    declared: Parametric,
+    chain: &[ValueSymbol],
+    label: TypeSymbol,
+) -> Option<KType> {
+    let bound = judge::name_bound(types, declared)?;
+    if declared_through(marks, types, scratch, bound.into(), chain, label).is_some() {
+        return None;
+    }
+    let mut held: Parametric = bound.into();
+    for step in chain {
+        match signature_member(marks, types, scratch, held, BinderSymbol::Value(*step))? {
+            SignatureMember {
+                declared: DeclaredType::Type(inner),
+                ..
+            } => held = inner,
+            _ => return None,
+        }
+    }
+    let module = matches!(
+        judge::node_unless_variable(types, held),
+        Some(
+            TypeNode::Signature { .. }
+                | TypeNode::SignatureApply { .. }
+                | TypeNode::SignatureMeet { .. }
+        )
+    );
+    let declares = signature_member(marks, types, scratch, held, BinderSymbol::Type(label));
+    (module && declares.is_none()).then_some(bound)
 }
 
 /// The type a path binds to where it runs: through the module of signature `held` — its root's —
 /// walked through the value members `chain` names, the solution for `label` where the module fits
-/// `through`, and otherwise the module's own type member `label`. `None` where a step names no
-/// module member, or the module does not fit or names no such member.
+/// `through`, and otherwise the module's own type member `label`; over a union of modules, the
+/// union of each one's. `None` where a step names no module member, or a module does not fit or
+/// names no such member.
 pub fn path_binding(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -62,23 +155,18 @@ pub fn path_binding(
     label: TypeSymbol,
     through: Option<KType>,
 ) -> Option<KType> {
-    let inner = member_module(types, scratch, held, chain)?;
-    let Some(through) = through else {
-        return member_type(types, scratch, inner, BinderSymbol::Type(label));
-    };
-    let mut pins = BumpVec::new_in(scratch);
-    let signature = match judge::closed_type_node(types, through) {
-        TypeNode::SignatureApply {
-            signature,
-            pins: pinned,
-        } => {
-            pins.extend(pinned.iter());
-            signature
+    if let TypeNode::Union { members } = judge::closed_type_node(types, held) {
+        let mut each = BumpVec::with_capacity_in(members.len(), scratch);
+        for member in members.iter() {
+            each.push(path_binding(types, scratch, member, chain, label, through)?);
         }
-        _ => through,
-    };
-    let solution = fits_application(types, scratch, inner, signature, &pins).ok()?;
-    judge::static_of(types, member(solution, label)?)
+        return Some(types.union_of(scratch, &each));
+    }
+    let inner = member_module(types, scratch, held, chain)?;
+    match through {
+        Some(through) => crate::scope::path_through(types, scratch, inner, label, through),
+        None => member_type(types, scratch, inner, BinderSymbol::Type(label)),
+    }
 }
 
 /// The signature of the module a module of signature `signature` holds through the value members

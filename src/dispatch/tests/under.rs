@@ -903,6 +903,10 @@ pub(super) mod laws {
     proptest! {
         #![proptest_config(ProptestConfig {
             cases: crate::tests::case_share(1, 4),
+            // A refused load of a case holding no `FN` is rejected, about a quarter of them: the
+            // budget is the whole sweep's, since `PROPTEST_CASES` sets the cases a deep tier runs
+            // whatever `cases` says, so a deep sweep is not aborted by the share it rejects.
+            max_global_rejects: crate::tests::case_share(1, 1),
             ..ProptestConfig::default()
         })]
 

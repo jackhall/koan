@@ -299,7 +299,9 @@ pub fn rebuilt_scheme(
         TypeNode::KFunction { params, ret } => {
             let mut fields = BumpVec::new_in(scratch);
             fields.extend(params.iter());
-            types.function_scheme(scratch, group.names, &fresh, group.binding, &fields, ret)
+            types
+                .function_scheme(scratch, group.names, &fresh, group.binding, &fields, ret)
+                .expect("a bound under its base's laid bound keeps each piece")
         }
         TypeNode::ExpressionShape {
             elements,
@@ -310,15 +312,17 @@ pub fn rebuilt_scheme(
             written.extend(elements.iter());
             let mut ranks = BumpVec::new_in(scratch);
             ranks.extend(classes.iter());
-            types.shape_scheme(
-                scratch,
-                group.names,
-                &fresh,
-                group.binding,
-                &written,
-                &ranks,
-                ret,
-            )
+            types
+                .shape_scheme(
+                    scratch,
+                    group.names,
+                    &fresh,
+                    group.binding,
+                    &written,
+                    &ranks,
+                    ret,
+                )
+                .expect("a bound under its base's laid bound keeps each piece")
         }
         _ => return None,
     };
@@ -472,6 +476,31 @@ pub enum Elaboration {
         name: Symbol,
         site: Site,
     },
+    /// A read `elem.name`, at `site`, through a meet `owner` whose parts fix the member `name` at
+    /// different types: no module has one `name`.
+    MemberDisagrees {
+        owner: Parametric,
+        name: Symbol,
+        site: Site,
+    },
+    /// A path `elem.name`, at `site`, read in a body through a meet `owner` that a module may fit
+    /// with no one type `name` at which it fits every part declaring it: its parts mix a pin of
+    /// `name` with a part leaving it open, or leave it open under different bounds or where a part
+    /// reads it other than covariantly.
+    MemberUnsure {
+        owner: Parametric,
+        name: Symbol,
+        site: Site,
+    },
+    /// A closed pin `pin` of `name`, in a `WITH` at `site`, outside the bound `bound` of the head
+    /// parameter it pins, a view's carrier read at the bound it was sealed under: no module fits
+    /// the signature so pinned.
+    PinOutsideBound {
+        name: Symbol,
+        pin: KType,
+        bound: KType,
+        site: Site,
+    },
     /// A bound at `site` that names a type variable — a `FOR ALL` name or a signature's head
     /// parameter — or is `Never`.
     Bound { site: Site },
@@ -479,7 +508,8 @@ pub enum Elaboration {
     /// type of a signature's `VAL` member or a signature's keyworded head.
     Quantified { site: Site },
     /// A meet at `site` with an operand naming a `FOR ALL` variable or a signature's head
-    /// parameter: each call solves the variable, so the meet cannot be taken where it is written.
+    /// parameter, and an operand that is no signature type: each call solves the variable, so the
+    /// meet cannot be taken where it is written.
     MeetOverVariable { site: Site },
     /// A quantified function type or expression shape at `site` with `count` `FOR ALL` names,
     /// parameters or slots (`width`), past what a stored solve holds: it names each by a bit.
@@ -518,6 +548,15 @@ pub enum Elaboration {
     /// A signature's keyworded head at `site` declaring `-> Module`; refused as
     /// [`ShapeError::ModuleReturn`](super::ShapeError::ModuleReturn).
     ModuleReturn { site: Site },
+    /// A head's type at `site` reading one of the head's parameters through the parameter's
+    /// members, `elem.inner.Carrier` or `TYPE OF elem.inner`, written as `read`.
+    ParameterChain { read: SourceRef, site: Site },
+    /// A head's type at `site` reading `parameter`, a parameter of the head whose own type is
+    /// being elaborated: its type reads itself through the head's parameters.
+    ParameterCycle { parameter: ValueSymbol, site: Site },
+    /// A `TYPE OF`, written as `read`, at `site`, over a value that is no parameter of its head
+    /// and whose static type the load knows neither exactly nor as a module binder's.
+    InexactOperand { read: SourceRef, site: Site },
 }
 
 impl Elaboration {
@@ -528,6 +567,9 @@ impl Elaboration {
             | Elaboration::Unlicensed { site, .. }
             | Elaboration::Unsupported { site }
             | Elaboration::NoSuchMember { site, .. }
+            | Elaboration::MemberDisagrees { site, .. }
+            | Elaboration::MemberUnsure { site, .. }
+            | Elaboration::PinOutsideBound { site, .. }
             | Elaboration::Bound { site }
             | Elaboration::Quantified { site }
             | Elaboration::MeetOverVariable { site }
@@ -539,6 +581,9 @@ impl Elaboration {
             | Elaboration::Unresolved { site, .. }
             | Elaboration::Erasing { site, .. }
             | Elaboration::ModuleReturn { site }
+            | Elaboration::ParameterChain { site, .. }
+            | Elaboration::ParameterCycle { site, .. }
+            | Elaboration::InexactOperand { site, .. }
             | Elaboration::Unbound { site, .. } => *site,
         }
     }
@@ -662,13 +707,36 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
                 display_name(*owner, self.types, self.symbols),
                 self.symbols.display(*name)
             ),
+            Elaboration::MemberDisagrees { owner, name, .. } => write!(
+                f,
+                "the parts of {} fix its member {} at different types, so no module has one {}",
+                display_name(*owner, self.types, self.symbols),
+                self.symbols.display(*name),
+                self.symbols.display(*name)
+            ),
+            Elaboration::MemberUnsure { owner, name, .. } => write!(
+                f,
+                "a module fitting {} may give its member {} no one type; pin {} at one `FOR ALL` name in every part, or read it in the head",
+                display_name(*owner, self.types, self.symbols),
+                self.symbols.display(*name),
+                self.symbols.display(*name)
+            ),
+            Elaboration::PinOutsideBound {
+                name, pin, bound, ..
+            } => write!(
+                f,
+                "{} is pinned at {}, outside its bound {}, so no module fits",
+                self.symbols.display(*name),
+                display_name(*pin, self.types, self.symbols),
+                display_name(*bound, self.types, self.symbols)
+            ),
             Elaboration::Bound { .. } => f.write_str("a bound names a type variable or Never"),
             Elaboration::Quantified { .. } => {
                 f.write_str("a quantified type is written only as a signature's `VAL` member type")
             }
-            Elaboration::MeetOverVariable { .. } => {
-                f.write_str("a meet's operands name no `FOR ALL` variable or head parameter")
-            }
+            Elaboration::MeetOverVariable { .. } => f.write_str(
+                "a meet over a `FOR ALL` variable or head parameter meets signature types only",
+            ),
             Elaboration::TooWide { width, count, .. } => write!(
                 f,
                 "this quantified type has {count} {}, but one holds at most {WIDEST} `FOR ALL` \
@@ -707,6 +775,24 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
                 write_erasing(f, &written, *binder, None)
             }
             Elaboration::ModuleReturn { .. } => write_module_return(f, ErasingBinder::Return),
+            Elaboration::ParameterChain { read, .. } => write!(
+                f,
+                "`{}` reads a parameter of its head through the parameter's members; a head's type \
+                 reads only the type of a parameter, `TYPE OF elem`, or a type member of it, \
+                 `elem.Carrier`",
+                read.text()
+            ),
+            Elaboration::ParameterCycle { parameter, .. } => write!(
+                f,
+                "the type of `{}` reads itself through the parameters of its head",
+                self.symbols.display(parameter.symbol())
+            ),
+            Elaboration::InexactOperand { read, .. } => write!(
+                f,
+                "`{}` reads a value whose type the load does not know exactly, so it names no \
+                 one type",
+                read.text()
+            ),
         }
     }
 }

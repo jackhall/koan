@@ -256,8 +256,8 @@ spells: a piece of a variable whose bound does not guarantee it; the result of
 a read or a call whose case a binding decides; a meet, a solve's
 meet over a name included; a nominal declared over a run-bound name; a solve a
 run would not reproduce that no question decides; the type a module binder's
-content carries. Such a type
-is a **derived name**: a rigid variable named by its term's content, between
+content carries; a type member read through a `FOR ALL` name's bound. Such
+a type is a **derived name**: a rigid variable named by its term's content, between
 closed ends that hold every binding's type, beside its **term**, which is the spelling
 or the closed rule it stands for, written over the names it reads. A variable's
 bound holds no opaque carrier, so an end that would hold one is widened past it:
@@ -320,6 +320,23 @@ its tree's names and the other holders of its tree — is typed, as a `:Module`
 parameter is, by the derived name of the type its module carries, under its
 static type's upper end, so every judgement over it is a question a binding
 answers.
+
+A type member read through a parameter declared at a `FOR ALL` name, where
+the reading shape holds no binder of that parameter — a nested head's
+`elem.Carrier` under `elem :Outer`, `Outer` an encloser's `FOR ALL` name, or a
+head's [piece variable](../elaborate/README.md#a-head-reading-its-parameters)
+read in its body — is the derived name of the rule `PathThrough`, beside
+`SignatureValue`, which reads a value member through a signature a binding
+decides. Its operands are the root's declared type, written over names, and
+**through**: the name's bound where the bound names the label a head
+parameter, and otherwise the empty signature. A binding applies it through
+[`path_binding`](../elaborate/paths.rs), as a
+[path](../elaborate/README.md#what-a-type-expression-is) through such a root
+is read: the label's solution where the binding's module fits `through`, the
+module's own member where `through` is the empty signature, and over a union
+of modules the union of each member's answer. It has one output, and no answer
+where the module does not fit or names no such member. Its ends are
+`[Never, Any]`, and it is displayed `(MEMBER Carrier OF Outer)`.
 
 A derived name is a lattice node, a rigid variable beside the lexical and
 path variables, which every relation treats as a lexical one. The lattice

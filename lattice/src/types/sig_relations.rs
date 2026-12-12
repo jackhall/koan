@@ -5,7 +5,9 @@
 //! holds ([`signatures`](super::signatures)), the offered members — pooled across the offered
 //! applications — supply every member the asked one names: each manifest member equal, each value
 //! slot under the declared type, each keyworded member satisfied by some overload at its key, and
-//! each operator record covered at an equal mode. An application's unpinned head parameters are
+//! each operator record covered at an equal mode. Each pin of the asked application must lie
+//! within its parameter's bound, unless the offered side pins that parameter alike
+//! ([`within_head_bound`]). An application's unpinned head parameters are
 //! solved first, as a call solves its group: pass A pools what the asked members contribute, one
 //! offered overload per keyworded member and tried in turn, and takes the least instance; pass C
 //! checks every member under that solution. A member's own `FOR ALL` variable is solved afresh on
@@ -16,20 +18,24 @@ use bumpstorage::{BumpAllocator, BumpVec};
 
 use super::chain::TypeChain;
 use super::handle::{DeclaredType, KType, Naming, Parametric, TypeHandle};
-use super::lattice::meet_through_variables;
-use super::node::TypeNode;
+use super::lattice::{join_iter, meet_through_variables};
+use super::node::{Group, TypeNode};
 use super::operators::ReductionMode;
 use super::order::{fits, satisfied_by};
-use super::ranking::{STAND_IN_LEVEL, admits_by_class, class_at_least};
-use super::schema::{DeclaredGroup, Members, SigOrigin, SigSchema, parameter_bound};
+use super::ranking::{STAND_IN_LEVEL, admits_by_class, class_at_least, piece};
+use super::schema::{
+    DeclaredGroup, Members, SigOrigin, SigSchema, member as schema_member, parameter_bound,
+};
 use super::shape::{
     Shape, Specificity, elements_key_equal, keys_equal, shape_classes, shape_elements, slots_of,
 };
 use super::signatures::{Application, applications, applications_under};
 use super::stored::Linked;
-use super::substitute::{instantiate_quantified, substitute_parameters};
+use super::substitute::{bound_above, instantiate_quantified, substitute_parameters};
 use super::tiers::Habitat;
-use super::unify::{Collector, Interval, Solution, SolveRecord, UnifyFailure, admits};
+use super::unify::{
+    Collector, Interval, Reported, Solution, SolveRecord, UnifyFailure, admits, within_head_bound,
+};
 use super::walk::Variance;
 use super::walk::unary::{Visit, visit};
 
@@ -74,15 +80,139 @@ pub(super) fn admits_function<'run>(
     declared: Linked<'run>,
     candidate: Linked<'run>,
 ) -> bool {
-    let ((group, declared), (_, candidate)) = (declared.split(), candidate.split());
-    let mut collector = Collector::<Linked<'run>>::new(types, scratch, group.bounds);
-    collect_function(types, scratch, declared, candidate, &mut collector)
-        && collector.solve(types).is_ok()
+    let (reported, _) = solve_function::<Linked<'run>>(types, scratch, declared, candidate);
+    reported.solution.is_ok()
+}
+
+/// The solve [`admits_function`] and [`instance_under`] share: `declared`'s group, collected over
+/// what `candidate` contributes ([`collect_function`]), and solved with its pieces
+/// ([`solve_with_pieces`], the candidate's own variables rigid), beside which variables a
+/// contribution reached.
+fn solve_function<'s, 'run: 's, T: Naming<'run> + Eq>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'s>,
+    declared: Linked<'run>,
+    candidate: Linked<'run>,
+) -> (Reported<'s, T>, &'s [bool]) {
+    let ((group, declared), (rigid, candidate)) = (declared.split(), candidate.split());
+    let (reported, reach, _) =
+        solve_with_pieces::<T>(types, scratch, group, rigid, &[], |collector, picks| {
+            collect_function(types, scratch, declared, candidate, collector, picks)
+        });
+    (reported, reach)
+}
+
+/// Which step of [`solve_by_name`](super::typed::solve_by_name)'s solve refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolveRefused {
+    /// A pair does not admit its argument.
+    Unfit,
+    /// The contributions leave some variable an empty interval.
+    Unsolved,
+    /// A piece variable's base, as solved, may lack the piece.
+    NoPiece,
+    /// A pair typed at a piece does not admit its argument with every variable at its solution.
+    Again,
+}
+
+/// Solve `group` over what `collect` contributes, every variable `pinned` names pinned first,
+/// beside which variables a contribution reached and which step refused, if one did. `collect`
+/// admits each pair whose declared side the picker it is handed picks, into the collector it is
+/// handed: whether each admits.
+///
+/// The pairs are one class, so where the group holds a piece variable, no contribution solves
+/// it: each is pinned to the piece of its base's solution ([`piece`], `rigid`'s variables rigid),
+/// and every pair typed at a piece is admitted again with each variable at its solution. The
+/// solution holds each piece at its pin, which reaches what its base does; a piece that has none,
+/// or a pair that does not admit again, fails it.
+fn solve_with_pieces<'s, 'run: 's, T: Naming<'run> + Eq>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'s>,
+    group: Group<'_>,
+    rigid: Group<'run>,
+    pinned: &[Option<Linked<'run>>],
+    collect: impl Fn(&mut Collector<'s, 'run, T>, &dyn Fn(Linked<'run>) -> bool) -> bool,
+) -> (Reported<'s, T>, &'s [bool], Option<SolveRefused>) {
+    let bound = |variable: usize| types.enter(group.bounds[variable].raw());
+    let mut collector = Collector::<T>::new(types, scratch, group.bounds);
+    for (variable, to) in pinned.iter().enumerate() {
+        if let Some(to) = to {
+            collector.pin_node(types, variable, bound(variable), to);
+        }
+    }
+    let admitted = collect(&mut collector, &|_| true);
+    let mut reported = collector.solve_reporting(types, admitted);
+    let reach = collector.reach();
+    let refused = match (&reported.solution, admitted) {
+        (Ok(_), _) => None,
+        (Err(_), false) => Some(SolveRefused::Unfit),
+        (Err(_), true) => Some(SolveRefused::Unsolved),
+    };
+    let is_piece = |variable: usize| group.piece_of(variable).is_some();
+    let arity = group.bounds.len();
+    if !(0..arity).any(is_piece) {
+        return (reported, reach, refused);
+    }
+    let Ok(solution) = &mut reported.solution else {
+        return (reported, reach, refused);
+    };
+    let reach = scratch.alloc_slice_copy(reach);
+    for variable in (0..arity).filter(|variable| is_piece(*variable)) {
+        let (of, step) = group.piece_of(variable).expect("a piece");
+        match piece(types, scratch, rigid, solution[of].linked(types), step) {
+            Some(pinned) => solution[variable] = T::read(pinned),
+            None => {
+                reported.solution = Err(UnifyFailure::Mismatch);
+                return (reported, reach, Some(SolveRefused::NoPiece));
+            }
+        }
+        reach[variable] = reach.get(of).copied().unwrap_or(false);
+    }
+    let mut again = Collector::<T>::new(types, scratch, group.bounds);
+    for (variable, solved) in solution.iter().enumerate() {
+        again.pin_node(types, variable, bound(variable), solved.linked(types));
+    }
+    let at_piece = |position: Linked<'run>| {
+        (0..arity).any(|variable| {
+            is_piece(variable) && types.references_quantifier(scratch, position, variable)
+        })
+    };
+    if !(collect(&mut again, &at_piece) && again.solve(types).is_ok()) {
+        reported.solution = Err(UnifyFailure::Mismatch);
+        return (reported, reach, Some(SolveRefused::Again));
+    }
+    (reported, reach, None)
+}
+
+/// [`solve_by_name`](super::typed::solve_by_name) over nodes: `group` solved from closed `pairs`,
+/// each `(declared, given, variance)`, with every variable `pinned` names pinned first.
+pub(super) fn solve_pairs<'s, 'run: 's>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'s>,
+    group: Group<'_>,
+    pinned: &[Option<Linked<'run>>],
+    pairs: &[(Linked<'run>, Linked<'run>, Variance)],
+) -> Result<BumpVec<'s, KType>, SolveRefused> {
+    let collect = |collector: &mut Collector<'s, 'run, KType>,
+                   picks: &dyn Fn(Linked<'run>) -> bool| {
+        (pairs.iter()).all(|(declared, given, variance)| {
+            !picks(declared)
+                || admits(types, scratch, declared, given, *variance, collector).is_ok()
+        })
+    };
+    let (reported, _, refused) =
+        solve_with_pieces::<KType>(types, scratch, group, Group::EMPTY, pinned, collect);
+    match refused {
+        None => Ok(reported
+            .solution
+            .expect("a solve no step refused is solved")),
+        Some(refused) => Err(refused),
+    }
 }
 
 /// Collect what `candidate` contributes to `declared`'s group into `collector`, opened over that
-/// group's bounds: whether every pair admits, before any solve. The walk [`admits_function`] and
-/// [`instance_under`] share.
+/// group's bounds, from each pair whose declared side `picks` picks: whether every such pair
+/// admits, before any solve. The walk [`solve_function`] runs.
 ///
 /// Width is the order's own: every name `declared` asks for, `candidate` must have, and a name
 /// only `candidate` has is one `declared` never needs. A parameter pair asks the candidate's
@@ -95,6 +225,7 @@ fn collect_function<'run, T>(
     declared: Linked<'run>,
     candidate: Linked<'run>,
     collector: &mut Collector<'_, 'run, T>,
+    picks: impl Fn(Linked<'run>) -> bool,
 ) -> bool {
     let (
         TypeNode::KFunction {
@@ -115,19 +246,20 @@ fn collect_function<'run, T>(
         let Some(argument) = candidate_params.get(name.symbol()) else {
             return false;
         };
-        if admits(types, scratch, slot, argument, Variance::Co, collector).is_err() {
+        if picks(slot) && admits(types, scratch, slot, argument, Variance::Co, collector).is_err() {
             return false;
         }
     }
-    admits(
-        types,
-        scratch,
-        declared_ret,
-        candidate_ret,
-        Variance::Contra,
-        collector,
-    )
-    .is_ok()
+    !picks(declared_ret)
+        || admits(
+            types,
+            scratch,
+            declared_ret,
+            candidate_ret,
+            Variance::Contra,
+            collector,
+        )
+        .is_ok()
 }
 
 /// The least instance of `scheme` under `wanted`, a function type: *fits*' instantiation clause
@@ -151,9 +283,7 @@ pub(super) fn instance_under<'s, 'run: 's, T: Naming<'run> + Eq>(
         matches!(wanted.view(), TypeNode::KFunction { .. }),
         "an instance is wanted at a function type"
     );
-    let mut collector = Collector::<T>::new(types, scratch, group.bounds);
-    let admitted = collect_function(types, scratch, body, wanted, &mut collector);
-    let reported = collector.solve_reporting(types, admitted);
+    let (reported, reached) = solve_function::<T>(types, scratch, scheme, wanted);
     SolveRecord {
         solved: reported.solution.ok().map(|solution| {
             let types = solution.leak();
@@ -163,7 +293,7 @@ pub(super) fn instance_under<'s, 'run: 's, T: Naming<'run> + Eq>(
                     .alloc_slice_fill_iter(types.iter().map(|each| Interval::point(*each))),
             }
         }),
-        reached: collector.reach(),
+        reached,
         report: reported.report.map(|report| &*scratch.alloc(report)),
     }
 }
@@ -279,6 +409,13 @@ pub enum FitsFailure<'run, 's> {
     Unsolved {
         parameter: TypeSymbol,
     },
+    /// The asked application pins a head parameter outside the bound it was declared under, at a
+    /// type the offered side does not pin it at: no module fits there.
+    PinOutsideBound {
+        parameter: TypeSymbol,
+        pin: Parametric,
+        bound: KType,
+    },
     /// A module's self-signature is asked, and only a set holding that very handle fits it.
     SelfSignature {
         expected: KType,
@@ -362,12 +499,313 @@ pub(super) fn fits_at_open<'run, 's>(
     (!hidden).then_some(solution)
 }
 
+/// How one part of a meet, a signature or an application of one, declares its type member
+/// `label`.
+#[derive(Clone, Copy)]
+enum PartMember<'run> {
+    /// It declares no such member.
+    Not,
+    /// A head parameter its pins fix at this type.
+    Pinned(Linked<'run>),
+    /// A manifest member, at this type over the signature's own head parameters.
+    Manifest(Linked<'run>),
+    /// A head parameter its pins leave open.
+    Open,
+}
+
+/// The signature `part`, one part of a meet, applies, its pins, and how it declares its type member
+/// `label` ([`PartMember`]): what [`meet_piece`] reads of each part for one module, and
+/// [`meet_member`] for every module fitting the meet.
+fn part_member<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    part: Linked<'run>,
+    label: TypeSymbol,
+) -> (
+    Linked<'run>,
+    &'run [(BinderSymbol, Linked<'run>)],
+    PartMember<'run>,
+) {
+    let (signature, pins) = match part.view() {
+        TypeNode::SignatureApply { signature, pins } => (signature, pins.raw()),
+        _ => (part, &[][..]),
+    };
+    let schema = schema_of(signature);
+    let pinned = (pins.iter()).find(|(held, _)| *held == BinderSymbol::Type(label));
+    let declares = match (pinned, schema_member(schema.parameters, label)) {
+        (Some((_, pin)), _) => PartMember::Pinned(pin),
+        (None, Some(_)) => PartMember::Open,
+        (None, None) => match schema_member(schema.manifest_members, label) {
+            Some(manifest) => PartMember::Manifest(types.enter(manifest.raw())),
+            None => PartMember::Not,
+        },
+    };
+    (signature, pins, declares)
+}
+
+/// The type member `label` the closed module type `base` has through the meet whose parts are
+/// `parts`: the one type at which `base` fits every part declaring `label`, a head parameter or a
+/// manifest member. A part fixing it — pinning the parameter, or declaring it manifest — fixes
+/// that type, and the parts fixing it must agree; with none, it is the join of what `base`'s least
+/// fit to each part leaving it open solves it to. `base` must fit each part leaving it open
+/// pinned at that type. `None` where `base` fits some part declaring `label` not at all, or at no
+/// one type: a module whose parts give `label` no common type has no such member.
+pub(super) fn meet_piece<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    base: Linked<'run>,
+    parts: impl Iterator<Item = Linked<'run>>,
+    label: TypeSymbol,
+) -> Option<Linked<'run>> {
+    let name = BinderSymbol::Type(label);
+    let mut fixed = None;
+    let mut open = BumpVec::new_in(scratch);
+    for part in parts {
+        let (signature, pins, declares) = part_member(types, part, label);
+        if let PartMember::Not = declares {
+            continue;
+        }
+        let solution = fits_at_open(types, scratch, base, signature, pins)?;
+        let at = match declares {
+            PartMember::Pinned(pin) => pin,
+            PartMember::Manifest(manifest) => {
+                substitute_parameters(types, scratch, manifest, solution)
+            }
+            PartMember::Open => {
+                open.push((signature, pins, schema_member(solution, label)?));
+                continue;
+            }
+            PartMember::Not => unreachable!("a part declaring no such member is passed over"),
+        };
+        match fixed {
+            None => fixed = Some(at),
+            Some(earlier) if earlier == at => {}
+            Some(_) => return None,
+        }
+    }
+    if fixed.is_none() && open.is_empty() {
+        return None;
+    }
+    let piece = fixed.unwrap_or_else(|| join_iter(types, scratch, open.iter().map(|(.., at)| *at)));
+    for (signature, pins, _) in open.iter() {
+        let mut at = BumpVec::with_capacity_in(pins.len() + 1, scratch);
+        at.extend_from_slice(pins);
+        at.push((name, piece));
+        fits_at_open(types, scratch, base, signature, &at)?;
+    }
+    Some(piece)
+}
+
+/// What a meet's type member is for the modules fitting the meet, read off its parts alone: what
+/// [`meet_piece`] answers for each module, where a load decides it for every one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MeetMember<T> {
+    /// No part declares it.
+    Absent,
+    /// The parts fixing it fix it at types the caller's sameness does not call one: no module has
+    /// it, where that sameness decides.
+    Disagrees,
+    /// A part declares it a manifest member over a head parameter its pins leave open, and no
+    /// part declares it a manifest member closed under its pins, so each module fixes it at a type
+    /// of its own. `guaranteed`: where every part declaring it declares it so, since each such
+    /// manifest member is the module's own member, or where that part alone declares it.
+    Varies { guaranteed: bool },
+    /// `fixed`: the one type the parts fixing it fix it at, a pin or a manifest member under its
+    /// part's pins, which a manifest member over an open parameter then equals too, since each
+    /// manifest member is the module's own; `open`: whether some part leaves it an open head
+    /// parameter, which each module fits at one type with `fixed`. `guaranteed`: whether every
+    /// module fitting the meet has it — where one part declares it, where no part leaves it open,
+    /// or where none fixes it and each leaves it open under one bound and reads it only
+    /// covariantly, since then the least fits of a module to the parts join to a type it fits each
+    /// at.
+    Declared {
+        fixed: Option<T>,
+        open: bool,
+        guaranteed: bool,
+    },
+}
+
+/// What the type member `label` of the meet whose parts are `parts` is for the modules fitting it
+/// ([`MeetMember`]), two types the parts fix it at told one by `same`: by handle where they are
+/// closed, and where they hold variables, as the caller decides it.
+pub(super) fn meet_member<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    parts: impl Iterator<Item = Linked<'run>>,
+    label: TypeSymbol,
+    same: &mut dyn FnMut(Linked<'run>, Linked<'run>) -> bool,
+) -> MeetMember<Linked<'run>> {
+    let (mut declaring, mut fixed, mut closed, mut varies) = (0usize, None, false, false);
+    let mut open = BumpVec::new_in(scratch);
+    for part in parts {
+        let (signature, pins, declares) = part_member(types, part, label);
+        let at = match declares {
+            PartMember::Not => continue,
+            PartMember::Pinned(pin) => pin,
+            PartMember::Manifest(manifest) => {
+                match under_pins(types, scratch, signature, pins, manifest) {
+                    (read, None) => {
+                        closed = true;
+                        read
+                    }
+                    (_, Some(_)) => {
+                        (declaring, varies) = (declaring + 1, true);
+                        continue;
+                    }
+                }
+            }
+            PartMember::Open => {
+                let parameter = schema_member(schema_of(signature).parameters, label);
+                open.push((
+                    signature,
+                    parameter.expect("an open part names the parameter"),
+                ));
+                declaring += 1;
+                continue;
+            }
+        };
+        declaring += 1;
+        match fixed {
+            None => fixed = Some(at),
+            Some(earlier) if same(earlier, at) => {}
+            Some(_) => return MeetMember::Disagrees,
+        }
+    }
+    let alone = declaring <= 1;
+    if declaring == 0 {
+        return MeetMember::Absent;
+    }
+    // Each manifest member is the module's own member: a closed one fixes every other.
+    if varies && !closed {
+        let only_manifest = fixed.is_none() && open.is_empty();
+        return MeetMember::Varies {
+            guaranteed: alone || only_manifest,
+        };
+    }
+    let one_bound = open.windows(2).all(|pair| pair[0].1 == pair[1].1);
+    let covariant = |(signature, _): &(Linked<'run>, _)| {
+        matches!(
+            parameter_occurs(types, scratch, signature, label).0,
+            Occurs::Only(Variance::Co)
+        )
+    };
+    let guaranteed =
+        alone || open.is_empty() || (fixed.is_none() && one_bound && open.iter().all(covariant));
+    MeetMember::Declared {
+        fixed,
+        open: !open.is_empty(),
+        guaranteed,
+    }
+}
+
+/// `read`, a member type of `signature`, under `pins`: each head parameter they pin replaced by its
+/// pin, beside the first head parameter `read` reads that they leave open, which each module
+/// fitting the application fixes at a type of its own.
+pub(super) fn under_pins<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    signature: Linked<'run>,
+    pins: &[(BinderSymbol, Linked<'run>)],
+    read: Linked<'run>,
+) -> (Linked<'run>, Option<TypeSymbol>) {
+    let (mut bound, mut unpinned) = (BumpVec::new_in(scratch), None);
+    for (parameter, _) in schema_of(signature).parameters.iter() {
+        match (pins.iter()).find(|(held, _)| *held == BinderSymbol::Type(*parameter)) {
+            Some((_, pin)) => bound.push((*parameter, *pin)),
+            None if unpinned.is_none() => {
+                let reads = DeclaredType::Type(Parametric::read(read));
+                if types.mentions_parameter(scratch, reads, *parameter) {
+                    unpinned = Some(*parameter);
+                }
+            }
+            None => {}
+        }
+    }
+    let read = substitute_parameters(types, scratch, read, Members::from_table(bound));
+    (read, unpinned)
+}
+
+/// How a signature's head parameter occurs in the members a module's fit checks, which says which
+/// pins within the parameter's bound a module fitting the signature at one pin fits it at too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Occurs {
+    /// Only at positions of this polarity in value slots and keyworded members: a module fitting at
+    /// a pin fits at every pin above it (`Co`) or below it (`Contra`). A parameter no member reads
+    /// is `Co`: a module fits at every pin within the bound, so at every one above a pin it fits at.
+    Only(Variance),
+    /// At both polarities, or where the fit compares it exactly — a manifest member, a signature
+    /// type's pin, a projection or derived name — so a module fits at one pin at a time.
+    Both,
+}
+
+/// How `signature`'s head parameter `name` occurs in its members ([`Occurs`]), beside the bound it
+/// was declared under. A value slot or keyworded member is offered under its declared type, a
+/// covariant position.
+pub(super) fn parameter_occurs<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    signature: Linked<'run>,
+    name: TypeSymbol,
+) -> (Occurs, Linked<'run>) {
+    let schema = schema_of(signature);
+    let Some(parameter) = schema_member(schema.parameters, name) else {
+        return (Occurs::Both, types.any());
+    };
+    let parameter = types.enter(parameter.raw());
+    let holds = |root: Linked<'run>| {
+        visit(scratch, root, &mut |at, _, _| match at == parameter {
+            true => Visit::Stop,
+            false => Visit::Descend,
+        })
+    };
+    let (mut co, mut contra, mut exact) = (false, false, false);
+    let mut look = |root: Linked<'run>| {
+        visit(scratch, root, &mut |at, node, context| {
+            if at == parameter {
+                match context.variance() {
+                    Variance::Co => co = true,
+                    Variance::Contra => contra = true,
+                }
+                return Visit::Skip;
+            }
+            match node {
+                TypeNode::Signature { .. }
+                | TypeNode::SignatureApply { .. }
+                | TypeNode::SignatureMeet { .. }
+                | TypeNode::Projection { .. }
+                | TypeNode::Derived { .. } => {
+                    exact |= holds(at);
+                    Visit::Skip
+                }
+                _ => Visit::Descend,
+            }
+        });
+    };
+    for (_, declared) in schema.value_slots.iter() {
+        look(types.enter(declared.raw()));
+    }
+    for declared in schema.keyworded {
+        look(types.enter(declared.raw()));
+    }
+    for (_, manifest) in schema.manifest_members.iter() {
+        exact |= holds(types.enter(manifest.raw()));
+    }
+    for (other, bound) in schema.parameters.iter() {
+        exact |= *other != name && holds(types.enter(bound.raw()));
+    }
+    let occurs = match (exact, co, contra) {
+        (true, _, _) | (_, true, true) => Occurs::Both,
+        (false, _, false) => Occurs::Only(Variance::Co),
+        (false, false, true) => Occurs::Only(Variance::Contra),
+    };
+    (occurs, parameter_bound(parameter))
+}
+
 /// The class walks' stand-in level less one: the offered side's own unpinned parameters read as
 /// lexical variables at `OFFERED_LEVEL - k` for its `k`th application, apart from every level the
 /// elaborator mints and from the stand-ins an asked scheme opens its group to. Each is bounded by
 /// `Any`: a head parameter's bound reveals nothing to a reader, so a signature over `Carrier`
 /// bounded by `Number` offers no `Number`. Only an asked head parameter's bound reads the bound it
-/// was declared under ([`Collector::heads`]).
+/// was declared under ([`within_head_bound`]).
 const OFFERED_LEVEL: usize = STAND_IN_LEVEL - 1;
 
 /// What the offered side's applications hold, pooled, every member type read under its
@@ -376,8 +814,9 @@ struct Offered<'run, 's> {
     /// Every manifest binding, in application order: a name two applications fix is listed twice,
     /// and the first is the one read.
     manifest: BumpVec<'s, (TypeSymbol, Linked<'run>)>,
-    /// Each value slot once, at the meet of every type an application offers for it.
-    values: BumpVec<'s, (ValueSymbol, Linked<'run>)>,
+    /// Each value slot once, beside what its applications' offers pool to ([`pool_offers`]): the
+    /// type a solve reads, then every other type the slot lies under at every binding.
+    values: BumpVec<'s, (ValueSymbol, BumpVec<'s, Linked<'run>>)>,
     keyworded: BumpVec<'s, Linked<'run>>,
     operators: BumpVec<'s, DeclaredGroup<'run>>,
     /// Each unpinned parameter's stand-in, beside the bound it was declared under.
@@ -430,8 +869,13 @@ impl<'run, 's> Offered<'run, 's> {
             for (name, kt) in schema.value_slots.iter().copied() {
                 let kt = read(types.enter(kt.raw()));
                 match pool.values.iter_mut().find(|(held, _)| *held == name) {
-                    Some(held) => held.1 = meet_through_variables(types, scratch, held.1, kt),
-                    None => pool.values.push((name, kt)),
+                    Some((_, offers)) if offers.contains(&kt) => {}
+                    Some((_, offers)) => offers.push(kt),
+                    None => {
+                        let mut offers = BumpVec::new_in(scratch);
+                        offers.push(kt);
+                        pool.values.push((name, offers));
+                    }
                 }
             }
             pool.keyworded.extend(
@@ -441,6 +885,9 @@ impl<'run, 's> Offered<'run, 's> {
                     .map(|kt| read(types.enter(kt.raw()))),
             );
             pool.operators.extend_from_slice(schema.operators);
+        }
+        for (_, offers) in pool.values.iter_mut() {
+            pool_offers(types, scratch, offers);
         }
         pool.declared = declared.leak();
         pool
@@ -453,12 +900,41 @@ impl<'run, 's> Offered<'run, 's> {
             .map(|(_, kt)| *kt)
     }
 
-    fn value(&self, name: ValueSymbol) -> Option<Linked<'run>> {
+    /// The types value slot `name` lies under, the one a solve reads first.
+    fn value(&self, name: ValueSymbol) -> Option<&[Linked<'run>]> {
         self.values
             .iter()
             .find(|(held, _)| *held == name)
-            .map(|(_, kt)| *kt)
+            .map(|(_, offers)| &offers[..])
     }
+}
+
+/// Pool the types several applications offer for one value slot, whose type is their meet. Where
+/// no offer holds a rigid variable, or the solver's meet is one of the offers, that meet is the
+/// slot's type at every binding. Elsewhere a binding decides it: `Elt & Number` is `Never` by the
+/// rigid rule and `Number` where a run binds `Elt` to it. So the slot is read from above: at the
+/// meet of the offers read above their variables, then at each offer, under each of which every
+/// binding's meet lies.
+fn pool_offers<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    offers: &mut BumpVec<'_, Linked<'run>>,
+) {
+    if offers.len() < 2 {
+        return;
+    }
+    let meet = |a, b| meet_through_variables(types, scratch, a, b);
+    let met = (offers.iter().copied().reduce(meet)).expect("a slot some application offers");
+    if offers.contains(&met) || offers.iter().all(|offer| !offer.contains_rigid()) {
+        offers.clear();
+        offers.push(met);
+        return;
+    }
+    let above = (offers.iter())
+        .map(|offer| bound_above(types, scratch, offer))
+        .reduce(meet)
+        .expect("a slot some application offers");
+    offers.insert(0, above);
 }
 
 /// [`fits_application`] over an application already in hand.
@@ -491,6 +967,26 @@ fn fits_one<'run, 's>(
         };
         (*name, *kt)
     }));
+    // No module fits a signature pinned outside a parameter's bound. A pin the offered side holds
+    // alike is its own: its module fits there, or no value carries it.
+    let held = applications(scratch, offered).expect("fits offers a signature type");
+    for (name, pin) in pinned.iter().copied() {
+        let Some(parameter) = schema_member(schema.parameters, name) else {
+            continue;
+        };
+        let alike = |held: &Application<'_, 'run>| {
+            held.signature == asked.signature && held.pin(name.symbol()) == Some(pin)
+        };
+        let bound = parameter_bound(types.enter(parameter.raw()));
+        if !held.iter().any(alike) && !within_head_bound(types, scratch, pin, bound, pool.declared)
+        {
+            return Err(FitsFailure::PinOutsideBound {
+                parameter: name,
+                pin: Parametric::read(pin),
+                bound: KType::read(bound),
+            });
+        }
+    }
     let mut unpinned = BumpVec::new_in(scratch);
     unpinned.extend(
         schema
@@ -558,7 +1054,7 @@ impl<'run, 's, H: Habitat<'run>> Search<'_, 'run, 's, H> {
             );
         }
         for (name, declared) in self.schema.value_slots.iter().copied() {
-            let Some(got) = self.pool.value(name) else {
+            let Some(&[got, ..]) = self.pool.value(name) else {
                 return Err(FitsFailure::MissingValueSlot { name });
             };
             if !got.view().binds_quantifiers() {
@@ -770,11 +1266,11 @@ fn check<'run, 's>(
     }
 
     for (name, declared) in schema.value_slots.iter().copied() {
-        let Some(got) = pool.value(name) else {
+        let Some(offers @ &[got, ..]) = pool.value(name) else {
             return Err(FitsFailure::MissingValueSlot { name });
         };
         let expected = read(types.enter(declared.raw()));
-        if !satisfied_by(types, scratch, expected, got) {
+        if !(offers.iter()).any(|offer| satisfied_by(types, scratch, expected, offer)) {
             return Err(FitsFailure::ValueSlotMismatch {
                 name,
                 got: got.declared(),

@@ -13,7 +13,10 @@
 //! named by content too ([`PathName`]): a spelled path by the level the shape numbers it at, a path
 //! the walk mints by its root, member chain, label and application. So a chain's table opens empty.
 //! A path written in a type through a module built in place that does not resolve closed refuses
-//! the load, since the run builds no module there to read it from.
+//! the load, since the run builds no module there to read it from. A path through a root declared
+//! at a `FOR ALL` name is read through the name's bound
+//! ([`declared_through`](crate::elaborate::declared_through)), and one whose bound declares no such
+//! member refuses the load, since no binding has it.
 //!
 //! The walk resolves the paths a unit's statements spell in the unit's first step, before its
 //! declarations, an inline root typed there. A module's static type whose upper end leaves a head
@@ -52,9 +55,9 @@ use crate::scope::{
     StaticCallable, StaticRegistered, StaticType, Store, Target, Tree, Unknown, Unresolved,
     Variable as Located, part_of, path_spelling, source_of,
 };
-use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
+use crate::symbols::{BinderSymbol, HeadRead, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, Interval, KType, Parametric, PathClass, Side, TypeNode, Variable,
+    DeclaredType, Interval, KType, MeetMember, Parametric, PathClass, Side, TypeNode, Variable,
     substitute_paths,
 };
 
@@ -293,6 +296,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         slot.through = true;
     }
 
+    /// Whether `binder` is a callable's parameter whose own head reads its member `label`.
+    fn head_reads(&self, binder: Binder, label: TypeSymbol) -> bool {
+        let shape = self.shape_at(binder.body);
+        let Some(slot) = binder.slot() else {
+            return false;
+        };
+        let BinderSymbol::Value(parameter) = shape.slot_name(slot) else {
+            return false;
+        };
+        shape.kind() == ShapeKind::Callable
+            && shape.position_of(slot) == Position::PARAMETER
+            && (shape.head_reads().iter())
+                .any(|held| held.parameter == parameter && held.read == HeadRead::Member(label))
+    }
+
     /// The declared type of the value binder `binder`, read from the shape at `level`: a
     /// parameter's, as its body reads it, an annotated binder's annotation, or the application an
     /// unannotated binder is exactly, pinning every head parameter ([`at_its_paths`]
@@ -367,6 +385,55 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     self.type_expression(level, expression)?;
                 }
             }
+        }
+        // A path through a `FOR ALL` name's root reads through its bound, which every binding
+        // fits: one the bound declares no member for has none at any binding.
+        if let Root::Binder(binder) = entry.root
+            && let Some(declared) = self.declared_root(level, binder)
+            && let Some(bound) = crate::elaborate::lacks_through(
+                self,
+                self.types,
+                self.scratch,
+                declared,
+                entry.chain,
+                entry.label,
+            )
+        {
+            let site = shape.site(spelled.part);
+            let statement = &shape.body()[spelled.statement as usize];
+            return Err(ShapeError::Type {
+                error: Elaboration::NoSuchMember {
+                    owner: bound.into(),
+                    name: entry.label.symbol(),
+                    site,
+                },
+                at: source_of(shape, statement, site).unwrap_or(statement.source),
+            });
+        }
+        // A path through a meet reads its one member, which a module fitting the meet may lack:
+        // refused unless the meet guarantees it, or the root is a parameter whose own head reads
+        // it, so a call whose module lacks it is no match.
+        if let Root::Binder(binder) = entry.root
+            && let Some(declared) = self.declared_root(level, binder)
+            && let Some((owner, member)) = crate::elaborate::unsure_through(
+                self,
+                self.types,
+                self.scratch,
+                declared,
+                entry.chain,
+                entry.label,
+            )
+            && !(entry.chain.is_empty() && self.head_reads(binder, entry.label))
+        {
+            let (owner, name, site) = (owner, entry.label.symbol(), shape.site(spelled.part));
+            let statement = &shape.body()[spelled.statement as usize];
+            return Err(ShapeError::Type {
+                error: match member {
+                    MeetMember::Disagrees => Elaboration::MemberDisagrees { owner, name, site },
+                    _ => Elaboration::MemberUnsure { owner, name, site },
+                },
+                at: source_of(shape, statement, site).unwrap_or(statement.source),
+            });
         }
         self.open_path = None;
         let resolved = self.resolve_path(level, entry)?;

@@ -52,7 +52,6 @@ subdirectory's README carries its own slice.
 - [Recursion over run-time types](performance/recursion-over-run-time-types.md)
 - [Placing a verdict without probing](performance/verdict-placement.md)
 - [What a `FOR ALL` group states of its names](types/group-constraints.md)
-- [A head reading its parameters' types](types/head-parameter-reads.md)
 - [A nested projection](types/nested-projection.md)
 - [A scheme inside a type over an encloser's names](types/schemes-inside-types.md)
 - [A name surfaced from a module the load knows](types/surfaced-names-of-known-modules.md)

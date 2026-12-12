@@ -11,7 +11,7 @@
 use std::cell::Cell;
 
 use super::judge;
-use super::reads::{Reads, TypeAt};
+use super::reads::{Reads, TypeAt, ValueAt};
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::parse::{BuiltinShapeId, KEYWORDS};
 use crate::parse::{ExpressionPart, KExpression};
@@ -19,12 +19,16 @@ use crate::parse::{SlotLabel, needed_entry, needing, quantifier_entries};
 use crate::scope::{
     Coordinate, Elaboration, PathSpelling, Rule, Site, Slot, SpelledRoot, Spelling, Target, WIDEST,
     Width, applied, declared_member, declared_variant, head_params, pair_label, path_spelling,
-    read_type_parameters, unbuilt, variant_named,
+    read_head_reads, read_type_parameters, signature_run, type_of_operand, unbuilt,
+    value_chain_root, variant_named,
 };
-use crate::symbols::{BinderSymbol, KeywordSymbol, StaticName, TypeSymbol};
+use crate::symbols::{
+    BinderSymbol, HeadRead, KeywordSymbol, StaticName, Symbol, SymbolInterner, TypeSymbol,
+    ValueSymbol,
+};
 use crate::type_lattice::{
-    DeclaredType, DispatchTokenElement, GroupIntern, KType, Parametric, SigOrigin, Step, TypeNode,
-    dense_classes, member,
+    Binding, DeclaredType, DispatchTokenElement, GroupIntern, KType, MeetMember, Parametric,
+    PieceStep, SigOrigin, Step, TypeNode, dense_classes, meet_member, member,
 };
 use crate::values::Chain;
 
@@ -65,11 +69,7 @@ pub fn type_expression<'graph, R: Reads<'graph> + ?Sized>(
 ) -> Result<Parametric, Elaboration> {
     #[cfg(test)]
     super::elaborated();
-    let groups = Groups {
-        names: &[],
-        bounds: &[],
-        outer: None,
-    };
+    let groups = Groups::TOP;
     Elaborator {
         reader,
         types,
@@ -81,14 +81,226 @@ pub fn type_expression<'graph, R: Reads<'graph> + ?Sized>(
     .part(part, &groups)
 }
 
-/// The `FOR ALL` groups enclosing a part, innermost first.
+/// The `FOR ALL` groups enclosing a part, innermost first, and the head whose slot or return type
+/// the part is part of.
 #[derive(Clone, Copy)]
-pub(super) struct Groups<'q> {
+pub(super) struct Groups<'q, 'graph> {
     pub(super) names: &'q [TypeSymbol],
     /// Each name's bound, parallel to `names`. Empty while a group's own bounds are elaborated:
     /// every name then reads bounded by `Any`, and a bound holding one is refused.
     pub(super) bounds: &'q [KType],
-    pub(super) outer: Option<&'q Groups<'q>>,
+    pub(super) outer: Option<&'q Groups<'q, 'graph>>,
+    /// The head whose own parameters the part may read; `None` outside a head's types.
+    pub(super) head: Option<&'q HeadParameters<'q, 'graph>>,
+}
+
+impl Groups<'_, '_> {
+    /// No group and no head: what a type expression outside every callable's head reads under.
+    pub(super) const TOP: Groups<'static, 'static> = Groups {
+        names: &[],
+        bounds: &[],
+        outer: None,
+        head: None,
+    };
+}
+
+/// A head whose types may read its own parameters
+/// ([§ A head reading its parameters](README.md#a-head-reading-its-parameters)). Each parameter's
+/// declared type is elaborated once, before any read of it, and every read of it is answered then:
+/// a pin, a member's type, a derived name, the declared type, or a **hidden variable** of the
+/// head's group, numbered past the group's written names and named for rendering alone.
+pub(super) struct HeadParameters<'q, 'graph> {
+    /// Each value parameter beside its type part, in written order.
+    parameters: &'q [(ValueSymbol, &'graph ExpressionPart<'graph>)],
+    /// Each head read the head's types make, as [`read_head_reads`] lists them.
+    reads: &'q [(ValueSymbol, HeadRead)],
+    /// The group's written names, which the hidden variables follow and are named apart from.
+    written: &'q [TypeSymbol],
+    /// Each parameter's declared type as far as the head has read it, parallel to `parameters`.
+    declared: &'q [Cell<Declared>],
+    /// Each read's answer, parallel to `reads`: `None` until it is answered.
+    answered: &'q [Cell<Option<Result<Parametric, ReadRefused>>>],
+    /// Each hidden variable, in group order past the written names: at most one per read, and
+    /// `None` past the last.
+    hidden: &'q [Cell<Option<Hidden>>],
+}
+
+/// A parameter's declared type, as far as its head has read it.
+#[derive(Clone, Copy)]
+enum Declared {
+    Unread,
+    /// Being elaborated: a read of it now is a cycle.
+    Reading,
+    /// Elaborated, with each read of it applied: what the parameter is declared at.
+    Read(Parametric),
+}
+
+/// One hidden variable of a head's group: the key of its hidden slot, where a head read of a
+/// parameter mints it — a piece of a `FOR ALL` name its head reads, `Elt.size`, has none — its
+/// render name, its bound and how a call solves it.
+#[derive(Clone, Copy)]
+pub(super) struct Hidden {
+    pub(super) key: Option<TypeSymbol>,
+    pub(super) name: TypeSymbol,
+    pub(super) bound: KType,
+    pub(super) binding: Binding,
+}
+
+/// What a head's member read of a parameter reads, where its declared type has the member.
+enum MemberRead {
+    /// This type: a pin, a manifest member's type, or a derived name.
+    At(Parametric),
+    /// A head parameter the declared type leaves unpinned, which a hidden variable pins.
+    Unpinned,
+    /// A head parameter some part of a meet leaves unpinned, beside the one type the parts fixing
+    /// it fix it at, if any: one member for the whole meet, which that type or else a hidden
+    /// variable pins in each open part, and which a binding of the head's own `FOR ALL` name has
+    /// where it fits every part declaring it at one type.
+    InMeet { fixed: Option<Parametric> },
+    /// The member a binding of the head's own `FOR ALL` name at `of` fits its bound `through` at:
+    /// a piece variable.
+    Piece { of: u16, through: KType },
+}
+
+/// Why a head read is refused, worded at the read's site once it is met.
+#[derive(Clone, Copy)]
+enum ReadRefused {
+    NoSuchMember { owner: Parametric, name: Symbol },
+    Disagrees { owner: Parametric, name: Symbol },
+    Unsupported,
+    Elaborated(Elaboration),
+}
+
+impl<'q, 'graph> HeadParameters<'q, 'graph> {
+    /// The head over `parameters` and `reads`, past a group written with `written`, room for
+    /// `hidden` hidden variables, its state laid in `scratch`.
+    fn new(
+        parameters: &'q [(ValueSymbol, &'graph ExpressionPart<'graph>)],
+        reads: &'q [(ValueSymbol, HeadRead)],
+        written: &'q [TypeSymbol],
+        hidden: usize,
+        scratch: BumpAllocator<'q>,
+    ) -> Self {
+        HeadParameters {
+            parameters,
+            reads,
+            written,
+            declared: scratch
+                .alloc_slice_fill_with(parameters.len(), |_| Cell::new(Declared::Unread)),
+            answered: scratch.alloc_slice_fill_with(reads.len(), |_| Cell::new(None)),
+            hidden: scratch.alloc_slice_fill_with(hidden, |_| Cell::new(None)),
+        }
+    }
+
+    /// The position of `parameter` among the head's parameters.
+    fn index(&self, parameter: ValueSymbol) -> Option<usize> {
+        self.parameters
+            .iter()
+            .position(|(name, _)| *name == parameter)
+    }
+
+    /// The hidden variable of the read `read` of `parameter`, bounded by `bound` and solved as
+    /// `binding` says: named its label, or the parameter capitalized.
+    fn hide(
+        &self,
+        (types, symbols): (&Chain<'_, '_, '_, '_>, &SymbolInterner),
+        (parameter, read): (ValueSymbol, HeadRead),
+        bound: KType,
+        binding: Binding,
+    ) -> Parametric {
+        let key = TypeSymbol::head_read(parameter, read);
+        let tools = (types, symbols);
+        match read {
+            HeadRead::Member(label) => {
+                let base = symbols.render(label.symbol());
+                self.mint(tools, Some(key), &base, bound, binding)
+            }
+            HeadRead::TypeOf => {
+                let written = symbols.render(parameter.symbol());
+                self.mint(tools, Some(key), &Capitalized(&written), bound, binding)
+            }
+        }
+    }
+
+    /// The piece variable `binding` gives, a piece of one of the group's written names, bounded
+    /// by `bound`: one per piece, named for it as [`mint`](Self::mint) names one.
+    fn piece(
+        &self,
+        tools: (&Chain<'_, '_, '_, '_>, &SymbolInterner),
+        base: &dyn std::fmt::Display,
+        bound: KType,
+        binding: Binding,
+    ) -> Parametric {
+        match self
+            .hidden()
+            .position(|held| held.key.is_none() && held.binding == binding)
+        {
+            Some(at) => tools.0.quantified(self.written.len() + at, bound),
+            None => self.mint(tools, None, base, bound, binding),
+        }
+    }
+
+    /// A new hidden variable keyed `key`, bounded by `bound` and solved as `binding` says, named
+    /// `base` with the smallest free integer suffix where the group already holds that name.
+    fn mint(
+        &self,
+        (types, symbols): (&Chain<'_, '_, '_, '_>, &SymbolInterner),
+        key: Option<TypeSymbol>,
+        base: &dyn std::fmt::Display,
+        bound: KType,
+        binding: Binding,
+    ) -> Parametric {
+        let taken = |name: TypeSymbol| {
+            self.written.contains(&name) || self.hidden().any(|held| held.name == name)
+        };
+        let mut name = symbols.render_name(&base.to_string());
+        let mut suffix = 2;
+        while taken(name) {
+            name = symbols.render_name(&format!("{base}{suffix}"));
+            suffix += 1;
+        }
+        let count = self.hidden().count();
+        self.hidden[count].set(Some(Hidden {
+            key,
+            name,
+            bound,
+            binding,
+        }));
+        types.quantified(self.written.len() + count, bound)
+    }
+
+    /// Record `answer` for the head read `read` of `parameter`.
+    fn answer(
+        &self,
+        parameter: ValueSymbol,
+        read: HeadRead,
+        answer: Result<Parametric, ReadRefused>,
+    ) {
+        if let Some(at) = self.read_index(parameter, read) {
+            self.answered[at].set(Some(answer));
+        }
+    }
+
+    /// The answer to the head read `read` of `parameter`, where it is answered.
+    fn answered(
+        &self,
+        parameter: ValueSymbol,
+        read: HeadRead,
+    ) -> Option<Result<Parametric, ReadRefused>> {
+        self.answered[self.read_index(parameter, read)?].get()
+    }
+
+    /// The position of the head read `read` of `parameter` among the head's reads.
+    fn read_index(&self, parameter: ValueSymbol, read: HeadRead) -> Option<usize> {
+        self.reads
+            .iter()
+            .position(|each| *each == (parameter, read))
+    }
+
+    /// Every hidden variable, in group order.
+    pub(super) fn hidden(&self) -> impl Iterator<Item = Hidden> + '_ {
+        self.hidden.iter().map_while(Cell::get)
+    }
 }
 
 /// A `FOR ALL` group as written: its names in written order, each with its elaborated bound —
@@ -99,9 +311,10 @@ pub(super) struct Groups<'q> {
 pub(super) struct QuantifierGroup<'x> {
     pub(super) names: BumpVec<'x, TypeSymbol>,
     pub(super) bounds: BumpVec<'x, KType>,
-    /// Each name's binding slot: the slot of a type parameter the signature's own types read
-    /// ([`read_type_parameters`]), `None` for a `FOR ALL` name.
-    pub(super) binding: BumpVec<'x, Option<u16>>,
+    /// How a call solves each name: [`Binding::Names`] at the slot of a type parameter the
+    /// signature's own types read ([`read_type_parameters`]), [`Binding::Solved`] for a `FOR ALL`
+    /// name.
+    pub(super) binding: BumpVec<'x, Binding>,
     pub(super) related: BumpVec<'x, (TypeSymbol, Parametric)>,
 }
 
@@ -161,10 +374,19 @@ impl<'x> QuantifierGroup<'x> {
             };
             self.names.push(name);
             self.bounds.push(KType::ANY);
-            self.binding.push(Some(slot));
+            self.binding.push(Binding::Names(slot));
         }
         self
     }
+}
+
+/// A head's group with its hidden variables past its written names: what a scheme door takes, beside
+/// each hidden variable's key, which its hidden slot is declared under.
+pub(super) struct HiddenGroup<'x> {
+    names: BumpVec<'x, TypeSymbol>,
+    bounds: BumpVec<'x, KType>,
+    binding: BumpVec<'x, Binding>,
+    pub(super) keys: BumpVec<'x, Option<TypeSymbol>>,
 }
 
 /// Where a name sits among the enclosing groups.
@@ -177,7 +399,7 @@ enum Quantifier {
     Free,
 }
 
-impl Groups<'_> {
+impl Groups<'_, '_> {
     fn find(&self, name: TypeSymbol) -> Quantifier {
         if let Some(index) = self.names.iter().position(|declared| *declared == name) {
             return Quantifier::Innermost(index);
@@ -251,7 +473,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
     pub(super) fn part(
         &self,
         part: &ExpressionPart<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<Parametric, Elaboration> {
         match self.part_declared(part, groups)? {
             DeclaredType::Type(kt) => Ok(kt),
@@ -266,7 +488,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
     pub(super) fn part_declared(
         &self,
         part: &ExpressionPart<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<DeclaredType<Parametric>, Elaboration> {
         let site = self.reader.shape().site(part);
         match part {
@@ -297,7 +519,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         &self,
         site: Site,
         name: TypeSymbol,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<Parametric, Elaboration> {
         match groups.find(name) {
             Quantifier::Innermost(index) => {
@@ -517,12 +739,50 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         }
     }
 
+    /// `Owner.name` at `site` in a head, `owner` one of the head's own `FOR ALL` names: the piece
+    /// variable of the field `name` each binding of it has, where its bound guarantees the field.
+    /// `Unsupported` over a hidden variable or a piece, a piece of a piece, and over a name of an
+    /// enclosing head's group, read inside an unquantified `FN` type written in that head; `None`
+    /// for any other owner, and where the bound does not guarantee the field.
+    fn field_piece(
+        &self,
+        site: Site,
+        owner: Parametric,
+        name: BinderSymbol,
+        groups: &Groups<'_, 'graph>,
+    ) -> Option<Result<Parametric, Elaboration>> {
+        let (types, scratch, marks) = (self.types, self.scratch, self.reader.marks());
+        if judge::node_unless_variable(types, owner).is_some() {
+            return None;
+        }
+        let TypeNode::Quantified { index, bound } = judge::own_variable(types, owner) else {
+            return None;
+        };
+        // While a group's bounds are elaborated, no head is read, and a bound holding a name is
+        // refused as such.
+        let Some(head) = groups.head.filter(|head| index < head.written.len()) else {
+            return (!groups.bounds.is_empty()).then_some(Err(Elaboration::Unsupported { site }));
+        };
+        let step = Step::Field(name);
+        let piece = judge::piece(marks, types, scratch, bound.into(), step)?;
+        let bound = judge::static_of(types, piece)?;
+        let of = u16::try_from(index).expect("a stored group numbers its names in 16 bits");
+        let symbols = self.reader.symbols();
+        let binding = Binding::Piece {
+            of,
+            step: PieceStep::Step(step),
+        };
+        let written = symbols.render(name.symbol());
+        let base = Capitalized(&written);
+        Some(Ok(head.piece((types, symbols), &base, bound, binding)))
+    }
+
     /// A parenthesized or sigiled type expression, refusing a scheme as [`part`](Self::part) does.
     pub(super) fn node(
         &self,
         site: Site,
         node: &KExpression<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<Parametric, Elaboration> {
         match self.node_declared(site, node, groups)? {
             DeclaredType::Type(kt) => Ok(kt),
@@ -536,12 +796,16 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         &self,
         site: Site,
         node: &KExpression<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<DeclaredType<Parametric>, Elaboration> {
         let unsupported = Elaboration::Unsupported { site };
         let parts = node.parts;
         if let [only] = parts {
             return self.part_declared(&only.value, groups);
+        }
+        if let Some(read) = self.head_read(site, node, groups) {
+            self.binder.set(false);
+            return read.map(DeclaredType::Type);
         }
         let binder = self.binder.take();
         let quantified = Elaboration::Quantified { site };
@@ -594,7 +858,12 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                     if !binder && !group.names.is_empty() {
                         return Err(quantified);
                     }
-                    Ok(self.function(&group, part(1), part(3), groups)?.handle)
+                    let (interned, _) = self.function(&group, part(1), part(3), groups)?;
+                    // A head read a hidden variable answers makes the type quantified too.
+                    if !binder && matches!(interned.handle, DeclaredType::Scheme(_)) {
+                        return Err(quantified);
+                    }
+                    Ok(interned.handle)
                 }
                 BuiltinShapeId::QuantifiedLambdaType if !binder => Err(quantified),
                 BuiltinShapeId::QuantifiedExpressionHead if !binder => Err(quantified),
@@ -605,7 +874,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                         true,
                         self.scratch,
                     );
-                    Ok(self.function(&group, part(4), part(6), groups)?.handle)
+                    Ok(self.function(&group, part(4), part(6), groups)?.0.handle)
                 }
                 BuiltinShapeId::ExpressionHead => {
                     let group = QuantifierGroup::empty(self.scratch).reading(
@@ -618,6 +887,10 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                         return Err(quantified);
                     }
                     let shape = self.shape(&group, part(1), part(3), groups)?;
+                    // A head read a hidden variable answers makes the shape quantified too.
+                    if !binder && matches!(shape, DeclaredType::Scheme(_)) {
+                        return Err(quantified);
+                    }
                     self.keyworded_head(binder, part(1), part(3), shape)
                 }
                 BuiltinShapeId::QuantifiedExpressionHead => {
@@ -640,6 +913,9 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                         ExpressionPart::Identifier(name) => BinderSymbol::Value(*name),
                         _ => return Err(unsupported),
                     };
+                    if let Some(piece) = self.field_piece(site, owner, name, groups) {
+                        return piece.map(DeclaredType::Type);
+                    }
                     let refused = Elaboration::NoSuchMember {
                         owner,
                         name: name.symbol(),
@@ -659,10 +935,14 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         &self,
         site: Site,
         node: &KExpression<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<Parametric, Elaboration> {
         let unsupported = Elaboration::Unsupported { site };
         let parts = node.parts;
+        // `TYPE OF x` over any value but a parameter of the head it is written in.
+        if let Some(operand) = type_of_operand(node) {
+            return self.type_of(site, node, operand);
+        }
         let keyword = |index: usize, expected: &StaticName<KeywordSymbol>| matches!(parts[index].value, ExpressionPart::Keyword(symbol) if symbol == expected.symbol());
         match parts.len() {
             3 if keyword(0, &CONNECTORS.list) && keyword(1, &CONNECTORS.of) => {
@@ -797,21 +1077,97 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         }
     }
 
+    /// `node`, `TYPE OF operand` at `site`, over a value that is no parameter of its head: the
+    /// static type the walk fixed for the operand, a value name or a chain of value member reads
+    /// rooted at one, where the load knows it exactly — closed, rigid over names a run binds, or a
+    /// module binder's carried type as its derived name. A scheme refuses as `Quantified`, and any
+    /// other type as [`InexactOperand`](Elaboration::InexactOperand). A member read is exact as
+    /// the walk reads one: off an exact signature, at a member the run retypes it to exactly.
+    fn type_of(
+        &self,
+        site: Site,
+        node: &KExpression<'graph>,
+        operand: &ExpressionPart<'graph>,
+    ) -> Result<Parametric, Elaboration> {
+        let unsupported = Elaboration::Unsupported { site };
+        let inexact = Elaboration::InexactOperand {
+            read: node.source,
+            site,
+        };
+        let (root, chain) = value_chain(operand, self.scratch).ok_or(unsupported)?;
+        let shape = self.reader.shape();
+        let mention = shape.mention(shape.site(root)).ok_or(unsupported)?;
+        let (types, scratch, marks) = (self.types, self.scratch, self.reader.marks());
+        let mut held = match self.reader.value_type(mention.coordinate, types) {
+            ValueAt::Exact(held) => held,
+            ValueAt::Scheme => return Err(Elaboration::Quantified { site }),
+            ValueAt::Inexact => return Err(inexact),
+        };
+        for step in chain.iter() {
+            if !matches!(
+                judge::node_unless_variable(types, held),
+                Some(
+                    TypeNode::Signature { .. }
+                        | TypeNode::SignatureApply { .. }
+                        | TypeNode::SignatureMeet { .. }
+                )
+            ) {
+                return Err(inexact);
+            }
+            let name = BinderSymbol::Value(*step);
+            held = match super::members::signature_member(marks, types, scratch, held, name) {
+                Some(super::members::SignatureMember {
+                    declared: DeclaredType::Type(declared),
+                    unpinned: None,
+                }) if judge::member_lower(marks, types, scratch, declared) == declared => declared,
+                Some(super::members::SignatureMember {
+                    declared: DeclaredType::Scheme(_),
+                    ..
+                }) => return Err(Elaboration::Quantified { site }),
+                Some(_) => return Err(inexact),
+                None => {
+                    return Err(Elaboration::NoSuchMember {
+                        owner: held,
+                        name: step.symbol(),
+                        site,
+                    });
+                }
+            };
+        }
+        Ok(held)
+    }
+
     /// The meet of `operands`, refused at `site` — the `&` — when one names a `FOR ALL` variable or
-    /// a head parameter: the meet relates concrete types only, and each call solves the variable.
-    /// Each operand past the first is met through the rule ([`Rule::Meet`](crate::scope::Rule::Meet)):
+    /// a head parameter and some operand is no signature type: the meet relates concrete types
+    /// only, and each call solves the variable. A meet of signature types is a set of applications,
+    /// compared by their pins' handles, so one over a variable stays symbolic: built whole
+    /// through the lattice's signature meet. Otherwise each operand past the first is met through the rule ([`Rule::Meet`](crate::scope::Rule::Meet)):
     /// closed operands meet, and over a run-bound name the meet is a derived name whose term meets
     /// what the binding gives each: `Elt & Number` is `Number` where `Elt` is `Number`, and a path's
     /// variable is met so, a binding closing it by module substitution. One over names outside a
     /// walk, where no binding is written in, is left for the run.
     fn meet(&self, site: Site, operands: &[Parametric]) -> Result<Parametric, Elaboration> {
         use judge::Names;
+        let unbound = (operands.iter())
+            .any(|operand| judge::names_held(self.types, self.scratch, *operand) == Names::Unbound);
+        if unbound {
+            let signature = |operand: &Parametric| {
+                matches!(
+                    judge::node_unless_variable(self.types, *operand),
+                    Some(
+                        TypeNode::Signature { .. }
+                            | TypeNode::SignatureApply { .. }
+                            | TypeNode::SignatureMeet { .. }
+                    )
+                )
+            };
+            if !operands.iter().all(signature) {
+                return Err(Elaboration::MeetOverVariable { site });
+            }
+            return Ok(self.types.signature_meet(self.scratch, operands));
+        }
         let mut met: Parametric = KType::ANY.into();
         for operand in operands {
-            match judge::names_held(self.types, self.scratch, *operand) {
-                Names::Unbound => return Err(Elaboration::MeetOverVariable { site }),
-                Names::Closed | Names::RunBound | Names::Path => {}
-            }
             met = judge::met(self.reader.marks(), self.types, self.scratch, met, *operand)
                 .map_err(|unwalked| Elaboration::Unknown {
                     site,
@@ -829,7 +1185,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
     pub(super) fn group(
         &self,
         part: &ExpressionPart<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
         own: bool,
     ) -> Result<QuantifierGroup<'x>, Elaboration> {
         let mut group = QuantifierGroup::empty(self.scratch);
@@ -839,13 +1195,15 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                 site: self.reader.shape().site(entry.written),
             })?;
             group.names.push(name);
-            group.binding.push(None);
+            group.binding.push(Binding::Solved);
             written.push(entry.bound);
         }
+        // A bound is no type of a head, so it reads none of the head's parameters.
         let unbounded = Groups {
             names: &group.names,
             bounds: &[],
             outer: Some(groups),
+            head: None,
         };
         for (name, bound) in group.names.iter().zip(written) {
             group.bounds.push(match bound {
@@ -873,7 +1231,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
     pub(super) fn bound(
         &self,
         part: &ExpressionPart<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
         own: bool,
     ) -> Result<(KType, Option<Parametric>), Elaboration> {
         let site = self.reader.shape().site(part);
@@ -938,7 +1296,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         site: Site,
         signature: KType,
         pins: &[(BinderSymbol, ExpressionPart<'graph>)],
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<Parametric, Elaboration> {
         let unsupported = Elaboration::Unsupported { site };
         let TypeNode::Signature { schema, .. } = judge::closed_type_node(self.types, signature)
@@ -958,6 +1316,17 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
             }
             pinned.push((*name, self.part(pin, groups)?));
         }
+        if let Some((name, pin, bound)) =
+            crate::scope::pin_outside_bound(self.types, self.scratch, signature, &pinned)
+        {
+            let name = name.symbol();
+            return Err(Elaboration::PinOutsideBound {
+                name,
+                pin,
+                bound,
+                site,
+            });
+        }
         crate::scope::pinned(self.types, self.scratch, signature, &pinned).ok_or(unsupported)
     }
 
@@ -971,42 +1340,55 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         group: &QuantifierGroup<'_>,
         schema: &ExpressionPart<'graph>,
         ret: &ExpressionPart<'graph>,
-        groups: &Groups<'_>,
-    ) -> Result<GroupIntern<'x>, Elaboration> {
+        groups: &Groups<'_, 'graph>,
+    ) -> Result<(GroupIntern<'x>, BumpVec<'x, Option<TypeSymbol>>), Elaboration> {
+        let head = self.head_parameters(schema, ret, &group.names);
         let own = Groups {
             names: &group.names,
             bounds: &group.bounds,
             outer: Some(groups),
+            head: head.as_ref(),
         };
-        let groups = if group.names.is_empty() { groups } else { &own };
+        let reused = Groups {
+            head: head.as_ref(),
+            ..*groups
+        };
+        let groups = if group.names.is_empty() {
+            &reused
+        } else {
+            &own
+        };
+        let site = self.reader.shape().site(schema);
         let ExpressionPart::RecordType(fields) = schema else {
-            return Err(Elaboration::Unsupported {
-                site: self.reader.shape().site(schema),
-            });
+            return Err(Elaboration::Unsupported { site });
         };
         let mut params = BumpVec::new_in(self.scratch);
-        self.pairs(
-            self.reader.shape().site(schema),
-            fields,
-            groups,
-            |name, ktype| {
-                params.push((name, ktype));
-                Ok(())
-            },
-        )?;
-        if !group.names.is_empty() {
-            let site = self.reader.shape().site(schema);
-            storable(site, group.names.len(), (Width::Parameters, params.len()))?;
+        let mut index = 0;
+        while index < fields.parts.len() {
+            let Some(SlotLabel::Named(name)) = pair_label(fields, index) else {
+                return Err(Elaboration::Unsupported { site });
+            };
+            let ktype = self.slot_type(Some(name), &fields.parts[index + 1].value, groups)?;
+            params.push((name, ktype));
+            index += 2;
         }
         let ret = self.part(ret, groups)?;
-        Ok(self.types.function_scheme(
-            self.scratch,
-            &group.names,
-            &group.bounds,
-            &group.binding,
-            &params,
-            ret,
-        ))
+        let whole = self.with_hidden(group, head.as_ref());
+        if !whole.names.is_empty() {
+            storable(site, whole.names.len(), (Width::Parameters, params.len()))?;
+        }
+        let interned = self
+            .types
+            .function_scheme(
+                self.scratch,
+                &whole.names,
+                &whole.bounds,
+                &whole.binding,
+                &params,
+                ret,
+            )
+            .expect("the elaborator mints a piece only where its base's bound has it");
+        Ok((interned, whole.keys))
     }
 
     /// `shape`, a signature's keyworded head (`binder`, the whole type of a member) over the quoted
@@ -1088,41 +1470,55 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         group: &QuantifierGroup<'_>,
         head: &ExpressionPart<'graph>,
         ret: &ExpressionPart<'graph>,
-        groups: &Groups<'_>,
-    ) -> Result<GroupIntern<'x>, Elaboration> {
+        groups: &Groups<'_, 'graph>,
+    ) -> Result<(GroupIntern<'x>, BumpVec<'x, Option<TypeSymbol>>), Elaboration> {
+        let reads = self.head_parameters(head, ret, &group.names);
         let own = Groups {
             names: &group.names,
             bounds: &group.bounds,
             outer: Some(groups),
+            head: reads.as_ref(),
         };
-        let groups = if group.names.is_empty() { groups } else { &own };
-        let unsupported = Elaboration::Unsupported {
-            site: self.reader.shape().site(head),
+        let reused = Groups {
+            head: reads.as_ref(),
+            ..*groups
         };
+        let groups = if group.names.is_empty() {
+            &reused
+        } else {
+            &own
+        };
+        let site = self.reader.shape().site(head);
+        let unsupported = Elaboration::Unsupported { site };
         let ExpressionPart::QuotedExpression(run) = head else {
             return Err(unsupported);
         };
         let mut params = BumpVec::with_capacity_in(run.parts.len() / 2, self.scratch);
         walk_head(run, unsupported, |element| {
             if let HeadElement::Slot(label, slot) = element {
-                params.push((label.name().ok_or(unsupported)?, self.part(slot, groups)?));
+                let name = label.name().ok_or(unsupported)?;
+                params.push((name, self.slot_type(Some(name), slot, groups)?));
             }
             Ok(())
         })?;
-        if !group.names.is_empty() {
-            let site = self.reader.shape().site(head);
-            // Counted as the head's slots, as its author wrote them.
-            storable(site, group.names.len(), (Width::Slots, params.len()))?;
-        }
         let ret = self.part(ret, groups)?;
-        Ok(self.types.function_scheme(
-            self.scratch,
-            &group.names,
-            &group.bounds,
-            &group.binding,
-            &params,
-            ret,
-        ))
+        let whole = self.with_hidden(group, reads.as_ref());
+        if !whole.names.is_empty() {
+            // Counted as the head's slots, as its author wrote them.
+            storable(site, whole.names.len(), (Width::Slots, params.len()))?;
+        }
+        let interned = self
+            .types
+            .function_scheme(
+                self.scratch,
+                &whole.names,
+                &whole.bounds,
+                &whole.binding,
+                &params,
+                ret,
+            )
+            .expect("the elaborator mints a piece only where its base's bound has it");
+        Ok((interned, whole.keys))
     }
 
     /// `EXPR [FOR ALL <names>] <head> -> <return>`: the head's keywords and typed slots, under a
@@ -1134,12 +1530,14 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         group: &QuantifierGroup<'_>,
         head: &ExpressionPart<'graph>,
         ret: &ExpressionPart<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
     ) -> Result<DeclaredType<Parametric>, Elaboration> {
+        let reads = self.head_parameters(head, ret, &group.names);
         let own = &Groups {
             names: &group.names,
             bounds: &group.bounds,
             outer: Some(groups),
+            head: reads.as_ref(),
         };
         let unsupported = Elaboration::Unsupported {
             site: self.reader.shape().site(head),
@@ -1154,29 +1552,431 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
                 HeadElement::Keyword(symbol) => DispatchTokenElement::Keyword(symbol),
                 HeadElement::Slot(label, slot) => {
                     ranks.push(label.rank());
-                    DispatchTokenElement::Slot(self.part(slot, own)?)
+                    DispatchTokenElement::Slot(self.slot_type(label.name(), slot, own)?)
                 }
             });
             Ok(())
         })?;
         let classes = dense_classes(self.scratch, &ranks);
-        if !group.names.is_empty() {
-            let site = self.reader.shape().site(head);
-            storable(site, group.names.len(), (Width::Slots, ranks.len()))?;
-        }
         let ret = self.part(ret, own)?;
+        let whole = self.with_hidden(group, reads.as_ref());
+        if !whole.names.is_empty() {
+            let site = self.reader.shape().site(head);
+            storable(site, whole.names.len(), (Width::Slots, ranks.len()))?;
+        }
         Ok(self
             .types
             .shape_scheme(
                 self.scratch,
-                &group.names,
-                &group.bounds,
-                &group.binding,
+                &whole.names,
+                &whole.bounds,
+                &whole.binding,
                 &elements,
                 classes,
                 ret,
             )
+            .expect("the elaborator mints a piece only where its base's bound has it")
             .handle)
+    }
+
+    /// The head written with `signature`, a quoted head or a parameter schema, and the return
+    /// `ret`, over a group written with `written`: `None` where it declares no value parameter, so
+    /// no type of it reads one.
+    fn head_parameters<'q>(
+        &self,
+        signature: &ExpressionPart<'graph>,
+        ret: &ExpressionPart<'graph>,
+        written: &'q [TypeSymbol],
+    ) -> Option<HeadParameters<'q, 'graph>>
+    where
+        'x: 'q,
+    {
+        let run = signature_run(signature)?;
+        let mut parameters = BumpVec::new_in(self.scratch);
+        let mut index = 0;
+        while index < run.parts.len() {
+            match pair_label(run, index) {
+                Some(label) => {
+                    if let Some(BinderSymbol::Value(name)) = label.name() {
+                        parameters.push((name, &run.parts[index + 1].value));
+                    }
+                    index += 2;
+                }
+                None => index += 1,
+            }
+        }
+        if parameters.is_empty() && written.is_empty() {
+            return None;
+        }
+        let reads = read_head_reads(signature, ret, self.scratch);
+        // A hidden variable is a head read's, or a piece, which one member read spells.
+        let hidden = reads.len() + member_reads(signature) + member_reads(ret);
+        Some(HeadParameters::new(
+            parameters.leak(),
+            reads.leak(),
+            written,
+            hidden,
+            self.scratch,
+        ))
+    }
+
+    /// The type of the head's slot `name`, written `part`: a parameter's declared type as the
+    /// head reads it ([`parameter_declared`](Self::parameter_declared)), else `part` elaborated.
+    fn slot_type(
+        &self,
+        name: Option<BinderSymbol>,
+        part: &ExpressionPart<'graph>,
+        groups: &Groups<'_, 'graph>,
+    ) -> Result<Parametric, Elaboration> {
+        if let (Some(head), Some(BinderSymbol::Value(name))) = (groups.head, name)
+            && let Some(index) = head.index(name)
+        {
+            let site = self.reader.shape().site(part);
+            return self.parameter_declared(head, groups, index, site);
+        }
+        self.part(part, groups)
+    }
+
+    /// The declared type of the parameter at `index` of `head`, elaborated once under `groups`
+    /// and read at `site`, with every member read of it applied — each pin of a head parameter its
+    /// type leaves unpinned, a hidden variable, and each member a binding of its head's own
+    /// `FOR ALL` name has, a piece variable — and, where `TYPE OF` reads it and it is closed, a
+    /// hidden variable bounded by it. A read of a parameter whose type is being elaborated is a
+    /// cycle.
+    fn parameter_declared(
+        &self,
+        head: &HeadParameters<'_, 'graph>,
+        groups: &Groups<'_, 'graph>,
+        index: usize,
+        site: Site,
+    ) -> Result<Parametric, Elaboration> {
+        let (parameter, part) = head.parameters[index];
+        match head.declared[index].get() {
+            Declared::Read(declared) => return Ok(declared),
+            Declared::Reading => return Err(Elaboration::ParameterCycle { parameter, site }),
+            Declared::Unread => {}
+        }
+        head.declared[index].set(Declared::Reading);
+        // A refusal leaves the parameter unread, so a later read words its own refusal.
+        let unread = |refused| {
+            head.declared[index].set(Declared::Unread);
+            refused
+        };
+        let written = self.part(part, groups).map_err(unread)?;
+        let at = self.reader.shape().site(part);
+        let tools = (self.types, self.reader.symbols());
+        let mut pins = BumpVec::new_in(self.scratch);
+        let reads = head.reads.iter().filter(|(read, _)| *read == parameter);
+        for (_, read) in reads.clone() {
+            let HeadRead::Member(label) = *read else {
+                continue;
+            };
+            let hidden = |binding| head.hide(tools, (parameter, *read), KType::ANY, binding);
+            let answer = match self.member_read(at, written, label, head.written.len()) {
+                Ok(MemberRead::At(read)) => Ok(read),
+                Ok(MemberRead::Unpinned) => {
+                    let hidden = hidden(Binding::Solved);
+                    pins.push((BinderSymbol::Type(label), hidden));
+                    Ok(hidden)
+                }
+                Ok(MemberRead::Piece { of, through }) => {
+                    let step = PieceStep::Member { through, label };
+                    Ok(hidden(Binding::Piece { of, step }))
+                }
+                Ok(MemberRead::InMeet { fixed: None }) => {
+                    let hidden = hidden(Binding::Solved);
+                    pins.push((BinderSymbol::Type(label), hidden));
+                    Ok(hidden)
+                }
+                Ok(MemberRead::InMeet { fixed: Some(read) }) => {
+                    pins.push((BinderSymbol::Type(label), read));
+                    Ok(read)
+                }
+                Err(refused) => Err(refused),
+            };
+            head.answer(parameter, *read, answer);
+        }
+        let mut declared = match pins.is_empty() {
+            true => written,
+            false => self.repinned(at, written, &pins).map_err(unread)?,
+        };
+        if reads.clone().any(|(_, read)| *read == HeadRead::TypeOf) {
+            if let Some(closed) = judge::static_of(self.types, declared) {
+                let read = (parameter, HeadRead::TypeOf);
+                declared = head.hide(tools, read, closed, Binding::Solved);
+            }
+            head.answer(parameter, HeadRead::TypeOf, Ok(declared));
+        }
+        head.declared[index].set(Declared::Read(declared));
+        Ok(declared)
+    }
+
+    /// The type member `label` of a parameter declared at `declared`, read in a head at `site`
+    /// whose group writes `written` names: the pin, where `declared` pins it; `Unpinned` where
+    /// `declared` names it a head parameter it leaves unpinned, which a hidden variable stands
+    /// for; that member's type, where `declared` declares it a manifest member; over an encloser's
+    /// run-bound name, the derived name that reads it through the name's bound at each binding;
+    /// and over the head's own `FOR ALL` name, what its bound answers, where a binding fits the
+    /// bound at the member, a piece of the name.
+    fn member_read(
+        &self,
+        site: Site,
+        declared: Parametric,
+        label: TypeSymbol,
+        written: usize,
+    ) -> Result<MemberRead, ReadRefused> {
+        let (types, scratch, marks) = (self.types, self.scratch, self.reader.marks());
+        let name = BinderSymbol::Type(label);
+        let variable = judge::node_unless_variable(types, declared).is_none();
+        match variable.then(|| judge::own_variable(types, declared)) {
+            // A head's own `FOR ALL` name, read through its bound: what each binding fits the bound
+            // at. A hidden variable or a piece is no name the head wrote.
+            Some(TypeNode::Quantified { index, bound }) => {
+                if index >= written {
+                    return Err(ReadRefused::Unsupported);
+                }
+                let of = u16::try_from(index).expect("a stored group numbers its names in 16 bits");
+                return Ok(
+                    match self.member_read(site, bound.into(), label, written)? {
+                        MemberRead::Unpinned | MemberRead::InMeet { .. } => {
+                            MemberRead::Piece { of, through: bound }
+                        }
+                        read => read,
+                    },
+                );
+            }
+            Some(TypeNode::Lexical { bound, .. }) => {
+                // Through a meet, the run reads the one member a module fitting it may lack.
+                let unsure =
+                    super::paths::unsure_through(marks, types, scratch, declared, &[], label);
+                if let Some((owner, member)) = unsure {
+                    let name = label.symbol();
+                    return Err(ReadRefused::Elaborated(match member {
+                        MeetMember::Disagrees => Elaboration::MemberDisagrees { owner, name, site },
+                        _ => Elaboration::MemberUnsure { owner, name, site },
+                    }));
+                }
+                let through =
+                    super::paths::declared_through(marks, types, scratch, declared, &[], label);
+                let declares = through.is_some()
+                    || super::members::signature_member(marks, types, scratch, bound.into(), name)
+                        .is_some();
+                if !declares {
+                    return Err(ReadRefused::NoSuchMember {
+                        owner: bound.into(),
+                        name: label.symbol(),
+                    });
+                }
+                let through = through
+                    .and_then(|through| judge::static_of(types, through))
+                    .unwrap_or(KType::EMPTY_SIGNATURE);
+                let operands = [
+                    DeclaredType::Type(declared),
+                    DeclaredType::Type(through.into()),
+                ];
+                let refused = Elaboration::Unsupported { site };
+                return (self.ruled(site, Rule::PathThrough(label), &operands, refused))
+                    .map(MemberRead::At)
+                    .map_err(ReadRefused::Elaborated);
+            }
+            _ => {}
+        }
+        let applied = match judge::node_unless_variable(types, declared) {
+            Some(TypeNode::Signature { .. }) => {
+                judge::static_of(types, declared).map(|signature| (signature, None))
+            }
+            Some(TypeNode::SignatureApply { signature, pins }) => Some((signature, Some(pins))),
+            _ => None,
+        };
+        if let Some((signature, pins)) = applied
+            && let Some(schema) = super::members::schema_of(signature, types)
+            && member(schema.parameters, label).is_some()
+        {
+            let pin = pins.and_then(|pins| {
+                (pins.iter())
+                    .find(|(pinned, _)| *pinned == name)
+                    .map(|(_, pin)| pin)
+            });
+            return Ok(pin.map_or(MemberRead::Unpinned, MemberRead::At));
+        }
+        // A meet has one member `label`: the type every part fixing it fixes it at, those parts
+        // agreeing, and where some part leaves it open, one that part is pinned at too.
+        if let Some(member) = meet_member(types, scratch, declared, label, &mut |a, b| a == b) {
+            let (owner, name) = (declared, label.symbol());
+            return match member {
+                MeetMember::Declared {
+                    fixed, open: true, ..
+                } => Ok(MemberRead::InMeet { fixed }),
+                MeetMember::Declared {
+                    fixed: Some(read),
+                    open: false,
+                    ..
+                } => Ok(MemberRead::At(read)),
+                MeetMember::Declared {
+                    fixed: None,
+                    open: false,
+                    ..
+                } => unreachable!("a part declaring the member fixes it or leaves it open"),
+                MeetMember::Disagrees => Err(ReadRefused::Disagrees { owner, name }),
+                MeetMember::Varies { .. } => Err(ReadRefused::Unsupported),
+                MeetMember::Absent => Err(ReadRefused::NoSuchMember { owner, name }),
+            };
+        }
+        match super::members::signature_member(marks, types, scratch, declared, name) {
+            Some(super::members::SignatureMember {
+                declared: DeclaredType::Type(read),
+                unpinned: None,
+            }) => Ok(MemberRead::At(read)),
+            Some(_) => Err(ReadRefused::Unsupported),
+            None => Err(ReadRefused::NoSuchMember {
+                owner: declared,
+                name: label.symbol(),
+            }),
+        }
+    }
+
+    /// `declared`, a signature or an application of one, with `pins` added to its own; a meet of
+    /// such, with each part pinned at those of `pins` it leaves open.
+    fn repinned(
+        &self,
+        site: Site,
+        declared: Parametric,
+        pins: &[(BinderSymbol, Parametric)],
+    ) -> Result<Parametric, Elaboration> {
+        let unsupported = Elaboration::Unsupported { site };
+        if let Some(TypeNode::SignatureMeet { members }) =
+            judge::node_unless_variable(self.types, declared)
+        {
+            let mut parts = BumpVec::with_capacity_in(members.len(), self.scratch);
+            for part in members.iter() {
+                let mut own = BumpVec::new_in(self.scratch);
+                own.extend((pins.iter()).filter(|(name, _)| self.leaves_open(part, *name)));
+                parts.push(match own.is_empty() {
+                    true => part,
+                    false => self.repinned(site, part, &own)?,
+                });
+            }
+            return Ok(self.types.signature_meet(self.scratch, &parts));
+        }
+        let mut all = BumpVec::new_in(self.scratch);
+        let signature = match judge::node_unless_variable(self.types, declared) {
+            Some(TypeNode::Signature { .. }) => judge::static_of(self.types, declared),
+            Some(TypeNode::SignatureApply { signature, pins }) => {
+                all.extend(pins.iter());
+                Some(signature)
+            }
+            _ => None,
+        };
+        all.extend_from_slice(pins);
+        crate::scope::pinned(
+            self.types,
+            self.scratch,
+            signature.ok_or(unsupported)?,
+            &all,
+        )
+        .ok_or(unsupported)
+    }
+
+    /// Whether `part`, a signature or an application of one, names `name` a head parameter its
+    /// pins leave open.
+    fn leaves_open(&self, part: Parametric, name: BinderSymbol) -> bool {
+        let (signature, pinned) = match judge::node_unless_variable(self.types, part) {
+            Some(TypeNode::Signature { .. }) => (judge::static_of(self.types, part), false),
+            Some(TypeNode::SignatureApply { signature, pins }) => {
+                (Some(signature), pins.iter().any(|(held, _)| held == name))
+            }
+            _ => (None, false),
+        };
+        let BinderSymbol::Type(label) = name else {
+            return false;
+        };
+        !pinned
+            && signature
+                .and_then(|signature| super::members::schema_of(signature, self.types))
+                .is_some_and(|schema| member(schema.parameters, label).is_some())
+    }
+
+    /// `node`, at `site`, as a head read of a parameter of the head `groups` is in: `elem.Carrier`
+    /// or `TYPE OF elem`, answered from the parameter's declared type, and one through the
+    /// parameter's members refused as [`ParameterChain`](Elaboration::ParameterChain). `None`
+    /// where `node` reads no parameter of that head.
+    fn head_read(
+        &self,
+        site: Site,
+        node: &KExpression<'graph>,
+        groups: &Groups<'_, 'graph>,
+    ) -> Option<Result<Parametric, Elaboration>> {
+        let head = groups.head?;
+        let chained = Elaboration::ParameterChain {
+            read: node.source,
+            site,
+        };
+        let (parameter, read) = match path_spelling(node, self.scratch) {
+            Some(spelled) => {
+                let SpelledRoot::Name(ExpressionPart::Identifier(root)) = spelled.root else {
+                    return None;
+                };
+                head.index(*root)?;
+                if !spelled.chain.is_empty() {
+                    return Some(Err(chained));
+                }
+                (*root, HeadRead::Member(spelled.label))
+            }
+            None => {
+                let (root, alone) = value_chain_root(type_of_operand(node)?)?;
+                head.index(root)?;
+                if !alone {
+                    return Some(Err(chained));
+                }
+                (root, HeadRead::TypeOf)
+            }
+        };
+        let index = head.index(parameter)?;
+        if let Err(refused) = self.parameter_declared(head, groups, index, site) {
+            return Some(Err(refused));
+        }
+        Some(match head.answered(parameter, read) {
+            Some(Ok(read)) => Ok(read),
+            Some(Err(ReadRefused::NoSuchMember { owner, name })) => {
+                Err(Elaboration::NoSuchMember { owner, name, site })
+            }
+            Some(Err(ReadRefused::Disagrees { owner, name })) => {
+                Err(Elaboration::MemberDisagrees { owner, name, site })
+            }
+            Some(Err(ReadRefused::Elaborated(refused))) => Err(refused),
+            Some(Err(ReadRefused::Unsupported)) | None => Err(Elaboration::Unsupported { site }),
+        })
+    }
+
+    /// `group` with `head`'s hidden variables past its written names, each solved by the call:
+    /// the names, bounds and binding a scheme door takes, beside each hidden variable's key.
+    fn with_hidden(
+        &self,
+        group: &QuantifierGroup<'_>,
+        head: Option<&HeadParameters<'_, 'graph>>,
+    ) -> HiddenGroup<'x> {
+        let mut hidden = BumpVec::new_in(self.scratch);
+        hidden.extend(head.into_iter().flat_map(HeadParameters::hidden));
+        let mut names = BumpVec::with_capacity_in(group.names.len() + hidden.len(), self.scratch);
+        let mut bounds = BumpVec::with_capacity_in(names.capacity(), self.scratch);
+        let mut binding = BumpVec::with_capacity_in(names.capacity(), self.scratch);
+        let mut keys: BumpVec<'x, Option<TypeSymbol>> =
+            BumpVec::with_capacity_in(hidden.len(), self.scratch);
+        names.extend_from_slice(&group.names);
+        bounds.extend_from_slice(&group.bounds);
+        binding.extend_from_slice(&group.binding);
+        for each in hidden {
+            names.push(each.name);
+            bounds.push(each.bound);
+            binding.push(each.binding);
+            keys.push(each.key);
+        }
+        HiddenGroup {
+            names,
+            bounds,
+            binding,
+            keys,
+        }
     }
 
     /// Each `<name> :<Type>` pair of a field list, its type elaborated; a `_` pair or anything
@@ -1185,7 +1985,7 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         &self,
         site: Site,
         run: &KExpression<'graph>,
-        groups: &Groups<'_>,
+        groups: &Groups<'_, 'graph>,
         mut field: impl FnMut(crate::symbols::BinderSymbol, Parametric) -> Result<(), Elaboration>,
     ) -> Result<(), Elaboration> {
         let mut index = 0;
@@ -1198,6 +1998,81 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         }
         Ok(())
     }
+}
+
+/// A value name's text with its first letter capitalized: the render name minted for it.
+struct Capitalized<'w>(&'w str);
+
+impl std::fmt::Display for Capitalized<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::fmt::Write;
+        let mut letters = self.0.chars();
+        for upper in letters.next().into_iter().flat_map(char::to_uppercase) {
+            f.write_char(upper)?;
+        }
+        f.write_str(letters.as_str())
+    }
+}
+
+/// How many member reads, `owner.name`, `part` spells, at any depth.
+fn member_reads(part: &ExpressionPart<'_>) -> usize {
+    match part {
+        ExpressionPart::Expression(node)
+        | ExpressionPart::SigiledTypeExpr(node)
+        | ExpressionPart::RecordType(node)
+        | ExpressionPart::QuotedExpression(node)
+        | ExpressionPart::MarkedUse(_, node) => {
+            let attribute = node
+                .cache()
+                .builtin_shape()
+                .is_some_and(|form| form.id == BuiltinShapeId::Attribute);
+            usize::from(attribute)
+                + node
+                    .parts
+                    .iter()
+                    .map(|each| member_reads(&each.value))
+                    .sum::<usize>()
+        }
+        ExpressionPart::ListLiteral(items) => {
+            items.iter().map(|item| member_reads(item.part())).sum()
+        }
+        ExpressionPart::DictLiteral(pairs) => (pairs.iter())
+            .map(|(key, value)| member_reads(key) + member_reads(value))
+            .sum(),
+        ExpressionPart::RecordLiteral(pairs) => {
+            pairs.iter().map(|(_, value)| member_reads(value)).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// `part` as a value name, or a chain of value member reads rooted at one: the name's part, beside
+/// the members read from it in written order. `None` for any other part.
+fn value_chain<'p, 'graph, 'x>(
+    part: &'p ExpressionPart<'graph>,
+    scratch: BumpAllocator<'x>,
+) -> Option<(&'p ExpressionPart<'graph>, BumpVec<'x, ValueSymbol>)> {
+    let mut chain = BumpVec::new_in(scratch);
+    let mut at = part;
+    loop {
+        match at {
+            ExpressionPart::Identifier(_) => break,
+            ExpressionPart::Expression(node) => match (node.cache().builtin_shape(), node.parts) {
+                (Some(form), [_, owner, label]) if form.id == BuiltinShapeId::Attribute => {
+                    let ExpressionPart::Identifier(step) = label.value else {
+                        return None;
+                    };
+                    chain.push(step);
+                    at = &owner.value;
+                }
+                (None, [only]) => at = &only.value,
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+    chain.reverse();
+    Some((at, chain))
 }
 
 /// One element of an `EXPR` head's run.

@@ -211,7 +211,7 @@ src/
 │   ├── derived.rs        DerivedTerm / DerivedName — a derived name's term, named by its content, the store of the names a walk lays, and handed, the one function giving a term its type under a binding
 │   ├── runs.rs           runs — which of a keyworded use's candidates runs, as every binding agrees, beside winner and never_runs, the two steps of selection the run shares
 │   ├── application.rs    an application over a head written over names: a read, a call by name or unknown by what a binding gives the head
-│   ├── heads.rs          spellings over a head — a member read, an application, a pin, a code kind, a construction's upper end — each a closed function of the head, and a view's shown signature
+│   ├── heads.rs          spellings over a head — a member read, an application, a pin, a code kind, a construction's upper end — each a closed function of the head, a view's shown signature, a module's type member read through what it fits (path_through), a run's pinning of a solution's pieces, and a pin outside its parameter's bound
 │   ├── nominal.rs        a NEWTYPE, UNION or family over run-bound names: each member a derived name over the group, sealed by the binding that closes it
 │   ├── signed.rs         a SIG over run-bound names: a derived name over the signature's skeleton, sealed by one closed rule
 │   ├── relay.rs          Relay — the copier of a refusal into another layer, every slice and tree with it
@@ -262,7 +262,7 @@ src/
 │   ├── expression.rs     type_expression — bare names, LIST OF, MAP ->, unions, record types, FN and EXPR types with their FOR ALL groups (refused outside a signature member), a signature's WITH application, a code kind NEEDING names or UNBUILT, Union.Tag
 │   ├── signature.rs      callable_type — a FN's, EXPR's or OP's type read off the expression shape its body sits in, with a registration's ranked shape and parameter binding
 │   ├── unit.rs           the type half of the load's walk: a unit's type binders, type expressions, guards, registrations — a USING block's surfaced key included — and callables typed closed, rigid or unknown through the one load-time Reader over a TypeContext the walk implements
-│   ├── paths.rs          what a path through a module reads — declared_through and path_binding — the one reader every walk shares
+│   ├── paths.rs          what a path through a module reads — declared_through and path_binding — the one reader every walk shares, and unsure_through, a meet that may lack the member it reads, as the lattice's meet_member classifies it
 │   ├── members.rs        a signature's members: layout order, and the one lookup of where a member sits and what it is declared at, shared by the type reader, dispatch and the module layout
 │   ├── variants.rs       a union's variants as a MATCH … UNDER clause names them, the member each label names, and the check of a MATCH … UNDER's arms against its union
 │   ├── reads.rs          Reads / TypeAt — what elaboration reads names through: an activation, its view, or the walk's load-time reader

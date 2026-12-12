@@ -1215,8 +1215,9 @@ fn a_hold_in_place_beside_a_binder_of_its_operand_is_refused_at_the_load() {
     }
 }
 
-/// A pin over a variable solves it once across the call: two arguments that pin it to unrelated
-/// types refuse the call, and one that agrees solves it.
+/// A pin over a variable solves it once across a class: at the least type the module fits the
+/// signature at that the other slot's argument lies under too, since `ints` fits `Counter` at every
+/// type above `Number`.
 #[test]
 fn a_pin_and_a_slot_solve_one_variable_jointly() {
     let both = |argument: &str| {
@@ -1228,11 +1229,7 @@ fn a_pin_and_a_slot_solve_one_variable_jointly() {
         )
     };
     assert_eq!(run(&both("1")), "Number");
-    let refused = run(&both("\"s\""));
-    assert!(
-        refused.contains("no overload of `BOTH _ WITH _`"),
-        "{refused}"
-    );
+    assert_eq!(run(&both("\"s\"")), ":(Number | Str)");
 }
 
 /// A family parameter inside a pin is refused, as one at a contravariant position is: a pin is

@@ -62,7 +62,10 @@ use super::digest::{self, ComponentMember, TypeDigest, schema_content_digest};
 use super::handle::{DeclaredType, Handle, KType, Naming, Parametric, TypeHandle, wrap};
 #[cfg(test)]
 use super::kind::KKind;
-use super::node::{ContentKey, DerivedId, Group, NodeSchema, PathClass, Step, TypeNode, Variable};
+use super::node::{
+    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, PieceStep, Step, TypeNode,
+    Variable,
+};
 use super::numbering;
 use super::order::{Dropped, is_subtype_of, unsubsumed};
 use super::record::{Record, map_fields};
@@ -135,6 +138,12 @@ pub struct GroupIntern<'s> {
     /// variable. Lives in the scratch the caller handed the door.
     pub quantifier_map: &'s [usize],
 }
+
+/// A scheme door's refusal of a piece binding ([`Binding::Piece`]): its base is itself a piece or
+/// past the group, its base's bound does not guarantee a structural piece, or a member piece's
+/// `through` names its label no head parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PieceRefused;
 
 /// The tiers one habitat half reads and writes types through: the frozen load, the agent tier, a
 /// scratch habitat's region tier, and the half's own tier, reached through `half`. Interior mutability
@@ -736,20 +745,20 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
     }
 
     /// The one door that mints a quantified function type, its `FOR ALL` group (`quantifiers`,
-    /// their `bounds` and the parameter `binding` each, in declaration order) put in group order: it
-    /// interns the plain function type, then binds the group over it
-    /// ([`bind_group`](Self::bind_group)). A [`Scheme`](super::handle::Scheme), or the plain
-    /// function type where the group is empty. A variable's binding names its parameter by its
-    /// index in symbol-sorted key order; an empty `binding` binds no variable at a parameter.
+    /// their `bounds` and `binding` each, in declaration order) put in group order: it interns the
+    /// plain function type, then binds the group over it ([`bind_group`](Self::bind_group)). A
+    /// [`Scheme`](super::handle::Scheme), or the plain function type where the group is empty. A
+    /// variable a parameter binds names it by its index in symbol-sorted key order; an empty
+    /// `binding` solves every variable from the slots typed at it. Refused where a piece is.
     pub fn function_scheme<'s>(
         &self,
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         params: &[(BinderSymbol, Parametric)],
         ret: Parametric,
-    ) -> GroupIntern<'s> {
+    ) -> Result<GroupIntern<'s>, PieceRefused> {
         let body = self.intern_function(scratch, params, ret.linked(self));
         self.scheme(scratch, quantifiers, bounds, binding, body)
     }
@@ -1413,22 +1422,22 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
     }
 
     /// The one door that mints a quantified expression shape, its `FOR ALL` group (`quantifiers`,
-    /// their `bounds` and the slot `binding` each, in declaration order) put in group order: it
-    /// interns the plain shape, then binds the group over it ([`bind_group`](Self::bind_group)). A
-    /// [`Scheme`](super::handle::Scheme), or the plain shape where the group is empty. A variable's
-    /// binding names its slot by its position among the slots; an empty `binding` binds no
-    /// variable at a slot.
+    /// their `bounds` and `binding` each, in declaration order) put in group order: it interns the
+    /// plain shape, then binds the group over it ([`bind_group`](Self::bind_group)). A
+    /// [`Scheme`](super::handle::Scheme), or the plain shape where the group is empty. A variable a
+    /// slot binds names it by its position among the slots; an empty `binding` solves every
+    /// variable from the slots typed at it. Refused where a piece is.
     #[allow(clippy::too_many_arguments)]
     pub fn shape_scheme<'s>(
         &self,
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         elements: &[DispatchTokenElement<Parametric>],
         classes: &[u16],
         ret: Parametric,
-    ) -> GroupIntern<'s> {
+    ) -> Result<GroupIntern<'s>, PieceRefused> {
         let body = self.shape_node(elements, classes, ret.linked(self));
         self.scheme(scratch, quantifiers, bounds, binding, body)
     }
@@ -1439,14 +1448,15 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         body: Linked<'t>,
-    ) -> GroupIntern<'s> {
-        let (node, quantifier_map) = self.bind_group(scratch, quantifiers, bounds, binding, body);
-        GroupIntern {
+    ) -> Result<GroupIntern<'s>, PieceRefused> {
+        let (node, quantifier_map) =
+            self.bind_group(scratch, quantifiers, bounds, binding, body)?;
+        Ok(GroupIntern {
             handle: node.declared(),
             quantifier_map,
-        }
+        })
     }
 
     /// `body`, a function type or a shape whose free `Quantified` read `quantifiers` by declaration
@@ -1459,24 +1469,29 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
     /// Argument names never reach here — they are binder-side — and the quantifier names are
     /// render-only, so two schemes alpha-equivalent under a renaming intern to the node whichever
     /// spelling built first.
+    ///
+    /// A piece variable's bound is the door's, never the caller's: the piece of its base's bound
+    /// for a structural step, `Any` for a member step. A piece's base is a declaration index here,
+    /// renumbered into group order with the group.
     pub(super) fn bind_group<'s>(
         &self,
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         body: Linked<'t>,
-    ) -> (Linked<'t>, &'s [usize]) {
+    ) -> Result<(Linked<'t>, &'s [usize]), PieceRefused> {
         debug_assert_eq!(quantifiers.len(), bounds.len(), "one bound per quantifier");
         debug_assert!(
             binding.is_empty() || binding.len() == quantifiers.len(),
             "one binding per quantifier, or none",
         );
         if quantifiers.is_empty() {
-            return (body, &[]);
+            return Ok((body, &[]));
         }
+        let bounds = self.piece_bounds(scratch, bounds, binding)?;
         let positions = self.binder_positions(scratch, body);
-        let group = self.group_order(scratch, quantifiers, bounds, binding, &positions);
+        let group = self.group_order(scratch, quantifiers, &bounds, binding, &positions);
         let body = substitute_quantified(self, scratch, body, &group.bindings);
         debug_assert!(
             self.quantifier_indices_in_range(scratch, body, group.names.len()),
@@ -1494,7 +1509,63 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
             ),
             body,
         });
-        (handle, group.quantifier_map)
+        Ok((handle, group.quantifier_map))
+    }
+
+    /// `bounds`, each piece variable's replaced by the one its binding gives: the piece `step` of
+    /// its base's bound, which must guarantee it, or `Any` for a member piece, whose `through` — a
+    /// signature, an application or a meet of such — must name its label a head parameter it
+    /// leaves unpinned. A binding within the bound may still lack a member piece, and a call over
+    /// one does not admit. Refused where a piece's base is past the
+    /// group or is itself a piece.
+    fn piece_bounds<'s>(
+        &self,
+        scratch: BumpAllocator<'s>,
+        bounds: &[KType],
+        binding: &[Binding],
+    ) -> Result<BumpVec<'s, KType>, PieceRefused> {
+        let mut pieced = BumpVec::with_capacity_in(bounds.len(), scratch);
+        pieced.extend_from_slice(bounds);
+        for (variable, each) in binding.iter().enumerate() {
+            let Binding::Piece { of, step } = *each else {
+                continue;
+            };
+            let of = usize::from(of);
+            let base = match binding.get(of) {
+                Some(Binding::Piece { .. }) | None => return Err(PieceRefused),
+                Some(_) => *bounds.get(of).ok_or(PieceRefused)?,
+            };
+            pieced[variable] = match step {
+                PieceStep::Step(step) => {
+                    let piece = self.projection_node(scratch, base.linked(self), step);
+                    KType::read(piece.ok_or(PieceRefused)?)
+                }
+                PieceStep::Member { through, label } => {
+                    if !self.names_parameter(through, label) {
+                        return Err(PieceRefused);
+                    }
+                    KType::ANY
+                }
+            };
+        }
+        Ok(pieced)
+    }
+
+    /// Whether `through`, a signature or an application of one, names `label` a head parameter its
+    /// pins leave open; a meet, where some part does.
+    fn names_parameter(&self, through: KType, label: TypeSymbol) -> bool {
+        if let TypeNode::SignatureMeet { members } = through.linked(self).view() {
+            return (members.iter()).any(|part| self.names_parameter(KType::read(part), label));
+        }
+        let (signature, pinned) = match through.linked(self).view() {
+            TypeNode::SignatureApply { signature, pins } => {
+                (signature, pins.get(label.symbol()).is_some())
+            }
+            _ => (through.linked(self), false),
+        };
+        !pinned
+            && matches!(signature.view(), TypeNode::Signature { schema, .. }
+                if super::schema::member(schema.parameters, label).is_some())
     }
 
     /// The positions a scheme's body binds, in the order its group is numbered over: a shape's
@@ -1539,11 +1610,10 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         positions: &[Linked<'t>],
     ) -> GroupOrder<'s, 't> {
         let arity = quantifiers.len();
-        let binding_of = |index: usize| binding.get(index).copied().flatten();
         let order = numbering::group_order(self, scratch, bounds, binding, positions);
         let mut quantifier_map = BumpVec::with_capacity_in(arity, scratch);
         quantifier_map.resize(arity, 0);
@@ -1559,8 +1629,18 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         names.extend(order.iter().map(|index| quantifiers[*index]));
         let mut ordered_bounds = BumpVec::with_capacity_in(arity, scratch);
         ordered_bounds.extend(order.iter().map(|index| bounds[*index]));
+        // A piece's base is renumbered with the group.
         let mut ordered_binding = BumpVec::with_capacity_in(arity, scratch);
-        ordered_binding.extend(order.iter().map(|index| binding_of(*index)));
+        ordered_binding.extend(order.iter().map(|index| {
+            match binding.get(*index).copied().unwrap_or(Binding::Solved) {
+                Binding::Piece { of, step } => Binding::Piece {
+                    of: u16::try_from(quantifier_map[usize::from(of)])
+                        .expect("a group holds fewer than 2^16 variables"),
+                    step,
+                },
+                each => each,
+            }
+        }));
         GroupOrder {
             names,
             bounds: ordered_bounds,
@@ -2050,8 +2130,8 @@ struct GroupOrder<'s, 't> {
     names: BumpVec<'s, TypeSymbol>,
     /// Each quantifier's bound, in the same order.
     bounds: BumpVec<'s, KType>,
-    /// Each quantifier's binding slot, in the same order.
-    binding: BumpVec<'s, Option<u16>>,
+    /// Each quantifier's binding, in the same order, a piece's base by group index.
+    binding: BumpVec<'s, Binding>,
     /// What each **declared** variable substitutes to: its `Quantified` at its group index.
     bindings: BumpVec<'s, Linked<'t>>,
     /// Declaration index → group index.

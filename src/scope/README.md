@@ -90,7 +90,9 @@ captures. A function body (`FN`, `EXPR`, `OP`) is a *callable* shape: it
 captures, and it is a deferring boundary (below). Its parameters are the names
 its signature declares — each `<name> :<Type>` pair, a `:{…}` schema's fields,
 every `FOR ALL` type parameter — or `left` and `right` for a binary `OP` and
-`operands` for a unary one, all at position `0`. A `MODULE` or `GROUP` body is
+`operands` for a unary one, all at position `0`, beside a hidden type binder
+for each read its head's types make of a value parameter, filled at entry
+([visibility](#visibility)). A `MODULE` or `GROUP` body is
 a *module* shape: it captures, since its activation outlives the frame that
 births it, but it is not a deferring boundary, because its statements run when
 the statement holding it runs. A `MATCH` arm, a `USING … SCOPE` body, an
@@ -267,37 +269,24 @@ names — a function or a data node — a bound value like any other. A capture 
 such a coordinate is therefore the sibling's value word.
 
 **Where a quantified function is read.** A name bound to a quantified
-function resolves by how it is bound, read off the syntax of its declaration:
-
-- a **call-only** name — one a `LET … = FN EXPR FOR ALL …` binds, one a
-  `LET … = FN EXPR …` binds whose head's types name a `:Type` parameter of
-  that head, or a quantified `VAL` member a `USING … SCOPE` surfaces —
-  resolves only as the
-  head of a call by name, `(pick {x = 1})`, and is refused `QuantifiedRead`
-  anywhere else;
-- a **member** — a `MODULE` or `GROUP` body's `LET pick = (FN FOR ALL …)` — resolves at
-  the head of a call, and unmarked anywhere else, where the
-  [load's walk](../dispatch/README.md#static-types) instantiates it at the type
-  it is wanted at. Such a read is eager whatever its position, since making the
-  instance needs the member's value. A `$pick` in a quote's code is refused
-  `QuantifiedRead`, and a bare `$pick` refuses the program rather than the code;
-  an `EVAL` refuses to offer either kind of name, since an offer passes the
-  name's value in;
-- any other binding of a quantified `FN`, a `LET` outside a `MODULE` or `GROUP`
-  body included, resolves as an ordinary name: the load's walk instantiates it where
-  it is bound, or refuses the load.
+function resolves as any name does. Whether a callable is quantified is a fact
+of its type, which no shape holds, so scope classifies no read by it: each
+mention records its coordinate, its class, whether it is a call's head
+(`Mention::head`) and whether it reads a fellow member of its own component
+with no callable between (`Mention::fellow`). From those and the binder's type
+the [load's walk](../dispatch/README.md#static-types) decides every rule about
+where a quantified callable may be read: which names are read only at the
+head of a call, a read inside its own cycle, a `$` read, a splice, an `EVAL`'s
+offer and a body's value. A read of a quantified function is classified as any
+read is, so a module member that reads a function written after it, as a list
+element, reads it deferred, and the units type the function first.
 
 A quantified member read through its module, `m.pick`, is no name: the read is
 an `ATTR` call, and the load's walk makes it an instance site where it sees the
 member's scheme ([static types](../dispatch/README.md#static-types)).
 
 A quantified `FN` literal is written anywhere; outside a call's head, the
-load's walk instantiates it where it is written. A body whose value is read — a
-callable's, a block's, a quote's code — takes its last statement's, so that
-statement binds no call-only function: a `LET … = FN EXPR FOR ALL …` or a bare
-`EXPR FOR ALL …` definition there, or either over a head whose types name a
-`:Type` parameter of that head, is refused `QuantifiedValue`. Inside a quote's
-code the refusal waits for the `EVAL` that runs it. A keyworded hole filled from a module and
+load's walk instantiates it where it is written. A keyworded hole filled from a module and
 the candidates an `EVAL` offers are lists, not names, so either may hold a
 quantified registration; such a list is typed `List<Any>` without reading its
 functions' types ([values](../values/README.md#the-type-memo-and-satisfies)),
@@ -337,12 +326,10 @@ shape's slot, an operator's operand, a dict key, a type expression outside a
 definition, a `MODULE` body and a `MATCH` arm are all eager contexts, and
 so are a callable's parameter and return types and each `FOR ALL` name's bound,
 which are mentions of the enclosing shape read where the callable is born —
-save a mention, in an `EXPR` or `FN` head's types, of one of that head's own
-parameters, which resolves to the parameter: a `:Type` parameter so named is a
-`FOR ALL` name of that head under its own name, and any other read introduces
-a hidden `FOR ALL` slot no name resolves to
-([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)). A
-parenthesized group of one
+save a head's read of its own parameters, which is no mention of the enclosing
+shape: a `FOR ALL` name or a `:Type` parameter the head's types name is a
+variable of the head's own group, and a head read declares a hidden binder in
+the callable's body (below). A parenthesized group of one
 part is transparent: it is the part. So in
 
 ```
@@ -367,6 +354,45 @@ fixed where the statement is written, not where a callable it births is
 called. A function body therefore sees its own name, every sibling declared
 after it, and everything declared before it; a forward *use* of a name is an
 unbound-name error.
+
+**Head reads.** In an `EXPR` or `FN` head's types, `p.Label` or `TYPE OF p`
+over a value parameter `p` of that same head is a **head read**, which the
+elaborator types by `p`'s declared type
+([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)).
+It records no mention of the enclosing shape, where nothing binds `p`; the rest
+of its spelling is walked as written. The callable's body declares one
+**hidden** type binder for each distinct parameter and read, keyed by a
+`TypeSymbol` minted from the pair (`TypeSymbol::head_read`), which no written
+name equals: a `Carrier` the body writes names whatever it names outside, and
+a message shows the read as written, `elem.Carrier`. A hidden binder is a type
+slot of the callable's own level, filled at entry as a `:Type` parameter's is,
+though no argument is passed for it, and the body shape lists each beside the
+parameter and the read the frame fills it from (`BodyShape::head_reads`). A
+longer chain, `p.inner.Label` or `TYPE OF p.inner`, declares none: the
+elaborator refuses it. A `MODULE` in the body reaches a hidden binder only
+through the parameter it is read from, so an `OVER` list naming the parameter
+covers it, and a read the list leaves out is refused naming the parameter,
+`OVER #[elem]`. So
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = ((LET zero = 0))
+EXPR #(ECHO elem :Counter) -> elem.Carrier = #(
+  MODULE inner OVER #[elem] = (
+    EXPR #(PICK x :Number) -> Number = #(1)
+    LET z :(elem.Carrier) = elem.zero
+  )
+  inner.z
+)
+PRINT (ECHO ints)
+```
+
+declares one hidden binder in `ECHO`'s body, for `elem.Carrier`, loads with
+`inner` listing `elem` alone, and prints `0`.
+
+`TYPE OF x` in any other type expression, a definition's included, is an eager
+mention of the value `x`, or of the root of a member chain `x.inner`, in the
+shape holding the type expression, so the unit that types `x` goes first.
 
 **Components.** With every mention resolved, the shape's bindings form a
 reference graph, and the shape computes its strongly connected components, as
@@ -430,9 +456,9 @@ over its key, so it is held sorted by site and searched in one place
 when it is cyclic or every member births a callable or a module; a non-cyclic
 data binder is an ordinary value, and a component of type binders goes through
 [the elaborator's door](../elaborate/README.md#declarations). A component never
-mixes the two channels: the only value binder a definition names is a module
-path's root, an eager mention, so a cycle through one is an eager cycle,
-refused above. Tying is
+mixes the two channels: the only value binders a definition names are the
+roots of a module path and of a `TYPE OF` operand, each an eager mention, so a
+cycle through one is an eager cycle, refused above. Tying is
 [`knot`](../knot/README.md#the-tie)'s, which writes a deferred mention
 below a nested constructor into the knot as an anonymous node, and a `FN`
 there that captures a fellow member as a function node.
@@ -472,8 +498,9 @@ holds the body's last statement, whose value a called body's is.
 
 Before them stands the body's **entry unit**, `UnitIndex::ENTRY`, which the
 run never runs: it holds every slot bound before a statement runs — the
-parameters, the body's own `FOR ALL` names, its `:Type` parameters, a block's
-surfaced names, a code shape's captures — and the load's walk types it first.
+parameters, the body's own `FOR ALL` names, its `:Type` parameters, its hidden
+binders, a block's surfaced names, a code shape's captures — and the load's
+walk types it first.
 `UnitIndex(i + 1)` is `units()[i]`, and two dense tables give the unit of each
 slot and of each statement (`unit_of_slot`, `unit_of_statement`); `nested_in`
 lists the bodies each statement births or runs inline, in program order; and
@@ -1437,12 +1464,6 @@ program only for a `$` name nothing binds where the quote is written:
 - an **unsupported** form — `CLOSE` and `CLOSE OVER`, whose resolution has no
   rewrite home yet, and the reserved forms that exist only to diagnose a miss,
   `TYPE` among them, since a signature hides a type through a head parameter;
-- a **quantified read** — a call-only name read anywhere but the head of a
-  call, or a module's quantified member read through `$` or offered by an
-  `EVAL` ([resolution](#resolution));
-- a **quantified value** — the last statement of a callable's, a block's or a
-  quote's body binding a quantified function by a keyworded form, which would
-  be the body's value ([resolution](#resolution));
 - an **unquoted** part — one its role reads as a quote or a container of
   quotes, written otherwise: a bare `EXPR` head, a bare arm set, a bare `SIG`
   body. The message says how the part is written;
@@ -1502,7 +1523,12 @@ or an `EVAL`'s result declared `Module`, a use of an opaque value other than
 holding it, naming the read that made it opaque, a member read of a
 signature lacking the member (**no member**) or of a quantified member over an
 unpinned head parameter (**unpinned member**), a type capture a module's `OVER`
-list leaves out, and the load walk's other checks; **no admitting arm**, a
+list leaves out, a call-only name read anywhere but the head of a call, through
+`$` included, or a quantified function spliced or offered by an `EVAL`
+(**quantified read**), a body's last statement binding a keyworded quantified
+function (**quantified value**), a quantified function read as a value by a
+fellow member of its own component (**fellow instance**), and the load walk's
+other checks; **no admitting arm**, a
 `MATCH` every arm of which the load drops, and **ambiguous arms**, a `MATCH`
 whose arms all always admit with none ranking first, each naming the
 scrutinee's static type ([matching](../dispatch/README.md#matching));
@@ -1652,9 +1678,6 @@ type outside the one error that lists names, and on a retired lifetime name.
 
 ## Open work
 
-- [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
-  — a mention, in a head's types, of one of that head's own parameters
-  ([visibility](#visibility)).
 - [Dict defaults](../../roadmap/features/dict-defaults.md) — a value dict's `_`
   default, which lifts the dict-default refusal.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — `CLOSE

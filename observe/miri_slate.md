@@ -370,9 +370,9 @@ composition's facts, a `self_cell` the depot alone holds, are dropped whole at i
 Prepended by `python3 tools/miri.py --log` on a clean run, trimmed to five.
 
 <!-- slate-durations:start -->
+- 2026-12-11: 1947s — 49 tests, 0 leaks, 0 UB
 - 2026-12-07: 1734s — 49 tests, 0 leaks, 0 UB
 - 2026-11-26: 2146s — 52 tests, 0 leaks, 0 UB
 - 2026-11-20: 2102s — 54 tests, 0 leaks, 0 UB
 - 2026-11-07: 1847s — 54 tests, 0 leaks, 0 UB
-- 2026-11-03: 2114s — 54 tests, 0 leaks, 0 UB
 <!-- slate-durations:end -->

@@ -1675,11 +1675,7 @@ fn keeps_scheme(shape: &BodyShape<'_>, slot: Slot) -> bool {
     let Some(index) = shape.position_of(slot).statement_index() else {
         return false;
     };
-    let plain = shape.body()[index]
-        .cache()
-        .builtin_shape()
-        .map(|form| form.id)
-        == Some(crate::parse::BuiltinShapeId::LetValue);
+    let plain = shape.statement_form(index) == Some(crate::parse::BuiltinShapeId::LetValue);
     let tail = matches!(
         shape.kind(),
         ShapeKind::Callable | ShapeKind::Block | ShapeKind::Code

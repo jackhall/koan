@@ -747,3 +747,68 @@ fn a_path_inside_a_root_written_in_place_resolves_before_the_root() {
     );
     assert_eq!(over_a_parameter, refused("ints.Carrier"));
 }
+
+/// `SIG Counter`, read through `zero` alone, and `MODULE ints`, which fits it.
+const ZERO_COUNTER: &str = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                            MODULE ints = ((LET zero = 0))\n";
+
+/// A path through a root declared at a `FOR ALL` name is what the binding fits the name's bound
+/// at: the solution where the bound leaves the label unpinned, the pin where it pins it, the
+/// module's own member where it declares it manifest — in a head's body and a nested head's alike.
+#[test]
+fn a_path_through_a_for_all_name_reads_through_its_bound() {
+    let wrap = |bound: &str, body: &str| {
+        format!(
+            "{ZERO_COUNTER}EXPR FOR ALL #{{Outer: {bound}}} #(WRAP m :Outer) -> Number = #(\n\
+             {body}\n)\nPRINT (WRAP ints)"
+        )
+    };
+    assert_eq!(
+        run(&wrap("Counter", "  LET z :(m.Carrier) = m.zero\n  1")),
+        "1"
+    );
+    assert_eq!(
+        run(&wrap(
+            "Counter",
+            "  PRINT \"before\"\n  LET z :(m.Carrier) = m.zero\n  1"
+        )),
+        "before\n1"
+    );
+    assert_eq!(
+        run(&wrap(
+            "Counter",
+            "  EXPR #(INNER elem :Outer) -> Number = #(\n    \
+             LET z :(elem.Carrier) = elem.zero\n    1\n  )\n  INNER m"
+        )),
+        "1"
+    );
+    assert_eq!(
+        run(&format!(
+            "LET NumCounter = (Counter WITH {{Carrier = Number}})\n{}",
+            wrap("NumCounter", "  LET z :(m.Carrier) = m.zero\n  z")
+        )),
+        "0"
+    );
+    assert_eq!(
+        run(
+            "SIG Counter = #[(LET Carrier = Number) (VAL zero :Carrier)]\n\
+             MODULE ints = ((LET Carrier = Number) (LET zero = 0))\n\
+             EXPR FOR ALL #{Outer: Counter} #(WRAP m :Outer) -> Number = #(\n  \
+             LET z :(m.Carrier) = m.zero\n  z\n)\nPRINT (WRAP ints)"
+        ),
+        "0"
+    );
+}
+
+/// A path through a root declared at a `FOR ALL` name whose bound declares no such member has none
+/// at any binding: the load refuses it, and nothing runs.
+#[test]
+fn a_path_through_a_bound_without_its_label_refuses_at_load() {
+    assert_eq!(
+        run("MODULE ints = ((LET zero = 0))\n\
+             PRINT \"ran\"\n\
+             EXPR FOR ALL #{Outer: Module} #(WRAP m :Outer) -> Number = #(\n  \
+             LET z :(m.Carrier) = 1\n  z\n)\nPRINT (WRAP ints)"),
+        "load: <test>:4:9: Module has no member Carrier"
+    );
+}

@@ -695,6 +695,11 @@ impl<'x> Spellings<'x> {
         Spellings { symbols }
     }
 
+    /// The interner it spells through.
+    pub fn symbols(&self) -> &'x SymbolInterner {
+        self.symbols
+    }
+
     /// The derived name of `term`: named by its id and its spelling, between the term's ends.
     pub fn named<'a>(
         &self,

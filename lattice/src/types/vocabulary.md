@@ -46,18 +46,54 @@ subtree.
 - **`Scheme`** — a quantified callable's type, and the one **binder**: a
   quantifier group over a body, a `KFunction` or an `ExpressionShape` whose
   free `Quantified` positions read that group. The group is one reference into
-  the region, holding each variable's name, its bound and, for a variable a
-  slot **binds**, that slot, in group order; the names are render-only. A slot
-  binds a variable where a call solves the variable to the type the slot's
-  argument, a type value, names, as a `:Type` parameter its head's types read
-  binds its own name ([solving](solving.md#a-slot-binding-a-variable)): a
-  shape's slot by its position, a function's parameter by its label. The
-  binding slots are identity, as the bounds are, and no relation reads them. The body is the scheme's one child, and its node says whether
-  the scheme is a function or a shape. Only the two scheme doors,
-  `function_scheme` and `shape_scheme`, mint one, and only over a non-empty
-  group: for an empty one they answer the plain body. Every walk asks
-  [`binds_quantifiers`](node.rs), true of a scheme alone, rather than naming
-  the arm.
+  the region, holding each variable's name, its bound and its **binding**, in
+  group order; the names are render-only. The body is the scheme's one child,
+  and its node says whether the scheme is a function or a shape. Only the two
+  scheme doors, `function_scheme` and `shape_scheme`, mint one, and only over
+  a non-empty group: for an empty one they answer the plain body. Every walk
+  asks [`binds_quantifiers`](node.rs), true of a scheme alone, rather than
+  naming the arm.
+
+  A variable's [`Binding`](node.rs) says how a call solves it:
+
+  - `Solved` — the slots typed at it solve it, as they solve any `FOR ALL`
+    name.
+  - `Names(slot)` — that slot **binds** it: a call solves the variable to the
+    type the slot's argument, a type value, names, as a `:Type` parameter its
+    head's types read binds its own name
+    ([solving](solving.md#a-slot-binding-a-variable)). A shape's slot is given
+    by its position among the slots, a function's parameter by its index in
+    symbol-sorted key order.
+  - `Piece { of, step }` — it is a **piece variable**: a call solves it to the
+    piece `step` of what it solves its **base**, the variable `of`, to
+    ([solving](solving.md#a-piece-of-another-variable)). A `PieceStep` is
+    `Step`, a structural piece as a `Projection` (below) reads it — a record
+    type's field, a list's element, a dict's key or value — or
+    `Member { through, label }`, the type member `label` that the base fits
+    the signature or application `through` at, or, where `through` is a meet
+    of them, the one type at which the base fits every part declaring
+    `label`, which a base may lack
+    ([a piece of another variable](solving.md#a-piece-of-another-variable)).
+    A head has one where it reads
+    a piece of its own `FOR ALL` name: a slot `n :(Elt.size)` under
+    `Elt: :{size :Number}`, or a return `m.Carrier` over `m :Outer` under
+    `Outer: Counter`.
+
+  The bindings are identity, as the bounds are: the digest hashes each, and a
+  piece's `of` is renumbered with the group, so two alpha-variants that number
+  its base differently are one handle. A piece variable's bound is no input:
+  the scheme doors compute it, as the piece of its base's bound for a `Step`
+  and `Any` for a `Member`. They refuse a piece whose base is itself a piece, a
+  `Step` its base's bound does not guarantee, and a `Member` whose `through`
+  does not leave `label` an unpinned head parameter, or, as a meet, has no
+  part that does. A piece variable is a
+  `Quantified` position of the body like any other; it is not listed under
+  `FOR ALL`, and renders where it occurs as its piece over its base,
+  `(FIELD size OF Elt)` or `(MEMBER Carrier OF Outer)`. The order, `join` and
+  `meet` read no binding. A solve reads both kinds; *fits* between two
+  expression shapes and the overload ranking read a piece binding alone,
+  through the class walk the solve shares
+  ([priority classes](solving.md#priority-classes)).
 - **Five rigid variables**, and the split is deliberate. `Quantified` is
   positional and bound by the enclosing scheme, so two schemes alpha-equivalent
   under a renaming intern to one node, and a free one in a declared slot is what

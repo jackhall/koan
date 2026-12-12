@@ -8,20 +8,20 @@
 //! closing record keeps its first overlap for the `EVAL` running it to report. A binding that makes
 //! a deferred body's part no code refuses it in its words ([`SiteRule::NeverCode`]).
 
-use crate::elaborate::judge;
+use crate::elaborate::judge::{self, Derives};
 use crate::elaborate::{self, Signatures, Stop, Tools, TypeContext};
 use crate::elaborate::{SignatureMember, signature_member};
 use crate::memory::{BumpVec, Lays, resident};
 use crate::scope::{
-    BodyShape, Born, Component, Located, NeverSatisfied, PathName, Payload, Position, Question,
-    Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes, Site, SiteRule, Slot,
+    BodyShape, Born, Component, Coordinate, Located, NeverSatisfied, PathName, Payload, Position,
+    Question, Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes, Site, SiteRule, Slot,
     StaticCallable, StaticRegistered, StaticType, Store, TypeExpression, Unknown,
 };
 use crate::symbols::BinderSymbol;
-use crate::type_lattice::{DeclaredType, KType, Parametric};
+use crate::type_lattice::{DeclaredType, Interval, KType, Parametric};
 
 use super::super::check::overlap;
-use super::{Pass, Tag};
+use super::{Bound, Pass, Tag};
 
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, 'o>
     for Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
@@ -52,6 +52,37 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, '
 
     fn expression(&self, segment: Segment, site: Site) -> StaticType<'o> {
         self.type_cell(self.shape_at(segment), site)
+    }
+
+    fn value_holding(&self, segment: Segment, coordinate: Coordinate) -> Option<Bound<'o>> {
+        let level = self.level_of(segment)?;
+        let held = self.read_declared(level, coordinate);
+        let Bound::Type(typed) = held else {
+            return Some(held);
+        };
+        let exact = typed.lower == typed.upper;
+        if exact && judge::static_of(self.types, typed.upper).is_some() {
+            return Some(held);
+        }
+        // A module binder the load does not know as one closed type carries a type each binding
+        // of it answers, as a read crossing into a quote's code through its capture does.
+        let Some((at, slot)) = self.landed_slot(level, coordinate) else {
+            return Some(held);
+        };
+        let (Some(binder), BinderSymbol::Value(name)) = (
+            self.module_unknown(at, slot, held),
+            self.chain[at].shape.slot_name(slot),
+        ) else {
+            return Some(held);
+        };
+        self.note_named_unknown(binder);
+        let Ok(derived) = self.derive(crate::scope::DerivedTerm::Carried {
+            binder,
+            name: crate::scope::Carrier::Binder(name),
+            lower: KType::NEVER.into(),
+            bound: KType::EMPTY_SIGNATURE.into(),
+        });
+        Some(Bound::Type(Interval::point(derived)))
     }
 
     fn resolution(&self, root: Segment, level: usize) -> Option<Resolved> {
@@ -105,6 +136,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             builtins: self.builtins,
             types: self.types,
             scratch: self.scratch,
+            symbols: self.store.spellings().symbols(),
         }
     }
 
@@ -288,6 +320,21 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             instance: None,
         };
         self.set_born(body.segment(), born);
+        // A body whose value is read takes its last statement's: a registration's quantified
+        // function there would hand on a value no type solves.
+        if let Some(registration) = registration
+            && let Some(index) = shape.position_of(registration.slot).statement_index()
+            && index + 1 == shape.body().len()
+            && matches!(
+                shape.kind(),
+                ShapeKind::Callable | ShapeKind::Block | ShapeKind::Code
+            )
+            && matches!(self.callable(body), Bound::Scheme(..))
+        {
+            return Err(ShapeError::QuantifiedValue {
+                at: shape.body()[index].source,
+            });
+        }
         Ok(())
     }
 
@@ -307,6 +354,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             unreachable!("a body's site locates its part")
         };
         let typed = self.part(level, part)?;
+        self.offered(level, site, form.source)?;
         let (types, scratch) = (self.types, self.scratch);
         let wanted = KType::ANY_CODE.into();
         let at = self.source(level, site);

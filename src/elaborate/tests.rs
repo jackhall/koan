@@ -35,16 +35,39 @@ use crate::type_lattice::TypeNode;
 use crate::values::KnottedFamily;
 
 /// The suites' reader: an activation's type names, read where a test bound them by hand, standing in
-/// for the load's reader. The run reads no type through an activation, so this lives here.
-impl<'step, 'graph, XF: KnottedFamily<'graph>> Reads<'step> for Reading<'step, 'graph, '_, XF> {
+/// for the load's reader, beside the interner the program was parsed through. The run reads no type
+/// through an activation, so this lives here.
+pub(super) struct TestReading<'p, 'graph, 'cell> {
+    pub reading: Reading<'graph, 'graph, 'cell>,
+    pub symbols: &'p SymbolInterner,
+}
+
+impl<'graph, 'cell> std::ops::Deref for TestReading<'_, 'graph, 'cell> {
+    type Target = Reading<'graph, 'graph, 'cell>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.reading
+    }
+}
+
+impl<'graph> Reads<'graph> for TestReading<'_, 'graph, '_> {
     type Unwalked = crate::scope::Unwalked;
 
-    fn shape(&self) -> &'step BodyShape<'step> {
-        Reading::shape(self)
+    fn shape(&self) -> &'graph BodyShape<'graph> {
+        Reading::shape(&self.reading)
+    }
+
+    fn symbols(&self) -> &SymbolInterner {
+        self.symbols
+    }
+
+    /// A hand-bound value carries its type exactly.
+    fn value_type(&self, at: Coordinate, _types: &Chain<'_, '_, '_, '_>) -> super::ValueAt {
+        super::ValueAt::Exact(self.reading.read(at).concrete_ktype().into())
     }
 
     fn type_at(&self, at: Coordinate) -> TypeAt {
-        match self.read(at) {
+        match self.reading.read(at) {
             Value::Type(value) => TypeAt::Type(value.handle()),
             _ => TypeAt::NotAType,
         }
@@ -58,7 +81,7 @@ impl<'step, 'graph, XF: KnottedFamily<'graph>> Reads<'step> for Reading<'step, '
         name: TypeSymbol,
         types: &Chain<'_, '_, '_, '_>,
     ) -> Result<Option<(TypeAt, KType)>, crate::scope::Unresolved> {
-        Ok(self.module_member(at, chain, name, types))
+        Ok(self.reading.module_member(at, chain, name, types))
     }
 
     /// No walk reads here, so no derived name is named.
@@ -130,7 +153,7 @@ pub(super) struct Program<'p, 'graph, 'cell> {
     pub lines: &'p [KExpression<'graph>],
     pub activation: &'cell Activation<'graph, 'cell>,
     /// The activation read through the load's door.
-    pub reading: Reading<'graph, 'graph, 'cell>,
+    pub reading: TestReading<'p, 'graph, 'cell>,
     pub writer: Writer<'cell, 'p>,
 }
 
@@ -320,9 +343,12 @@ pub(super) fn with_program<R>(
         // them rewritten, and every site it records names a part inside them.
         lines: shape.body(),
         activation,
-        reading: activation
-            .view()
-            .reading(&Code::of(shapes), Facts::under(load)),
+        reading: TestReading {
+            reading: activation
+                .view()
+                .reading(&Code::of(shapes), Facts::under(load)),
+            symbols: &symbols,
+        },
         writer,
     })
 }

@@ -2235,7 +2235,7 @@ fn position_of(names: &[NameVariable], name: NameVariable) -> Option<usize> {
 }
 
 /// Whether `rule`'s output is a part of its first operand, never deeper than it: a piece, a member
-/// or variant read, a payload, a field read, or a signature's value member.
+/// or variant read, a payload, a field read, or a signature's value or type member.
 fn takes_a_part(rule: Rule) -> bool {
     matches!(
         rule,
@@ -2246,6 +2246,7 @@ fn takes_a_part(rule: Rule) -> bool {
             | Rule::FieldAbove(_)
             | Rule::FieldUnder(_)
             | Rule::SignatureValue(_)
+            | Rule::PathThrough(_)
             | Rule::Meet
     )
 }

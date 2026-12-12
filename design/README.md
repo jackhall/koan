@@ -133,9 +133,8 @@ taken only where `Elt` is `Number`.
 **What bounds the answer.** The roadmap already carries the second as an item
 of its own, and [a check over a `FOR ALL` name](../roadmap/types/checks-at-every-binding.md)
 says `TWICE` loads under it. Inside that item, settling an arm whose return
-is written over its own argument's type needs
-[a head reading its parameters](../roadmap/types/head-parameter-reads.md),
-and no dependency edge says so.
+is written over its own argument's type reads that type through
+[a head reading its parameters](../src/elaborate/README.md#a-head-reading-its-parameters).
 
 **Recommendation.** The second: it needs nothing of the lattice, and the item
 exists. The first is then ruled out with the spelling a program writes

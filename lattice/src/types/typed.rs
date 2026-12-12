@@ -15,16 +15,17 @@ use bumpstorage::{BumpAllocator, BumpVec};
 use super::chain::TypeChain;
 use super::handle::{DeclaredType, Handle, KType, Naming, Parametric, Scheme, TypeHandle};
 use super::lattice;
-use super::node::{PathClass, Variable};
+use super::node::{Group, PathClass, PieceStep, TypeNode, Variable};
 use super::order;
 use super::ranking::{self, Judged};
-use super::schema::Members;
+use super::schema::{self, Members};
 use super::shape::Specificity;
-use super::sig_relations::{self, FitsFailure};
+use super::sig_relations::{self, FitsFailure, MeetMember, SolveRefused};
 use super::stored::Linked;
 use super::substitute::{self, Side};
 use super::tiers::Habitat;
-use super::unify::{Interval, SolveRecord};
+use super::unify::{self, Interval, SolveRecord};
+use super::walk::Variance;
 
 /// Each of `handles`' nodes, entered once into `scratch`.
 fn enter_all<'s, 'run>(
@@ -171,6 +172,104 @@ pub fn judge_by_class<'ty: 's, 's>(
     let mut pins = BumpVec::with_capacity_in(pinned.len(), scratch);
     pins.extend(pinned.iter().map(|pin| pin.map(|pin| pin.linked(types))));
     ranking::judge_by_class(types, scratch, types.enter(declared.raw()), &pins, &nodes)
+}
+
+/// The piece `step` of the closed `base`: what a call's solve pins a piece variable to once it
+/// has solved the piece's base to `base` (README § A piece of another variable). A structural
+/// piece is the projection's; a member piece is what `base` fits its signature at, where that fit
+/// closes. `None` where `base` may lack the piece, where no call admits.
+pub fn piece<'ty>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    scratch: BumpAllocator<'_>,
+    base: KType,
+    step: PieceStep,
+) -> Option<KType> {
+    let solved = ranking::piece(types, scratch, Group::EMPTY, base.linked(types), step)?;
+    Some(KType::read(solved))
+}
+
+/// What the type member `label` of `meet`, a meet of signature types, is for the modules fitting
+/// it ([`MeetMember`]), read off its parts alone: what [`piece`]'s member step through the meet
+/// answers for each module. Two types the parts fix it at are one where `same` says so: by handle
+/// where neither holds a variable, and over variables, as the caller decides it. `None` where
+/// `meet` is no meet.
+pub fn meet_member<'ty, N: Naming<'ty>>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    scratch: BumpAllocator<'_>,
+    meet: N,
+    label: TypeSymbol,
+    same: &mut dyn FnMut(N, N) -> bool,
+) -> Option<MeetMember<N>> {
+    let TypeNode::SignatureMeet { members } = meet.linked(types).view() else {
+        return None;
+    };
+    let parts = members.iter().copied();
+    let mut same = |a: Linked<'ty>, b: Linked<'ty>| a == b || same(N::read(a), N::read(b));
+    Some(
+        match sig_relations::meet_member(types, scratch, parts, label, &mut same) {
+            MeetMember::Declared {
+                fixed,
+                open,
+                guaranteed,
+            } => MeetMember::Declared {
+                fixed: fixed.map(N::read),
+                open,
+                guaranteed,
+            },
+            MeetMember::Absent => MeetMember::Absent,
+            MeetMember::Disagrees => MeetMember::Disagrees,
+            MeetMember::Varies { guaranteed } => MeetMember::Varies { guaranteed },
+        },
+    )
+}
+
+/// `read`, a member type of the signature `signature`, under `pins`: each head parameter they pin
+/// replaced by its pin, beside the first head parameter `read` reads that they leave open, which
+/// each module fitting the application fixes at a type of its own. How a member is read through an
+/// application, and a meet's manifest member ([`meet_member`]).
+pub fn under_pins<'ty, S: Substitutable, B: TypeHandle>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    scratch: BumpAllocator<'_>,
+    signature: KType,
+    pins: &[(BinderSymbol, B)],
+    read: S,
+) -> (S, Option<TypeSymbol>) {
+    let signature = signature.linked(types);
+    let mut linked = BumpVec::with_capacity_in(pins.len(), scratch);
+    linked.extend((pins.iter()).map(|(name, pin)| (*name, pin.linked(types))));
+    let mut unpinned = None;
+    let read = sealed::Substitutable::through(read, types, |node| {
+        let (read, open) = sig_relations::under_pins(types, scratch, signature, &linked, node);
+        unpinned = open;
+        read
+    });
+    (read, unpinned)
+}
+
+/// Whether `pin` lies within the bound `signature`'s head parameter `label` was declared under, a
+/// view's carrier read at the bound it was sealed under: what *fits* asks of each pin of an asked
+/// application the offered side does not pin alike, since no module fits outside it. A pin over a
+/// variable a call solves is the solve's to check. `None` where `signature` is no signature naming
+/// `label` a head parameter.
+pub fn pin_within_bound<'ty>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    scratch: BumpAllocator<'_>,
+    signature: KType,
+    label: TypeSymbol,
+    pin: Parametric,
+) -> Option<bool> {
+    let TypeNode::Signature { schema, .. } = signature.linked(types).view() else {
+        return None;
+    };
+    let parameter = types.enter(schema::member(schema.parameters, label)?.raw());
+    let bound = schema::parameter_bound(parameter);
+    Some(unify::within_head_bound(
+        types,
+        scratch,
+        pin.linked(types),
+        bound,
+        &[],
+    ))
 }
 
 /// One priority class's step over the slots a caller knows: each `(slot, argument)` of `slots`
@@ -321,6 +420,28 @@ pub fn instance_under<'s, 'run: 's, T: TypeHandle>(
 ) -> SolveRecord<'s, T> {
     let scheme = types.enter(scheme.raw());
     sig_relations::instance_under(types, scratch, scheme, wanted.linked(types))
+}
+
+/// A call by name's solve of `group`, a function type's group, from closed arguments: each
+/// variable `pinned` names (in group order; empty for none) pinned first, at the type a parameter
+/// binding it names; then each `(declared, given, variance)` of `pairs` admitted jointly and the
+/// group solved; then each piece variable pinned to the piece of its base's solution, and each
+/// pair typed at a piece admitted again. The solve [`instance_under`] runs over a function type's
+/// parameter and return pairs. A variable no pair reaches solves to its bound.
+pub fn solve_by_name<'s, 'run: 's>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'s>,
+    group: Group<'_>,
+    pinned: &[Option<KType>],
+    pairs: &[(Parametric, KType, Variance)],
+) -> Result<BumpVec<'s, KType>, SolveRefused> {
+    let mut pins = BumpVec::with_capacity_in(pinned.len(), scratch);
+    pins.extend(pinned.iter().map(|pin| pin.map(|pin| pin.linked(types))));
+    let mut entered = BumpVec::with_capacity_in(pairs.len(), scratch);
+    entered.extend((pairs.iter()).map(|(declared, given, variance)| {
+        (declared.linked(types), given.linked(types), *variance)
+    }));
+    sig_relations::solve_pairs(types, scratch, group, &pins, &entered)
 }
 
 /// `kt` with every variable replaced by its bound. A parametric type holds no scheme, so every

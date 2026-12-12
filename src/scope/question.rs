@@ -226,6 +226,7 @@ impl<'a> Question<'a> {
                     | Rule::Lacks(_)
                     | Rule::SignatureValue(_)
                     | Rule::SignatureValueBelow(_)
+                    | Rule::PathThrough(_)
                     | Rule::Application
                     | Rule::MemberApplication(_)
                     | Rule::Wanted

@@ -270,7 +270,13 @@ argument record are not exactly as long as the running callee's parameters is
 no call the load admitted: it misnames before any entry is read. A parameter
 with a contribution is admitted at that type,
 resolved where the call runs, and every other at its argument's carried type,
-so the solve follows the declarations as a keyworded call's does; a type
+so the solve follows the declarations as a keyworded call's does. The
+parameters are one class, which solves no
+[piece variable](../../lattice/src/types/solving.md#a-piece-of-another-variable):
+the frame pins each to the piece of its base's solution through the lattice's
+one door (`type_lattice::piece`), then admits each parameter typed at a piece
+again with every variable fixed, and a keyworded call's frame pins its
+solution's pieces as its selection did; a type
 parameter the caller writes into the argument record names no parameter, and
 misnames the call. An
 [instance](../knot/README.md#an-instance) carries the solution the load made it
@@ -291,7 +297,22 @@ to a type value holding its solution, looked
 up **by its own name** through the callee's
 [quantifier map](../knot/README.md) — the slots arrive symbol-sorted, not in the
 order the `FOR ALL` group was written. The group keeps every name, so each is
-bound to its solution, a name no argument reaches to its bound. A callee that is no function, an argument record
+bound to its solution, a name no argument reaches to its bound. Each
+**hidden slot** — the type slot a head's read of its own parameter declares
+([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)),
+which the body shape lists beside its parameter and read — is filled by one
+rule, never from the solution: its read applied to its parameter's declared
+type at this call. `TYPE OF elem` is the type the frame retyped `elem` to. A
+member read, `elem.Carrier`, is the member `Carrier` of that type, its pins
+written in; where `elem` is declared at a `FOR ALL` name, the head's own or an
+encloser's, it is what `elem`'s module fits the name's bound at, read through
+scope's [`path_through`](../scope/heads.rs), the door a path through such a
+root is read through too.
+Where the read is a variable of the group this is the call's solution for it,
+and a read the load fixed — a pin, a manifest member's type, a derived name, a
+declared type — is filled the same way. The frame fills every hidden slot of
+its callee's shape, and the load checked that every binding answers each
+read. A callee that is no function, an argument record
 that misnames a parameter, an argument that does not fit its parameter, and a
 group the arguments cannot solve are each a
 [fault](#faults-and-output). A block's runner, pushed onto the stack, lays the
@@ -502,6 +523,9 @@ callee lays a table in its region at its first step (`FrameKept`): a
 its callee and of each parameter's argument — taken from the `Keeps` the wake
 laid beside its birth, and kept in the frame where its birth was copied — and
 of each binder whose evaluation delivered a value pinned at a home of its own.
+A parameter whose bind copied its argument, dropping a field its declared type
+would show but the argument hides, is kept as that copy, in the frame: neither
+the caller's part nor the argument reaches it.
 A name read of the frame's body that lands on a slot the table fills is held
 beside that carrier. Every name a callable body reads from outside it, a
 top-level name included, is a

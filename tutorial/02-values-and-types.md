@@ -383,6 +383,24 @@ A lowercase name can hold a type too, as data: you can pass it to a function,
 print it, or compare it. But only a type name stands where a type goes, so
 `LET Alias = t` is rejected even when `t` holds a type.
 
+`:(TYPE OF x)` names the type the value `x` carries, where koan knows it
+exactly before the program runs:
+
+```koan
+LET y = 5
+LET z :(TYPE OF y) = 6
+PRINT z
+```
+
+```text
+6
+```
+
+Where koan knows only a range of types for the value, as a function's body
+does for a parameter declared at a
+[`FOR ALL` name](12-functors.md#one-definition-at-every-type-for-all), the
+program is refused.
+
 This is the foundation the [module system](11-modules.md) builds on, where
 signatures describe types abstractly and modules supply them.
 

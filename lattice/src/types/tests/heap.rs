@@ -79,6 +79,7 @@ fn interning_and_relations_touch_no_heap() {
             &[(x, variable)],
             variable,
         )
+        .expect("a group the door admits")
         .handle;
     let shape = types
         .shape_scheme(
@@ -90,6 +91,7 @@ fn interning_and_relations_touch_no_heap() {
             &[],
             variable,
         )
+        .expect("a group the door admits")
         .handle;
     let plain = types.shape_type(
         &[Keyword(pure), Slot(KType::NUMBER), Slot(KType::NUMBER)],

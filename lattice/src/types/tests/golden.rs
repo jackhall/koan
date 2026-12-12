@@ -11,7 +11,9 @@ use crate::types::component::Component;
 use crate::types::digest::{ComponentMember, node_digest};
 use crate::types::handle::{DeclaredType, Handle, KType, Parametric, TypeHandle, builtin_types};
 use crate::types::kind::KKind;
-use crate::types::node::{ContentKey, DerivedId, Group, NodeSchema, PathClass, Step, TypeNode};
+use crate::types::node::{
+    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, Step, TypeNode,
+};
 use crate::types::record::Record;
 use crate::types::render::display_name;
 use crate::types::run::{Elements, Run};
@@ -208,7 +210,7 @@ fn every_node_kind_has_its_own_tag() {
     let group = Group {
         names: &group_names,
         bounds: &group_bounds,
-        binding: &[None],
+        binding: &[Binding::Solved],
     };
     let bump = Bump::new();
     let region = &bump;
@@ -487,9 +489,10 @@ fn every_compound_variant_digests_as_pinned() {
                         &[(x, variable)],
                         variable,
                     )
+                    .expect("a group the door admits")
                     .handle,
             ),
-            0x2219f6bbfe3c6ae14d5bd86993f44594,
+            0x0e303540c48cadde9522cac6316d0c0b,
         ),
         (
             "Scheme",
@@ -504,9 +507,10 @@ fn every_compound_variant_digests_as_pinned() {
                         &[],
                         types.quantified(0, KType::NUMBER),
                     )
+                    .expect("a group the door admits")
                     .handle,
             ),
-            0x04e4658538df671c96171b62bb119976,
+            0x3ac9d34c6651c4a615e121298cb92f5c,
         ),
         (
             "Quantified",

@@ -384,8 +384,5 @@ changes what a reader sees and which overload runs.
   items.
 - [A nested projection](../roadmap/types/nested-projection.md)
 - [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
-- [A head reading its parameters' types](../roadmap/types/head-parameter-reads.md)
-  — a signature's types reading a type member of its own parameters, and
-  `TYPE OF` naming a value's type.
 - [A check over a `FOR ALL` name holds at every binding](../roadmap/types/checks-at-every-binding.md)
   — a check a binding or a union's member decides, refused at load.

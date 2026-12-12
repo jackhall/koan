@@ -397,6 +397,34 @@ Number
 Str
 ```
 
+A head can read that type member too: a slot's or the return's type may name a
+type member of any value parameter of the same head. So `TWICE` needs no
+`FOR ALL` name of its own:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]
+MODULE ints = ((LET zero = 0) (LET succ = (FN :{x :Number} -> Number = #(x + 1))))
+MODULE words = ((LET zero = "a") (LET succ = (FN :{x :Str} -> Str = #(x))))
+EXPR #(TWICE counter :Counter) -> :(counter.Carrier) = #(
+  (LET once :(counter.Carrier) = (counter.succ {x = counter.zero}))
+  (counter.succ {x = once})
+)
+LET n :Number = (TWICE ints)
+PRINT n
+PRINT (TWICE words)
+```
+
+```text
+2
+a
+```
+
+At each call, `:(counter.Carrier)` is the type the module passed fits `Counter`
+at, so koan knows before the program runs that `TWICE ints` is a `Number`.
+Where the parameter's type pins the member, as
+`counter :(Counter WITH {Carrier = Number})` does, the read is that pinned
+type, and the function is no more generic than any other.
+
 ## Signatures over a type: `SIG … FOR ALL` and `WITH`
 
 A signature can leave a type for each module to choose. Write a `FOR ALL` group
@@ -760,6 +788,18 @@ LET counter = (words :| Counter)
 error: <input>:3:15: this value is SIG (zero: Str), which can never satisfy its ascription SIG FOR ALL #{Carrier: Number} (zero: Carrier)
 ```
 
+A `WITH` pin must lie under the bound too, since no module could fit
+`Counter` pinned anywhere else:
+
+```koan
+SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]
+LET Words = (Counter WITH {Carrier = Str})
+```
+
+```text
+error: <input>:2:13: Carrier is pinned at Str, outside its bound Number, so no module fits
+```
+
 That is all the bound does. An opaque view hides the bound along with the
 type, so code using `counter` sees `counter.zero` as opaque: no `:Number` slot
 and no arithmetic takes it, and it equals only another value of the same
@@ -783,6 +823,26 @@ error: <input>:7:7: no overload of `_ + _` admits these arguments:
 Only the module's own functions, reached through the view, work with the
 number inside. A `NEWTYPE` constructor's parameters take no bound.
 
+A bound also lets a head read a piece of whatever type its `FOR ALL` name
+stands for. Under `Elt: :{size :Number}`, every `Elt` has a `size` field, so
+`:(Elt.size)` names that field's type at each call:
+
+```koan
+EXPR FOR ALL #{Elt: :{size :Number}} #(SIZE n :(Elt.size) OF x :Elt) -> :(Elt.size) = #(n)
+PRINT (SIZE 5 OF {size = 1, width = 2})
+```
+
+```text
+5
+```
+
+The slot reading the piece may come before the slot it reads, as `n` does here,
+and a call whose `n` does not fit `x`'s `size` is refused. A head reads only a
+piece the bound guarantees. A parameter declared at a `FOR ALL` name bounded by
+a signature reads a type member the same way: under `#{Outer: Counter}`, a
+parameter `m :Outer` gives `-> :(m.Carrier)`, the `Carrier` the module passed
+fits `Counter` at.
+
 ## Both at once: `&`
 
 `A | B` admits a value of *either* type; `A & B` admits only a value of *both*,
@@ -804,6 +864,44 @@ A meet must know both of its sides when the program loads, so neither may name a
 `EXPR FOR ALL #[Elt] #(PICK x :(Elt & Number)) -> Elt`, each call picks its own
 `Elt`, and the program is refused at the `&`. Bound the variable instead, with
 `FOR ALL #{Elt: Number}`.
+
+Signatures are the exception: a meet of signatures is a module that fits each
+of them, so either side may pin a head parameter at a `FOR ALL` variable. A
+type member read through such a meet is the one type the module fits every
+part at:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Tally FOR ALL #[Carrier] = #[(VAL count :Carrier)]
+MODULE odd = ((LET zero = 0) (LET count = "c"))
+LET both :(Counter & Tally) = odd
+PRINT :(both.Carrier)
+```
+
+```text
+:(Number | Str)
+```
+
+Where one part pins the member and another leaves it open, a module can fit
+both parts with no one type for it, as `odd` fits
+`(Counter WITH {Carrier = Number}) & Tally`. So a function body may not read
+the member through that meet:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Tally FOR ALL #[Carrier] = #[(VAL count :Carrier)]
+EXPR #(KEEP m :((Counter WITH {Carrier = Number}) & Tally)) -> Number = #(
+  LET z :(m.Carrier) = m.zero
+  1
+)
+```
+
+```text
+error: <input>:4:9: a module fitting (SIG FOR ALL #{Carrier: Any} (zero: Carrier) WITH {Carrier = Number}) & SIG FOR ALL #{Carrier: Any} (count: Carrier) may give its member Carrier no one type; pin Carrier at one `FOR ALL` name in every part, or read it in the head
+```
+
+Reading it in the head instead, `-> m.Carrier`, pins every part at that one
+type, so a module that has none, such as `odd`, is no match for `KEEP`.
 
 ---
 

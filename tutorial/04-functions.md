@@ -205,7 +205,11 @@ anything
 ```
 
 A returned value is viewed at the declared return type the same way. A
-parameter declared at a `FOR ALL` name keeps the value's own type. No parameter
+parameter declared at a `FOR ALL` name keeps the value's own type, and so does
+a return typed `:(TYPE OF x)` over a parameter `x` of the same head: it is the
+type of the argument each call passes, so after
+`EXPR #(SAME x :{size :Number}) -> :(TYPE OF x) = #(x)`, the result of
+`SAME {size = 1, width = 2}` still has its `width`. No parameter
 or return is declared `Any` or `Value`, which would hide the value's type: the
 load refuses it and names what to write instead, a `FOR ALL` name for a
 parameter and the type the body returns for a return.

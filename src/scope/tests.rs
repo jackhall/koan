@@ -387,6 +387,8 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
         E::Uncovered { union, variant, .. } => E::Uncovered { union, variant, at },
         E::LoneVariant { name, .. } => E::LoneVariant { name, at },
         E::QuantifiedRead { name, site, .. } => E::QuantifiedRead { name, site, at },
+        E::QuantifiedPassed { name, site, .. } => E::QuantifiedPassed { name, site, at },
+        E::FellowInstance { name, .. } => E::FellowInstance { name, at },
         E::EagerCycle {
             members,
             definitions,
@@ -520,7 +522,7 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
         },
         E::UnderCall { refusal, .. } => E::UnderCall { call: at, refusal },
         E::Grows { name, .. } => E::Grows { name, at },
-        E::BindingRead { .. } => E::BindingRead { at },
+        E::BindingRead { piece, .. } => E::BindingRead { at, piece },
         E::Erasing {
             written,
             binder,

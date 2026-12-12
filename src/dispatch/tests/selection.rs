@@ -258,3 +258,21 @@ fn an_opaque_argument_contributes_any_to_a_group_so_the_call_is_not_a_miss() {
         "an opaque argument is `Any` to the group, which `Str` also fits"
     );
 }
+
+#[test]
+fn a_piece_that_does_not_fit_falls_through_to_another_overload() {
+    let source = "EXPR FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) OF x :Elt) -> Number = #(1)\n\
+                  EXPR #(SIZE n :Str OF x :{size :Number}) -> Number = #(2)\n\
+                  PRINT (SIZE \"s\" OF {size = 1})\n\
+                  PRINT (SIZE 5 OF {size = 1})";
+    assert_eq!(run(source), "2\n1");
+}
+
+#[test]
+fn a_head_over_a_piece_outranks_one_over_free_variables() {
+    let source = "EXPR FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) OF x :Elt) -> Number = #(1)\n\
+                  EXPR FOR ALL #[Av, Bv] #(SIZE n :Av OF x :Bv) -> Number = #(2)\n\
+                  PRINT (SIZE [] OF {size = [1]})\n\
+                  PRINT (SIZE [1] OF {size = [1]})";
+    assert_eq!(run(source), "1\n1");
+}

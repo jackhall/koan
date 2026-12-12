@@ -473,6 +473,61 @@ impl TypeSymbol {
     }
 }
 
+/// What a head reads off one of its parameters ([`TypeSymbol::head_read`]): a type member,
+/// `elem.Carrier`, or the parameter's type, `TYPE OF elem`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum HeadRead {
+    Member(TypeSymbol),
+    TypeOf,
+}
+
+impl TypeSymbol {
+    /// The key of the type-channel slot holding the head read `read` of `parameter`: a digest of
+    /// the tagged pair, as [`RegistrationSymbol::of`] digests a registration, so no written name
+    /// equals it. [`SymbolInterner::record_head_read`] records its spelling.
+    pub fn head_read(parameter: ValueSymbol, read: HeadRead) -> TypeSymbol {
+        let mut hasher = blake3::Hasher::new();
+        hasher
+            .update(b"head read")
+            .update(&parameter.symbol().0.to_le_bytes());
+        match read {
+            HeadRead::Member(label) => hasher.update(&[0]).update(&label.symbol().0.to_le_bytes()),
+            HeadRead::TypeOf => hasher.update(&[1]),
+        };
+        TypeSymbol(Symbol::of_hash(hasher.finalize()))
+    }
+}
+
+impl SymbolInterner {
+    /// A render-only type name spelled `text`, recorded: the Type token `text` where it is one, so
+    /// it equals that written name, and otherwise a symbol tagged apart from every token's, which
+    /// no written name equals. How a hidden variable is named where its name is no token (`X`).
+    pub fn render_name(&self, text: &str) -> TypeSymbol {
+        if let Some(name) = TypeSymbol::declared(text, self) {
+            return name;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"render name").update(text.as_bytes());
+        let minted = TypeSymbol(Symbol::of_hash(hasher.finalize()));
+        self.record_text(minted.symbol(), text);
+        minted
+    }
+
+    /// Mint the head read `read` of `parameter` ([`TypeSymbol::head_read`]) and record its
+    /// spelling as written in the head, `elem.Carrier` or `TYPE OF elem`, so a message naming its
+    /// slot shows the read.
+    pub fn record_head_read(&self, parameter: ValueSymbol, read: HeadRead) -> TypeSymbol {
+        let minted = TypeSymbol::head_read(parameter, read);
+        let parameter = self.render(parameter.symbol());
+        let text = match read {
+            HeadRead::Member(label) => format!("{parameter}.{}", self.render(label.symbol())),
+            HeadRead::TypeOf => format!("TYPE OF {parameter}"),
+        };
+        self.record_text(minted.symbol(), &text);
+        minted
+    }
+}
+
 impl KeywordSymbol {
     /// The probe constructor: classify `text` without interning it. The operator and dispatch
     /// tables key by fixed tokens read back out of source, so the keyword side admits a bare probe.

@@ -198,6 +198,9 @@ fn every_rule_obeys_the_law() {
             let (native, declared) = (Native::of(builtin.id()), builtin.ktype());
             let config = ProptestConfig {
                 cases: crate::tests::case_share(1, 2),
+                // A chain drawn as modules may not order, and is rejected: the budget grows with
+                // the cases, so a deep sweep is not aborted by the share it rejects.
+                max_global_rejects: crate::tests::case_share(1, 2),
                 ..ProptestConfig::default()
             };
             let bump = Bump::new();

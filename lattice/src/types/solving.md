@@ -154,21 +154,43 @@ names the call's variable, as `elem :(Counter WITH {Carrier = Cr})` does, is
 solved by the module the argument carries, since the order compares a pin by
 identity. At a covariant position, each variable an earlier
 [priority class](#priority-classes) solved is substituted first; what is still
-open is solved by the carried side's own pins, where it applies the signature
-and pins each open parameter — every such application contributing, so none is
-picked by storage order — and otherwise by what *fits* solves the parameter to
-([`fits_application`](sig_relations.rs)). Each open pin takes that solution as
-both a lower and an upper contribution: a module fits at one type, the one the
-run re-stamps it at and its path reads, so `ints` fixes `Cr` at `Number`, and
-where one class holds both `elem` and an `x :Cr`, an `x` of `"s"` is refused
-rather than widening `Cr` to `Number | Str`. A solution naming a parameter the
+open is solved from what the carried side fixes for it: its own pin, where its
+applications of the signature each pin every open parameter and agree, and
+otherwise what *fits* solves the parameter to, the module's least fit
+([`fits_application`](sig_relations.rs)). So a carried meet whose applications
+pin a parameter apart is read whole, as any module is, rather than through
+whichever application is stored first. Each open pin is then admitted at every
+pin the module fits at, as the parameter occurs in the signature's members
+([`parameter_occurs`](sig_relations.rs)): where only covariantly, a module
+fitting at the solution fits at every pin above it, so the pin is admitted as
+a covariant child, and a parameter no member reads counts so; where only
+contravariantly, as a contravariant one; and where at both, or where the fit
+compares it exactly — a manifest member, a signature type's pin — at exactly
+the solution. Over `SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]`,
+`ints` contributes `Number` below `Cr`, and where one class holds both `elem`
+and an `x :Cr`, an `x` of `"s"` widens `Cr` to `Number | Str`, a type `ints`
+fits `Counter` at. A solution naming a parameter the
 carried type leaves open, or a run-bound name — a lexical, path or derived
 variable — the carried type holds only inside its signature, fixes nothing,
 and the slot does not admit: a binding never enters sealed content, so a
 solution read through it would name the variable unbound at the run where the
 load's, bound, named it bound. At a
 contravariant position, each pin a carried application holds must be pinned by
-the declared one, an open pin solved alike.
+the declared one, an open pin solved alike, and a carried pin outside its
+parameter's bound at exactly itself.
+
+A module fits its signature only at a pin within the parameter's bound, or at
+the pin its own type holds. So once every variable has its answer the solve
+checks each pin it admitted over a variable: at the solution, the pin must be
+what the carried side fixed, or lie within the bound, a view's carrier read at
+the bound it was sealed under ([`within_head_bound`](unify.rs)). The variable
+takes no bound from the pin, since its body reads only the bound its group
+declares. Under `SIG Counter FOR ALL #{Carrier: Number}`, an `x` of `"s"`
+beside `ints` is refused, since `Number | Str` lies outside `Number`. An opaque
+view of `ints` passes through `FOR ALL #[Cr]`, its carrier read at `Number`
+within the pin's bound, but not through `FOR ALL #{Cr: Number}`: `Cr` solves to
+the carrier, which lies under `Any` alone, and a body may treat `Cr` as a
+number.
 
 A **carried** lexical variable or [projection](vocabulary.md#the-node-vocabulary),
 at a covariant position, against a declared list, dict or record holding a
@@ -226,7 +248,9 @@ over names:
   holding one, or dropped because the carried member, read from above, does
   not fit it though its lower end does. Its binding may change the choice — `Never` reaches every member, a
   union splits across them, and a member under a sibling is absorbed. Or an
-  admission failed a fit over one. A fit that fails during admission is no
+  admission failed a fit over one. Or a pin over a variable lay outside its
+  parameter's bound at a solution a binding may move, or over a variable a
+  meet answers. A fit that fails during admission is no
   condition: inside a union the walk tries the other members, so the fit chooses
   which solution there is rather than holding of one.
 - **Conditions.** Each check that a variable's join could not be shown to fit,
@@ -284,6 +308,9 @@ own, as [dispatch](../../../src/dispatch/README.md#static-types) types an argume
 - the **lower end** is the meet of the upper contributions and the bound, where
   the declared types name the variable at no covariant position, and `Never`
   elsewhere;
+- a pin names its variable at the position the solve admits it at: its
+  application's variance, flipped where the signature's members read the
+  parameter only contravariantly;
 - where every argument at a slot typed at a variable is **exact** — its lower
   end is its upper — and the solve over them is reproducible, the arguments a
   solve can meet are those very types, so each variable's interval is its least
@@ -330,11 +357,56 @@ a variable whose first class is its own. In written order `PAIR`'s `x` solves an
 its `y` only admits, so dispatch hands the solve an argument's static type at
 `x` alone.
 
+No class solves a [piece variable](#a-piece-of-another-variable). Its
+**pin class** is the class that fixes its base: once that class fixes the
+base, the walk pins the piece to the piece of what the base is fixed to. A
+piece whose base is fixed before any class — a base a slot binds, or one no
+slot is typed at, which reads as its bound — is pinned then too, off the
+base's pin or its bound. A slot typed at a piece pinned before the slot's
+class admits against the pin in that class. Every other slot typed at it,
+in the pin class or an earlier one, is admitted again at the pin class, once
+the piece is pinned, in a **late pass** jointly over those slots: a check,
+which fixes no variable and fails the class where it does not admit. Such a
+slot is still admitted in its own class first, with the piece free within its
+bound, so that it solves any other variable it is typed at, and the answer it
+gives for the piece is dropped. A base that lacks the piece fails the class.
+So a slot typed at pieces alone may be written before its base's slot: a
+call admits exactly where it admits with that slot written after the base's,
+and every argument admitted at a slot typed at a piece fits the pinned piece.
+A slot typed at both a piece and another variable still solves that variable
+in its own class, as any slot does. There a union that mentions the piece can
+make the first pass solve the other variable otherwise than the pinned piece
+would, and the walk can then miss an admission. Both calls below print `1`:
+
+```koan
+EXPR FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) AND m :(Elt.size) OF x :Elt) -> Number = #(1)
+PRINT (SIZE [1] AND [] OF {size = [1, 2]})
+PRINT (SIZE [] AND [1] OF {size = [1, 2]})
+```
+
+`x`'s class solves `Elt` to `{size :(LIST OF Number)}`, the piece is pinned at
+`LIST OF Number`, and the late pass admits `[1]` and `[]` against it, in
+either order. Under `FOR ALL #[Pv] #(SIZE n :Pv AND m :Pv OF x :{size :Pv})`,
+`n`'s class solves `Pv` instead, and the second call is refused: `[]` solves
+`Pv` to `LIST OF Never`, under which `[1]` does not lie. A slot typed at
+pieces alone solves nothing, so `solving_slots` leaves it out: its argument is
+checked, never solved from. A call by name has no classes: its solve takes
+every parameter jointly with every piece free, and fixes no piece from that;
+it then pins each piece off its base's solution and admits again, jointly,
+the parameters typed at a piece. *Fits* between two function types and
+[`instance_under`](sig_relations.rs) solve the same way
+([quantified binders](relations.md#quantified-binders)), the return pair
+admitted again too where it mentions a piece.
+
 One door admits **one class** of a shape: over the slots a caller knows, with
 each variable an earlier class solved pinned, it returns that class's solve
-record. It is the step `admit_by_class`, `admits_shape`, `class_at_least` and
-`judge_by_class` each take per class, open to a caller that knows only some of
-a call's arguments. Dispatch reads an
+record. It is the step of the **class walk** — the loop `admit_by_class`,
+`admits_shape`, `class_at_least` and `judge_by_class` each run — which after
+each class's step pins the pieces whose pin class it is and runs that class's
+late pass. The door is open to a caller that knows only some of
+a call's arguments, and such a caller pins pieces between its steps as the
+class walk does: a slot typed at a piece reads the piece off its base's
+solution. Dispatch reads an
 [instance argument's slot](../../../src/dispatch/README.md#static-types)
 through the group its other arguments solve, class by class, through it.
 
@@ -363,18 +435,49 @@ its empty value, so it is inhabited whatever its element. Such a type keeps its 
 `{x :Number} & {x :Str}` is `{x :Never}`, not `Never`, since a lower end like
 `{a :Never}` tells the load that the binding is a record type with field `a`.
 
+`admits_shape` and `class_at_least` pin pieces as a call's admission does,
+with a late pass at each pin class, so a signature's view promises no call its
+overload refuses at a slot typed at a piece either. Solved freely,
+`FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) OF x :Elt)` would fit
+`#(SIZE n :Number OF x :{size :Str})`, though its overload refuses
+`SIZE 5 OF {size = "s"}`, whose piece is `Str`. A base fixed to a lexical
+variable between an interval's ends reads its structural piece as the
+interval of the pieces of those ends, since each step is a covariant child,
+and its member piece only where the interval is a point. A base fixed to a
+rigid variable of the candidate's reads its piece as the candidate's own piece
+variable with that base and step. Where the candidate has none, or a member
+piece's base is no point, the answer is no: *fits* fails, and the candidate is
+not at least as specific at that class. The answer is conservative, and keeps
+*fits* reflexive, since a shape compared with itself finds its own piece
+variable.
+
 The classes order **ranking**. [`class_at_least`](ranking.rs) is the verdict
 "`a` is at least as specific as `b` at class `c`": `b`'s slots in class `c`
 admit `a`'s, with each variable an earlier class admitted read, as
 `admits_shape` reads it, as a lexical variable between the ends of its interval,
-and each one an earlier class did not admit read as its bound. It reads two
+and each one an earlier class did not admit read as its bound. At a pin class
+the verdict holds where the class admits, its pieces pin and its late pass
+admits. It reads two
 shape handles and a class, so the chain records it in a verdict table (`Relation::ClassAtLeast`) the first time a pair meets.
 [`select_by_class`](ranking.rs) eliminates over a candidate list class by
 class: every candidate another strictly beats at a class drops out, and a
 class that orders neither of two leaves both to the next. The strict win is
 `outranks` — at least as specific, and not the other way — which a caller
 eliminating ahead of the list reads too. `shape_specificity`
-is the same comparison between two shapes.
+is the same comparison between two shapes. Below, the first overload outranks
+the second, and both calls print `1`:
+
+```koan
+EXPR FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) OF x :Elt) -> Number = #(1)
+EXPR FOR ALL #[Av, Bv] #(SIZE n :Av OF x :Bv) -> Number = #(2)
+PRINT (SIZE [] OF {size = [1]})
+PRINT (SIZE [1] OF {size = [1]})
+```
+
+At `n`'s class each is at least as specific as the other; at `x`'s the first
+wins, since `Bv`, bounded by `Any`, does not lie under `Elt`'s bound. `Elt`
+solves to `{size :(LIST OF Number)}`, and `[]` and `[1]` both lie under its
+piece.
 
 The classes order **judging**, too. [`judge_by_class`](ranking.rs) gives a
 candidate shape a verdict against arguments of known static types, each an
@@ -399,10 +502,23 @@ interval:
   when its static solve does;
 - *maybe* — any other.
 
+The late pass is judged at its pin class, after the base's slots, as a later
+class's slots are, with the piece read off the base's interval: a structural
+piece as the interval of the pieces of its ends, since each step is a
+covariant child, and a member piece only off a base solved to a point. Where a
+member piece's base is no point, the verdict is *maybe*, and the report claims
+no reproducibility.
+
 Every rule reads a relation that holds of a lexical variable for every type a
 run binds it to, so a verdict holds at every run.
 
 ## A slot binding a variable
+
+A scheme's group records how a call solves each variable, its **binding**
+([the node vocabulary](vocabulary.md#the-node-vocabulary)): `Solved`, where
+the slots typed at it solve it, as the sections above say; `Names`, where a
+slot binds it; or `Piece`, where it is a piece of another variable
+([below](#a-piece-of-another-variable)).
 
 A type value carries only its kind, so a slot typed at a variable never learns
 the type a type argument names, and no contribution reaches a variable from
@@ -418,3 +534,59 @@ and `solving_slots` names no slot for a bound variable. Under
 `EXPR #(CAST x :Ty TO Ty :Type) -> Ty`, whose `TO` slot binds `Ty` and whose
 `x` slot is typed at it, `CAST 1 TO Number` binds `Ty` to `Number`, and
 `CAST "s" TO Number` does not admit.
+
+### A piece of another variable
+
+A variable whose binding is `Piece { of, step }` is a **piece variable**: a call solves
+it to the piece `step` of what it solves its **base**, the variable `of`, to.
+A head has one where it reads a piece of its own `FOR ALL` name: under
+`FOR ALL #{Elt: :{size :Number}}`, a slot `n :(Elt.size)` is typed at the
+field piece `(FIELD size OF Elt)`, and under `FOR ALL #{Outer: Counter}`, a
+return `m.Carrier` over `m :Outer` is the member piece
+`(MEMBER Carrier OF Outer)`. The piece of a type is read by its step. A
+structural step reads it as [`TypeChain::projection`](chain.rs) reads the
+piece of a known type. A member step reads what the base fits `through` at:
+the type [`fits_application`](sig_relations.rs) solves `label` to, as a
+[path](../../../src/dispatch/README.md#paths) through a module reads its
+member. Through a meet of signature types, it is the one type at which the
+base fits every part declaring `label`: the type the parts fixing it agree on,
+or else the join of what the base's least fit to each part leaving it open
+solves it to, where the base fits each such part pinned at that join. What
+that piece is for every base fitting the meet, read off its parts alone, is
+[`meet_member`](typed.rs)'s answer, which a load uses to decide a meet's
+member: absent; fixed apart, so no base has it; varying, where a part's
+manifest member reads a head parameter that part leaves open and no part's
+manifest member is closed under its pins; or declared, at the one type the
+fixing parts fix and whether some part leaves it open, with whether every
+fitting base has it. A manifest member is the base's own member, which *fits*
+checks for equality, so a closed one fixes the member for every manifest
+member beside it, and manifest members alone always agree. Two fixed types
+over variables are one where the caller's sameness says so. The two read each
+part through one step, and read a manifest member under its part's pins
+through one more, [`under_pins`](typed.rs), the read of a member through an
+application.
+Over a union, the piece is the union of the members' pieces. A base
+that lacks the piece fails the solve. Where *fits* or the overload ranking
+solves one side against the other, whose variables are rigid, a base solved
+to one of those rigid variables has the piece only where the other side's
+group has a piece variable over it at the same step, and the piece is that
+variable; otherwise there is no piece, and the pair does not fit or rank, so
+a scheme still fits itself.
+
+No slot typed at a piece variable solves it, wherever the slot is written: the
+[priority classes](#priority-classes) pin it when they fix its base, and admit
+every slot typed at it against that pin. Under
+`EXPR FOR ALL #{Elt: :{size :Number}} #(SIZE n :(Elt.size) OF x :Elt) -> Number`,
+`SIZE 5 OF {size = 1, width = 2}` solves `Elt` to
+`{size :Number, width :Number}` from `x`, pins the piece at `Number`, and
+admits `5` against it, though `n` is written first. An argument that does not
+fit the pinned piece is a non-match, which falls through to another overload.
+This program prints `2`, since the first overload pins the piece at `Number`
+and refuses `"s"`, then `1`:
+
+```koan
+EXPR FOR ALL #{Elt: :{size :Any}} #(SIZE n :(Elt.size) OF x :Elt) -> Number = #(1)
+EXPR #(SIZE n :Str OF x :{size :Number}) -> Number = #(2)
+PRINT (SIZE "s" OF {size = 1})
+PRINT (SIZE 5 OF {size = 1})
+```

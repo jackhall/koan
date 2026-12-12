@@ -54,15 +54,15 @@ use super::node::{Step, TypeNode};
 use super::order::{fits, is_subtype_of};
 use super::ranking::lower_end_outside;
 use super::schema::member;
-use super::sig_relations::fits_at_open;
+use super::sig_relations::{Occurs, fits_at_open, parameter_occurs};
 use super::signatures::{Application, applications, is_signature_type};
 use super::stored::Linked;
-use super::substitute::{Side, bound_above, read_through};
+use super::substitute::{Side, bound_above, read_through, substitute_quantified};
 use super::tiers::Habitat;
 use super::verdicts::Relation;
 use super::walk::Variance;
 use super::walk::binary::{Arm, Lockstep, lockstep};
-use super::walk::unary::{Visit, rebuild, visit_in};
+use super::walk::unary::{Visit, rebuild, visit_free_quantified, visit_in};
 
 /// Why a carried type does not fill a declared position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,7 +193,8 @@ impl Reasons {
     pub const THROUGH_END: Self = Reasons(1);
     /// A declared union's member chosen, or dropped, over a carried type holding a rigid variable.
     pub const CHOSE_MEMBER: Self = Reasons(1 << 1);
-    /// A fit over a rigid variable that failed during admission.
+    /// A fit over a rigid variable that failed during admission, or a pin whose place within its
+    /// parameter's bound a binding may change.
     pub const FAILED_FIT: Self = Reasons(1 << 2);
     /// An admission that failed for no reason above, where a check over a rigid variable or a meet
     /// over one stands among the partial contributions.
@@ -335,7 +336,7 @@ pub(super) fn intervals_in<'s, 'run>(
 ) -> BumpVec<'s, Interval<Linked<'run>>> {
     let mut out = BumpVec::with_capacity_in(solution.len(), scratch);
     out.extend(solution.iter().enumerate().map(|(index, solved)| {
-        let (lower, upper) = solution_ends(scratch, declared, index, exact);
+        let (lower, upper) = solution_ends(types, scratch, declared, index, exact);
         Interval {
             lower: if lower { *solved } else { types.never() },
             upper: if upper {
@@ -351,9 +352,10 @@ pub(super) fn intervals_in<'s, 'run>(
 /// Whether the `index`-th variable's interval ends, as [`intervals_in`] reads them over the
 /// positions `declared`, are its solution: both where `exact`; else the lower where no covariant
 /// position names it, and the upper where one under no union does.
-pub(super) fn solution_ends(
+pub(super) fn solution_ends<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'_>,
-    declared: &[Linked<'_>],
+    declared: &[Linked<'run>],
     index: usize,
     exact: bool,
 ) -> (bool, bool) {
@@ -362,7 +364,7 @@ pub(super) fn solution_ends(
     }
     let mut names = Names::default();
     for position in declared {
-        names.over(scratch, position, index, Variance::Co, false);
+        names.over(types, scratch, position, index, Variance::Co, false);
     }
     (!names.named, names.reached)
 }
@@ -377,11 +379,14 @@ struct Names {
 
 impl Names {
     /// Read `kt`, at `variance` and under a union or not, for the `index`-th variable. A nested
-    /// scheme's group shadows the declared one.
-    fn over(
+    /// scheme's group shadows the declared one. A pin is read as the solve admits it
+    /// ([`Admits::pin_from`]): at its application's variance, flipped where the signature's
+    /// members read the parameter only contravariantly.
+    fn over<'run>(
         &mut self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
         scratch: BumpAllocator<'_>,
-        kt: Linked<'_>,
+        kt: Linked<'run>,
         index: usize,
         variance: Variance,
         under_union: bool,
@@ -400,7 +405,20 @@ impl Names {
                 }
                 TypeNode::Union { members } => {
                     for member in members.iter() {
-                        self.over(scratch, member, index, context.variance(), true);
+                        self.over(types, scratch, member, index, context.variance(), true);
+                    }
+                    Visit::Skip
+                }
+                TypeNode::SignatureApply { signature, pins } => {
+                    for (name, pin) in pins.iter() {
+                        let BinderSymbol::Type(name) = name else {
+                            unreachable!("an application pins type parameters")
+                        };
+                        let at = match parameter_occurs(types, scratch, signature, name).0 {
+                            Occurs::Only(Variance::Contra) => context.variance().flipped(),
+                            Occurs::Only(Variance::Co) | Occurs::Both => context.variance(),
+                        };
+                        self.over(types, scratch, pin, index, at, under_union);
                     }
                     Visit::Skip
                 }
@@ -426,9 +444,9 @@ pub struct Collector<'s, 'run, T = Parametric> {
     /// Each variable's declared bound, recorded off the `Quantified` node when a contribution
     /// reached it.
     bounds: BumpVec<'s, Linked<'run>>,
-    /// Every contribution in arrival order, so a [`rollback`](Self::rollback) pops exactly what a
+    /// Everything taken, in arrival order, so a [`rollback`](Self::rollback) pops exactly what a
     /// rejected attempt added and a [`replay`](Self::replay) lays a kept one again.
-    trail: BumpVec<'s, Contribution<'run>>,
+    trail: BumpVec<'s, Taken<'run>>,
     /// What each [pinned](Self::pin) variable is pinned to.
     pins: BumpVec<'s, Option<Linked<'run>>>,
     /// How some admission read a rigid variable that a binding may change ([`Reasons`]). Never
@@ -444,15 +462,26 @@ pub struct Collector<'s, 'run, T = Parametric> {
     takes: PhantomData<T>,
 }
 
-/// One contribution a [`Collector`] took: `carried` reached the `index`-th variable at `variance`
-/// under `bound`, where that cell's bound was `previous` before.
+/// One thing a [`Collector`] took, in its trail.
 #[derive(Clone, Copy)]
-pub(super) struct Contribution<'run> {
-    index: usize,
-    variance: Variance,
-    bound: Linked<'run>,
-    carried: Linked<'run>,
-    previous: Linked<'run>,
+pub(super) enum Taken<'run> {
+    /// `carried` reached the `index`-th variable at `variance` under `bound`, where that cell's
+    /// bound was `previous` before.
+    Contribution {
+        index: usize,
+        variance: Variance,
+        bound: Linked<'run>,
+        carried: Linked<'run>,
+        previous: Linked<'run>,
+    },
+    /// The declared `pin` of a head parameter declared under `bound`, admitted over a free
+    /// variable against `solved`, the carried side's. The solve checks it once every variable has
+    /// its answer ([`Collector::pin_outside`]).
+    Pin {
+        pin: Linked<'run>,
+        bound: Linked<'run>,
+        solved: Linked<'run>,
+    },
 }
 
 /// A point in a [`Collector`]'s history, for [`Collector::rollback`].
@@ -477,9 +506,8 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
     /// collects into. A head parameter's bound decides which modules fit and reveals nothing to a
     /// reader, so what stands for one opaquely lies under `Any` alone: a carrier, and each of
     /// `offered`, the offered signature's own unpinned parameters. Checked against a bound here,
-    /// each reads as an interval from itself up to the bound it met — its view's source's, or its
-    /// declaration's — so it meets the bound through that one at a covariant position and stays
-    /// itself at a contravariant one. A `FOR ALL` bound, which its body reads, takes neither.
+    /// each reads as an interval from itself up to the bound it met ([`within_head_bound`]). A
+    /// `FOR ALL` bound, which its body reads, takes neither.
     pub(super) fn heads(
         scratch: BumpAllocator<'s>,
         bounds: &[Linked<'run>],
@@ -541,17 +569,20 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
         }
     }
 
-    /// Forget every contribution since `mark`. Contributions only ever append, so the trail names
-    /// exactly what to pop, and a cell the walk grew since then goes with it. A bound read since
-    /// then stays recorded.
+    /// Forget everything taken since `mark`. The trail only ever appends, so it names exactly what
+    /// to pop, and a cell the walk grew since then goes with it. A bound read since then stays
+    /// recorded.
     pub(super) fn rollback(&mut self, mark: Mark) {
         while self.trail.len() > mark.trail {
-            let Contribution {
+            let Taken::Contribution {
                 index,
                 variance,
                 previous,
                 ..
-            } = self.trail.pop().expect("the trail reaches the mark");
+            } = self.trail.pop().expect("the trail reaches the mark")
+            else {
+                continue;
+            };
             match variance {
                 Variance::Co => self.lower[index].pop(),
                 Variance::Contra => self.upper[index].pop(),
@@ -564,23 +595,104 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
         self.pins.truncate(mark.cells);
     }
 
-    /// Every contribution taken since `mark`, in arrival order, for a later
-    /// [`replay`](Self::replay) once a [`rollback`](Self::rollback) has forgotten them.
-    pub(super) fn since(&self, mark: Mark) -> BumpVec<'s, Contribution<'run>> {
+    /// Everything taken since `mark`, in arrival order, for a later [`replay`](Self::replay) once
+    /// a [`rollback`](Self::rollback) has forgotten it.
+    pub(super) fn since(&self, mark: Mark) -> BumpVec<'s, Taken<'run>> {
         let mut taken = BumpVec::with_capacity_in(self.trail.len() - mark.trail, self.scratch);
         taken.extend(self.trail[mark.trail..].iter().copied());
         taken
     }
 
-    /// Take `contributions` again, in order. A cell a rollback truncated regrows.
+    /// Take `taken` again, in order. A cell a rollback truncated regrows.
     pub(super) fn replay(
         &mut self,
         types: &TypeChain<'run, impl Habitat<'run>>,
-        contributions: &[Contribution<'run>],
+        taken: &[Taken<'run>],
     ) {
-        for each in contributions {
-            self.contribute(types, each.index, each.bound, each.carried, each.variance);
+        for each in taken {
+            match *each {
+                Taken::Contribution {
+                    index,
+                    variance,
+                    bound,
+                    carried,
+                    ..
+                } => self.contribute(types, index, bound, carried, variance),
+                Taken::Pin { pin, bound, solved } => self.check_pin(pin, bound, solved),
+            }
         }
+    }
+
+    /// Record that the declared `pin` of a head parameter declared under `bound` was admitted
+    /// against `solved`, for the solve to check ([`pin_outside`](Self::pin_outside)).
+    fn check_pin(&mut self, pin: Linked<'run>, bound: Linked<'run>, solved: Linked<'run>) {
+        let held = |taken: &Taken<'run>| match *taken {
+            Taken::Pin {
+                pin: held,
+                bound: under,
+                solved: to,
+            } => (held, under, to) == (pin, bound, solved),
+            Taken::Contribution { .. } => false,
+        };
+        if !self.trail.iter().any(held) {
+            self.rigid_seen |= solved.contains_rigid();
+            self.trail.push(Taken::Pin { pin, bound, solved });
+        }
+    }
+
+    /// The first recorded pin that, with each variable at its place in `answers`, is no pin a
+    /// module fits its signature at: as the variable it is over, what it reads as, its parameter's
+    /// bound, and whether it or what the carried side fixed holds a rigid variable, which a
+    /// binding may move. A pin holds where it reads as what the carried side fixed — a carried
+    /// application's own pin is one its module fits at — or lies within the bound
+    /// ([`within_head_bound`]). So a variable solved through a pin never leaves the pin's bound,
+    /// yet takes no bound of its own from it: its body reads only the bound its group declares.
+    fn pin_outside(
+        &self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        answers: &[Linked<'run>],
+    ) -> Option<(usize, Linked<'run>, Linked<'run>, bool)> {
+        let scratch = self.scratch;
+        self.trail.iter().find_map(|taken| {
+            let Taken::Pin { pin, bound, solved } = *taken else {
+                return None;
+            };
+            let at = substitute_quantified(types, scratch, pin, answers);
+            if at == solved
+                || within_head_bound(types, scratch, at, bound, self.heads.unwrap_or(&[]))
+            {
+                return None;
+            }
+            let mut index = 0;
+            visit_free_quantified(scratch, pin, Variance::Co, &mut |found, _| {
+                index = found;
+                Visit::Stop
+            });
+            Some((
+                index,
+                at,
+                bound,
+                at.contains_rigid() || solved.contains_rigid(),
+            ))
+        })
+    }
+
+    /// Whether some recorded pin is over a variable `answered` holds.
+    fn pin_over(&self, answered: impl Fn(usize) -> bool) -> bool {
+        self.trail.iter().any(|taken| {
+            let Taken::Pin { pin, .. } = *taken else {
+                return false;
+            };
+            visit_free_quantified(
+                self.scratch,
+                pin,
+                Variance::Co,
+                &mut |index, _| match answered(index) {
+                    true => Visit::Stop,
+                    false => Visit::Descend,
+                },
+            )
+        })
     }
 
     /// Pin the `index`-th variable to `to`, as though `to` had reached it at both polarities, and it
@@ -646,7 +758,7 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
         self.rigid_seen |= carried.contains_rigid() || bound.contains_rigid();
         cell.push(carried);
         let previous = std::mem::replace(&mut self.bounds[index], bound);
-        self.trail.push(Contribution {
+        self.trail.push(Taken::Contribution {
             index,
             variance,
             bound,
@@ -694,7 +806,8 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
     /// The solution, in canonical quantifier order: per variable the least instance of its pair —
     /// the join of its lower contributions where any reached it, else the meet of its upper ones
     /// and its bound. The join must lie under each upper contribution and the bound, or the set the
-    /// pair denotes is empty. Built in the collector's own scratch.
+    /// pair denotes is empty; and each pin admitted over a variable must then be one a module fits
+    /// at ([`pin_outside`](Self::pin_outside)). Built in the collector's own scratch.
     pub fn solve(
         &self,
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -720,7 +833,31 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
             }
             solution.push(T::read(pair.answer(types, self.scratch)));
         }
+        if let Some((index, lower, upper, _)) =
+            self.pin_outside(types, &self.nodes(types, &solution))
+        {
+            return Err(UnifyFailure::Disagree {
+                index,
+                lower,
+                upper,
+            }
+            .typed());
+        }
         Ok(solution)
+    }
+
+    /// `solution`'s nodes, in the collector's scratch.
+    fn nodes(
+        &self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        solution: &[T],
+    ) -> BumpVec<'s, Linked<'run>>
+    where
+        T: Naming<'run>,
+    {
+        let mut nodes = BumpVec::with_capacity_in(solution.len(), self.scratch);
+        nodes.extend(solution.iter().map(|solved| solved.linked(types)));
+        nodes
     }
 
     /// One pass over the variables: the solve, as [`solve`](Self::solve) gives it — a mismatch
@@ -732,8 +869,10 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
     /// a variable answered by a meet over a contribution holding one, save one answered by an
     /// operand under every other by the rigid rule; and a check over one that fails, save one
     /// whose join's lower end, read below its variables, lies outside the ceiling's upper end,
-    /// which fails at every binding. A collector no contribution holding a rigid variable reached,
-    /// and whose admission gave no reason, is reproducible without the pass.
+    /// which fails at every binding; and a pin ([`pin_outside`](Self::pin_outside)) outside its
+    /// bound over a type holding one, or over a variable a meet answers. A collector no
+    /// contribution holding a rigid variable reached, and whose admission gave no reason, is
+    /// reproducible without the pass.
     pub fn solve_reporting(
         &self,
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -830,8 +969,30 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
             }
         }
         let found = !refuted && (!conditions.is_empty() || !meets.is_empty());
-        let reasons = match (self.reasons.is_empty(), admitted) {
-            (false, _) => self.reasons,
+        // A pin outside its bound fails the solve. Over a rigid variable, or beside an answer a
+        // binding may change, a binding may put it within; and a pin over a variable a meet
+        // answers is checked at no answer a run reproduces. Either verdict is the run's to repeat.
+        let mut reasons = self.reasons;
+        if admitted {
+            let outside = self.pin_outside(types, &self.nodes(types, &conditional));
+            if let Some((index, lower, upper, _)) = outside
+                && solution.is_ok()
+            {
+                solution = Err(UnifyFailure::Disagree {
+                    index,
+                    lower,
+                    upper,
+                }
+                .typed());
+            }
+            let answered = |index: usize| meets.iter().any(|meet| meet.variable as usize == index);
+            let moves = outside.is_some_and(|(.., rigid)| found || rigid);
+            if !refuted && (moves || self.pin_over(answered)) {
+                reasons |= Reasons::FAILED_FIT;
+            }
+        }
+        let reasons = match (reasons.is_empty(), admitted) {
+            (false, _) => reasons,
             (true, false) if found => Reasons::UNADMITTED,
             (true, true) if found => Reasons::default(),
             _ => {
@@ -920,25 +1081,43 @@ impl<'s, 'run, T> Collector<'s, 'run, T> {
                 return;
             }
         }
-        // A head parameter's bound reads a carrier or an offered stand-in from above: its met bound
-        // where it is covariant, itself where it is contravariant.
-        let held = match self.heads {
-            Some(offered) => read_through(types, scratch, joined, Side::Above, &mut |at, node| {
-                let met = match *node {
-                    TypeNode::Carrier { met, .. } => met,
-                    _ => offered.iter().find(|(held, _)| *held == at)?.1,
-                };
-                Some(Interval {
-                    lower: at,
-                    upper: met,
-                })
-            }),
-            None => joined,
+        let within = match self.heads {
+            Some(offered) => within_head_bound(types, scratch, joined, pair.bound, offered),
+            None => fits(types, scratch, joined, pair.bound),
         };
-        if !fits(types, scratch, held, pair.bound) {
+        if !within {
             sink(joined, pair.bound);
         }
     }
+}
+
+/// Whether `kt` lies within `bound`, the bound a signature's head parameter was declared under:
+/// *fits*, with each opaque atom `kt` holds read from above. A carrier reads as an interval from
+/// itself up to the bound its view's source met, and each of `offered` — an offered signature's
+/// own unpinned parameters, each beside the bound it was declared under — up to that bound. So
+/// each meets `bound` through that one at a covariant position and stays itself at a contravariant
+/// one. The one place a hidden bound is read: what a head parameter's solution
+/// ([`Collector::heads`]), an asked application's pin
+/// ([`fits_application`](super::sig_relations::fits_application)) and a pin a solve reaches
+/// ([`Collector::pin_outside`]) are each checked by.
+pub(super) fn within_head_bound<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    kt: Linked<'run>,
+    bound: Linked<'run>,
+    offered: &[(Linked<'run>, Linked<'run>)],
+) -> bool {
+    let held = read_through(types, scratch, kt, Side::Above, &mut |at, node| {
+        let met = match *node {
+            TypeNode::Carrier { met, .. } => met,
+            _ => offered.iter().find(|(held, _)| *held == at)?.1,
+        };
+        Some(Interval {
+            lower: at,
+            upper: met,
+        })
+    });
+    fits(types, scratch, held, bound)
 }
 
 /// One variable's pair as [`Collector::solve`] reads it: its bound, the join of its lower
@@ -1243,10 +1422,11 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
 impl<'run, T> Admits<'_, '_, 'run, T> {
     /// Whether the signature type `carried` fills the declared signature type `declared`, which
     /// pins a parameter to a type over a free variable. A variable an earlier class pinned is read
-    /// at its pin first. Each open pin is then solved at the one point the carried side fixes for
-    /// it: its own pin where an application of the same signature pins it, else what `carried`'s
-    /// fit to the signature solves the parameter to. A pin's position is invariant, so the point
-    /// reaches the variable from both sides ([`invariant`](Self::invariant)).
+    /// at its pin first. Each open pin is then solved from what the carried side fixes for it: its
+    /// own pin where an application of the same signature pins it, else what `carried`'s least fit
+    /// to the signature solves the parameter to. Every pin a module fits at is admitted, as the
+    /// parameter occurs in the signature's members and within its bound
+    /// ([`pin_from`](Self::pin_from)).
     fn signature(
         &mut self,
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -1317,16 +1497,23 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
                     .iter()
                     .all(|(name, _)| application.pin(name.symbol()).is_some())
         };
-        if held.iter().any(|application| pinning(&application)) {
-            for application in held.iter().filter(pinning) {
+        // The carried side's applications of the signature, each pinning every open name: where
+        // they agree, the pins the module fits at. Where they pin apart, the module's least fit
+        // reads them all, as it reads any module's: each pin alone would read one part.
+        let mut pinned = held.iter().filter(pinning).peekable();
+        if let Some(first) = pinned.peek().copied() {
+            let agree = pinned.all(|application| {
+                (open.iter())
+                    .all(|(name, _)| application.pin(name.symbol()) == first.pin(name.symbol()))
+            });
+            if agree {
                 for (name, pin) in open.iter() {
-                    let solved = application
-                        .pin(name.symbol())
-                        .expect("it pins every open name");
-                    self.invariant(types, scratch, pin, solved)?;
+                    let solved = first.pin(name.symbol()).expect("it pins every open name");
+                    let parameter = (asked.signature, *name);
+                    self.pin_from(types, scratch, parameter, pin, solved, Variance::Co)?;
                 }
+                return fits_fixed(self.collector);
             }
-            return fits_fixed(self.collector);
         }
         if carried.contains_rigid() {
             self.collector.reasons |= Reasons::THROUGH_END;
@@ -1339,7 +1526,8 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
                 unreachable!("an application pins type parameters")
             };
             let solved = member(solution, *name).expect("a fit solves every parameter");
-            self.invariant(types, scratch, pin, solved)?;
+            let parameter = (asked.signature, BinderSymbol::Type(*name));
+            self.pin_from(types, scratch, parameter, pin, solved, Variance::Co)?;
         }
         Ok(())
     }
@@ -1371,12 +1559,57 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
                 let Some(pin) = lower.pin(name.symbol()) else {
                     return Err(UnifyFailure::Mismatch);
                 };
-                if pin.contains_quantified() {
-                    self.invariant(types, scratch, pin, pinned)?;
-                } else if pin != *pinned {
-                    return Err(UnifyFailure::Mismatch);
-                }
+                let parameter = (upper.signature, *name);
+                self.pin_from(types, scratch, parameter, pin, pinned, Variance::Contra)?;
             }
+        }
+        Ok(())
+    }
+
+    /// `pin`, the declared pin of `parameter` (a signature and its head parameter), admitted at
+    /// `variance` against `solved`, the carried side's: where the parameter occurs only
+    /// covariantly in the signature's members, a module fitting at `solved` fits at every pin
+    /// above it, so `pin` is admitted as a covariant child; only contravariantly, as a
+    /// contravariant one; at both or where the fit compares it exactly, at exactly `solved`.
+    ///
+    /// A module fits its signature only at a pin within the parameter's bound
+    /// ([`within_head_bound`]), or at the pin its own type holds. So a covariant `pin` over a free
+    /// variable is checked once the variables are solved ([`Collector::pin_outside`]), and a
+    /// contravariant one, which the carried `solved` must admit as a module's type, is admitted at
+    /// exactly `solved` where that lies outside the bound.
+    fn pin_from(
+        &mut self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        scratch: BumpAllocator<'_>,
+        parameter: (Linked<'run>, BinderSymbol),
+        pin: Linked<'run>,
+        solved: Linked<'run>,
+        variance: Variance,
+    ) -> Admission<'run> {
+        let (signature, BinderSymbol::Type(name)) = parameter else {
+            unreachable!("an application pins type parameters")
+        };
+        let (occurs, bound) = parameter_occurs(types, scratch, signature, name);
+        let offered = self.collector.heads.unwrap_or(&[]);
+        if variance == Variance::Contra
+            && occurs != Occurs::Both
+            && !within_head_bound(types, scratch, solved, bound, offered)
+        {
+            // A binding may put a rigid `solved` within the bound, and admit `pin` otherwise.
+            if solved.contains_rigid() {
+                self.collector.reasons |= Reasons::FAILED_FIT;
+            }
+            return self.invariant(types, scratch, pin, solved);
+        }
+        match occurs {
+            Occurs::Only(Variance::Co) => lockstep(types, scratch, pin, solved, variance, self),
+            Occurs::Only(Variance::Contra) => {
+                lockstep(types, scratch, pin, solved, variance.flipped(), self)
+            }
+            Occurs::Both => self.invariant(types, scratch, pin, solved),
+        }?;
+        if variance == Variance::Co && bound != Handle::ANY && pin.contains_quantified() {
+            self.collector.check_pin(pin, bound, solved);
         }
         Ok(())
     }

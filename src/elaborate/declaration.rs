@@ -241,6 +241,7 @@ pub fn type_declarations<'graph, 'x, R: Reads<'graph> + ?Sized>(
                     names: params,
                     bounds: scratch.alloc_slice_fill_copy(params.len(), KType::ANY),
                     outer: None,
+                    head: None,
                 };
                 for (_, payload) in variants {
                     let representation = elaborator.part(payload, &family)?;
@@ -374,11 +375,7 @@ impl<'graph, R: Reads<'graph> + ?Sized> Relatives<'_, 'graph, '_, '_, '_, '_, '_
     }
 }
 /// The group-free top of the quantifier stack: a declaration's own part encloses no `FOR ALL`.
-const TOP: Groups<'static> = Groups {
-    names: &[],
-    bounds: &[],
-    outer: None,
-};
+const TOP: Groups<'static, 'static> = Groups::TOP;
 
 /// One member of a component, read off its declaration node before anything is elaborated.
 struct Declaration<'graph, 'x> {

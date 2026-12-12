@@ -37,7 +37,9 @@
 //! scope offered it, and a name the code reads that nothing binds faults the frame.
 //!
 //! **A declared parameter is an ascription.** A frame binds each value parameter to its argument
-//! retyped to the parameter's declared type, with the call's solution substituted. So is an
+//! retyped to the parameter's declared type, with the call's solution substituted; each piece
+//! variable of that solution is the piece of its base's, pinned before any parameter typed at it
+//! is admitted. A head read's hidden slot holds its read applied to its parameter's retyped type. So is an
 //! annotated binder, `LET <name> <type> = <value>`: its value is checked against the type, unless
 //! the load settled it, and retyped to it before it is bound.
 //!
@@ -89,10 +91,10 @@ use crate::scope::{CaptureSource, ClosureBindings, Code, CodeSyntax, ComposedRoo
 use crate::scope::{CoercionRefused, Fault, Inner, Line, Trace, Untieable};
 use crate::scope::{Coordinate, ParameterBinding, Retypes, Static, Target};
 use crate::scope::{IMPLICIT, Payload, ShapeError, relaid_error};
-use crate::symbols::{BinderSymbol, KeySymbol, Symbol, TypeSymbol};
+use crate::symbols::{BinderSymbol, HeadRead, KeySymbol, Symbol, TypeSymbol};
 use crate::type_lattice::{
-    Collector, DeclaredType, DeclaredView, KType, Parametric, Record as TypeRecord, TypeNode,
-    Variance, admits_with, substitute_quantified,
+    DeclaredType, DeclaredView, KType, Parametric, Record as TypeRecord, SolveRefused, TypeNode,
+    Variance, solve_by_name, substitute_quantified,
 };
 use crate::values::{
     CALL_ONLY, Chain, ContentDigest, DepotRef, Link, List, Record, Retype, TypeValue, Value,
@@ -305,8 +307,8 @@ fn bare(callee: KValue<'_, '_>) -> bool {
 
 /// The table a frame keeps its callee, its arguments and its binders' delivered values in, laid in
 /// its region with a carrier for the callee and for each parameter's argument: what `keeps` names,
-/// which the wake laid beside every call's birth from what its caller handed on; kept here only
-/// where the birth was copied in, which keeps afresh.
+/// which the wake laid beside every call's birth from what its caller handed on; kept here
+/// where the birth was copied in, which keeps afresh, and where the bind copied an argument.
 fn frame_kept<'graph, 'here>(
     step: &mut Taking<'_, 'graph, '_, 'here, '_, '_>,
     activation: &KActivation<'graph, 'here>,
@@ -326,11 +328,19 @@ fn frame_kept<'graph, 'here>(
             }
             _ => continue,
         };
-        let handed = keeps.and_then(|keeps| {
-            let at = keeps.arguments.iter().find(|(handed, _)| *handed == name)?;
-            Some(at.1)
-        });
-        let kept = handed.or_else(|| Some(step.kept_here(arguments.along(name)?)));
+        let argument = arguments.along(name);
+        // A bind that copied its argument without a field the parameter's type would show keeps
+        // the copy: neither the caller's part nor the argument reaches it.
+        let copied = (argument.zip(activation.bound(slot)))
+            .filter(|(argument, bound)| !argument.same_storage(bound));
+        let kept = match copied {
+            Some((_, copy)) => Some(step.kept_here(copy)),
+            None => (keeps.and_then(|keeps| {
+                let at = keeps.arguments.iter().find(|(handed, _)| *handed == name)?;
+                Some(at.1)
+            }))
+            .or_else(|| Some(step.kept_here(argument?))),
+        };
         slots[slot.index()].set(kept);
     }
     let callee = keeps.map_or_else(|| step.kept_here(callee), |keeps| keeps.callee);
@@ -1142,6 +1152,9 @@ fn frame<'graph, 'here>(
             for (name, index) in function.quantifier_map().iter() {
                 solved[index] = carried(name).ok_or_else(misnamed)?;
             }
+            // A piece no name carries is the piece of its base's solution, as the selection
+            // pinned it through the same door.
+            crate::scope::pin_pieces(types, scratch, view.group, &mut solved);
             solution = Some(solved);
         }
         CallKind::Keyworded => {}
@@ -1201,6 +1214,17 @@ fn frame<'graph, 'here>(
         if shape.position_of(slot) != Position::PARAMETER {
             continue;
         }
+        // A hidden slot takes no argument: it is filled below, from its parameter. A keyworded
+        // call's selection carried a hidden variable's solution beside the arguments all the same.
+        if shape.head_read(slot).is_some() {
+            if let BinderSymbol::Type(key) = name
+                && kind == CallKind::Keyworded
+                && carried(key).is_some()
+            {
+                parameters += 1;
+            }
+            continue;
+        }
         let value = match name {
             // A declared parameter is an ascription: the argument is retyped to its declared
             // type, with the call's solution substituted, so the body dispatches on what the
@@ -1254,7 +1278,7 @@ fn frame<'graph, 'here>(
                     .expect("a name no group declares is a `:Type` parameter");
                 // A variable a slot binds is that slot's parameter too: its argument is bound as
                 // it is passed, and names the type the group pinned it to.
-                if view.group.binding_of(index).is_some() {
+                if view.group.named_by(index).is_some() {
                     parameters += 1;
                     argument(name.symbol())?.value()
                 } else {
@@ -1282,6 +1306,42 @@ fn frame<'graph, 'here>(
             .map_or(0, |record| record.len())
     {
         return Err(misnamed());
+    }
+    // One rule fills every hidden slot: its read applied to the type the frame retyped its
+    // parameter to, never the call's solution for it.
+    for hidden in shape.head_reads() {
+        let declared = params
+            .get(hidden.parameter.symbol())
+            .expect("a head read's parameter is declared");
+        let declared = match &solution {
+            Some(solution) => substitute_quantified(types, scratch, declared, solution),
+            None => declared,
+        };
+        let declared = types.concrete(declared).expect(SOLVED);
+        let fill = match hidden.read {
+            HeadRead::TypeOf => declared,
+            HeadRead::Member(label) => {
+                let through = written_through(types, facts, shape, hidden.parameter);
+                let through = through.unwrap_or(KType::EMPTY_SIGNATURE);
+                crate::scope::path_through(types, scratch, declared, label, through)
+                    .expect("the load verified that every binding has this head read")
+            }
+        };
+        // Where the read is a variable of the group, the fill is the call's solution for it.
+        let key = crate::symbols::TypeSymbol::head_read(hidden.parameter, hidden.read);
+        if let (Some(solution), Some(index)) = (&solution, function.quantifier_index(key)) {
+            debug_assert_eq!(
+                Some(&fill),
+                solution.get(index),
+                "a head read is its solution"
+            );
+        }
+        activation
+            .bind(
+                hidden.slot,
+                Value::Type(TypeValue::new(writer, fill, types)),
+            )
+            .expect("a fresh frame binds each hidden slot once");
     }
     let returns = match &solution {
         Some(solution) => substitute_quantified(types, scratch, ret, solution),
@@ -1361,8 +1421,9 @@ pub(super) enum Miss {
 
 /// Admit `arguments`, a call by name's record, against the parameters of `view`, a function type,
 /// every value parameter's declared type against its argument's carried type — or what the load
-/// contributed for it, per parameter in symbol order — under one collector: the group's solution
-/// where it is quantified.
+/// contributed for it, per parameter in symbol order — through the lattice's by-name solve
+/// ([`solve_by_name`], the one *fits* runs over a function scheme): the group's solution where it
+/// is quantified.
 pub(super) fn admitted<'x, 'tier: 'x>(
     types: &Chain<'tier, '_, '_, '_>,
     scratch: &'x Bump,
@@ -1375,22 +1436,25 @@ pub(super) fn admitted<'x, 'tier: 'x>(
     };
     #[cfg(test)]
     ADMITTED_BY_NAME.with(|admitted| admitted.set(admitted.get() + 1));
-    let mut collector = Collector::<KType>::new(types, scratch, view.group.bounds);
+    let group = view.group;
     // A variable a parameter binds is pinned, before any parameter is admitted, to the type that
     // parameter's argument names.
-    if view.group.binding.iter().any(Option::is_some) {
+    let mut pinned = BumpVec::with_capacity_in(group.binding.len(), scratch);
+    if group.binds_otherwise() {
         let mut sorted = BumpVec::with_capacity_in(params.len(), scratch);
         sorted.extend(params.keys());
         sorted.sort_by_key(|name| name.symbol());
-        for (variable, slot) in view.group.binding.iter().enumerate() {
+        for variable in 0..group.binding.len() {
+            let slot = group.named_by(variable);
             let Some(name) = slot.and_then(|slot| sorted.get(usize::from(slot))) else {
+                pinned.push(None);
                 continue;
             };
             let named = arguments
                 .field(name.symbol(), types, scratch)
                 .and_then(|argument| argument.value().as_type())
                 .ok_or(Miss::Unfit)?;
-            collector.pin(types, variable, view.group.bounds[variable], named.handle());
+            pinned.push(Some(named.handle()));
         }
     }
     // The load laid the parameters of the callee it saw out in symbol order, and records
@@ -1401,12 +1465,15 @@ pub(super) fn admitted<'x, 'tier: 'x>(
     if !contributed.is_empty() && (contributed.len() != params.len() || named != params.len()) {
         return Err(Miss::Misnamed);
     }
+    // Each parameter is solved from its argument's carried type, or what the load contributed for
+    // it.
+    let mut pairs = BumpVec::with_capacity_in(params.len(), scratch);
     for (parameter, declared) in params.iter() {
         let argument = arguments
             .field(parameter.symbol(), types, scratch)
             .ok_or(Miss::Misnamed)?;
         let carried = argument.ktype().as_type().expect(CALL_ONLY);
-        let solved_from = match contributed {
+        let given = match contributed {
             [] => carried,
             // The load laid the parameters out in symbol order: this one's place is how many
             // sort before it.
@@ -1416,20 +1483,16 @@ pub(super) fn admitted<'x, 'tier: 'x>(
                 .count()]
             .unwrap_or(carried),
         };
-        admits_with(
-            types,
-            scratch,
-            declared,
-            solved_from,
-            Variance::Co,
-            &mut collector,
-        )
-        .map_err(|_| Miss::Unfit)?;
+        pairs.push((declared, given, Variance::Co));
     }
-    if view.group.names.is_empty() {
-        return Ok(None);
-    }
-    collector.solve(types).map(Some).map_err(|_| Miss::Unsolved)
+    // A module whose parts give a member no common type has no piece of it: a call by name that
+    // does not fit.
+    let solution =
+        solve_by_name(types, scratch, group, &pinned, &pairs).map_err(|refused| match refused {
+            SolveRefused::Unfit | SolveRefused::Again | SolveRefused::NoPiece => Miss::Unfit,
+            SolveRefused::Unsolved => Miss::Unsolved,
+        })?;
+    Ok((!group.names.is_empty()).then_some(solution))
 }
 
 /// `arguments` admitted at `shown`, the function type a callee shows, each retyped to its shown
@@ -1899,6 +1962,30 @@ fn next_held(at: &KReading<'_, '_, '_>, unit: u32) -> Option<Site> {
         }
     }
     Some(next)
+}
+
+/// The bound a head's member read of `parameter` is fit through, where the load declared the
+/// parameter at a `FOR ALL` name or an encloser's run-bound name, as D's rule reads one
+/// ([`path_through`](crate::scope::path_through)). `None` where it declared the parameter at any
+/// other type, whose own member the read is.
+fn written_through(
+    types: &Chain<'_, '_, '_, '_>,
+    facts: Facts<'_>,
+    shape: &BodyShape<'_>,
+    parameter: crate::symbols::ValueSymbol,
+) -> Option<KType> {
+    let declared = match facts.callable_type(types, shape) {
+        Static::Closed(callable) => DeclaredType::from(callable.ktype),
+        Static::Rigid { value, .. } => value.ktype,
+        Static::Unknown => return None,
+    };
+    let TypeNode::KFunction { params, .. } = declared.view(types).body else {
+        return None;
+    };
+    match types.node(params.get(parameter.symbol())?) {
+        TypeNode::Lexical { bound, .. } | TypeNode::Quantified { bound, .. } => Some(bound),
+        _ => None,
+    }
 }
 
 /// Whether the parameter `unknown` is typed at a bare `FOR ALL` name its frame binds to a type

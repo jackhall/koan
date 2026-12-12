@@ -217,11 +217,11 @@ use crate::scope::{
     Address, Arms, Bare, Binder, BinderAt, BodyClass, BodyShape, Born, BuiltinIndex, Candidate,
     CandidateList, CandidateRoute, CaptureChain, CaptureSlot, CaptureSource, Carrier, Closing,
     ComponentIndex, Contribution, Coordinate, Cut, Elimination, Frontier, Guard, Identity,
-    InstanceRead, Kept, Keyed, Lands, Leaf, Listed, MemberWanted, NamedVariable, Narrowing,
-    NeverSatisfied, Noted, OpaqueUse, PathEntry, PathName, Pick, Point, Points, Position,
-    Resolution, Restamp, Retypes, Root, Route, Segment, ShapeError, ShapeKind, Shaped, Shapes,
-    Site, Slot, Static, StaticInstance, StaticRegistered, StaticType, Store, SurfacedHead, Traced,
-    Tree, Typed, UnitFacts, UnitId, UnitIndex, UnitRecord, UnitWork, Unknown, UseStatics,
+    InstanceRead, Kept, Keyed, Lands, Leaf, Listed, MemberWanted, Mention, NamedVariable,
+    Narrowing, NeverSatisfied, Noted, Offer, OpaqueUse, PathEntry, PathName, Pick, Point, Points,
+    Position, Resolution, Restamp, Retypes, Root, Route, Segment, ShapeError, ShapeKind, Shaped,
+    Shapes, Site, Slot, Static, StaticInstance, StaticRegistered, StaticType, Store, SurfacedHead,
+    Traced, Tree, Typed, UnitFacts, UnitId, UnitIndex, UnitRecord, UnitWork, Unknown, UseStatics,
     Variable as Located, Within, follow, part_of, source_of, tag_projection, traced_quote,
 };
 use crate::scope::{
@@ -314,11 +314,16 @@ pub(super) fn walk<'graph: 'o, 'tier: 'o, 'o, S: Store<'o>>(
         paths: BumpVec::new_in(scratch),
         module_mints: bump_table(scratch),
         unlisted: None,
+        escaped: None,
         open_path: None,
         components: BumpVec::new_in(scratch),
         leaf_binders: std::cell::RefCell::new(bump_table(scratch)),
     };
     pass.body(None, shapes.root())?;
+    debug_assert!(
+        pass.escaped.is_none(),
+        "a `$` read's refusal reaches the program"
+    );
     debug_assert!(
         pass.demand.pending.is_empty(),
         "a walk from the root finishes every callable a component reaches"
@@ -722,6 +727,9 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     /// The first `MODULE` body found composing a type its `OVER` list does not name, beside the
     /// refusal it gives where it is typed.
     unlisted: Option<(Segment, ShapeError<'o>)>,
+    /// The quote's code a `$` read refused by [`scheme_read`](Pass::scheme_read) left: its
+    /// refusal is the program's error, not that quote's, so the code's walk hands it on.
+    escaped: Option<Segment>,
     /// Where the root of the path the walk last resolved is written, where it is written in place
     /// and the path resolved to a class.
     open_path: Option<SourceRef>,
@@ -1021,6 +1029,12 @@ enum Unsolved<'p> {
     Open(BumpVec<'p, usize>),
 }
 
+/// Whether `group` reads a piece of one of its variables: a callable read only at a call's head
+/// for that rather than for a slot binding a variable.
+fn pieced(group: crate::type_lattice::Group<'_>) -> bool {
+    (0..group.binding.len()).any(|variable| group.piece_of(variable).is_some())
+}
+
 /// A call by name's argument laid onto its callee's slots: the argument's static type, each slot's
 /// static type, and each slot's contribution.
 type Laid<'p, 'o> = (Interval, &'p [Interval], &'o [Contribution<'o>]);
@@ -1245,6 +1259,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
                 self.note_named(segment, |each| closing.each_type(each));
                 (closing, self.end(tag))
+            }
+            // A `$` read refused in the code is the error of the shape writing the quote.
+            Err(error) if code && self.escaped == Some(segment) => {
+                self.escaped = None;
+                self.unwind(open);
+                return Err(error);
             }
             Err(error) if code => {
                 // A refused quote's rules closed nothing, but a binding may change its refusal.
@@ -2305,11 +2325,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     // names is no lattice node: a signature's schemes bound closed types.
                     Bound::Scheme(_, rebounds) if !rebounds.is_empty() => return unknown,
                     Bound::Scheme(scheme, _) => {
-                        let Some(born) = body.births(slot) else {
-                            return unknown;
-                        };
-                        let typed = self.callable_cell(born);
-                        if let Static::Unknown = self.resolved_callable(typed) {
+                        if !self.signs_scheme(level, slot) {
                             return unknown;
                         }
                         DeclaredType::Scheme(scheme)
@@ -2353,6 +2369,38 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // The signature every run ties is the lower end: the signature where every member is
         // exact, `Never` where one is not, so it is laid at load and under every binding alike.
         Ok((Interval { lower, upper }, Some(lower)))
+    }
+
+    /// Whether the member at `slot` of the module body at `level`, holding a scheme, is signed at
+    /// it: the callable it births is typed by the load, or it aliases one that is — a name followed
+    /// through each alias to the binder birthing the callable, or a member read of a module whose
+    /// static type the load already signed.
+    fn signs_scheme(&self, level: usize, slot: Slot) -> bool {
+        let (mut level, mut slot) = (level, slot);
+        // An alias names an earlier binder, so the chain ends within the binders it passes.
+        for _ in 0..=self.chain.len() + self.chain[level].shape.slots() {
+            let shape = self.chain[level].shape;
+            if let Some(born) = shape.births(slot) {
+                let typed = self.callable_cell(born);
+                return !matches!(self.resolved_callable(typed), Static::Unknown);
+            }
+            let Some(rhs) = shape.rhs(slot) else {
+                return false;
+            };
+            match of_part(shape, rhs) {
+                Form::Name(name) => {
+                    let Some((home, at)) = (shape.mention(shape.site(name)))
+                        .and_then(|mention| self.landed_slot(level, mention.coordinate))
+                    else {
+                        return false;
+                    };
+                    (level, slot) = (home, at);
+                }
+                Form::Member { .. } => return true,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Fold `inner`, a block or module body the shape at `level` runs, into it: its exits and
@@ -3524,16 +3572,24 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         Form::Name(_) | Form::Member { .. } if holds => {
                             match self.head(level, rhs)? {
                                 Bound::Type(typed) => self.held_member(level, rhs).unwrap_or(typed),
-                                // A callable whose slot binds a variable is held by no name but
-                                // its own: it is read only at the head of a call.
+                                // A callable whose slot binds a variable, or whose variable is a
+                                // piece of another, is held by no name but its own: it is read
+                                // only at the head of a call.
                                 Bound::Scheme(scheme, _)
-                                    if (scheme.group(self.types).binding.iter())
-                                        .any(Option::is_some) =>
+                                    if scheme.group(self.types).binds_otherwise() =>
                                 {
                                     let at = self.source(level, self.site(level, rhs));
-                                    return Err(ShapeError::BindingRead { at });
+                                    let piece = pieced(scheme.group(self.types));
+                                    return Err(ShapeError::BindingRead { at, piece });
                                 }
+                                // An alias keeps the scheme of the function it names, where
+                                // that name may be read as a value.
                                 scheme => {
+                                    if let Form::Name(name) = of_part(shape, rhs)
+                                        && let Some(mention) = shape.mention(shape.site(name))
+                                    {
+                                        self.scheme_read(level, shape.site(name), mention)?;
+                                    }
                                     typed.push((*member, scheme));
                                     continue;
                                 }
@@ -3648,18 +3704,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return Ok(held);
         };
         let statement = &shape.body()[index];
-        let wanted = match statement.cache().builtin_shape().map(|form| form.id) {
+        let valued = matches!(
+            shape.kind(),
+            ShapeKind::Callable | ShapeKind::Block | ShapeKind::Code
+        ) && index + 1 == shape.body().len();
+        let wanted = match shape.statement_form(index) {
             Some(BuiltinShapeId::LetAnnotated) => shape
                 .annotation(member)
                 .and_then(|annotation| self.declared(level, annotation)),
-            Some(BuiltinShapeId::LetValue) => match shape.kind() {
-                ShapeKind::Callable | ShapeKind::Block | ShapeKind::Code
-                    if index + 1 == shape.body().len() =>
-                {
-                    self.tail(level, index)
-                }
-                _ => return Ok(held),
-            },
+            Some(BuiltinShapeId::LetValue) if valued => self.tail(level, index),
+            Some(BuiltinShapeId::LetValue) => return Ok(held),
+            // A body whose value is read takes its last statement's: a keyworded form's quantified
+            // function would hand on a value no type solves.
+            _ if valued => {
+                return Err(ShapeError::QuantifiedValue {
+                    at: statement.source,
+                });
+            }
             _ => return Ok(held),
         };
         let ((typed, solution), question) =
@@ -3688,10 +3749,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Result<MadeAsked<'p, 'o>, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
         let quantifiers = scheme.group(types).names;
-        // A wanted type cannot fix the type a slot's argument names: such a callable is read only
-        // at the head of a call.
-        if scheme.group(types).binding.iter().any(Option::is_some) {
-            return Err(ShapeError::BindingRead { at });
+        // A wanted type cannot fix the type a slot's argument names, nor pin a piece from its
+        // base: such a callable is read only at the head of a call.
+        if scheme.group(types).binds_otherwise() {
+            let piece = pieced(scheme.group(types));
+            return Err(ShapeError::BindingRead { at, piece });
         }
         let Some(wanted) =
             wanted.filter(|wanted| judge::is_function(self, types, scratch, *wanted))
@@ -3860,6 +3922,51 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         .expect("a part lies in its shape's statements")
     }
 
+    /// Refuse the read `mention`, at `site` of the shape at `level`, of a binder holding a scheme
+    /// where it is read as a value and may not be: the binder is call-only — a keyworded form's
+    /// name, or a name a `USING … SCOPE` body surfaces, which has no statement — or the read is a
+    /// fellow member's of its own component, before any instance exists. A `$` read of a
+    /// call-only name is the program's error, not its quote's ([`escaped`](Pass::escaped)).
+    fn scheme_read(
+        &mut self,
+        level: usize,
+        site: Site,
+        mention: &Mention,
+    ) -> Result<(), ShapeError<'o>> {
+        let followed = self.follow(level, mention.coordinate);
+        let Landing::Slot { level: home, slot } = followed.landing else {
+            return Ok(());
+        };
+        let call_only = match self.statement_of(home, slot) {
+            Some(index) => matches!(
+                self.chain[home].shape.statement_form(index),
+                Some(
+                    BuiltinShapeId::CombinedQuantifiedExpression
+                        | BuiltinShapeId::CombinedExpression
+                )
+            ),
+            None => true,
+        };
+        let at = self.source(level, site);
+        if call_only {
+            if let Some(entered) = followed.entered {
+                self.escaped = Some(entered.segment);
+            }
+            return Err(ShapeError::QuantifiedRead {
+                name: mention.name,
+                site,
+                at,
+            });
+        }
+        if mention.fellow {
+            return Err(ShapeError::FellowInstance {
+                name: mention.name,
+                at,
+            });
+        }
+        Ok(())
+    }
+
     /// The instance site `part` of the shape at `level` is, through one-part parentheses: a name
     /// bound to a quantified function, or a quantified `FN` written in place; beside its scheme and
     /// where it is written. `None` for any other part.
@@ -3876,11 +3983,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 };
                 let at = self.source(level, self.site(level, leaf));
                 match self.read_declared(level, mention.coordinate) {
-                    Bound::Scheme(scheme, rebounds) => Some((
-                        Instanced::Name(leaf),
-                        Instancing::Scheme(scheme, rebounds),
-                        at,
-                    )),
+                    Bound::Scheme(scheme, rebounds) => {
+                        self.scheme_read(level, self.site(level, leaf), mention)?;
+                        Some((
+                            Instanced::Name(leaf),
+                            Instancing::Scheme(scheme, rebounds),
+                            at,
+                        ))
+                    }
                     Bound::Type(typed) => self
                         .unseen(typed)
                         .map(|instancing| (Instanced::Name(leaf), instancing, at)),
@@ -4244,19 +4354,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let record = judge::class_step(types, scratch, bounds, &pinned, &involved, true);
         // A solve a run may solve otherwise is written over names as far as its report allows,
         // and otherwise stored whole: whether it solves is the binding's question, and each
-        // variable the slot names is the derived name its solution types.
+        // variable the slot names, or names a piece of, is the derived name its solution types.
         if !record.reproducible() {
             let reported = (scheme, &pinned[..], &carried[..], true);
             let stored = judge::reported_solve(self, types, scratch, record, reported);
             let solved = stored.ok_or(Unsolved::Misfit)?;
+            // Each variable is its stored solve's, a piece's base included.
             let mut chosen = BumpVec::with_capacity_in(bounds.len(), scratch);
-            for (variable, bound) in bounds.iter().enumerate() {
-                chosen.push(match fixed(variable) {
-                    Some(to) => Interval::point(to),
-                    None if names(slot, variable) => Interval::point(solved[variable]),
-                    None => Interval::within(*bound),
-                });
-            }
+            chosen.extend(
+                (0..bounds.len())
+                    .map(|variable| Interval::point(fixed(variable).unwrap_or(solved[variable]))),
+            );
+            self.pieces_wanted(scheme, slot, &mut chosen)?;
             let wanted =
                 judge::read_points(
                     types,
@@ -4315,6 +4424,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if !open.is_empty() {
             return Err(Unsolved::Open(open));
         }
+        self.pieces_wanted(scheme, slot, &mut chosen)?;
         // Each of the group's own variables at its chosen point: a substitution, which commutes.
         let wanted =
             judge::read_points(
@@ -4328,6 +4438,40 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 },
             );
         Ok((wanted, undecided.leak()))
+    }
+
+    /// Want each piece variable of `scheme`'s group that `slot` names at the piece of its base's
+    /// choice in `chosen`, whatever class solves the base: no class solves a piece, which is
+    /// pinned off its base. `Open` naming the base where its choice is no one type, or the piece
+    /// where the base has none.
+    fn pieces_wanted(
+        &self,
+        scheme: Scheme,
+        slot: Parametric,
+        chosen: &mut [Interval],
+    ) -> Result<(), Unsolved<'p>> {
+        let (types, scratch) = (self.types, self.scratch);
+        let group = scheme.group(types);
+        let open = |variable: usize| {
+            let mut open = BumpVec::new_in(scratch);
+            open.push(variable);
+            Unsolved::Open(open)
+        };
+        for variable in 0..chosen.len() {
+            let Some((of, step)) = group.piece_of(variable) else {
+                continue;
+            };
+            if !types.references_quantifier(scratch, slot, variable) {
+                continue;
+            }
+            let base = chosen[of];
+            if judge::exact_decided(self, types, scratch, base).1 != Some(true) {
+                return Err(open(of));
+            }
+            let Ok(piece) = judge::piece_of(self, types, scratch, base.upper, step);
+            chosen[variable] = Interval::point(piece.ok_or_else(|| open(variable))?);
+        }
+        Ok(())
     }
 
     /// The variables of the slot at `position` of the candidate `shape` that a class before that
@@ -5848,6 +5992,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             unreachable!("an `EVAL` has its keyword, its code, `->` and a type")
         };
         let typed = self.part(level, &operand.value)?;
+        self.offered(level, self.site(level, &operand.value), node.source)?;
         // An operand that never arrives runs nothing.
         if self.never_arrives(&[typed.upper]) {
             return Ok(Interval::point(KType::NEVER.into()));
@@ -5861,6 +6006,29 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let site = self.node_site(level, node);
         self.lay_refusals(level, site, SiteRule::Eval, &asks, &refusals);
         Ok(self.arriving(&[typed.upper], evaluated))
+    }
+
+    /// Refuse an offer, at `site` of the shape at `level` by the expression shape written at `at`,
+    /// of a name whose binder holds a scheme: an offer passes the name's value into the code, and
+    /// a quantified function's never is.
+    pub(super) fn offered(
+        &self,
+        level: usize,
+        site: Site,
+        at: SourceRef,
+    ) -> Result<(), ShapeError<'o>> {
+        for (name, offer) in self.chain[level].shape.offers(site) {
+            if let Offer::Name(coordinate) = offer
+                && let Bound::Scheme(..) = self.read_declared(level, *coordinate)
+            {
+                return Err(ShapeError::QuantifiedPassed {
+                    name: *name,
+                    site,
+                    at,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// [`eval`](Self::eval) where its operand, of the static type `typed`, arrives. What it asks
@@ -5984,13 +6152,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return Ok(Some(shaped));
         };
         let group = scheme.group(self.types);
-        if group.binding.iter().all(Option::is_none) {
+        if (0..group.binding.len()).all(|variable| group.named_by(variable).is_none()) {
             return Ok(Some(shaped));
         }
         let mut pins = BumpVec::new_in(self.scratch);
-        for (variable, slot) in group.binding.iter().enumerate() {
-            let Some(slot) = slot else { continue };
-            let slot = usize::from(*slot);
+        for variable in 0..group.binding.len() {
+            let Some(slot) = group.named_by(variable) else {
+                continue;
+            };
+            let slot = usize::from(slot);
             match named.get(slot) {
                 Some(Some(Some(pin))) => {
                     pins.push((u8::try_from(variable).expect("few variables"), *pin))
@@ -6172,6 +6342,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let (types, scratch) = (self.types, self.scratch);
         let codes = types.list(KType::ANY_CODE);
         let mut refused = Ok(());
+        let site = self.node_site(level, node);
         // Each splice's question, beside its refusal: a binding refuses at the first it holds.
         let (mut asks, mut refusals) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
         each_splice(node, &mut |name, at| {
@@ -6182,8 +6353,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let Some(CaptureSource::Read(coordinate)) = found.map(|capture| capture.source) else {
                 return;
             };
-            // A quantified function, read anywhere but a call's head, the builder refused.
+            // A splice reads its operand's value, which no instance is wanted at: a quantified
+            // function there is refused at every binding.
             let Bound::Type(typed) = self.read_declared(level, coordinate) else {
+                if refused.is_ok() {
+                    refused = Err(ShapeError::QuantifiedPassed {
+                        name: BinderSymbol::Value(name),
+                        site,
+                        at,
+                    });
+                }
                 return;
             };
             let refusal = ShapeError::SpliceNeverCode {
@@ -6200,7 +6379,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             refusals.push(refusal);
         });
         refused?;
-        let site = self.node_site(level, node);
         self.lay_refusals(level, site, SiteRule::Splice, &asks, &refusals);
         Ok(())
     }
@@ -6276,6 +6454,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 _ => typed,
             },
             Bound::Scheme(scheme, rebounds) => {
+                self.scheme_read(level, site, mention)?;
                 let at = self.source(level, site);
                 let ((typed, solution), question) =
                     self.instantiate((scheme, rebounds), wanted, at)?;
@@ -6514,15 +6693,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // The shape's group may be numbered otherwise than the callee's, and nothing reads one
         // through the other: the shape is judged and returns through its own group, and the frame
         // solves the callee's.
-        let shape = types.shape_scheme(
-            scratch,
-            view.group.names,
-            view.group.bounds,
-            view.group.binding,
-            &elements,
-            classes,
-            ret,
-        );
+        let shape = types
+            .shape_scheme(
+                scratch,
+                view.group.names,
+                view.group.bounds,
+                view.group.binding,
+                &elements,
+                classes,
+                ret,
+            )
+            .expect("a scheme's own group is never refused");
         let wanted = match function {
             DeclaredType::Type(_) => Some(record_type(types, scratch, params.iter())),
             DeclaredType::Scheme(_) => None,
@@ -6793,7 +6974,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let DeclaredType::Scheme(scheme) = callee.shape.ty else {
             return Ok(Some(callee.shape));
         };
-        if scheme.group(self.types).binding.iter().all(Option::is_none) {
+        let group = scheme.group(self.types);
+        if (0..group.binding.len()).all(|variable| group.named_by(variable).is_none()) {
             return Ok(Some(callee.shape));
         }
         let fields: &[(BinderSymbol, ExpressionPart<'graph>)] = match argument {

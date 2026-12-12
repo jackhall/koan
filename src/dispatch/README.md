@@ -469,7 +469,12 @@ fixed:
 - a `MODULE` or `GROUP` binder is exactly the signature the run ties where the
   load knows every member exactly — each value binder at a closed point or a
   closed scheme, each type binder and registration closed — and at most
-  `Module` otherwise. Its body runs inline, so it is typed where its binder is;
+  `Module` otherwise. A member aliasing a quantified function,
+  `LET also = pick` or `LET also = other.pick`, is signed at the scheme of the
+  function it reads, through any chain of such aliases, so `m.also` is an
+  instance site as `m.pick` is, and the `also` a `USING m SCOPE` body surfaces
+  is read only at the head of a call (below). Its body runs inline, so it is
+  typed where its binder is;
 - a `:|` ascription is a view, as the run reads it. A view refuses the
   load only where every run's view door faults: an operand that can never be a
   module (`ShapeError::NotAModule`, `Number is no module to ascribe` for
@@ -599,15 +604,96 @@ at most, is read at its upper end alone.
 A static type's ends are
 [parametric](../../lattice/src/types/identity.md#typed-handles), since they may hold
 lexical variables, and are compared by *fits*; what a call reads at run time
-is concrete. A binder of a quantified callable — a `MODULE` or `GROUP` body's member, or a
-name a keyworded form binds — is typed by its scheme, which a call's head reads
-and solves, and the statement binding it is at most `Any`. A part's or a
-statement's static type is never a scheme.
+is concrete. A callable is **quantified** where its load-time type is a
+scheme — a `FOR ALL` group, a `:Type` parameter its head's types read, or a
+head read its group solves
+([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters))
+— so its type decides it, never its syntax: under
+`LET NumCounter = (Counter WITH {Carrier = Number})`, the head
+`#(FIXED elem :NumCounter) -> elem.Carrier` reads the pin and quantifies
+nothing, so a `LET fixed = FN EXPR …` over it binds no scheme, and `[fixed]`
+loads. A binder holding a quantified callable — a name a keyworded
+definition binds, a plain `LET` of the callable or of a read of it,
+`LET also = pick` or `LET also = m.pick`, whose value its body does not
+return, and a name a `USING … SCOPE` surfaces — is typed by its scheme, which
+a call's head reads and solves, and the statement binding it is at most `Any`.
+A part's or a statement's static type is never a scheme. A statement written
+in parentheses, `((LET pick = …))`, is read as the statement it wraps.
+
+**Where a quantified callable is read.** The walk is the one home of every
+rule about where a quantified callable may be read, each keyed on the binder's
+type and, for the call-only rule, on the binder's kind;
+[scope](../scope/README.md#resolution) records each read's coordinate and
+whether it is a call's head or a fellow member's, and decides nothing. A call's
+head reads a scheme freely. A name read anywhere else that lands at a binder
+holding a scheme is refused
+
+- as `QuantifiedRead` where the binder is **call-only**: its statement, read
+  through any parentheses around it, is a keyworded `LET … = FN EXPR …`, or it
+  has no statement, which for a value binder holding a scheme makes it a name
+  a `USING … SCOPE` body surfaces, since a parameter's declared type is never
+  a scheme;
+- otherwise as `FellowInstance` where the read is a fellow member's of its own
+  component, with no callable between: the component is born as one knot, so
+  the instance would be made before the binding it reads exists.
+
+```text
+`pick` is quantified, so it is read only at the head of a call; wrap it in an unquantified `FN` to pass it
+`pick` is generic, and a binding in the same cycle reads it as a value before any instance of it exists; call it inside a `FN` that writes its types instead
+```
+
+So this program refuses the load at `[pick]` with the second, as it does inside
+a callable's or a module's body:
+
+```koan
+LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(
+  LET h = holder
+  x
+))
+LET holder :(LIST OF (FN :{x :Number} -> Number)) = [pick]
+PRINT ((pick {x = 3}))
+```
+
+Any other read of a scheme is an instance site (below): a plain `LET`'s name
+among them, read by a module member written before it or through `$` in a
+quote's code. A `$` name reads where its quote is written, so a `$` read of a
+call-only name refuses the body that writes the quote, not the quote's code:
+it is the program's error, or, where that body is itself a quote's code, that
+quote's refusal. This refuses the load and never prints `1`:
+
+```koan
+LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x)
+LET q = #([$pick])
+PRINT 1
+```
+
+A splice reads its operand's value, and an offer passes a name's value into
+the code, so no instance is wanted at either: `$..pick` over a name holding a
+scheme, and an `EVAL` offering one — a name its operand's `NEEDING` list
+names, or one an untraced callable body is offered
+([building code](../scope/README.md#building-code)) — refuse the load as
+`QuantifiedRead`, whichever binder holds it. A body whose value is read — a
+callable's, a block's, a quote's code — takes its last statement's, so where
+that statement, read through any parentheses, binds a quantified function by a
+keyworded definition — a `LET … = FN EXPR …`, or a bare `EXPR …` whose callable
+is quantified — the body's value would be a call-only function, and the walk
+refuses it as `QuantifiedValue`. A plain `LET` there is an instance site.
+
+A member read, `m.pick`, is no name. Call-only is a fact about how a name
+resolves, so a member read instantiates a keyworded function as it does any
+other, and this prints `3`:
+
+```koan
+MODULE m = (
+  LET pick = FN EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Elt = #(x)
+)
+LET also :(FN :{x :Number} -> Number) = m.pick
+PRINT (also {x = 3})
+```
 
 **Instance sites.** A quantified function anywhere else — a name bound to one,
-read where the [resolution rule](../scope/README.md#resolution) lets it be, or
-a `FN FOR ALL` literal — is an **instance site**, typed with the type it is
-**wanted** at:
+read where the rules above let it be, or a quantified `FN` literal — is an
+**instance site**, typed with the type it is **wanted** at:
 
 - an annotated binder's right-hand side, at its annotation;
 - an ascription's operand, at its type;
@@ -621,14 +707,17 @@ a `FN FOR ALL` literal — is an **instance site**, typed with the type it is
 - a keyworded argument that is itself an instance site, at the slot of each
   candidate, typed per candidate.
 
-A callable with a slot binding a variable, as `TWICE`'s `AS` slot binds `Ty`
-([above](#static-types)), is never an instance site: no wanted type fixes the
-type an argument names. Read anywhere but the head of a call it refuses the
-load as `QuantifiedRead`, as [scope](../scope/README.md#resolution) refuses
-its name by syntax and the walk refuses a `FN` literal or a member read
-`m.twice`, and a program passes it in a `FN` that writes the type,
-`FN :{body :Expression} -> Number = #(TWICE body AS Number)`, or in a module
-typed by a signature that declares it.
+A callable whose group holds a variable a slot binds, as `TWICE`'s `AS` slot
+binds `Ty` ([above](#static-types)), or a piece of another variable, as
+`-> m.Carrier` over `m :Outer` under `#{Outer: Counter}` is the `Carrier`
+that `Outer`'s solution fits `Counter` at
+([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)),
+is never an instance site: no wanted type fixes such a variable on its own.
+Read anywhere but the head of a call — a `FN` literal, a plain `LET`'s name, a
+member read `m.twice` — it refuses the load as `BindingRead`, a call-only name
+as `QuantifiedRead` first, and a program passes it in a `FN` that writes the
+type, `FN :{body :Expression} -> Number = #(TWICE body AS Number)`, or in a
+module typed by a signature that declares it.
 
 A member read `m.f` of a quantified member is an instance site too, where its
 operand is a name or a chain of member reads rooted at one, so the load sees
@@ -649,11 +738,11 @@ scheme there.
 A wanted type is never split: a union or `Any` fixes nothing. The site is
 instantiated at the least instance of its scheme under the wanted type
 ([`instance_under`](../../lattice/src/types/relations.md#quantified-binders)), its
-static type exactly that instance. A `LET` of a quantified `FN` outside a
-`MODULE` or `GROUP` body is an instance site whether or not its name is read, wanted at
-its annotation or, as a callable body's last statement, at the declared return;
-so a bare `LET pick = (FN FOR ALL …)` at the top level refuses the load. A
-name's solution is recorded by its site, and a literal's in its body's birth
+static type exactly that instance. An annotated `LET` of a quantified `FN`,
+and one whose value its body returns, is an instance site whether or not its
+name is read, wanted at its annotation or at the body's declared return; a
+plain one ending a body that declares no return refuses the load as `Unfixed`.
+A name's solution is recorded by its site, and a literal's in its body's birth
 record. A solution may name a lexical
 variable: in the body of
 `EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> :(FN :{x :Outer} -> Outer)`, `pick`
@@ -712,7 +801,11 @@ by a bit, so a quantified type holds at most 63 of each
 ([where a solve is decided](../../design/binding-graph.md#where-a-solve-is-decided)):
 under `#{Outer: :(FN :{x :Number} -> Number)}` with `g :Outer` and
 `y :(FN :{x :Number} -> Elt)`, `APPLY pick TO g` instantiates `pick` at the
-return type each binding of `Outer` has. An [opaque](#erasing-types)
+return type each binding of `Outer` has. A slot typed at a
+[piece variable](../../lattice/src/types/solving.md#a-piece-of-another-variable)
+wants its instance at the piece of the point its base is chosen at, whichever
+class solves the base, and no point where the base's solve is stored whole:
+the piece of a derived name is opaque, so the site refuses as `Unfixed`. An [opaque](#erasing-types)
 argument fixes each variable it solves at its erased type, as it contributes
 (below), so `APPLY pick TO box.p` over `box :{p :Any}` instantiates `pick` at
 `Elt = Any`. An argument whose static type is unknown, at most `Any`, among
@@ -1209,7 +1302,8 @@ tree** of the module its root names, walked through its member chain:
   application is the root's declared type walked through the member chain: a
   parameter's, an annotated binder's, or the pinned application an
   unannotated binder is exact at, so over `LET o = (g :! Outer)` a written
-  `:(o.inner.Carrier)` is the class `ECHO o.inner` solves against. A class's variable
+  `:(o.inner.Carrier)` is the class `ECHO o.inner` solves against; where that
+  type is a `FOR ALL` name, it is the name's bound (below). A class's variable
   is a lattice variable of its own kind, named by a digest of that content, so
   every walk names a class alike whatever it resolved before; a path whose tree
   holds a leaf no binder names is read through its root binder, in the class
@@ -1218,6 +1312,40 @@ tree** of the module its root names, walked through its member chain:
   one type, so a call solving one variable from two of them is *always*; paths
   of two classes are *maybe*; carriers over two different closed trees are
   *never*.
+
+**A root declared at a `FOR ALL` name.** A path whose root is declared at a
+`FOR ALL` name, `m.Carrier` over `m :Outer` under `#{Outer: Counter}`, is read
+through the name's bound: it is what the module a binding passes fits the bound
+at, as [the module design](../../design/modules.md#carriers-and-paths) has it.
+A bound pinning the label gives the pin, closed at load. A bound declaring the
+label a manifest member gives that member's type, which the path reads off the
+module's own member, since every module fitting the bound binds it so. A bound
+leaving the label an unpinned head parameter gives a class read through the
+bound, which each binding closes to what *fits* solves the label to
+(`elaborate::path_binding`), and where the binding is a union of module types,
+to the union of what each gives. A bound declaring the label neither way
+refuses the load as `NoSuchMember`, naming the label, since no binding's module
+has it. So this prints `0`:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+LET NumCounter = (Counter WITH {Carrier = Number})
+MODULE ints = ((LET zero = 0))
+EXPR FOR ALL #{Outer: NumCounter} #(WRAP m :Outer) -> Number = #(
+  LET z :(m.Carrier) = m.zero
+  z
+)
+PRINT (WRAP ints)
+```
+
+and under `#{Outer: Module}` a body's `LET z :(m.Carrier) = 1` refuses the
+load. A head's read of a parameter declared at an enclosing body's `FOR ALL`
+name, `-> elem.Carrier` under `INNER elem :Outer` in `WRAP`'s body, is no path:
+it is the [derived name](../build/README.md#derived-names) of the rule
+`PathThrough` over `Outer` and its bound, `(MEMBER Carrier OF Outer)`, which
+reads that path through the bound under each binding of `Outer`, its ends
+`[Never, Any]` at load, so the nested head is not quantified
+([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)).
 
 A path entry is named along its chain by its spelling or its content: a path
 a type spells by the level the shape numbers it at, and one the walk mints —
@@ -2073,12 +2201,12 @@ tutorial snippet is checked against its shown output by
 
 - [An `EVAL` types its code before it runs](../../roadmap/one-build/eval-typed-at-entry.md)
   — a typing refusal made at the frame's entry, where `EXCEPT` takes it.
-- [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
-  — a slot's or a return's type reading a type member of its head's own
-  parameters, and `TYPE OF`.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
 - [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)
   — a check a binding or a union's member decides, refused at load.
 - [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)
-  — a use's candidates checked for coverage at load.
+  — a use's candidates checked for coverage at load; the call-only split and
+  the `FellowInstance` refusal lifted once every binding is made at load; a
+  scheme with a slot-bound or piece variable as an instance site; and a
+  generic callable inside another type.

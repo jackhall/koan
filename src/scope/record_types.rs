@@ -574,7 +574,7 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
             parameter: _,
             at: _,
         }
-        | ShapeError::BindingRead { at: _ }
+        | ShapeError::BindingRead { at: _, .. }
         | ShapeError::Erasing {
             written: _,
             binder: _,
@@ -597,6 +597,12 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
             site: _,
             at: _,
         }
+        | ShapeError::QuantifiedPassed {
+            name: _,
+            site: _,
+            at: _,
+        }
+        | ShapeError::FellowInstance { name: _, at: _ }
         | ShapeError::EagerCycle {
             members: _,
             definitions: _,
@@ -646,7 +652,26 @@ fn elaboration_types(error: &Elaboration, each: &mut Each<'_>) {
             owner,
             name: _,
             site: _,
+        }
+        | Elaboration::MemberDisagrees {
+            owner,
+            name: _,
+            site: _,
+        }
+        | Elaboration::MemberUnsure {
+            owner,
+            name: _,
+            site: _,
         } => each(owner.into()),
+        Elaboration::PinOutsideBound {
+            name: _,
+            pin,
+            bound,
+            site: _,
+        } => {
+            each(pin.into());
+            each(bound.into());
+        }
         Elaboration::Unlicensed {
             name,
             written: _,
@@ -677,6 +702,12 @@ fn elaboration_types(error: &Elaboration, each: &mut Each<'_>) {
             site: _,
         }
         | Elaboration::ModuleReturn { site: _ }
+        | Elaboration::ParameterChain { read: _, site: _ }
+        | Elaboration::ParameterCycle {
+            parameter: _,
+            site: _,
+        }
+        | Elaboration::InexactOperand { read: _, site: _ }
         | Elaboration::Unbound { name: _, site: _ } => {}
     }
 }

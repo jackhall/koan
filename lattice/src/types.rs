@@ -87,14 +87,17 @@ mod window;
 #[cfg(test)]
 mod tests;
 
-pub use chain::{GroupIntern, TypeChain};
+pub use chain::{GroupIntern, PieceRefused, TypeChain};
 pub use digest::TypeDigest;
 pub use handle::{
     DeclaredType, DeclaredView, KType, Parametric, Scheme, TypeHandle, builtin_types,
 };
 pub use image::seed::IMAGE as SEED;
 pub use kind::KKind;
-pub use node::{ContentKey, DerivedId, Group, NodeSchema, PathClass, Step, TypeNode, Variable};
+pub use node::{
+    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, PieceStep, Step, TypeNode,
+    Variable,
+};
 pub use operators::{FoldDirection, ReductionMode};
 pub use ranking::{Judged, Verdict};
 pub use record::Record;
@@ -110,7 +113,7 @@ pub use shape::{
     Classes, DeferredReturnSurface, DispatchTokenElement, RawRank, Specificity, dense_classes,
     scheme_return, scheme_slots, shape_return, shape_slots,
 };
-pub use sig_relations::FitsFailure;
+pub use sig_relations::{FitsFailure, MeetMember, SolveRefused};
 pub use substitute::Side;
 pub use term::Term;
 pub use tiers::{Agent, Branch, Frozen, Habitat, Halves, Own, RegionRead, RootBuilder};
@@ -119,9 +122,10 @@ pub use transfer::{ADOPT_ASKED, ADOPT_HITS, ADOPT_LAID, ADOPT_PROBES};
 pub use typed::{
     Substitutable, admit_by_class, bound_above, class_step, erase_rigid, fits, fits_application,
     instance_under, instantiate_quantified, is_subtype_of, join, join_iter, judge_by_class,
-    lower_end_outside, meet, outranks, read_through, satisfied_by, scheme_bound_above,
-    select_by_class, shape_specificity, sig_fits, solving_slots, substitute_carriers,
-    substitute_parameters, substitute_paths, substitute_quantified,
+    lower_end_outside, meet, meet_member, outranks, piece, pin_within_bound, read_through,
+    satisfied_by, scheme_bound_above, select_by_class, shape_specificity, sig_fits, solve_by_name,
+    solving_slots, substitute_carriers, substitute_parameters, substitute_paths,
+    substitute_quantified, under_pins,
 };
 pub use unify::{
     Collector, Condition, Interval, MeetOver, Reasons, Report, Reported, Solution, SolveRecord,

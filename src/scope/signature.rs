@@ -3,7 +3,11 @@
 //! or not — as type parameters, `_` and a rank as nothing.
 //!
 //! The signature's *types*, a `FOR ALL` name's bound among them, are read where the form runs, so
-//! they are mentions of the enclosing shape; only the names are the body's.
+//! they are mentions of the enclosing shape; only the names are the body's. A type reading one of
+//! the head's own parameters — `elem.Carrier`, `TYPE OF elem` — is a **head read**, no mention:
+//! the body declares a hidden type slot for each ([`read_head_reads`]), and the elaborator reads it
+//! with the head's group ([`src/elaborate/README.md` § A head reading its
+//! parameters](../elaborate/README.md#a-head-reading-its-parameters)).
 
 use crate::memory::BumpVec;
 use crate::parse::{
@@ -11,8 +15,10 @@ use crate::parse::{
 };
 
 pub(crate) use crate::parse::quoted_body;
-use crate::parse::{ExpressionPart, KExpression};
-use crate::symbols::{BinderSymbol, TypeSymbol};
+use crate::parse::{BodyKind, BuiltinShapeId, ExpressionPart, KExpression, Role};
+use crate::symbols::{BinderSymbol, HeadRead, TypeSymbol, ValueSymbol};
+
+use super::spelling::{SpelledRoot, path_spelling, type_of_operand, value_chain_root};
 
 /// The label of the `<label> :<Type>` pair starting at `index`, if one starts there: a name, `_`, or
 /// a rank. Only a name declares anything.
@@ -83,36 +89,152 @@ pub(crate) fn read_type_parameters<'x>(
     read
 }
 
-/// Whether a callable's signature reads any of its own type parameters in its own types or its
-/// return `ret`: [`read_type_parameters`] non-empty, read without allocating.
-pub(crate) fn reads_type_parameters(
+/// The signature part and return part of `form`, a callable form with a written body: `None` for an
+/// operator, whose head reads none of its parameters, and for every other form.
+pub(crate) fn callable_head<'graph>(
+    form: &KExpression<'graph>,
+) -> Option<(
+    &'graph ExpressionPart<'graph>,
+    &'graph ExpressionPart<'graph>,
+)> {
+    let shape = form.cache().builtin_shape()?;
+    let (mut signature, mut ret, mut lambda) = (None, None, false);
+    for (role, part) in shape.roles().zip(form.parts) {
+        match role {
+            Role::Signature | Role::Head => signature = Some(&part.value),
+            Role::TypeExpression if ret.is_none() => ret = Some(&part.value),
+            Role::Body(BodyKind::Lambda) => lambda = true,
+            _ => {}
+        }
+    }
+    lambda.then_some((signature?, ret?))
+}
+
+/// The value parameters a signature's `<name> :<Type>` pairs declare, in written order.
+fn value_parameters<'x>(
+    signature: &ExpressionPart<'_>,
+    scratch: crate::memory::BumpAllocator<'x>,
+) -> BumpVec<'x, ValueSymbol> {
+    let mut names = BumpVec::new_in(scratch);
+    let Some(run) = signature_run(signature) else {
+        return names;
+    };
+    let mut index = 0;
+    while index < run.parts.len() {
+        match pair_label(run, index) {
+            Some(label) => {
+                if let Some(BinderSymbol::Value(name)) = label.name() {
+                    names.push(name);
+                }
+                index += 2;
+            }
+            None => index += 1,
+        }
+    }
+    names
+}
+
+/// Each distinct **head read** a callable's signature makes of its own parameters, in the order a
+/// walk of its pairs' types, then its return `ret`, meets them: `elem.Carrier`, a path rooted at a
+/// value parameter with no member between, or `TYPE OF elem`. A read through a member of the
+/// parameter, `elem.inner.Carrier`, is no head read; the elaborator refuses it. A function type or
+/// expression shape written inside the head reads its own parameters, so the walk does not enter
+/// one.
+pub(crate) fn read_head_reads<'x>(
     signature: &ExpressionPart<'_>,
     ret: &ExpressionPart<'_>,
-) -> bool {
-    let Some(run) = signature_run(signature) else {
-        return false;
-    };
-    let pairs = || {
-        let mut index = 0;
-        std::iter::from_fn(move || {
-            while index < run.parts.len() {
-                match pair_label(run, index) {
-                    Some(label) => {
-                        index += 2;
-                        return Some((label, &run.parts[index - 1].value));
-                    }
-                    None => index += 1,
-                }
+    scratch: crate::memory::BumpAllocator<'x>,
+) -> BumpVec<'x, (ValueSymbol, HeadRead)> {
+    let mut reads = BumpVec::new_in(scratch);
+    let parameters = value_parameters(signature, scratch);
+    if parameters.is_empty() {
+        return reads;
+    }
+    let mut each = |part: &ExpressionPart<'_>| {
+        head_reads_in(part, &parameters, scratch, &mut |read| {
+            if !reads.contains(&read) {
+                reads.push(read);
             }
-            None
         })
     };
-    pairs().any(|(label, _)| match label.name() {
-        Some(BinderSymbol::Type(name)) => {
-            reads_type_name(ret, name) || pairs().any(|(_, part)| reads_type_name(part, name))
+    if let Some(run) = signature_run(signature) {
+        let mut index = 0;
+        while index < run.parts.len() {
+            match pair_label(run, index) {
+                Some(_) => {
+                    each(&run.parts[index + 1].value);
+                    index += 2;
+                }
+                None => index += 1,
+            }
         }
-        _ => false,
-    })
+    }
+    each(ret);
+    reads
+}
+
+/// Hand `found` each head read of one of `parameters` the type expression `part` makes.
+fn head_reads_in(
+    part: &ExpressionPart<'_>,
+    parameters: &[ValueSymbol],
+    scratch: crate::memory::BumpAllocator<'_>,
+    found: &mut dyn FnMut((ValueSymbol, HeadRead)),
+) {
+    let node = match part {
+        ExpressionPart::Expression(node)
+        | ExpressionPart::SigiledTypeExpr(node)
+        | ExpressionPart::RecordType(node) => node,
+        ExpressionPart::ListLiteral(items) => {
+            for item in items.iter() {
+                head_reads_in(item.part(), parameters, scratch, found);
+            }
+            return;
+        }
+        ExpressionPart::DictLiteral(pairs) => {
+            for (key, value) in pairs.iter() {
+                head_reads_in(key, parameters, scratch, found);
+                head_reads_in(value, parameters, scratch, found);
+            }
+            return;
+        }
+        ExpressionPart::RecordLiteral(pairs) => {
+            for (_, value) in pairs.iter() {
+                head_reads_in(value, parameters, scratch, found);
+            }
+            return;
+        }
+        _ => return,
+    };
+    if let Some(spelled) = path_spelling(node, scratch)
+        && let SpelledRoot::Name(ExpressionPart::Identifier(root)) = spelled.root
+    {
+        if spelled.chain.is_empty() && parameters.contains(root) {
+            found((*root, HeadRead::Member(spelled.label)));
+        }
+        return;
+    }
+    if let Some(operand) = type_of_operand(node) {
+        if let Some((root, true)) = value_chain_root(operand)
+            && parameters.contains(&root)
+        {
+            found((root, HeadRead::TypeOf));
+        }
+        return;
+    }
+    if node.cache().builtin_shape().is_some_and(|form| {
+        matches!(
+            form.id,
+            BuiltinShapeId::LambdaType
+                | BuiltinShapeId::QuantifiedLambdaType
+                | BuiltinShapeId::ExpressionHead
+                | BuiltinShapeId::QuantifiedExpressionHead
+        )
+    }) {
+        return;
+    }
+    for inner in node.parts {
+        head_reads_in(&inner.value, parameters, scratch, found);
+    }
 }
 
 /// Whether the type expression `part` reads the type name `name` anywhere in it.

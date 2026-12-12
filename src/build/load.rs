@@ -98,6 +98,10 @@ impl<'o, L: Lays<'o>> Store<'o> for LoadStore<'o, '_, L> {
         self.names(|names| names.iter().find(|name| name.id == id).copied())
     }
 
+    fn spellings(&self) -> crate::scope::Spellings<'_> {
+        self.spellings
+    }
+
     /// Counts each unit typed, for a test to read.
     fn write(&self, unit: UnitId, record: UnitRecord<'o>) {
         #[cfg(test)]

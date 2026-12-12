@@ -34,14 +34,16 @@ use crate::symbols::{BinderSymbol, TypeSymbol};
 use crate::types::chain::TypeChain;
 use crate::types::handle::{DeclaredType, Handle, KType, Parametric, TypeHandle, wrap};
 use crate::types::kind::KKind;
-use crate::types::node::{DerivedId, NodeSchema, Step, TypeNode, Variable};
+use crate::types::node::Binding as GroupBinding;
+use crate::types::node::{DerivedId, Group, NodeSchema, PieceStep, Step, TypeNode, Variable};
 use crate::types::ranking::STAND_IN_LEVEL;
-use crate::types::schema::{Members, canonical_overloads, member};
+use crate::types::schema::{Members, canonical_overloads, member, parameter_bound};
 use crate::types::shape::{DispatchTokenElement, Specificity, shape_slots};
+use crate::types::sig_relations::MeetMember;
 use crate::types::tiers::{Agent, BumpHalf, Habitat};
 use crate::types::typed::{
     fits, fits_application, instance_under, instantiate_quantified, is_subtype_of, join, meet,
-    satisfied_by, scheme_bound_above,
+    meet_member, pin_within_bound, satisfied_by, scheme_bound_above, solve_by_name,
 };
 use crate::types::unify::{Collector, Interval, SolveRecord, UnifyFailure};
 use crate::types::walk::Variance;
@@ -139,13 +141,14 @@ fn binary() -> ProptestConfig {
     }
 }
 
-/// [`binary`] for the laws whose precondition only an eighth to a seventh of their draws meet,
+/// [`binary`] for the laws whose precondition only a sixteenth to a seventh of their draws meet,
 /// built as near as a generator can: a solve resting on a condition, which needs a group bound a
-/// binding may break, an admission that reads no end, and a binding where every condition holds.
-/// Twice the rejections a seventh needs, so the routine tier's few cases do not run short.
+/// binding may break, an admission that reads no end, a binding where every condition holds, and
+/// a scheme holding a piece. Twice the rejections a sixteenth needs, so the routine tier's few
+/// cases do not run short.
 fn sparse() -> ProptestConfig {
     ProptestConfig {
-        max_global_rejects: crate::tests::case_share(16, 1),
+        max_global_rejects: crate::tests::case_share(32, 1),
         ..binary()
     }
 }
@@ -435,6 +438,41 @@ proptest! {
             result.solved.is_none(),
             !fits(&types, scratch, scheme, wanted)
         );
+    }
+
+    /// A call by name solves a function scheme's group as *fits* does: handed the scheme's
+    /// parameter and return pairs against a closed function type, the by-name door answers the
+    /// instance [`instance_under`] takes there, pieces included, and refuses where it takes none.
+    #[test]
+    fn a_call_by_name_solves_as_an_instance_is_taken(
+        (scheme, wanted) in arb_wanted_instance(world(), 3, CLOSED_BINDER, Vocabulary::CONCRETE)
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let wanted = types.concrete(wanted).expect("a concrete vocabulary's function is concrete");
+        let instance = instance_under(&types, scratch, scheme, wanted).solved;
+        let view = DeclaredType::<Parametric>::Scheme(scheme).view(&types);
+        let (
+            TypeNode::KFunction { params, ret },
+            TypeNode::KFunction { params: given, ret: given_ret },
+        ) = (view.body, types.node(wanted))
+        else {
+            unreachable!("a function scheme is wanted at a function type")
+        };
+        // A parameter the wanted type lacks is a misnamed call, which never reaches the solve.
+        if params.keys().any(|name| given.get(name.symbol()).is_none()) {
+            prop_assert!(instance.is_none());
+            return Ok(());
+        }
+        let mut pairs: Vec<(Parametric, KType, Variance)> = (params.iter())
+            .map(|(name, declared)| {
+                (declared, given.get(name.symbol()).expect("checked"), Variance::Co)
+            })
+            .collect();
+        pairs.push((ret, given_ret, Variance::Contra));
+        let solved = solve_by_name(&types, scratch, view.group, &[], &pairs).ok();
+        prop_assert_eq!(solved.as_deref(), instance.map(|solution| solution.types));
     }
 
     /// A least instance under a concrete type is concrete, and the instance it makes fits the type
@@ -1040,9 +1078,9 @@ proptest! {
         prop_assert!(order::fits(&types, scratch, below, above));
     }
 
-    /// A pin over a call's own variable solves it at the one point the carried module fixes: its
-    /// own pin where it applies the signature pinning the parameter, else what its fit to the
-    /// signature solves the parameter to, which it then fits at. A fit whose solution names one of
+    /// A pin over a call's own variable, with nothing else reaching it, solves it at what the
+    /// carried module fixes: its own pin where it applies the signature pinning the parameter, else
+    /// what its least fit to the signature solves the parameter to, which it then fits at. A fit whose solution names one of
     /// the module's own unpinned parameters, or a rigid variable it holds only inside its
     /// signature, fixes nothing, and no fit admits nothing.
     #[test]
@@ -1106,6 +1144,71 @@ proptest! {
         }
     }
 
+    /// A pin over a variable admits every type the offered side fits the signature at, beside
+    /// what else reaches the variable: with a ground `other` contributed below it, a solve lies
+    /// above `other` where the offered type fits the signature pinned at it, and there is one
+    /// wherever its least fit fixes the parameter and some ground above `other` and within the
+    /// parameter's bound is a type the offered type fits the signature at.
+    #[test]
+    fn a_pin_over_a_variable_admits_every_type_its_fit_does(
+        (signature, name, offered) in arb_pinnable(world()),
+        other in 0..world().grounds().len(),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let grounds = world().grounds();
+        let other = grounds[other];
+        let parameter = BinderSymbol::Type(name);
+        let variable = types.quantified(0, KType::ANY);
+        let declared =
+            types.signature_apply::<Parametric>(scratch, signature, &[(parameter, variable)]);
+        let mut collector = Collector::<Handle>::new(&types, scratch, &[KType::ANY]);
+        let admitted =
+            admits(&types, scratch, declared.raw(), offered.raw(), Variance::Co, &mut collector)
+                .and_then(|()| {
+                    admits(&types, scratch, variable.raw(), other.raw(), Variance::Co, &mut collector)
+                });
+        let solved = match admitted {
+            Ok(()) => collector.solve(&types).ok().map(|solution| solution[0]),
+            Err(_) => None,
+        };
+        let fits_at = |at: Handle| {
+            let pinned = types.signature_apply::<Handle>(scratch, signature, &[(parameter, at)]);
+            order::fits(&types, scratch, offered.raw(), pinned)
+        };
+        if let Some(solved) = solved {
+            prop_assert!(fits_at(solved), "the offered type does not fit at the solve");
+            prop_assert!(
+                order::is_subtype_of(&types, scratch, other.raw(), solved),
+                "the solve lies below what reached the variable"
+            );
+        }
+        let TypeNode::Signature { schema, .. } = types.node(signature.raw()) else {
+            unreachable!("a declared signature")
+        };
+        let bound = parameter_bound(types.enter(member(schema.parameters, name).expect("its parameter").raw()));
+        let within = |at: Handle| {
+            order::is_subtype_of(&types, scratch, other.raw(), at)
+                && order::is_subtype_of(&types, scratch, at, bound.handle())
+        };
+        let above = grounds.iter().any(|at| within(at.raw()) && fits_at(at.raw()));
+        // A least fit naming a variable the offered type holds only inside a signature fixes
+        // nothing ([`fits_at_open`](crate::types::sig_relations::fits_at_open)).
+        let fixes = crate::types::sig_relations::fits_at_open(
+            &types,
+            scratch,
+            types.enter(offered.raw()),
+            types.enter(signature.raw()),
+            &[],
+        )
+        .is_some();
+        prop_assert!(
+            !(above && fixes) || solved.is_some(),
+            "a type the offered type fits at above `other` has no solve"
+        );
+    }
+
     /// A pin over a union of two of the group's variables solves each where a pin over one alone
     /// solves it, whichever order the union stores its members in: both members admit the point
     /// the carried side fixes, neither is more specific, so both keep their contributions.
@@ -1131,6 +1234,102 @@ proptest! {
         there.adopt(world.branch(), offered);
         adopted_with_unions_reversed(&world, &there, scratch, declared);
         prop_assert_eq!(solved_over(&there, scratch, declared, offered.raw(), &[KType::ANY, KType::ANY]), expected);
+    }
+
+    /// No module fits a signature pinned outside its parameter's bound: a type fits an application
+    /// so pinned only where it lies under it in the order, holding that very pin.
+    #[test]
+    fn a_pin_outside_its_bound_fits_by_the_order_alone(
+        (signature, name, offered) in arb_pinnable(world()),
+        pin in 0..world().grounds().len(),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let pin = world().grounds()[pin];
+        let asked =
+            types.signature_apply::<KType>(scratch, signature, &[(BinderSymbol::Type(name), pin)]);
+        let TypeNode::Signature { schema, .. } = types.node(signature.raw()) else {
+            unreachable!("a declared signature")
+        };
+        let bound = parameter_bound(types.enter(member(schema.parameters, name).expect("its parameter").raw()));
+        let within = pin_within_bound(&types, scratch, signature, name, pin.into());
+        prop_assert_eq!(within, Some(order::is_subtype_of(&types, scratch, pin.raw(), bound.handle())));
+        if within == Some(false) {
+            prop_assert_eq!(
+                fits(&types, scratch, offered, asked),
+                is_subtype_of(&types, scratch, offered, asked),
+                "a type fits a signature pinned outside its bound, and not by the order"
+            );
+        }
+    }
+
+    /// A pin is read within its parameter's bound at the bound a view's carrier was sealed under.
+    /// A view — a module whose slot holds a carrier where the parameter was — fits the signature
+    /// pinned at its carrier exactly where the bound the carrier was sealed under lies within the
+    /// parameter's. A pin over a variable is solved wherever the view fits the signature, at a pin
+    /// the view fits at, though the carrier lies under `Any` alone: so a variable bounded as the
+    /// parameter is, whose body reads that bound, is never solved to the carrier.
+    #[test]
+    fn a_pin_at_a_carrier_reads_the_bound_it_was_sealed_under(
+        (signature, name, _) in arb_pinnable(world()),
+        met in 0..world().grounds().len(),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let met = world().grounds()[met];
+        let parameter = BinderSymbol::Type(name);
+        let TypeNode::Signature { schema, .. } = types.node(signature.raw()) else {
+            unreachable!("a declared signature")
+        };
+        let bound: KType = wrap(
+            parameter_bound(types.enter(member(schema.parameters, name).expect("its parameter").raw()))
+                .handle(),
+        );
+        let carrier = types.carrier(name, met, crate::types::ContentKey(7));
+        let (slot, declared) = schema.value_slots[0];
+        let view = {
+            let sealed = Members::from_pairs(scratch, [(name, carrier)]);
+            let mut draft = crate::types::SchemaDraft::new(scratch);
+            let read = substitute_parameters(&types, scratch, declared.raw(), sealed);
+            draft.insert_value_slot(slot, world().declared(read));
+            types.signature(scratch, draft)
+        };
+        let pinned_at = |pin: Handle| {
+            types.signature_apply::<Handle>(scratch, signature, &[(parameter, pin)])
+        };
+        let sealed_within = is_subtype_of(&types, scratch, met, bound);
+        prop_assert_eq!(
+            pin_within_bound(&types, scratch, signature, name, carrier.into()),
+            Some(sealed_within),
+            "a carrier is not read at the bound it was sealed under"
+        );
+        prop_assert_eq!(
+            order::fits(&types, scratch, view.raw(), pinned_at(carrier.raw())),
+            sealed_within,
+            "a view fits its signature pinned at its carrier where its sealed bound does not"
+        );
+        let over = |variable: KType| {
+            let declared = pinned_at(types.quantified(0, variable).raw());
+            solved_over(&types, scratch, declared, view.raw(), &[variable]).map(|solved| solved[0])
+        };
+        let solved = over(KType::ANY);
+        prop_assert_eq!(
+            solved.is_some(),
+            order::fits(&types, scratch, view.raw(), signature.raw()),
+            "a pin over a variable is not solved where the view fits the signature"
+        );
+        if let Some(solved) = solved {
+            prop_assert!(
+                order::fits(&types, scratch, view.raw(), pinned_at(solved)),
+                "the view does not fit at the solve"
+            );
+        }
+        prop_assert!(
+            over(bound) != Some(carrier.raw()) || bound == KType::ANY,
+            "a variable under the parameter's bound is solved to a carrier outside it"
+        );
     }
 }
 
@@ -1287,7 +1486,7 @@ proptest! {
                 &elements,
                 classes.copied_into(scratch),
                 ret,
-            );
+            ).expect("a group the door admits");
             prop_assert_eq!(again.handle, a);
         }
     }
@@ -1334,7 +1533,7 @@ proptest! {
                 view.group.binding,
                 &params,
                 ret,
-            );
+            ).expect("a group the door admits");
             prop_assert_eq!(again.handle, a);
         }
     }
@@ -1368,7 +1567,7 @@ proptest! {
                     view.group.binding,
                     &params,
                     ret,
-                )
+                ).expect("a group the door admits")
             }
             TypeNode::ExpressionShape {
                 elements,
@@ -1384,7 +1583,7 @@ proptest! {
                     &elements,
                     classes.copied_into(scratch),
                     ret,
-                )
+                ).expect("a group the door admits")
             }
             _ => unreachable!("a scheme's body is a function type or a shape"),
         };
@@ -1415,10 +1614,10 @@ proptest! {
         if slots == 0 {
             return Ok(());
         }
-        let mint = |binding: &[Option<u16>]| match view.body {
+        let mint = |binding: &[GroupBinding]| match view.body {
             TypeNode::KFunction { params, ret } => {
                 let params: Vec<_> = params.iter().collect();
-                types.function_scheme(scratch, view.group.names, view.group.bounds, binding, &params, ret)
+                types.function_scheme(scratch, view.group.names, view.group.bounds, binding, &params, ret).expect("a group the door admits")
             }
             TypeNode::ExpressionShape { elements, classes, ret } => {
                 let elements: Vec<_> = elements.iter().collect();
@@ -1430,24 +1629,24 @@ proptest! {
                     &elements,
                     classes.copied_into(scratch),
                     ret,
-                )
+                ).expect("a group the door admits")
             }
             _ => unreachable!("a scheme's body is a function type or a shape"),
         };
-        let mut other = vec![None; view.group.binding.len()];
-        if view.group.binding.iter().all(Option::is_none) {
-            other[0] = Some(0);
+        let mut other = vec![GroupBinding::Solved; view.group.binding.len()];
+        if !view.group.binds_otherwise() {
+            other[0] = GroupBinding::Names(0);
         }
         prop_assert_ne!(mint(&other).handle, a);
         let mut moved = view.group.binding.to_vec();
-        let Some(variable) = moved.iter().position(Option::is_some) else {
+        let Some(variable) = moved.iter().position(|each| matches!(each, GroupBinding::Names(_))) else {
             return Ok(());
         };
         let free = (0..slots).find(|slot| {
-            !view.group.binding.contains(&Some(u16::try_from(*slot).expect("few slots")))
+            !view.group.binding.contains(&GroupBinding::Names(u16::try_from(*slot).expect("few slots")))
         });
         if let Some(free) = free {
-            moved[variable] = Some(u16::try_from(free).expect("few slots"));
+            moved[variable] = GroupBinding::Names(u16::try_from(free).expect("few slots"));
         }
         if free.is_some() {
             prop_assert_ne!(mint(&moved).handle, a);
@@ -2116,7 +2315,7 @@ fn binding_pins<'ty>(
     (0..group.bounds.len())
         .map(|variable| {
             group
-                .binding_of(variable)
+                .named_by(variable)
                 .map(|_| group.bounds[variable].raw())
         })
         .collect()
@@ -2202,6 +2401,37 @@ proptest! {
         }
     }
 
+    /// A fit holds at every binding: where a static argument fits a slot, or another static
+    /// argument, over lexical variables, the two fit with each variable bound as a run binds it.
+    /// What lets a load trust a *fits* that holds, leaving only one that fails to the run.
+    #[test]
+    fn a_fit_holds_at_every_binding(
+        (a, b) in candidate_pair(),
+        draw in draw(),
+    ) {
+        let (a, b) = (a.raw(), b.raw());
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let (arguments, _) = static_and_carried(&types, scratch, a, b, &draw);
+        let bind = |kt: Handle| instance(&types, scratch, kt, &draw);
+        let uppers: Vec<Handle> = arguments.iter().map(|argument| argument.upper).collect();
+        let asked: Vec<Handle> = shape_slots(a, &types)
+            .chain(shape_slots(b, &types))
+            .chain(uppers.iter().copied())
+            .collect();
+        for upper in &uppers {
+            for asked in &asked {
+                if order::fits(&types, scratch, *upper, *asked) {
+                    prop_assert!(
+                        order::fits(&types, scratch, bind(*upper), bind(*asked)),
+                        "a fit that holds at load fails at a binding"
+                    );
+                }
+            }
+        }
+    }
+
     /// A reproducible judged solve commutes with binding: where a candidate's solve record says a
     /// run reproduces it, judging the candidate bound over its arguments bound reaches the
     /// intervals the load reached, bound, wherever both solve.
@@ -2280,7 +2510,9 @@ proptest! {
 
     /// A seeded solve is the class steps taken in turn: with each variable a slot binds pinned
     /// first, admitting class by class solves as one [`class_step`] per class does, each step
-    /// pinned to what the binding slots and the earlier classes fixed.
+    /// pinned to what the binding slots and the earlier classes fixed. No step solves a piece
+    /// variable: it is pinned to the piece of its base once the base is fixed, and each slot typed
+    /// at it whose class came no later is stepped again, as a check.
     #[test]
     fn a_seeded_admission_is_its_class_steps(
         (a, b) in admitted_pair(),
@@ -2308,18 +2540,47 @@ proptest! {
         let first: Vec<Option<u16>> = (0..arity)
             .map(|variable| {
                 (0..slots.len())
-                    .filter(|slot| names(*slot, variable))
+                    .filter(|slot| names(*slot, variable) && group.piece_of(variable).is_none())
                     .map(|slot| classes[slot])
                     .min()
+                    .filter(|_| pins[variable].is_none())
             })
             .collect();
         let mut fixed: Vec<Option<_>> = pins.iter().map(|pin| pin.map(|pin| types.enter(pin))).collect();
-        let count = classes.iter().map(|class| usize::from(*class) + 1).max().unwrap_or(0);
         let mut stepped = Some(());
+        // Each piece whose base no class fixes.
+        let pin_piece = |fixed: &mut Vec<Option<_>>, variable: usize| {
+            let (of, step) = group.piece_of(variable).expect("a piece");
+            let base = fixed[of].unwrap_or(bounds[of]);
+            fixed[variable] = crate::types::ranking::piece(&types, scratch, Group::EMPTY, base, step);
+            fixed[variable].is_some()
+        };
+        for variable in 0..arity {
+            if group.piece_of(variable).is_some_and(|(of, _)| first[of].is_none())
+                && !pin_piece(&mut fixed, variable)
+            {
+                stepped = None;
+            }
+        }
+        // A slot typed at pieces alone, one of them pinned no earlier than its class, is only
+        // stepped again once that piece is pinned.
+        let deferred = |slot: usize| {
+            let typed: Vec<usize> = (0..arity).filter(|v| names(slot, *v)).collect();
+            !typed.is_empty()
+                && typed.iter().all(|v| group.piece_of(*v).is_some())
+                && typed.iter().any(|v| {
+                    let of = group.piece_of(*v).expect("a piece").0;
+                    first[of].is_some_and(|at| at >= classes[slot])
+                })
+        };
+        let count = classes.iter().map(|class| usize::from(*class) + 1).max().unwrap_or(0);
         for class in 0..count {
+            if stepped.is_none() {
+                break;
+            }
             let class = u16::try_from(class).expect("few classes");
             let pairs: Vec<_> = (0..slots.len())
-                .filter(|slot| classes[*slot] == class)
+                .filter(|slot| classes[*slot] == class && !deferred(*slot))
                 .map(|slot| (types.enter(slots[slot]), types.enter(carried[slot])))
                 .collect();
             let record = crate::types::ranking::class_step(&types, scratch, &bounds, &fixed, &pairs, false);
@@ -2331,6 +2592,28 @@ proptest! {
                 if fixed[variable].is_none() && first[variable] == Some(class) {
                     fixed[variable] = Some(types.enter(solved.types[variable].raw()));
                 }
+            }
+            let pinned_here = |variable: usize| {
+                group.piece_of(variable).is_some_and(|(of, _)| first[of] == Some(class))
+            };
+            for variable in (0..arity).filter(|variable| pinned_here(*variable)) {
+                if !pin_piece(&mut fixed, variable) {
+                    stepped = None;
+                }
+            }
+            let late: Vec<_> = (0..slots.len())
+                .filter(|slot| {
+                    classes[*slot] <= class
+                        && (0..arity).any(|variable| pinned_here(variable) && names(*slot, variable))
+                })
+                .map(|slot| (types.enter(slots[slot]), types.enter(carried[slot])))
+                .collect();
+            if !late.is_empty()
+                && crate::types::ranking::class_step(&types, scratch, &bounds, &fixed, &late, false)
+                    .solved
+                    .is_none()
+            {
+                stepped = None;
             }
         }
         prop_assert_eq!(admitted.is_some(), stepped.is_some(), "the class steps and the seeded solve disagree on admission");
@@ -3105,4 +3388,502 @@ proptest! {
             prop_assert_eq!(bind(load.upper.raw()), run.upper.raw(), "an upper end moved");
         }
     }
+}
+
+// --- Piece variables ---
+
+/// Whether `scheme`'s group holds a piece variable.
+fn holds_a_piece<'ty>(types: &TypeChain<'ty, impl Habitat<'ty>>, scheme: Handle) -> bool {
+    let group = types.split(scheme).0;
+    (0..group.bounds.len()).any(|variable| group.piece_of(variable).is_some())
+}
+
+/// The piece `step` of `base`, read as a call's solve reads it.
+fn piece_of<'ty>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    scratch: BumpAllocator<'_>,
+    base: Handle,
+    step: crate::types::node::PieceStep,
+) -> Option<Handle> {
+    let base = types.enter(base);
+    crate::types::ranking::piece(types, scratch, Group::EMPTY, base, step).map(|p| p.handle())
+}
+
+/// `scheme` declared again with its variables in `order`, each piece's base and each occurrence
+/// renumbered alike: the door's handle and the map from that declaration order to
+/// the group's.
+fn redeclared<'ty, 's>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    scratch: BumpAllocator<'s>,
+    scheme: Handle,
+    order: &[usize],
+) -> (Handle, &'s [usize]) {
+    let (group, body) = types.split(scheme);
+    let arity = order.len();
+    // `order[declared]` is the group variable declared at `declared`; `at[variable]` the reverse.
+    let mut at = vec![0; arity];
+    for (declared, variable) in order.iter().enumerate() {
+        at[*variable] = declared;
+    }
+    let names: Vec<TypeSymbol> = order
+        .iter()
+        .map(|variable| group.names[*variable])
+        .collect();
+    let bounds: Vec<KType> = order
+        .iter()
+        .map(|variable| group.bounds[*variable])
+        .collect();
+    let binding: Vec<GroupBinding> = (order.iter())
+        .map(|variable| match group.binding_of(*variable) {
+            GroupBinding::Piece { of, step } => GroupBinding::Piece {
+                of: u16::try_from(at[usize::from(of)]).expect("a small group"),
+                step,
+            },
+            each => each,
+        })
+        .collect();
+    let renumbered: Vec<Handle> = (0..arity)
+        .map(|variable| types.quantified(at[variable], group.bounds[variable]).raw())
+        .collect();
+    let renumber = |kt: Handle| substitute_quantified(types, scratch, kt, &renumbered);
+    match types.node(body) {
+        TypeNode::KFunction { params, ret } => {
+            let params: Vec<(BinderSymbol, Handle)> = params
+                .iter()
+                .map(|(name, kt)| (name, renumber(kt)))
+                .collect();
+            types.function_scheme_binding_raw(
+                scratch,
+                &names,
+                &bounds,
+                &binding,
+                &params,
+                renumber(ret),
+            )
+        }
+        TypeNode::ExpressionShape {
+            elements,
+            classes,
+            ret,
+        } => {
+            let elements: Vec<DispatchTokenElement> = elements
+                .iter()
+                .map(|element| match element {
+                    DispatchTokenElement::Slot(kt) => DispatchTokenElement::Slot(renumber(kt)),
+                    keyword => keyword,
+                })
+                .collect();
+            let classes: Vec<u16> = classes.iter().collect();
+            types.shape_scheme_binding_raw(
+                scratch,
+                &names,
+                &bounds,
+                &binding,
+                &elements,
+                &classes,
+                renumber(ret),
+            )
+        }
+        _ => unreachable!("a scheme's body is a function type or a shape"),
+    }
+}
+
+proptest! {
+    #![proptest_config(sparse())]
+
+    /// A piece variable is the piece of its base: wherever a call admits, the solution holds the
+    /// piece of what its base solved to at each piece variable.
+    #[test]
+    fn a_piece_variable_solves_to_the_piece_of_its_base((a, b) in admitted_pair()) {
+        let (a, b) = (a.raw(), b.raw());
+        let types = registry();
+        prop_assume!(holds_a_piece(&types, a));
+        let bump = Bump::new();
+        let scratch = &bump;
+        let arguments: Vec<Handle> = shape_slots(b, &types).collect();
+        let Some(solution) = admit_by_class(&types, scratch, a, &arguments) else {
+            return Ok(());
+        };
+        let group = types.split(a).0;
+        for variable in 0..group.bounds.len() {
+            if let Some((of, step)) = group.piece_of(variable) {
+                prop_assert_eq!(
+                    Some(solution[variable]),
+                    piece_of(&types, scratch, solution[of], step),
+                    "a piece variable solved unlike the piece of its base",
+                );
+            }
+        }
+    }
+
+    /// One type, one handle, with pieces: declaring a scheme's variables in any order, each
+    /// piece's base renumbered with them, builds one handle.
+    #[test]
+    fn alpha_variants_with_a_renumbered_base_intern_once(
+        a in prop_oneof![shape(), function()],
+        keys in prop::collection::vec(any::<u8>(), 4),
+    ) {
+        let a = a.raw();
+        let types = registry();
+        prop_assume!(holds_a_piece(&types, a));
+        let bump = Bump::new();
+        let scratch = &bump;
+        let arity = types.split(a).0.bounds.len();
+        let mut order: Vec<usize> = (0..arity).collect();
+        order.sort_by_key(|variable| (keys[*variable % keys.len()], *variable));
+        prop_assert_eq!(redeclared(&types, scratch, a, &order).0, a);
+    }
+
+    /// No class solves a piece (README § A piece of another variable): a slot typed at pieces
+    /// alone admits where it stands as it would moved to just after the slot its latest base is
+    /// first typed at, in that slot's class. The same arguments, permuted alike, admit or not
+    /// alike, at one solution.
+    #[test]
+    fn a_piece_slot_admits_as_it_does_after_its_base((a, b) in admitted_pair()) {
+        let (a, b) = (a.raw(), b.raw());
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let moved = piece_slot_moved(&types, scratch, a);
+        prop_assume!(moved.is_some());
+        let (shifted, placed, map) = moved.expect("assumed");
+        let arguments: Vec<Handle> = shape_slots(b, &types).collect();
+        let permuted: Vec<Handle> = placed.iter().map(|each| arguments[*each]).collect();
+        let before = admit_by_class(&types, scratch, a, &arguments);
+        let after = admit_by_class(&types, scratch, shifted, &permuted);
+        prop_assert_eq!(before.is_some(), after.is_some(), "moving a piece slot changed admission");
+        if let (Some(before), Some(after)) = (before, after) {
+            for variable in 0..map.len() {
+                prop_assert_eq!(before[variable], after[map[variable]], "moving a piece slot moved a solution");
+            }
+        }
+    }
+
+    /// A load-time verdict depends on no slot order: a slot typed at pieces alone is judged where
+    /// it stands as it is moved to just after the slot its latest base is first typed at. The
+    /// same static types, permuted alike, are *never*, *always* or *maybe* alike.
+    #[test]
+    fn a_piece_slot_judges_as_it_does_after_its_base(
+        (a, b) in candidate_pair(),
+        draw in draw(),
+    ) {
+        let (a, b) = (a.raw(), b.raw());
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let moved = piece_slot_moved(&types, scratch, a);
+        prop_assume!(moved.is_some());
+        let (shifted, placed, _) = moved.expect("assumed");
+        let (arguments, _) = static_and_carried(&types, scratch, a, b, &draw);
+        let permuted: Vec<Interval<Handle>> = placed.iter().map(|each| arguments[*each]).collect();
+        let before = judge_by_class(&types, scratch, a, &arguments).verdict;
+        let after = judge_by_class(&types, scratch, shifted, &permuted).verdict;
+        prop_assert_eq!(before, after, "moving a piece slot changed the verdict");
+    }
+}
+
+/// The closed module types a member piece through [`World::meets`]'s meets is read over: modules
+/// whose parts agree and differ on the shared parameter, their union, a meet pinning both parts,
+/// a module that fits only the first part, one that fits each part of `contra` apart, and three
+/// declaring their own member, one fitting each part of `fixed_apart`.
+fn meet_bases() -> Vec<KType> {
+    let world = world();
+    let meets = world.meets();
+    let bump = Bump::new();
+    let both = world.types.union_of(&bump, &[meets.agree, meets.differ]);
+    vec![
+        meets.agree,
+        meets.differ,
+        meets.wide,
+        both,
+        meets.first_only,
+        meets.eats_apart,
+        meets.own_number,
+        meets.own_str,
+        meets.own_apart,
+    ]
+}
+
+/// One of [`meet_bases`].
+fn meet_base() -> BoxedStrategy<KType> {
+    prop::sample::select(meet_bases()).boxed()
+}
+
+/// Two of [`meet_bases`], the first fitting the second.
+fn meet_base_below() -> BoxedStrategy<(KType, KType)> {
+    let types = registry();
+    let bump = Bump::new();
+    let bases = meet_bases();
+    let pairs: Vec<(KType, KType)> = (bases.iter())
+        .flat_map(|lower| bases.iter().map(move |upper| (*lower, *upper)))
+        .filter(|(lower, upper)| fits(&types, &bump, *lower, *upper))
+        .collect();
+    prop::sample::select(pairs).boxed()
+}
+
+/// [`World::meets`]'s two parts, each pinned at `at`, met.
+fn meet_pinned_at<'ty>(types: &TypeChain<'ty, impl Habitat<'ty>>, at: KType) -> KType {
+    let world = world();
+    let (meets, label) = (world.meets(), world.type_names[0]);
+    let bump = Bump::new();
+    let pin = [(BinderSymbol::Type(label), at)];
+    let parts = meets
+        .parts
+        .map(|part| types.signature_apply::<KType>(&bump, part, &pin));
+    types.signature_meet(&bump, &parts)
+}
+
+proptest! {
+    #![proptest_config(strict())]
+
+    /// A member piece through a meet is the least type at which its base fits every part declaring
+    /// the label: the base fits each part pinned at it, and every type the base fits each part at
+    /// lies above it. Where there is none, no type fits each part. Through a meet one of whose
+    /// parts pins the label, the piece is that pin, where the base fits every part at it.
+    #[test]
+    fn a_meet_piece_is_the_least_type_its_base_fits_every_part_at(base in meet_base()) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let world = world();
+        let (meets, label) = (world.meets(), world.type_names[0]);
+        let read = |through| {
+            piece_of(&types, scratch, base.raw(), PieceStep::Member { through, label })
+        };
+        let fits_each = |at: KType| fits(&types, scratch, base, meet_pinned_at(&types, at));
+        let either = types.union_of(scratch, &[KType::NUMBER, KType::STR]);
+        let candidates = [
+            KType::NEVER, KType::NUMBER, KType::STR, KType::BOOL, either, KType::ANY,
+            types.list(KType::NUMBER),
+        ];
+        match read(meets.open) {
+            Some(piece) => {
+                let piece = types.concrete(wrap(piece)).expect("a closed base's piece is closed");
+                prop_assert!(fits_each(piece), "the base does not fit each part at its piece");
+                for at in candidates.iter().filter(|at| fits_each(**at)) {
+                    prop_assert!(
+                        is_subtype_of(&types, scratch, piece, *at),
+                        "the base fits each part below its piece"
+                    );
+                }
+            }
+            None => prop_assert!(
+                !candidates.iter().any(|at| fits_each(*at)),
+                "the base fits each part at one type but has no piece"
+            ),
+        }
+        prop_assert_eq!(
+            read(meets.mixed),
+            fits_each(KType::NUMBER).then_some(KType::NUMBER.raw())
+        );
+    }
+
+    /// A meet member its parts alone guarantee ([`meet_member`]) is total: every base fitting the
+    /// meet has the piece through it. Parts each leaving it open under one bound and reading it
+    /// only covariantly guarantee it, as parts fixing it alike do — a pin, a manifest member
+    /// closed under its pins, and a manifest member over an open parameter beside a closed one —
+    /// and as manifest members over open parameters alone do, each the module's own. A part
+    /// reading it contravariantly or both ways does not, nor a pin beside a manifest member over
+    /// an open parameter, and a base may fit a meet of either with no piece.
+    #[test]
+    fn a_guaranteed_meet_member_is_total(base in meet_base()) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let world = world();
+        let (meets, label) = (world.meets(), world.type_names[0]);
+        let member = |meet: KType| meet_member(&types, scratch, meet, label, &mut |a, b| a == b);
+        let guaranteed = |meet: KType| {
+            matches!(
+                member(meet),
+                Some(
+                    MeetMember::Declared { guaranteed: true, .. }
+                        | MeetMember::Varies { guaranteed: true }
+                )
+            )
+        };
+        let both = types.signature_meet(scratch, &[meets.parts[0], meets.cell]);
+        let declared = |fixed: Option<KType>, open: bool, guaranteed: bool| {
+            Some(MeetMember::Declared { fixed, open, guaranteed })
+        };
+        prop_assert_eq!(member(both), declared(None, true, false));
+        prop_assert_eq!(member(meets.boxed), Some(MeetMember::Varies { guaranteed: false }));
+        prop_assert_eq!(member(meets.fixed_pin), declared(Some(KType::NUMBER), false, true));
+        prop_assert_eq!(member(meets.settled), declared(Some(KType::NUMBER), false, true));
+        prop_assert_eq!(member(meets.own), Some(MeetMember::Varies { guaranteed: true }));
+        prop_assert!(guaranteed(meets.open) && guaranteed(meets.wide));
+        prop_assert!(!guaranteed(meets.mixed) && !guaranteed(meets.contra));
+        // Each guaranteeing meet is fitted by some base, so the law below is not vacuous.
+        for meet in [meets.fixed_pin, meets.settled, meets.own] {
+            prop_assert!(fits(&types, scratch, meets.own_number, meet));
+        }
+        for meet in [
+            meets.open, meets.mixed, meets.wide, meets.contra, both, meets.boxed,
+            meets.fixed_pin, meets.settled, meets.own,
+        ] {
+            let step = PieceStep::Member { through: meet, label };
+            if guaranteed(meet) && fits(&types, scratch, base, meet) {
+                prop_assert!(
+                    piece_of(&types, scratch, base.raw(), step).is_some(),
+                    "a base fitting a guaranteeing meet lacks its piece"
+                );
+            }
+        }
+        let apart = PieceStep::Member { through: meets.contra, label };
+        prop_assert!(fits(&types, scratch, meets.eats_apart, meets.contra));
+        prop_assert!(piece_of(&types, scratch, meets.eats_apart.raw(), apart).is_none());
+        let unsettled = PieceStep::Member { through: meets.boxed, label };
+        prop_assert!(fits(&types, scratch, meets.own_str, meets.boxed));
+        prop_assert!(piece_of(&types, scratch, meets.own_str.raw(), unsettled).is_none());
+    }
+
+    /// A meet member its parts fix apart ([`MeetMember::Disagrees`]) is no base's: no base has
+    /// the piece through the meet, whether it fits the meet or not.
+    #[test]
+    fn a_disagreeing_meet_member_is_absent(base in meet_base()) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let world = world();
+        let (meets, label) = (world.meets(), world.type_names[0]);
+        // Each disagreeing meet is fitted by some base, so the law is not vacuous.
+        prop_assert!(fits(&types, scratch, meets.differ, meets.split));
+        prop_assert!(fits(&types, scratch, meets.own_apart, meets.fixed_apart));
+        for meet in [meets.fixed_apart, meets.split] {
+            prop_assert_eq!(
+                meet_member(&types, scratch, meet, label, &mut |a, b| a == b),
+                Some(MeetMember::Disagrees)
+            );
+            let step = PieceStep::Member { through: meet, label };
+            prop_assert!(
+                piece_of(&types, scratch, base.raw(), step).is_none(),
+                "a base has a piece its meet's parts fix apart"
+            );
+        }
+    }
+
+    /// A meet piece survives below its base and shrinks: a base fitting another that has the piece
+    /// has it too, under the other's.
+    #[test]
+    fn a_meet_piece_survives_below_its_base_and_shrinks(
+        (lower, upper) in meet_base_below(),
+        mixed in any::<bool>(),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let world = world();
+        let (meets, label) = (world.meets(), world.type_names[0]);
+        let through = if mixed { meets.mixed } else { meets.open };
+        let step = PieceStep::Member { through, label };
+        if let Some(up) = piece_of(&types, scratch, upper.raw(), step) {
+            let low = piece_of(&types, scratch, lower.raw(), step);
+            prop_assert!(low.is_some(), "a base below one with the piece lacks it");
+            let (low, up) = (wrap(low.expect("checked")), wrap(up));
+            prop_assert!(
+                is_subtype_of(
+                    &types,
+                    scratch,
+                    types.concrete(low).expect("closed"),
+                    types.concrete(up).expect("closed"),
+                ),
+                "a base below one with the piece has a wider piece"
+            );
+        }
+    }
+}
+
+/// `shape` with a slot typed at pieces alone, each of whose bases some slot is typed at, moved to
+/// just after the slot its latest base is first typed at, in that slot's class: the moved shape,
+/// each of its slot positions' original slot, and the map from `shape`'s group order to its. `None`
+/// where `shape` has no such slot, or a slot without a keyword before it.
+fn piece_slot_moved<'ty, 's>(
+    types: &TypeChain<'ty, impl Habitat<'ty>>,
+    scratch: BumpAllocator<'s>,
+    shape: Handle,
+) -> Option<(Handle, Vec<usize>, &'s [usize])> {
+    if !holds_a_piece(types, shape) {
+        return None;
+    }
+    let (group, body) = types.split(shape);
+    let TypeNode::ExpressionShape {
+        elements,
+        classes,
+        ret,
+    } = types.node(body)
+    else {
+        return None;
+    };
+    let slots: Vec<Handle> = shape_slots(shape, types).collect();
+    let classes: Vec<u16> = (0..slots.len()).map(|slot| classes.get(slot)).collect();
+    let arity = group.bounds.len();
+    let names = |slot: usize, variable: usize| {
+        types.references_quantifier(scratch, types.enter(slots[slot]), variable)
+    };
+    let first = |variable: usize| {
+        (0..slots.len())
+            .filter(|slot| names(*slot, variable))
+            .min_by_key(|slot| classes[*slot])
+    };
+    // The slot typed at pieces alone, each of whose bases some slot is typed at, and the slot
+    // its latest base is first typed at.
+    let (slot, base) = (0..slots.len()).find_map(|slot| {
+        let typed: Vec<usize> = (0..arity).filter(|v| names(slot, *v)).collect();
+        if typed.is_empty() || typed.iter().any(|v| group.piece_of(*v).is_none()) {
+            return None;
+        }
+        let bases: Option<Vec<usize>> = (typed.iter())
+            .map(|v| first(group.piece_of(*v).expect("a piece").0))
+            .collect();
+        Some((slot, bases?.into_iter().max_by_key(|base| classes[*base])?))
+    })?;
+    // Slot positions in the moved shape: `slot` just after `base`.
+    let mut placed: Vec<usize> = (0..slots.len()).filter(|each| *each != slot).collect();
+    let after = placed
+        .iter()
+        .position(|each| *each == base)
+        .expect("the base stays")
+        + 1;
+    placed.insert(after, slot);
+    // The moved slot takes its base's class, and the classes stay dense.
+    let mut moved_classes: Vec<u16> = placed
+        .iter()
+        .map(|each| {
+            if *each == slot {
+                classes[base]
+            } else {
+                classes[*each]
+            }
+        })
+        .collect();
+    if !(0..slots.len()).any(|each| each != slot && classes[each] == classes[slot]) {
+        for class in moved_classes.iter_mut() {
+            if *class > classes[slot] {
+                *class -= 1;
+            }
+        }
+    }
+    let keywords: Vec<DispatchTokenElement> = elements
+        .iter()
+        .filter(|element| matches!(element, DispatchTokenElement::Keyword(_)))
+        .collect();
+    if keywords.len() != slots.len() {
+        return None;
+    }
+    let run: Vec<DispatchTokenElement> = keywords
+        .iter()
+        .zip(&placed)
+        .flat_map(|(keyword, each)| [*keyword, DispatchTokenElement::Slot(slots[*each])])
+        .collect();
+    let binding: Vec<GroupBinding> = (0..arity).map(|v| group.binding_of(v)).collect();
+    let (shifted, map) = types.shape_scheme_binding_raw(
+        scratch,
+        group.names,
+        group.bounds,
+        &binding,
+        &run,
+        &moved_classes,
+        ret,
+    );
+    Some((shifted, placed, map))
 }

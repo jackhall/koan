@@ -40,8 +40,11 @@ use crate::types::SEED;
 use crate::types::chain::TypeChain;
 use crate::types::handle::{DeclaredType, Handle, KType, Parametric, Scheme, TypeHandle, wrap};
 use crate::types::kind::KKind;
-use crate::types::node::{ContentKey, DerivedId, PathClass, Step, TypeNode};
+use crate::types::node::{
+    Binding as GroupBinding, ContentKey, DerivedId, Group, PathClass, PieceStep, Step, TypeNode,
+};
 use crate::types::operators::{FoldDirection, ReductionMode};
+use crate::types::ranking;
 use crate::types::schema::{SchemaDraft, SigOrigin};
 use crate::types::shape::shape_slots;
 use crate::types::shape::{DeferredReturnSurface, DispatchTokenElement, RawRank, dense_classes};
@@ -208,8 +211,204 @@ impl World {
 
     /// Types with no free variable in them — what a rigid variable's bound is drawn from, so
     /// nothing above a bound is itself rigid.
-    fn grounds(&self) -> Vec<KType> {
+    pub fn grounds(&self) -> Vec<KType> {
         self.grounds.as_ref().clone()
+    }
+
+    /// The bound a piece's base takes for `kind`, beside each step a piece of it may read and the
+    /// bound that step reads off it: a list's element (0), a record's fields (1), a dict's key and
+    /// value (2), and a signature's head parameter, which its slot reads, under a module that fits
+    /// the signature (3) or under the signature itself (4), whose own member is no type; and the
+    /// parameter two signatures share, read through their meet under the meet itself, open (5) or
+    /// with one part pinning it (6).
+    fn piece_base(&self, kind: u8) -> (KType, Vec<(PieceStep, KType)>) {
+        let types = &self.types;
+        match kind % PIECE_KINDS {
+            0 => (
+                KType::LIST_OF_ANY,
+                vec![(PieceStep::Step(Step::Element), KType::ANY)],
+            ),
+            1 => {
+                let (x, y) = (self.binders[0], self.binders[1]);
+                let fields = [(x, KType::NUMBER), (y, KType::ANY)];
+                let record = with_scratch(|scratch| types.record(scratch, &fields));
+                (
+                    record,
+                    vec![
+                        (PieceStep::Step(Step::Field(x)), KType::NUMBER),
+                        (PieceStep::Step(Step::Field(y)), KType::ANY),
+                    ],
+                )
+            }
+            2 => (
+                types.dict(KType::STR, KType::ANY),
+                vec![
+                    (PieceStep::Step(Step::Key), KType::STR),
+                    (PieceStep::Step(Step::Value), KType::ANY),
+                ],
+            ),
+            kind @ (5 | 6) => {
+                let meets = self.meets();
+                let through = if kind == 5 { meets.open } else { meets.mixed };
+                let step = PieceStep::Member {
+                    through,
+                    label: self.type_names[0],
+                };
+                (through, vec![(step, KType::ANY)])
+            }
+            kind => {
+                let (signature, module) = self.signature_and_module();
+                let through = PieceStep::Member {
+                    through: signature,
+                    label: self.type_names[0],
+                };
+                let bound = if kind == 3 { module } else { signature };
+                (bound, vec![(through, KType::ANY)])
+            }
+        }
+    }
+
+    /// The signature `SIG FOR ALL Elt. #[(VAL a :Elt)]` and a module that fits it at `Number`:
+    /// `#[(Elt = Number) (VAL a :Number)]`.
+    fn signature_and_module(&self) -> (KType, KType) {
+        let (label, types) = (self.type_names[0], &self.types);
+        let signature = with_scratch(|scratch| {
+            let parameter = types.head_parameter(label, KType::ANY);
+            let mut draft = SchemaDraft::new(scratch);
+            draft.origin = SigOrigin::Declared;
+            draft.insert_parameter(label, parameter);
+            draft.insert_value_slot(self.values[0], parameter);
+            types.signature(scratch, draft)
+        });
+        let module = with_scratch(|scratch| {
+            let mut draft = SchemaDraft::new(scratch);
+            draft.origin = SigOrigin::Declared;
+            draft.insert_manifest(label, KType::NUMBER);
+            draft.insert_value_slot(self.values[0], KType::NUMBER);
+            types.signature(scratch, draft)
+        });
+        (signature, module)
+    }
+
+    /// [`signature_and_module`](Self::signature_and_module)'s signature beside a second over the
+    /// same head parameter, `SIG FOR ALL Elt. #[(VAL b :Elt)]`, and what a member piece through
+    /// their meet reads.
+    pub fn meets(&self) -> Meets {
+        let (label, types) = (self.type_names[0], &self.types);
+        let (first, first_only) = self.signature_and_module();
+        let second = with_scratch(|scratch| {
+            let parameter = types.head_parameter(label, KType::ANY);
+            let mut draft = SchemaDraft::new(scratch);
+            draft.origin = SigOrigin::Declared;
+            draft.insert_parameter(label, parameter);
+            draft.insert_value_slot(self.values[1], parameter);
+            types.signature(scratch, draft)
+        });
+        let at = |signature: KType, pin: KType| {
+            with_scratch(|scratch| {
+                types.signature_apply::<KType>(
+                    scratch,
+                    signature,
+                    &[(BinderSymbol::Type(label), pin)],
+                )
+            })
+        };
+        let meet = |parts: &[KType]| with_scratch(|scratch| types.signature_meet(scratch, parts));
+        let module = |a: KType, b: KType| {
+            with_scratch(|scratch| {
+                let mut draft = SchemaDraft::new(scratch);
+                draft.origin = SigOrigin::Declared;
+                draft.insert_value_slot(self.values[0], a);
+                draft.insert_value_slot(self.values[1], b);
+                types.signature(scratch, draft)
+            })
+        };
+        let either = with_scratch(|scratch| types.union_of(scratch, &[KType::NUMBER, KType::STR]));
+        // `#[(VAL b :(FN :{x :Elt} -> ret))]`: `Elt` read contravariantly, or both ways where
+        // `ret` is `Elt` too.
+        let taking = |both: bool| {
+            with_scratch(|scratch| {
+                let parameter = types.head_parameter(label, KType::ANY);
+                let ret = if both { parameter } else { KType::NULL.into() };
+                let taken = types.function_type(scratch, &[(self.binders[0], parameter)], ret);
+                let mut draft = SchemaDraft::new(scratch);
+                draft.origin = SigOrigin::Declared;
+                draft.insert_parameter(label, parameter);
+                draft.insert_value_slot(self.values[1], taken);
+                types.signature(scratch, draft)
+            })
+        };
+        let (sink, cell) = (taking(false), taking(true));
+        let eats = with_scratch(|scratch| {
+            types.function_type::<KType>(scratch, &[(self.binders[0], KType::NUMBER)], KType::NULL)
+        });
+        // `SIG FOR ALL #{Elt: Number} #[(VAL a :slot)]`, `slot` the parameter or `Str`.
+        let under_number = |reads: bool| {
+            with_scratch(|scratch| {
+                let parameter = types.head_parameter(label, KType::NUMBER);
+                let slot = if reads { parameter } else { KType::STR.into() };
+                let mut draft = SchemaDraft::new(scratch);
+                draft.origin = SigOrigin::Declared;
+                draft.insert_parameter(label, parameter);
+                draft.insert_value_slot(self.values[0], slot);
+                types.signature(scratch, draft)
+            })
+        };
+        // `SIG FOR ALL Inner. #[(LET Elt = Inner) (VAL slot :Inner)]`.
+        let boxing = |slot: ValueSymbol| {
+            with_scratch(|scratch| {
+                let inner = types.head_parameter(self.type_names[1], KType::ANY);
+                let mut draft = SchemaDraft::new(scratch);
+                draft.origin = SigOrigin::Declared;
+                draft.insert_parameter(self.type_names[1], inner);
+                draft.insert_manifest(label, inner);
+                draft.insert_value_slot(slot, inner);
+                types.signature(scratch, draft)
+            })
+        };
+        let (boxed, boxed_a) = (boxing(self.values[1]), boxing(self.values[0]));
+        let fixed = with_scratch(|scratch| {
+            let mut draft = SchemaDraft::new(scratch);
+            draft.origin = SigOrigin::Declared;
+            draft.insert_manifest(label, KType::NUMBER);
+            draft.insert_value_slot(self.values[1], KType::NUMBER);
+            types.signature(scratch, draft)
+        });
+        // A module whose own `Elt` is `own`, beside its `a` and `b`.
+        let owning = |own: KType, a: KType, b: KType| {
+            with_scratch(|scratch| {
+                let mut draft = SchemaDraft::new(scratch);
+                draft.origin = SigOrigin::Declared;
+                draft.insert_manifest(label, own);
+                draft.insert_value_slot(self.values[0], a);
+                draft.insert_value_slot(self.values[1], b);
+                types.signature(scratch, draft)
+            })
+        };
+        Meets {
+            parts: [first, second],
+            open: meet(&[first, second]),
+            mixed: meet(&[at(first, KType::NUMBER), second]),
+            wide: meet(&[at(first, either), at(second, either)]),
+            agree: module(KType::NUMBER, KType::NUMBER),
+            differ: module(KType::NUMBER, KType::STR),
+            first_only,
+            sink,
+            cell,
+            contra: meet(&[first, sink]),
+            eats_apart: module(KType::STR, eats),
+            bounded: under_number(true),
+            unread: under_number(false),
+            boxed: meet(&[at(first, KType::NUMBER), boxed]),
+            fixed_pin: meet(&[at(first, KType::NUMBER), fixed]),
+            fixed_apart: meet(&[at(first, KType::STR), fixed]),
+            settled: meet(&[fixed, boxed]),
+            own: meet(&[boxed, boxed_a]),
+            own_number: owning(KType::NUMBER, KType::NUMBER, KType::NUMBER),
+            own_str: owning(KType::STR, KType::NUMBER, KType::STR),
+            own_apart: owning(KType::NUMBER, KType::STR, KType::NUMBER),
+            split: meet(&[at(first, KType::NUMBER), at(second, KType::STR)]),
+        }
     }
 
     /// What a quantifier is bound to: the argument pool, plus a list and a function alone — a
@@ -300,6 +499,25 @@ impl World {
         pool.push(with_scratch(|scratch| {
             self.types.union_of(scratch, &functions)
         }));
+        // What lies within each bound a piece's base takes ([`piece_base`](Self::piece_base)): a
+        // record with its fields, a dict, and a module that fits its signature, beside the
+        // signature itself.
+        let (x, y) = (self.binders[0], self.binders[1]);
+        let fields = [(x, KType::NUMBER), (y, KType::STR)];
+        pool.push(with_scratch(|scratch| self.types.record(scratch, &fields)));
+        pool.push(self.types.dict(KType::STR, KType::NUMBER));
+        let (signature, module) = self.signature_and_module();
+        pool.extend([module, signature]);
+        // And within the meets a piece's base takes: modules whose parts agree and differ on the
+        // parameter they share, and a meet pinning both parts at a union.
+        let meets = self.meets();
+        pool.extend([
+            meets.agree,
+            meets.differ,
+            meets.wide,
+            meets.open,
+            meets.mixed,
+        ]);
         pool
     }
 
@@ -931,20 +1149,19 @@ fn arb_shape_over(
     let positions = key.len();
     // The return is the last plantable position, as in `arb_function`.
     prop::collection::vec(0..grounds.len(), vocabulary.group_sizes(positions + 1))
-        .prop_flat_map(move |bounds| {
+        .prop_flat_map(move |bounds| arb_group_plan(bounds, positions))
+        .prop_flat_map(move |plan| {
             let world = world.clone();
             let key = key.clone();
+            let (bounds, binding) = group_plan(&world, &plan);
             let vars: Rc<Vec<Handle>> = Rc::new(
                 bounds
                     .iter()
                     .enumerate()
-                    .map(|(index, bound)| {
-                        world.types.quantified(index, world.grounds()[*bound]).raw()
-                    })
+                    .map(|(index, bound)| world.types.quantified(index, *bound).raw())
                     .collect(),
             );
             let names: Vec<TypeSymbol> = world.type_names[..bounds.len()].to_vec();
-            let bounds: Vec<KType> = bounds.iter().map(|bound| world.grounds()[*bound]).collect();
             let position = || {
                 arb_type_in(
                     world.clone(),
@@ -958,9 +1175,8 @@ fn arb_shape_over(
                 prop::collection::vec(position(), positions + 1),
                 prop::collection::vec(prop::option::of(0..3u32), positions),
                 arb_plantings(positions + 1, vars.len()),
-                arb_binding_slots(positions, vars.len()),
             )
-                .prop_map(move |(mut slots, ranks, plantings, binding)| {
+                .prop_map(move |(mut slots, ranks, plantings)| {
                     for (variable, (pair, forms)) in vars.iter().zip(&plantings) {
                         for (position, form) in pair.iter().zip(forms) {
                             slots[*position] = planted(&world, *variable, *form);
@@ -1004,10 +1220,12 @@ fn arb_plantings(
     variables: usize,
 ) -> impl Strategy<Value = Vec<([usize; 2], [u8; 2])>> {
     debug_assert!(positions >= 2 * variables, "two positions per variable");
+    // Every form [`planted`] knows but a record's field.
+    let forms = prop::sample::select(&[0u8, 1, 2, 3, 5, 6, 7, 8][..]);
     (
         prop::sample::subsequence((0..positions).collect::<Vec<usize>>(), 2 * variables)
             .prop_shuffle(),
-        prop::collection::vec((0..4u8, prop::option::of(0..4u8)), variables),
+        prop::collection::vec((forms.clone(), prop::option::of(forms)), variables),
     )
         .prop_map(|(picked, forms)| {
             picked
@@ -1017,6 +1235,137 @@ fn arb_plantings(
                 .map(|(pair, (first, second))| (pair, [first, second.unwrap_or(first)]))
                 .collect()
         })
+}
+
+/// A group's draw before its bounds and bindings are settled ([`group_plan`]): each variable's
+/// ground, the slot binding it if any, and its piece draw — a base pick, which makes it a piece
+/// where it lands on another variable, the kind of bound that base takes, and which of that kind's
+/// steps it reads.
+/// How many bounds a piece's base takes ([`World::piece_base`]).
+const PIECE_KINDS: u8 = 7;
+
+/// Two signatures over one head parameter `Elt`, and the types a member piece through their meet
+/// is read over ([`World::meets`]).
+pub struct Meets {
+    /// `SIG FOR ALL Elt. #[(VAL a :Elt)]` and `#[(VAL b :Elt)]`.
+    pub parts: [KType; 2],
+    /// Their meet, `Elt` open in both.
+    pub open: KType,
+    /// Their meet with the first part pinning `Elt` at `Number`.
+    pub mixed: KType,
+    /// Their meet with both parts pinning `Elt` at `Number | Str`.
+    pub wide: KType,
+    /// A module whose `a` and `b` are both `Number`.
+    pub agree: KType,
+    /// A module whose `a` is `Number` and `b` is `Str`.
+    pub differ: KType,
+    /// A module that fits the first part alone.
+    pub first_only: KType,
+    /// `SIG FOR ALL Elt. #[(VAL b :(FN :{x :Elt} -> Null))]`, reading `Elt` contravariantly.
+    pub sink: KType,
+    /// `SIG FOR ALL Elt. #[(VAL b :(FN :{x :Elt} -> Elt))]`, reading `Elt` both ways.
+    pub cell: KType,
+    /// The meet of the first part and `sink`, `Elt` open in both.
+    pub contra: KType,
+    /// A module whose `a` is `Str` and `b` takes a `Number`: it fits the first part at `Str` and
+    /// up, `sink` at `Number` and down, so each part of `contra` and no one type.
+    pub eats_apart: KType,
+    /// `SIG FOR ALL #{Elt: Number} #[(VAL a :Elt)]`: `Elt` read covariantly under a bound.
+    pub bounded: KType,
+    /// `SIG FOR ALL #{Elt: Number} #[(VAL a :Str)]`: `Elt` bounded, and read by no member.
+    pub unread: KType,
+    /// The first part pinning `Elt` at `Number`, met with `SIG FOR ALL Inner. #[(LET Elt = Inner)
+    /// (VAL b :Inner)]`, whose manifest `Elt` reads a parameter it leaves open.
+    pub boxed: KType,
+    /// The first part pinning `Elt` at `Number`, met with `SIG #[(LET Elt = Number) (VAL b
+    /// :Number)]`, a manifest `Elt` closed under its pins.
+    pub fixed_pin: KType,
+    /// The same with the first part pinning `Elt` at `Str`: the parts fix it apart.
+    pub fixed_apart: KType,
+    /// The closed manifest part met with the open one of `boxed`: the closed one fixes `Elt` for
+    /// both.
+    pub settled: KType,
+    /// The open manifest part of `boxed` met with `SIG FOR ALL Inner. #[(LET Elt = Inner) (VAL a
+    /// :Inner)]`: each a module's own `Elt`, so one for both.
+    pub own: KType,
+    /// A module whose own `Elt` is `Number`, as are its `a` and `b`.
+    pub own_number: KType,
+    /// A module whose own `Elt` is `Str`, its `a` a `Number` and its `b` a `Str`.
+    pub own_str: KType,
+    /// A module whose own `Elt` is `Number`, its `a` a `Str` and its `b` a `Number`: it fits each
+    /// part of `fixed_apart`.
+    pub own_apart: KType,
+    /// The first part pinning `Elt` at `Number` and the second at `Str`: `differ` fits it.
+    pub split: KType,
+}
+
+#[derive(Clone, Debug)]
+struct GroupDraw {
+    grounds: Vec<usize>,
+    named: Vec<Option<u16>>,
+    pieces: Vec<(Option<usize>, u8, u8)>,
+}
+
+/// A [`GroupDraw`] over a group whose variables take `grounds`, among `slots` slots.
+fn arb_group_plan(grounds: Vec<usize>, slots: usize) -> impl Strategy<Value = GroupDraw> {
+    let variables = grounds.len();
+    (
+        arb_binding_slots(slots, variables),
+        prop::collection::vec(
+            (
+                prop::option::weighted(0.7, 0..8usize),
+                0..PIECE_KINDS,
+                0..2u8,
+            ),
+            variables,
+        ),
+    )
+        .prop_map(move |(named, pieces)| GroupDraw {
+            grounds: grounds.clone(),
+            named,
+            pieces,
+        })
+}
+
+/// A [`GroupDraw`]'s bounds and bindings, in declaration order. A variable no slot binds becomes a
+/// piece of the other variable its pick lands on where that one is no piece and the variable is no base
+/// itself; the base then takes the bound of its kind ([`World::piece_base`]), and each piece of it
+/// one of that kind's steps, at the bound that step reads off it.
+fn group_plan(world: &World, draw: &GroupDraw) -> (Vec<KType>, Vec<GroupBinding>) {
+    let arity = draw.grounds.len();
+    let mut bounds: Vec<KType> = draw.grounds.iter().map(|at| world.grounds()[*at]).collect();
+    let mut binding: Vec<GroupBinding> = (draw.named.iter())
+        .map(|named| named.map_or(GroupBinding::Solved, GroupBinding::Names))
+        .collect();
+    let mut base = vec![false; arity];
+    for variable in 0..arity {
+        let (pick, _, which) = draw.pieces[variable];
+        // Another variable of the group.
+        let Some(of) = pick
+            .filter(|_| arity > 1)
+            .map(|pick| (variable + 1 + pick % (arity - 1)) % arity)
+        else {
+            continue;
+        };
+        let is_piece = |at: usize| matches!(binding[at], GroupBinding::Piece { .. });
+        if of == variable
+            || binding[variable] != GroupBinding::Solved
+            || is_piece(of)
+            || base[variable]
+        {
+            continue;
+        }
+        let (bound, steps) = world.piece_base(draw.pieces[of].1);
+        let (step, piece_bound) = steps[usize::from(which) % steps.len()];
+        base[of] = true;
+        bounds[of] = bound;
+        bounds[variable] = piece_bound;
+        binding[variable] = GroupBinding::Piece {
+            of: u16::try_from(of).expect("a small group"),
+            step,
+        };
+    }
+    (bounds, binding)
 }
 
 /// Which of a group's `variables` a slot binds, among `slots` slots (a function's parameters in
@@ -1058,19 +1407,18 @@ fn arb_function(
                 prop::collection::vec(0..grounds, vocabulary.group_sizes(arity + 1)),
             )
         })
-        .prop_flat_map(move |(arity, bounds)| {
+        .prop_flat_map(|(arity, bounds)| (Just(arity), arb_group_plan(bounds, arity)))
+        .prop_flat_map(move |(arity, plan)| {
             let world = world.clone();
+            let (bounds, binding) = group_plan(&world, &plan);
             let vars: Rc<Vec<Handle>> = Rc::new(
                 bounds
                     .iter()
                     .enumerate()
-                    .map(|(index, bound)| {
-                        world.types.quantified(index, world.grounds()[*bound]).raw()
-                    })
+                    .map(|(index, bound)| world.types.quantified(index, *bound).raw())
                     .collect(),
             );
             let names: Vec<TypeSymbol> = world.type_names[..bounds.len()].to_vec();
-            let bounds: Vec<KType> = bounds.iter().map(|bound| world.grounds()[*bound]).collect();
             let position = arb_type_in(
                 world.clone(),
                 depth.saturating_sub(1),
@@ -1081,9 +1429,8 @@ fn arb_function(
             (
                 prop::collection::vec(position, arity + 1),
                 arb_plantings(arity + 1, vars.len()),
-                arb_binding_slots(arity, vars.len()),
             )
-                .prop_map(move |(mut positions, plantings, binding)| {
+                .prop_map(move |(mut positions, plantings)| {
                     for (variable, (pair, forms)) in vars.iter().zip(&plantings) {
                         for (position, form) in pair.iter().zip(forms) {
                             positions[*position] = planted(&world, *variable, *form);
@@ -1105,15 +1452,34 @@ fn arb_function(
         .boxed()
 }
 
-/// A planted variable in one of five forms: itself (`form` 0), a list's element (1), a function's
-/// parameter (2), which reaches the variable from above, an application's pin (3), which reaches it
-/// from both sides, or a record's field (4).
+/// A planted variable in one of nine forms: itself (`form` 0), a list's element (1), a function's
+/// parameter (2), which reaches the variable from above, an application's pin (3), a record's field
+/// (4), the pin both parts of [`World::meets`]'s meet share (5), which a module fits at every
+/// type at which it fits each part, or the pin of one of its signatures whose members read the
+/// parameter only contravariantly (6), covariantly under a bound (7) or nowhere, under a bound (8).
+/// A pin under a bound may lie outside it: no module fits there.
 fn planted(world: &World, variable: Handle, form: u8) -> Handle {
+    let pin = [(BinderSymbol::Type(world.type_names[0]), variable)];
+    let pinning = |signature: KType| {
+        with_scratch(|scratch| {
+            world
+                .types
+                .signature_apply::<Handle>(scratch, signature, &pin)
+        })
+    };
     match form {
         0 => variable,
         1 => world.types.list(variable),
         2 => function_of(world, variable),
         3 => pinned_at(world, variable),
+        5 => with_scratch(|scratch| {
+            let parts = (world.meets().parts)
+                .map(|part| world.types.signature_apply::<Handle>(scratch, part, &pin));
+            world.types.signature_meet(scratch, &parts)
+        }),
+        6 => pinning(world.meets().sink),
+        7 => pinning(world.meets().bounded),
+        8 => pinning(world.meets().unread),
         _ => with_scratch(|scratch| world.types.record(scratch, &[(world.binders[0], variable)])),
     }
 }
@@ -1453,14 +1819,16 @@ pub fn placed<'ty>(
         Placement::InSchemeBound => {
             let bound = declared(sibling.into(), None);
             let elt = types.quantified(0, bound);
-            let scheme = types.function_scheme(
-                scratch,
-                &[world.type_names[0]],
-                &[bound],
-                &[],
-                &[(world.binders[0], elt)],
-                KType::NUMBER.into(),
-            );
+            let scheme = types
+                .function_scheme(
+                    scratch,
+                    &[world.type_names[0]],
+                    &[bound],
+                    &[],
+                    &[(world.binders[0], elt)],
+                    KType::NUMBER.into(),
+                )
+                .expect("a group the door admits");
             let mut draft = SchemaDraft::new(scratch);
             draft.origin = SigOrigin::Declared;
             draft.insert_value_slot(world.values[0], scheme.handle);
@@ -1645,18 +2013,25 @@ pub fn admitted_pair_with(
                 unreachable!("a drawn shape is one");
             };
             let b = with_scratch(|scratch| {
+                // A piece variable is bound to the piece of its base's binding, where it has one,
+                // so a shape holding a piece admits by construction too.
                 let bind = |lexical: bool| -> Vec<Handle> {
-                    types
-                        .split(a)
-                        .0
-                        .bounds
-                        .iter()
-                        .zip(&picks)
-                        .enumerate()
+                    let group = types.split(a).0;
+                    let mut bound: Vec<Handle> = (group.bounds.iter().zip(&picks).enumerate())
                         .map(|(index, (bound, pick))| {
                             world.bind_within(scratch, *bound, index, pick, (lexical, widened))
                         })
-                        .collect()
+                        .collect();
+                    for variable in 0..bound.len() {
+                        if let Some((of, step)) = group.piece_of(variable) {
+                            let base = types.enter(bound[of]);
+                            let piece = ranking::piece(types, scratch, Group::EMPTY, base, step);
+                            if let Some(piece) = piece {
+                                bound[variable] = piece.handle();
+                            }
+                        }
+                    }
+                    bound
                 };
                 let (plain, variables) = (bind(false), bind(candidate.variables));
                 let mut own = shape_slots(a, types).zip(&narrowings).zip(&lexicals);

@@ -89,6 +89,10 @@ impl<'to, L: Lays<'to>> Relay<L> {
             ShapeError::QuantifiedRead { name, site, at } => {
                 ShapeError::QuantifiedRead { name, site, at }
             }
+            ShapeError::QuantifiedPassed { name, site, at } => {
+                ShapeError::QuantifiedPassed { name, site, at }
+            }
+            ShapeError::FellowInstance { name, at } => ShapeError::FellowInstance { name, at },
             ShapeError::EagerCycle {
                 members,
                 definitions,
@@ -321,7 +325,7 @@ impl<'to, L: Lays<'to>> Relay<L> {
                 at,
             },
             ShapeError::Grows { name, at } => ShapeError::Grows { name, at },
-            ShapeError::BindingRead { at } => ShapeError::BindingRead { at },
+            ShapeError::BindingRead { at, piece } => ShapeError::BindingRead { at, piece },
             ShapeError::Erasing {
                 written,
                 binder,

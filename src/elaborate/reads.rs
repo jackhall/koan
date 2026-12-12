@@ -7,7 +7,7 @@
 //! that it cannot know. A path through a module, `m.Carrier`, reads as its path variable.
 
 use crate::scope::{AsWritten, BodyShape, Coordinate, Site, Unresolved, Unwalked};
-use crate::symbols::{TypeSymbol, ValueSymbol};
+use crate::symbols::{SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{KType, Parametric};
 use crate::values::Chain;
 
@@ -24,6 +24,17 @@ pub enum TypeAt {
     Unknown(Unwalked),
 }
 
+/// What a reader answers for the type of the value at a coordinate, which a `TYPE OF` reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ValueAt {
+    /// The load knows it exactly: closed, or rigid over names a run binds.
+    Exact(Parametric),
+    /// It holds a quantified function, whose type is a scheme.
+    Scheme,
+    /// The load does not know it exactly.
+    Inexact,
+}
+
 /// A reader of the names a type expression mentions.
 pub trait Reads<'graph> {
     /// Why its namer names no derived name: never, for a walk's reader.
@@ -31,6 +42,9 @@ pub trait Reads<'graph> {
 
     /// The shape whose mentions the expression's names are.
     fn shape(&self) -> &'graph BodyShape<'graph>;
+
+    /// Where the elaboration records the render names it mints: a head read's hidden variable's.
+    fn symbols(&self) -> &SymbolInterner;
 
     /// What the binding at `at` holds.
     fn type_at(&self, at: Coordinate) -> TypeAt;
@@ -51,6 +65,9 @@ pub trait Reads<'graph> {
         let _ = (variable, types);
         None
     }
+
+    /// The type of the value the binding at `at` holds, as the load knows it.
+    fn value_type(&self, at: Coordinate, types: &Chain<'_, '_, '_, '_>) -> ValueAt;
 
     /// Where a judgement over what this reader read marks, and what names its derived names.
     fn marks(&self) -> &dyn super::judge::Derives<Unwalked = Self::Unwalked>;

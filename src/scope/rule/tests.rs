@@ -2,7 +2,7 @@
 
 use crate::memory::Bump;
 use crate::symbols::{SymbolInterner, TypeSymbol};
-use crate::type_lattice::{DeclaredType, KType, Step};
+use crate::type_lattice::{DeclaredType, KType, Parametric, Step};
 use crate::values::tests::TestTypes;
 
 use super::Rule;
@@ -126,4 +126,76 @@ fn a_meet_over_names_with_itself_or_any_is_that_type() {
             &[Some(elt)]
         );
     }
+}
+
+/// `SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]`, and a module whose `zero` is `zero`.
+fn counter_and_module(
+    types: &crate::values::Chain<'_, '_, '_, '_>,
+    scratch: &Bump,
+    symbols: &SymbolInterner,
+    zero: KType,
+) -> (KType, KType) {
+    use crate::symbols::ValueSymbol;
+    use crate::type_lattice::{SchemaDraft, SigOrigin};
+    let carrier = name("Carrier", symbols);
+    let member = ValueSymbol::declared("zero", symbols).expect("a value token");
+    let mut counter = SchemaDraft::new(scratch);
+    counter.origin = SigOrigin::Declared;
+    let parameter = types.head_parameter(carrier, KType::ANY);
+    counter.insert_parameter(carrier, parameter);
+    counter.insert_value_slot(member, DeclaredType::Type(parameter));
+    let mut module = SchemaDraft::new(scratch);
+    module.insert_value_slot(member, DeclaredType::Type(Parametric::from(zero)));
+    (
+        types.signature(scratch, counter),
+        types.signature(scratch, module),
+    )
+}
+
+/// A module read through a bound naming the label a head parameter reads what it fits the bound
+/// at, a union of modules the union of each one's; one that does not fit reads nothing, and the
+/// empty signature reads the module's own member.
+#[test]
+fn a_path_through_a_bound_reads_what_the_module_fits_it_at() {
+    let (registry, scratch) = (Bump::new(), Bump::new());
+    let types = TestTypes::new(&registry).load();
+    let symbols = SymbolInterner::new();
+    let carrier = name("Carrier", &symbols);
+    let (counter, ints) = counter_and_module(&types, &scratch, &symbols, KType::NUMBER);
+    let (_, strs) = counter_and_module(&types, &scratch, &symbols, KType::STR);
+    let read = |module: KType, through: KType| {
+        let operands = [DeclaredType::Type(module), DeclaredType::Type(through)];
+        (Rule::PathThrough(carrier).closed(&types, &scratch, &operands)).map(|outputs| outputs[0])
+    };
+    assert_eq!(read(ints, counter), Some(KType::NUMBER));
+    let either = types.union_of(&scratch, &[ints, strs]);
+    let both = types.union_of(&scratch, &[KType::NUMBER, KType::STR]);
+    assert_eq!(read(either, counter), Some(both));
+    // A module declaring no `zero` does not fit.
+    assert_eq!(read(KType::EMPTY_SIGNATURE, counter), None);
+    // The empty signature reads the module's own member, which `ints` does not declare.
+    assert_eq!(read(ints, KType::EMPTY_SIGNATURE), None);
+    let mut manifest = crate::type_lattice::SchemaDraft::new(&scratch);
+    manifest.insert_manifest(carrier, KType::NUMBER);
+    let manifest = types.signature(&scratch, manifest);
+    assert_eq!(read(manifest, KType::EMPTY_SIGNATURE), Some(KType::NUMBER));
+}
+
+/// What a binding gives a path through a bound lies anywhere: `[Never, Any]`.
+#[test]
+fn a_path_through_a_bound_lies_anywhere() {
+    let (registry, scratch) = (Bump::new(), Bump::new());
+    let types = TestTypes::new(&registry).load();
+    let symbols = SymbolInterner::new();
+    let carrier = name("Carrier", &symbols);
+    let (counter, _) = counter_and_module(&types, &scratch, &symbols, KType::NUMBER);
+    let outer = types.lexical(0, name("Outer", &symbols), counter);
+    let operands = [
+        DeclaredType::Type(outer),
+        DeclaredType::Type(counter.into()),
+    ];
+    assert_eq!(
+        Rule::PathThrough(carrier).ends((&types, &scratch), &operands, 0),
+        (KType::NEVER, KType::ANY)
+    );
 }

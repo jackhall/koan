@@ -13,7 +13,7 @@
 //! derived name's term reaches them from `scope`.
 
 use crate::memory::{BumpAllocator, BumpVec};
-use crate::symbols::{BinderSymbol, Symbol, SymbolInterner, ValueSymbol};
+use crate::symbols::{BinderSymbol, Symbol, SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     DeclaredType, Interval, KType, NodeSchema, Parametric, Scheme, Step, TypeNode, bound_above,
     class_step, display_name, display_projection, instance_under, judge_by_class, meet,
@@ -28,8 +28,9 @@ use super::application::{
     member_instance_closed, wanted_closed,
 };
 use super::heads::{
-    applied, closed_variant, constructed_upper, declared_member, head_params, pinned, shown_view,
-    signature_lacks, signature_value, signature_value_below, tag_union, variants,
+    applied, closed_variant, constructed_upper, declared_member, head_params, path_through,
+    pin_outside_bound, pinned, shown_view, signature_lacks, signature_value, signature_value_below,
+    tag_union, variants,
 };
 use super::typed::rebuilt_scheme;
 
@@ -98,7 +99,8 @@ pub enum Rule {
     /// a family declared over run-bound names, whose parameters the load checks.
     Applied { sole: bool },
     /// The declared signature operand 0 names with the head parameters operand 1, a record type,
-    /// names pinned at its fields ([`pinned`]). One output; no answer where it pins none so. Laid
+    /// names pinned at its fields ([`pinned`]). One output; no answer where it pins none so, or a
+    /// pin does not lie under its parameter's bound ([`pin_outside_bound`]). Laid
     /// over names only where operand 0 is a signature declared over run-bound names.
     Pinned,
     /// An end of the construction `(head payload)`, operand 0 the head's type, operand 1 the
@@ -142,6 +144,12 @@ pub enum Rule {
     /// output re-stamps at, `Never` where it declares the member at a scheme, read by value. One
     /// output; no answer where it declares no such member.
     SignatureValueBelow(ValueSymbol),
+    /// The type member `label` the module under operand 0 reads where it is fit through operand 1
+    /// ([`path_through`]): a head's read, or a path, through a root declared at a `FOR ALL` name
+    /// whose bound a binding fits. Operand 1 is the name's bound, a signature or an application
+    /// naming `label` a head parameter, or the empty signature where the path reads the module's
+    /// own member. One output; no answer where the module does not fit or names no such member.
+    PathThrough(TypeSymbol),
     /// `(head argument)` over a head written over names, operands its ends `[lower, upper]`, the
     /// argument's, then the `Result` family: a read where a binding gives a container
     /// ([`read_closed`]), a call by name where it gives a function ([`call_closed`]), else
@@ -197,6 +205,7 @@ impl Rule {
             | Rule::Lacks(_)
             | Rule::SignatureValue(_)
             | Rule::SignatureValueBelow(_)
+            | Rule::PathThrough(_)
             | Rule::MemberInstance { .. }
             | Rule::Wanted
             | Rule::View
@@ -341,6 +350,9 @@ impl Rule {
             }
             (Rule::Pinned, [DeclaredType::Type(signature), DeclaredType::Type(pins)]) => {
                 let pins = fields(types, scratch, *pins)?;
+                if pin_outside_bound(types, scratch, *signature, pins).is_some() {
+                    return None;
+                }
                 types.concrete(pinned(types, scratch, *signature, pins)?)?
             }
             (Rule::Variant(label), [DeclaredType::Type(union)]) => {
@@ -379,6 +391,10 @@ impl Rule {
             (Rule::SignatureValueBelow(name), [DeclaredType::Type(signature)]) => {
                 signature_value_below(types, scratch, *signature, name)?
             }
+            (
+                Rule::PathThrough(label),
+                [DeclaredType::Type(module), DeclaredType::Type(through)],
+            ) => path_through(types, scratch, *module, label, *through)?,
             (Rule::Lacks(name), [DeclaredType::Type(ty)]) => match types.node(*ty) {
                 TypeNode::Record { fields } if fields.get(name.symbol()).is_none() => *ty,
                 _ if signature_lacks(types, (*ty).into(), name) => *ty,
@@ -723,6 +739,11 @@ impl Rule {
             (Rule::SignatureValueBelow(name), [signature]) => {
                 write!(f, "(VALUE {} BELOW ", symbols.display(name.symbol()))?;
                 shown(f, *signature)?;
+                f.write_str(")")
+            }
+            (Rule::PathThrough(label), [module, _]) => {
+                write!(f, "(MEMBER {} OF ", symbols.display(label.symbol()))?;
+                shown(f, *module)?;
                 f.write_str(")")
             }
             (Rule::MemberApplication(name), [_, carried, _, argument, _]) => {

@@ -31,13 +31,13 @@ use crate::parse::quoted_body;
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
     Address, AsWritten, BodyShape, Builtins, Callable, CaptureSlot, CaptureSource, Component,
-    Coordinate, Elaboration, FunctionGroupMap, ParameterBinding, PathName, Question, Registered,
-    Registration, Repeated, Resolved, Segment, ShapeError, ShapeGroupMap, ShapeKind, Shapes, Site,
-    Slot, Static, StaticCallable, StaticRegistered, StaticType, SurfacedHead, Target,
+    Coordinate, Elaboration, FunctionGroupMap, Holding, ParameterBinding, PathName, Question,
+    Registered, Registration, Repeated, Resolved, Segment, ShapeError, ShapeGroupMap, ShapeKind,
+    Shapes, Site, Slot, Static, StaticCallable, StaticRegistered, StaticType, SurfacedHead, Target,
     TypeExpression, Unknown, Unresolved, Variable, source_of,
 };
 use crate::source::SourceRef;
-use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
+use crate::symbols::{BinderSymbol, SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     DeclaredType, KType, Members, Parametric, SigSchema, TypeNode, substitute_parameters,
 };
@@ -46,7 +46,7 @@ use crate::values::{Chain, Knotted, Value};
 use super::declaration::{HeadShape, signature_heads, type_declarations};
 use super::expression::{Elaborator, Fellows, Groups, type_expression};
 use super::judge::{Derives, Marks};
-use super::reads::{Reads, TypeAt};
+use super::reads::{Reads, TypeAt, ValueAt};
 use super::signature::callable_type;
 use std::convert::Infallible;
 
@@ -69,6 +69,11 @@ pub trait TypeContext<'graph, 'o> {
     fn group_levels(&self, body: Segment) -> &'o [Parametric];
     /// A recorded type expression's type, for a surfaced head reading its ascription.
     fn expression(&self, segment: Segment, site: Site) -> StaticType<'o>;
+    /// The static type of the value `coordinate`, read in `segment`, lands at, for a `TYPE OF`
+    /// over it: what the walk holds, a point where it knows the type exactly, and a module binder
+    /// it does not know exactly as the derived name of the type its module carries. `None` where
+    /// `segment` is not on the walk's chain.
+    fn value_holding(&self, segment: Segment, coordinate: Coordinate) -> Option<Holding<'o>>;
     /// What the path at `level` of the chain `root` roots resolves to, where the walk resolved it:
     /// `None` where it has not yet, which the reader asks it to.
     fn resolution(&self, root: Segment, level: usize) -> Option<Resolved>;
@@ -85,6 +90,8 @@ pub struct Tools<'e, 'p, 'cell, 'tier, 'pair, 'reg, 'door, X> {
     pub builtins: &'e Builtins<'cell, X>,
     pub types: &'e Chain<'tier, 'pair, 'reg, 'door>,
     pub scratch: BumpAllocator<'p>,
+    /// Where an elaboration records the render names it mints.
+    pub symbols: &'e SymbolInterner,
 }
 
 impl<X> Clone for Tools<'_, '_, '_, '_, '_, '_, '_, X> {
@@ -434,6 +441,48 @@ where
         self.shape
     }
 
+    fn symbols(&self) -> &SymbolInterner {
+        self.tools.symbols
+    }
+
+    /// The walk's static type of the value at `at`: exact where it is one point, and then a
+    /// rigid read of each lexical variable it holds, which a binding closes by level, and of each
+    /// derived name, which a binding answers. One over a path's variable is no exact type here.
+    fn value_type(&self, at: Coordinate, types: &Chain<'_, '_, '_, '_>) -> ValueAt {
+        use crate::type_lattice::Variable as Free;
+        let segment = self.shape.segment();
+        let typed = match self.context.value_holding(segment, at) {
+            Some(Holding::Type(typed)) => typed,
+            Some(Holding::Scheme(..)) => return ValueAt::Scheme,
+            None => return ValueAt::Inexact,
+        };
+        if typed.lower != typed.upper {
+            return ValueAt::Inexact;
+        }
+        let exact = typed.upper;
+        if super::judge::static_of(types, exact).is_some() {
+            return ValueAt::Exact(exact);
+        }
+        let held = super::judge::free_variables(types, self.tools.scratch, exact.into());
+        for variable in held.iter() {
+            match *variable {
+                Free::Lexical { level, .. } => {
+                    let Some(at) = self.shapes().coordinate_of(segment, level) else {
+                        return ValueAt::Inexact;
+                    };
+                    if let Some(unknown) = self.shapes().unknown_of_level(segment, level) {
+                        self.note(unknown);
+                    }
+                    self.read(Variable::Type { level, at });
+                }
+                Free::Derived { .. } => {}
+                _ => return ValueAt::Inexact,
+            }
+        }
+        self.rigid.set(self.rigid.get() + 1);
+        ValueAt::Exact(exact)
+    }
+
     fn written_bound(
         &self,
         variable: Parametric,
@@ -613,11 +662,7 @@ where
     let typed = match expression.guard {
         Some(_) => {
             let body = quoted_body(expression.part).expect("a guard is a quote");
-            let top = Groups {
-                names: &[],
-                bounds: &[],
-                outer: None,
-            };
+            let top = Groups::TOP;
             let elaborator = Elaborator {
                 reader: &reader,
                 types,
@@ -1052,6 +1097,7 @@ fn ranked(
             classes,
             ret,
         )
+        .expect("a scheme's own group is never refused")
         .handle
 }
 
@@ -1096,8 +1142,9 @@ where
 /// The callable `body`'s own group as its body reads it, read off its type `typed`, by group
 /// order: the group's variable `i` is the lexical variable of the name it is, at that name's
 /// shape level — a `FOR ALL` name's, or the type parameter whose slot binds it — each bound over
-/// an encloser's names at its upper end. Empty where the callable's group is empty or the load did
-/// not type it.
+/// an encloser's names at its upper end; a piece variable is that piece of its base's lexical
+/// variable ([`judge::piece_of`](super::judge::piece_of)). Empty where the callable's group is
+/// empty or the load did not type it.
 pub fn own_levels<'graph, 'o, C, X>(
     context: &C,
     tools: Tools<'_, '_, '_, '_, '_, '_, '_, X>,
@@ -1115,11 +1162,12 @@ where
         Static::Rigid { value, .. } => (value.quantifier_map, value.ktype),
         Static::Unknown => return &[],
     };
-    let bounds = match ktype {
-        DeclaredType::Scheme(scheme) => scheme.group(types).bounds,
+    let group = match ktype {
+        DeclaredType::Scheme(scheme) => scheme.group(types),
         // An empty group binds nothing.
-        DeclaredType::Type(_) => &[],
+        DeclaredType::Type(_) => crate::type_lattice::Group::EMPTY,
     };
+    let bounds = group.bounds;
     // Each group variable's name, by group index.
     let mut names = BumpVec::with_capacity_in(bounds.len(), tools.scratch);
     names.resize(bounds.len(), None);
@@ -1129,16 +1177,36 @@ where
         }
     }
     let mut levels = BumpVec::with_capacity_in(bounds.len(), tools.scratch);
-    levels.extend(bounds.iter().zip(names.iter()).map(|(bound, name)| {
-        let name = name.expect("each variable of the group is a name the declaration wrote");
-        let (slot, _) = body
-            .slot(BinderSymbol::Type(name))
-            .expect("a group's name has its slot");
-        let address = Address::Slot(slot);
-        let level = (context.shapes().level(body.segment(), address))
-            .expect("a `FOR ALL` name has its level");
-        types.lexical(level, name, *bound)
-    }));
+    levels.extend(
+        bounds
+            .iter()
+            .zip(names.iter())
+            .enumerate()
+            .map(|(at, (bound, name))| {
+                // A piece reads its base, which no piece is: each is laid below, past every base.
+                if group.piece_of(at).is_some() {
+                    return Parametric::from(KType::NEVER);
+                }
+                let name =
+                    name.expect("each variable of the group is a name the declaration wrote");
+                let (slot, _) = body
+                    .slot(BinderSymbol::Type(name))
+                    .expect("a group's name has its slot");
+                let address = Address::Slot(slot);
+                let level = (context.shapes().level(body.segment(), address))
+                    .expect("a `FOR ALL` name has its level");
+                types.lexical(level, name, *bound)
+            }),
+    );
+    for at in 0..levels.len() {
+        let Some((of, step)) = group.piece_of(at) else {
+            continue;
+        };
+        let Ok(piece) =
+            super::judge::piece_of(context.marks(), types, tools.scratch, levels[of], step);
+        levels[at] =
+            piece.expect("the elaborator mints a piece only where its base's bound has it");
+    }
     collect(lay, levels.iter().copied())
 }
 

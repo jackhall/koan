@@ -22,7 +22,7 @@ mds = sorted(target.glob("*.md")) if target.is_dir() else [target]
 
 # Expression shapes the interpreter does not run yet, each as the pattern that spots it.
 PENDING = [
-    r"\bTYPE\b", r"\bCLOSE\b",
+    r"\bCLOSE\b",
 ]
 pending = re.compile("|".join(PENDING))
 

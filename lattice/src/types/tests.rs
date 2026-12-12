@@ -25,6 +25,7 @@ use bumpstorage::BumpAllocator;
 
 use super::chain::TypeChain;
 use super::handle::{Handle, KType, Parametric, wrap};
+use super::node::Binding;
 use super::shape::DispatchTokenElement;
 use super::tiers::Habitat;
 
@@ -73,7 +74,7 @@ trait RawSchemes {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         params: &[(BinderSymbol, Handle)],
         ret: Handle,
     ) -> (Handle, &'s [usize]);
@@ -85,7 +86,7 @@ trait RawSchemes {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         elements: &[DispatchTokenElement],
         classes: &[u16],
         ret: Handle,
@@ -98,14 +99,15 @@ impl<'run, H: Habitat<'run>> RawSchemes for TypeChain<'run, H> {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         params: &[(BinderSymbol, Handle)],
         ret: Handle,
     ) -> (Handle, &'s [usize]) {
         let params: Vec<(BinderSymbol, Parametric)> =
             params.iter().map(|(name, kt)| (*name, wrap(*kt))).collect();
-        let minted =
-            self.function_scheme(scratch, quantifiers, bounds, binding, &params, wrap(ret));
+        let minted = self
+            .function_scheme(scratch, quantifiers, bounds, binding, &params, wrap(ret))
+            .expect("a group the door admits");
         (minted.handle.raw(), minted.quantifier_map)
     }
 
@@ -114,7 +116,7 @@ impl<'run, H: Habitat<'run>> RawSchemes for TypeChain<'run, H> {
         scratch: BumpAllocator<'s>,
         quantifiers: &[TypeSymbol],
         bounds: &[KType],
-        binding: &[Option<u16>],
+        binding: &[Binding],
         elements: &[DispatchTokenElement],
         classes: &[u16],
         ret: Handle,
@@ -126,15 +128,17 @@ impl<'run, H: Habitat<'run>> RawSchemes for TypeChain<'run, H> {
                 DispatchTokenElement::Slot(slot) => DispatchTokenElement::Slot(wrap(slot)),
             })
             .collect();
-        let minted = self.shape_scheme(
-            scratch,
-            quantifiers,
-            bounds,
-            binding,
-            &elements,
-            classes,
-            wrap(ret),
-        );
+        let minted = self
+            .shape_scheme(
+                scratch,
+                quantifiers,
+                bounds,
+                binding,
+                &elements,
+                classes,
+                wrap(ret),
+            )
+            .expect("a group the door admits");
         (minted.handle.raw(), minted.quantifier_map)
     }
 }

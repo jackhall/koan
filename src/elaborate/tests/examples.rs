@@ -257,6 +257,7 @@ LET negate = UNARY OP #(~) OVER Number -> Number = #(operands)";
                 &[(x, quantified)],
                 quantified,
             )
+            .expect("a group the door admits")
             .handle;
         assert_eq!(
             typed("id"),
@@ -328,6 +329,7 @@ LET negate = UNARY OP #(~) OVER Number -> Number = #(operands)";
                     &[],
                     quantified
                 )
+                .expect("a group the door admits")
                 .handle
         );
         assert_eq!(
@@ -426,6 +428,7 @@ LET negate = UNARY OP #(~) OVER Number -> Number = #(operands)";
                     &[(x, quantified), (ys, types.list(quantified))],
                     quantified
                 )
+                .expect("a group the door admits")
                 .handle
         );
         assert_eq!(

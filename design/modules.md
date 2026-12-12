@@ -134,7 +134,12 @@ A carrier hides the parameter's bound too. Under
 so a module whose `zero` is a string is refused, and nothing more: outside the
 view `m.zero` is opaque, taken by no slot but one naming its carrier and equal
 only to a value sealed under that carrier. Only the view's own functions, behind
-their barriers, see the number it seals.
+their barriers, see the number it seals. A `WITH` pin is held to the bound as
+well, since no module fits `Counter` outside it: the view's carrier is read
+at the bound it was sealed under, so a function over
+`m :(Counter WITH {Carrier = Cr})` and `FOR ALL #[Cr]` takes the view, while
+one over `FOR ALL #{Cr: Number}`, whose body may treat `Cr` as a number, does
+not.
 
 A **path type** names a type member through a module-valued expression:
 `m.Carrier` through a name, `p.Carrier` through a parameter, `(MAKESET ints).Set`
@@ -158,6 +163,44 @@ run. A type member the module binds is read through the module itself:
 `Carrier` at another type. *Fits* reads no member of that name, since a
 signature may leave out members, and a module fitting a narrower signature on
 the way would lose it.
+
+A path through a root declared at a `FOR ALL` name reads through the name's
+bound: it is what the name's binding fits the bound at. Under
+`EXPR FOR ALL #{Outer: Counter} #(WRAP m :Outer)`, `m.Carrier` is the pin
+where the bound pins `Carrier`, the member's type where the bound declares
+`Carrier` a manifest member, and otherwise what `m`'s module fits `Counter`
+at; over a binding that is a union of modules, it is the union of each
+module's. A bound that declares no `Carrier` refuses the load as
+`NoSuchMember`. Where the bound leaves `Carrier` unpinned, the answer depends
+on the binding. In `WRAP`'s body, and in a head nested there, `Outer` is a
+name the run binds, so the path is a
+[derived name](../src/build/README.md#derived-names) (`PathThrough`) each
+binding of `Outer` answers, between `Never` and `Any` at load. In `WRAP`'s
+own head, `-> m.Carrier` is a piece of `Outer`'s solution
+([quantified types](quantified-types.md#what-a-body-may-ask-of-a-for-all-name)).
+This loads and prints `1`:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = ((LET zero = 0))
+EXPR FOR ALL #{Outer: Counter} #(WRAP m :Outer) -> Number = #(
+  LET z :(m.Carrier) = m.zero
+  1
+)
+PRINT (WRAP ints)
+```
+
+A path through a root declared at a meet of signature types, or at a name
+bounded by one, is the one type at which the module fits every part declaring
+the member. A module may fit the meet with no such type: `odd`, whose `zero`
+is `0` and `count` is `"c"`, fits `(Counter WITH {Carrier = Number}) & Tally`,
+each part at its own `Carrier`. So the load takes such a path in a body only
+where every module fitting the meet has the member — one part declares it, the
+parts declaring it fix it alike, by a pin or a manifest member, or each leaves it open under one bound and
+reads it only covariantly — or where the root is a parameter whose own head
+reads the member, which makes a call over a module lacking it no match. Any
+other is refused
+([the elaborator](../src/elaborate/README.md#what-a-type-expression-is)).
 
 ## Declaring a module's type
 

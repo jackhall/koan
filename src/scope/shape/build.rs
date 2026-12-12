@@ -44,8 +44,7 @@
 //! A group mark covers the use it wraps and, when that use tops an operator run, every use the
 //! rewrite built for that operator run — never one in an operand. A code draft that cannot be built is not an
 //! error of the program; its error is kept for the `EVAL` that runs it, and only a `$` mark nothing
-//! binds where the quote is written, or one reading a quantified function anywhere but a call's
-//! head, refuses the program.
+//! binds where the quote is written refuses the program.
 //!
 //! A callable's body written as any part but a quote is walked as an eager part of the statement
 //! declaring the callable. Where it is a lone name traced to a `LET`'s written quote holding no
@@ -88,18 +87,21 @@ use super::super::groups::{self, Claim, Claims, GroupFrame};
 use super::super::keyed::Keyed;
 use super::super::shapes::{Origin, Shapes};
 use super::super::signature::{
-    body_of, declare_family_parameters, declare_parameters, declare_quantifiers, pair_label,
-    quantifier_bounds, quoted_body, signature_run, traced_quote,
+    body_of, callable_head, declare_family_parameters, declare_parameters, declare_quantifiers,
+    pair_label, quantifier_bounds, quoted_body, read_head_reads, signature_run, traced_quote,
 };
-use super::super::spelling::{SpelledRoot, path_spelling, tag_projection};
+use super::super::spelling::{
+    SpelledRoot, path_spelling, tag_projection, type_of_operand, value_chain_root,
+};
 use super::super::tree::Binder as TreeBinder;
 use super::super::typed::Root;
 use super::{
     Arm, Binder, BodyShape, BuiltinIndex, Candidate, CandidateList, CaptureChain, CaptureSlot,
-    CaptureSource, CaptureSpec, Component, ComponentIndex, Coordinate, Guard, Lands, Listed,
-    Mention, MentionClass, Offer, PathId, Position, QuotedPart, Ranking, Registration, Repeated,
-    Scalar, Segment, ShapeError, ShapeKind, Site, Sites, Slot, SpelledPath, SurfacedHead, Target,
-    TopLevel, TypeExpression, Unit, UnitHolds, UnitIndex, UnitWork, Which, follow, resolve_here,
+    CaptureSource, CaptureSpec, Component, ComponentIndex, Coordinate, Guard, HeadReadSlot, Lands,
+    Listed, Mention, MentionClass, Offer, PathId, Position, QuotedPart, Ranking, Registration,
+    Repeated, Scalar, Segment, ShapeError, ShapeKind, Site, Sites, Slot, SpelledPath, SurfacedHead,
+    Target, TopLevel, TypeExpression, Unit, UnitHolds, UnitIndex, UnitWork, Which, follow,
+    resolve_here,
 };
 use crate::parse::{BodyKind, DefinitionKind, Heads, Opens, Reading, Role};
 use std::cell::Cell;
@@ -113,7 +115,7 @@ mod threaded;
 pub(in crate::scope) use locate::{each_part_within, part_within, source_within};
 
 use rewrite::{Built, BuiltKind, chained};
-use surface::{Quantified, Surfaced, SurfacedKey, quantified_value};
+use surface::{Surfaced, SurfacedKey};
 
 /// The names a body binds that no signature writes. The shape builder binds them, and the
 /// elaborator reads an operator's function type over them, so the two cannot disagree.
@@ -455,8 +457,8 @@ fn part_marks<'graph>(
 }
 
 /// What the next part the walk reaches may be beyond what any part may: set right before a call's
-/// head is walked, and taken by the first part there that is not a one-part wrapper. A name bound
-/// to a quantified function is read anywhere else only where [`Quantified`] allows it.
+/// head is walked, and taken by the first part there that is not a one-part wrapper. The load's
+/// walk decides where else a name bound to a quantified function may be read.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Admits {
     #[default]
@@ -569,11 +571,10 @@ struct Over<'graph> {
     at: SourceRef,
 }
 
-/// What a `USING … SCOPE` body takes from its operand beyond its parameters: the names bound to
-/// quantified functions, and each surfaced head under each key it registers at.
+/// What a `USING … SCOPE` body takes from its operand beyond its parameters: each surfaced head
+/// under each key it registers at.
 #[derive(Clone, Copy)]
 struct Surfacing<'e, 'graph> {
-    quantified: &'e [BinderSymbol],
     heads: &'e [SurfacedKey<'graph>],
 }
 
@@ -771,9 +772,6 @@ struct Draft<'graph, 'x> {
     /// Whether this is a `USING … SCOPE` body, whose operand's registrations the builder does not
     /// read: a use under one may select one, so none is refused for want of a candidate.
     surfaced: bool,
-    /// The parameters of a `USING … SCOPE` body bound to quantified functions, each read only at
-    /// the head of a call.
-    quantified: BumpVec<'x, BinderSymbol>,
     /// What this body is to the `MATCH` holding it, when it is an arm.
     arm: Option<Arm<'graph>>,
     /// An arm's: its `MATCH`'s scrutinee, and whether `it` is a value its body received, as that
@@ -952,6 +950,11 @@ struct Builder<'graph, 'x, 'e> {
     /// Where the current draft's own entries in `skip` start; a nested body declares its enclosing
     /// form's type parameters as parameters and reads them as mentions.
     skip_floor: usize,
+    /// Value parameters of the heads enclosing the current walk path: a head read of one,
+    /// `elem.Carrier` or `TYPE OF elem`, is no mention ([`read_head_reads`]).
+    skip_values: BumpVec<'x, ValueSymbol>,
+    /// Where the current draft's own entries in `skip_values` start, as `skip_floor` for `skip`.
+    skip_values_floor: usize,
     /// How many type expressions the walk is inside: a keyworded node there is a type the
     /// elaborator reads, not a use dispatch selects for.
     in_type: u32,
@@ -991,6 +994,8 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             chain: BumpVec::new_in(scratch),
             skip: BumpVec::new_in(scratch),
             skip_floor: 0,
+            skip_values: BumpVec::new_in(scratch),
+            skip_values_floor: 0,
             in_type: 0,
             admits: Admits::Nothing,
             next_segment: Cell::new(0),
@@ -1044,16 +1049,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 nodes[index] = resident(writer, rewritten);
             }
         }
-        // A body whose value is read takes its last statement's: one binding a quantified function
-        // would hand on a value no type solves.
-        if matches!(
-            kind,
-            ShapeKind::Callable | ShapeKind::Block | ShapeKind::Code
-        ) && let Some(last) = nodes.last()
-            && quantified_value(last)
-        {
-            return Err(ShapeError::QuantifiedValue { at: last.source });
-        }
         let parent_statement = self
             .chain
             .last()
@@ -1068,9 +1063,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             &nodes,
         )?;
         draft.signature = entry.signature;
-        if let Some(surfacing) = entry.surfacing {
-            draft.quantified.extend_from_slice(surfacing.quantified);
-        }
         draft.frame = self.frame;
         draft.held = held;
         draft.tail = entry.tail;
@@ -1225,7 +1217,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             deferred: false,
             tail: false,
             surfaced: false,
-            quantified: BumpVec::new_in(scratch),
             arm: None,
             scrutinee: None,
             it_received: false,
@@ -1698,17 +1689,26 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
 
         // A callable's parameters are declared before any part is read, so a type parameter a
         // signature names is never taken for a mention of the enclosing shape. A parameterized
-        // union's declarator declares the parameters its variants' payloads read.
+        // union's declarator declares the parameters its variants' payloads read. A callable's
+        // body declares a hidden type slot for each head read of its parameters.
         let mut parameters = BumpVec::new_in(self.scratch);
         declared_parameters(form, node, &mut parameters);
+        if let Some((signature, ret)) = callable_head(node) {
+            for (parameter, read) in read_head_reads(signature, ret, self.scratch) {
+                let hidden = self.symbols.record_head_read(parameter, read);
+                parameters.push(BinderSymbol::Type(hidden));
+            }
+        }
         let mark = self.skip.len();
         self.skip
             .extend(parameters.iter().filter_map(|name| match name {
                 BinderSymbol::Type(name) => Some(*name),
                 _ => None,
             }));
+        let values = self.skip_head_parameters(&parameters);
         let walked = self.walk_parts(level, statement, node, form, &parameters, state);
         self.skip.truncate(mark);
+        self.skip_values.truncate(values);
         walked
     }
 
@@ -1829,6 +1829,12 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         } else {
             std::mem::take(&mut self.admits)
         };
+        // A head read is read with its head's group, so it is neither a mention nor a path.
+        if let ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node) = part
+            && self.reads_head_parameter(node)
+        {
+            return Ok(());
+        }
         // A path a type spells is recorded by its tokens, so it has its identity and level however
         // far the elaborator reads the type holding it.
         if let ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node) = part
@@ -2094,8 +2100,10 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 BinderSymbol::Type(name) => Some(*name),
                 _ => None,
             }));
+        let values = self.skip_head_parameters(&parameters);
         let walked = self.walk_definition_roles(level, statement, node, form, state);
         self.skip.truncate(mark);
+        self.skip_values.truncate(values);
         walked
     }
 
@@ -2336,7 +2344,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             parameters: &paired,
             signature,
             surfacing: (kind == BodyKind::Surfaced).then_some(Surfacing {
-                quantified: &surfaced.quantified,
                 heads: &surfaced.heads,
             }),
             held,
@@ -2630,18 +2637,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     ) -> Result<Draft<'graph, 'x>, ShapeError<'graph>> {
         let mut marks = BumpVec::new_in(self.scratch);
         code_marks(&self.chain[level].sites, code, &mut marks);
-        // A `$` name reads where the quote is written, so a quantified function read through one
-        // anywhere but a call's head is the program's error. The refusal's site is the code's, so
-        // the mark is matched by where it is written.
-        if let Some(refusal @ ShapeError::QuantifiedRead { at: read, .. }) = refusal
-            && marks.iter().any(|(mark, marked, site)| {
-                matches!(mark, Mark::Written(_))
-                    && matches!(marked, Marked::Name(_))
-                    && self.part_source(level, statement, *site) == read
-            })
-        {
-            return Err(refusal);
-        }
         let mut draft = self.binders(
             ShapeKind::Code,
             None,
@@ -2808,10 +2803,10 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// An `EVAL` of a callable's parameter whose type needs names — or a callable whose body is
     /// written as one — offers each of them to the code it runs: a name resolves here as an eager
     /// read at the statement written at `source` would, recorded as one for the units pass, and is
-    /// `Unbound` when nothing binds it here and `QuantifiedRead` when it is bound to a quantified
-    /// function; a key is listed as a use at the key written there would be, and is `NoCandidate`
-    /// when that lists nothing. A name among `own`, the parameters of a callable whose body the
-    /// code is, is the parameter's, and offered nothing.
+    /// `Unbound` when nothing binds it here; a key is listed as a use at the key written there
+    /// would be, and is `NoCandidate` when that lists nothing. A name among `own`, the parameters
+    /// of a callable whose body the code is, is the parameter's, and offered nothing. The load's
+    /// walk refuses an offered quantified function.
     fn offer(
         &mut self,
         level: usize,
@@ -2838,15 +2833,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             if let Some(name) = entry.as_part().and_then(needed_name) {
                 if own.contains(&name) {
                     continue;
-                }
-                // An offer passes the name's value into the code, which a quantified function's
-                // name never is.
-                if self.quantified(level, name, at, None) != Quantified::No {
-                    return Err(ShapeError::QuantifiedRead {
-                        name,
-                        site: self.site(level, operand),
-                        at: source,
-                    });
                 }
                 let coordinate = match self.builtins.lookup(name) {
                     Some(index) => Coordinate::Builtin(index),
@@ -2966,12 +2952,16 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     fn nested<R>(&mut self, build: impl FnOnce(&mut Self) -> R) -> R {
         let saved = (self.claims, self.frame, self.marking, self.admits);
         let (skip, floor, height) = (self.skip.len(), self.skip_floor, self.chain.len());
+        let (values, values_floor) = (self.skip_values.len(), self.skip_values_floor);
         let in_type = std::mem::replace(&mut self.in_type, 0);
         self.skip_floor = skip;
+        self.skip_values_floor = values;
         let built = build(self);
         (self.claims, self.frame, self.marking, self.admits) = saved;
         self.skip.truncate(skip);
         self.skip_floor = floor;
+        self.skip_values.truncate(values);
+        self.skip_values_floor = values_floor;
         self.chain.truncate(height);
         self.in_type = in_type;
         built
@@ -2990,6 +2980,38 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// Whether `name` is a type parameter of a form enclosing the walk within the current draft.
     fn skips(&self, name: &TypeSymbol) -> bool {
         self.skip[self.skip_floor..].contains(name)
+    }
+
+    /// Whether `node` reads a value parameter of a head enclosing the walk within the current
+    /// draft, as a head read does or one through the parameter's members: a path rooted at it, or
+    /// `TYPE OF` over it or a member chain rooted at it. The elaborator reads it with the head's
+    /// group, so it is no mention.
+    fn reads_head_parameter(&self, node: &KExpression<'graph>) -> bool {
+        let skipped = &self.skip_values[self.skip_values_floor..];
+        if skipped.is_empty() {
+            return false;
+        }
+        if let Some(spelled) = path_spelling(node, self.scratch) {
+            return matches!(
+                spelled.root,
+                SpelledRoot::Name(ExpressionPart::Identifier(root)) if skipped.contains(root)
+            );
+        }
+        type_of_operand(node)
+            .and_then(value_chain_root)
+            .is_some_and(|(root, _)| skipped.contains(&root))
+    }
+
+    /// Push the value parameters among `parameters` onto the head-read skip stack, returning the
+    /// mark to truncate it back to.
+    fn skip_head_parameters(&mut self, parameters: &[BinderSymbol]) -> usize {
+        let mark = self.skip_values.len();
+        self.skip_values
+            .extend(parameters.iter().filter_map(|name| match name {
+                BinderSymbol::Value(name) => Some(*name),
+                _ => None,
+            }));
+        mark
     }
 
     /// Record `part`, written in `statement` of the draft at `level`, as a type expression the load
@@ -3300,8 +3322,8 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     }
 
     /// [`mention`](Self::mention) of a name read through `mark`, which only a quote value's code
-    /// may hold. A name bound to a quantified function is refused unless the read is a call's
-    /// `head`.
+    /// may hold, recording whether the read is a call's `head`: the load's walk decides from the
+    /// binder's type where a quantified function may be read.
     #[allow(clippy::too_many_arguments)]
     fn mention_through(
         &mut self,
@@ -3318,29 +3340,12 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 at: self.part_source(level, statement, self.site(level, part)),
             });
         }
-        let mut class = state.class();
-        let mut at = match class {
+        let class = state.class();
+        let at = match class {
             MentionClass::Eager => Position::statement(statement as usize),
             MentionClass::Deferred => self.chain[level].end(),
         };
         let site = self.site(level, part);
-        if !head {
-            match self.quantified(level, name, at, mark) {
-                Quantified::No => {}
-                // A module member read where it is instantiated needs its value then.
-                Quantified::Member if mark.is_none() => {
-                    class = MentionClass::Eager;
-                    at = Position::statement(statement as usize);
-                }
-                Quantified::Member | Quantified::CallOnly => {
-                    return Err(ShapeError::QuantifiedRead {
-                        name,
-                        site,
-                        at: self.part_source(level, statement, site),
-                    });
-                }
-            }
-        }
         let reader = Reader {
             level,
             statement,
@@ -4187,16 +4192,35 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         }));
         debug_assert_eq!(segment.0, self.next_segment.get());
         self.next_segment.set(segment.0 + 1);
+        let names = Channels::new(
+            collect(writer, draft.values.iter().copied()),
+            collect(writer, draft.types.iter().copied()),
+            collect(writer, draft.registrations.iter().copied()),
+        );
+        // Each head read's hidden slot, which the frame fills from the read's parameter.
+        let mut head_reads = BumpVec::new_in(self.scratch);
+        if let Some((signature, ret)) = draft.form.and_then(callable_head) {
+            head_reads.extend(read_head_reads(signature, ret, self.scratch).iter().map(
+                |(parameter, read)| {
+                    let hidden = TypeSymbol::head_read(*parameter, *read);
+                    let slot = names
+                        .find(BinderSymbol::Type(hidden))
+                        .expect("a callable's body declares each head read's hidden slot");
+                    HeadReadSlot {
+                        slot: Slot(slot as u32),
+                        parameter: *parameter,
+                        read: *read,
+                    }
+                },
+            ));
+        }
         let shape = resident(
             writer,
             BodyShape {
                 kind: draft.kind,
                 segment,
-                names: Channels::new(
-                    collect(writer, draft.values.iter().copied()),
-                    collect(writer, draft.types.iter().copied()),
-                    collect(writer, draft.registrations.iter().copied()),
-                ),
+                names,
+                head_reads: collect(writer, head_reads.iter().copied()),
                 body: draft.body,
                 sites: draft.sites,
                 group_frame: draft.frame,

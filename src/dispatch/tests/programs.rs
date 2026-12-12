@@ -532,12 +532,15 @@ fn a_quantified_function_runs_through_a_call() {
         ),
         "loaded"
     );
+    // A `$` read of a plain `LET` is an instance site inside the code: nothing there fixes `Elt`,
+    // which is the quote's refusal, reported where it is run.
     assert_eq!(
         run(&module(
             "(LET q = #($pick)) (LET keep = [(EVAL q -> Number)])"
         )),
-        "load: <test>:1:83: `pick` is quantified, so it is read only at the head of a call; wrap it \
-         in an unquantified `FN` to pass it"
+        "error: <test>:1:83: nothing fixes `Elt` here: a quantified function is read only at the \
+         head of a call, held by a `LET` whose value its body does not return, or where the type \
+         it is wanted at solves its group"
     );
     assert_eq!(
         run(&module(
@@ -566,22 +569,22 @@ fn a_spelled_quantified_type_refuses_the_load() {
     }
 }
 
-/// A meet over a `FOR ALL` variable or a head parameter refuses the load where it is written: each
-/// call solves the variable, so the meet cannot be taken there. A meet of concrete types still
-/// elaborates.
+/// A meet over a `FOR ALL` variable or a head parameter refuses the load where it is written unless
+/// every operand is a signature type: each call solves the variable, so the meet cannot be taken
+/// there. A meet of concrete types still elaborates.
 #[test]
 fn a_meet_over_a_variable_refuses_the_load() {
     assert_eq!(
         run("EXPR FOR ALL #[Elt] #(PICK x :(Elt & Number)) -> Elt = #(x)"),
-        "load: <test>:1:36: a meet's operands name no `FOR ALL` variable or head parameter"
+        "load: <test>:1:36: a meet over a `FOR ALL` variable or head parameter meets signature types only"
     );
     assert_eq!(
         run("SIG Sg FOR ALL #[Elt] = #[(VAL x :(Elt & Number))]"),
-        "load: <test>:1:40: a meet's operands name no `FOR ALL` variable or head parameter"
+        "load: <test>:1:40: a meet over a `FOR ALL` variable or head parameter meets signature types only"
     );
     assert_eq!(
         run("EXPR FOR ALL #[Elt] #(PICK x :(Number & Elt & Str)) -> Elt = #(x)"),
-        "load: <test>:1:39: a meet's operands name no `FOR ALL` variable or head parameter"
+        "load: <test>:1:39: a meet over a `FOR ALL` variable or head parameter meets signature types only"
     );
     assert_eq!(run("PRINT :(Number & (Number | Str))"), "Number");
 }

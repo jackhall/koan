@@ -314,3 +314,22 @@ fn a_hidden_field_never_shows_again() {
         "[{g = null, h = 1}, {g = 5, h = 2}]\n[{h = 1}, {g = 5, h = 2}]"
     );
 }
+
+/// A parameter whose declared type would show a field its argument hides binds a copy without it,
+/// and the frame keeps that copy: by keyword and by name alike.
+#[test]
+fn a_parameter_showing_a_field_its_argument_hides_keeps_the_copy_it_binds() {
+    let kaa = "EXPR FOR ALL #[Elt Key] #(KAA u :(:{z :Elt} | Key)) -> :(LIST OF Any) = #([u])\n\
+               LET kaa = FN EXPR FOR ALL #[Elt Key] #(KAB u :(:{z :Elt} | Key)) -> \
+               :(LIST OF Any) = #([u])\n";
+    for call in ["KAA p", "kaa {u = p}"] {
+        assert_eq!(
+            run(&format!(
+                "{kaa}LET g = (FN :{{p :{{y :Any}}}} -> :(LIST OF Any) = #({call}))\n\
+                 PRINT (g {{p = {{z = 1, y = \"t\"}}}})"
+            )),
+            "[{y = t, z = null}]",
+            "{call}"
+        );
+    }
+}

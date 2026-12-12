@@ -48,7 +48,8 @@ use crate::parse::{BodyKind, DefinitionKind, Heads, Role};
 use crate::parse::{ExpressionPart, KExpression, KLiteral, KeyElement, Mark, Scope};
 use crate::source::SourceRef;
 use crate::symbols::{
-    BinderSymbol, KeySymbol, KeywordSymbol, Symbol, SymbolInterner, TypeSymbol, ValueSymbol,
+    BinderSymbol, HeadRead, KeySymbol, KeywordSymbol, Symbol, SymbolInterner, TypeSymbol,
+    ValueSymbol,
 };
 use crate::type_lattice::{
     DeclaredGroup, DeclaredType, Interval, KType, Parametric, Scheme, TypeNode, display_name,
@@ -612,6 +613,8 @@ pub struct BodyShape<'graph> {
     segment: Segment,
     /// Each declared name at its slot, beside the position it writes at.
     names: Channels<'graph, Position>,
+    /// A callable body's hidden slots: one per head read of its parameters.
+    head_reads: &'graph [HeadReadSlot],
     /// This body's own statements, rewritten — the run every reader takes them from, and the one
     /// every site this shape records lies inside.
     body: &'graph [KExpression<'graph>],
@@ -695,6 +698,17 @@ pub struct BodyShape<'graph> {
     spelled: &'graph [SpelledPath<'graph>],
     /// Each of those paths' index, by its part's site.
     spelled_at: Keyed<'graph, (Site, u32)>,
+}
+
+/// One **hidden slot** of a callable's body: the type-channel slot holding a head read of one of
+/// its parameters, `elem.Carrier` or `TYPE OF elem`. It takes no argument, and no written name
+/// equals its key ([`TypeSymbol::head_read`]): the frame fills it with `read` applied to the type
+/// it declares `parameter` at that call ([the body runner](../program/README.md#the-body-runner)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadReadSlot {
+    pub slot: Slot,
+    pub parameter: ValueSymbol,
+    pub read: HeadRead,
 }
 
 /// One entry of a `MODULE` or `GROUP` body's `OVER` list: a name, or a registration's key written
@@ -835,6 +849,12 @@ impl<'graph> BodyShape<'graph> {
         self.body
     }
 
+    /// The builtin expression shape of the statement at `index`, read through any parentheses
+    /// around it: `None` for a statement that is no builtin expression shape.
+    pub fn statement_form(&self, index: usize) -> Option<BuiltinShapeId> {
+        (self.body[index].statement_spine().cache().builtin_shape()).map(|shape| shape.id)
+    }
+
     /// Each part and node this body's statements hold, by site.
     pub fn sites(&self) -> &Sites<'graph> {
         &self.sites
@@ -890,6 +910,19 @@ impl<'graph> BodyShape<'graph> {
     pub fn slot(&self, name: BinderSymbol) -> Option<(Slot, Position)> {
         let index = self.names.find(name)?;
         Some((Slot(index as u32), self.names.get(index)))
+    }
+
+    /// A callable body's hidden slots, one per head read of its parameters.
+    pub fn head_reads(&self) -> &'graph [HeadReadSlot] {
+        self.head_reads
+    }
+
+    /// The head read the hidden slot `slot` holds, where `slot` is one.
+    pub fn head_read(&self, slot: Slot) -> Option<HeadReadSlot> {
+        self.head_reads
+            .iter()
+            .find(|held| held.slot == slot)
+            .copied()
     }
 
     /// The slot of the type name `name`, where the shape declares it.
@@ -1369,13 +1402,25 @@ pub enum ShapeError<'graph> {
         at: SourceRef,
     },
     /// A name a keyworded form binds or a `USING … SCOPE` surfaces, bound to a quantified function
-    /// and read at `at` anywhere but the head of a call; or a module's quantified member read
-    /// through `$` or offered by an `EVAL`.
+    /// and read at `at` anywhere but the head of a call. The load's walk raises it, from the
+    /// binder's type.
     QuantifiedRead {
         name: BinderSymbol,
         site: Site,
         at: SourceRef,
     },
+    /// A quantified function spliced, or offered by an `EVAL`, at `at`: either passes its value
+    /// into code, where no instance of it is made. The load's walk raises it, from the binder's
+    /// type.
+    QuantifiedPassed {
+        name: BinderSymbol,
+        site: Site,
+        at: SourceRef,
+    },
+    /// A quantified function read as a value at `at` by a fellow member of its own component: the
+    /// read needs an instance before any of the component's values exists. The load's walk raises
+    /// it; binding everything at load lifts it.
+    FellowInstance { name: BinderSymbol, at: SourceRef },
     /// A component containing an eager mention of one of its own members, found at the statement
     /// of the member declared first: its named members, and the key of each registration in it.
     EagerCycle {
@@ -1675,8 +1720,9 @@ pub enum ShapeError<'graph> {
         binder: ErasingBinder,
         at: SourceRef,
     },
-    /// A callable a slot of which binds a variable, read at `at` anywhere but the head of a call.
-    BindingRead { at: SourceRef },
+    /// A callable a slot of which binds a variable, or whose type reads a piece of a variable it
+    /// solves (`piece`), read at `at` anywhere but the head of a call.
+    BindingRead { at: SourceRef, piece: bool },
     /// A call's argument at `at`, at a slot binding the variable `parameter`, that is not written as
     /// a type: the type it names is computed at run, so no call's type could be read at load.
     ComputedType {
@@ -1749,6 +1795,8 @@ impl ShapeError<'_> {
             | ShapeError::AmbiguousInstance { at, .. }
             | ShapeError::NoInstanceAtCandidates { at, .. }
             | ShapeError::QuantifiedRead { at, .. }
+            | ShapeError::QuantifiedPassed { at, .. }
+            | ShapeError::FellowInstance { at, .. }
             | ShapeError::EagerCycle { at, .. }
             | ShapeError::MarkOutsideQuote { at }
             | ShapeError::Unsupported { at, .. }
@@ -1802,7 +1850,7 @@ impl ShapeError<'_> {
             | ShapeError::Type { at, .. }
             | ShapeError::RepeatedGuard { at, .. }
             | ShapeError::ComputedType { at, .. }
-            | ShapeError::BindingRead { at }
+            | ShapeError::BindingRead { at, .. }
             | ShapeError::Erasing { at, .. }
             | ShapeError::ModuleReturn { at, .. }
             | ShapeError::Grows { at, .. } => *at,
@@ -1919,10 +1967,15 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
             ShapeError::ModuleReturn { binder, .. } => {
                 super::typed::write_module_return(f, *binder)
             }
-            ShapeError::BindingRead { .. } => f.write_str(
+            ShapeError::BindingRead { piece: false, .. } => f.write_str(
                 "a slot of this callable binds a type its call names, so it is read only at the \
                  head of a call; wrap it in an `FN` that writes the type, or pass it in a module \
                  typed by a signature that declares it",
+            ),
+            ShapeError::BindingRead { piece: true, .. } => f.write_str(
+                "this callable's type reads a piece of a type its call solves, so it is read only \
+                 at the head of a call; wrap it in an `FN` that writes the piece, or pass it in a \
+                 module typed by a signature that declares it",
             ),
             ShapeError::ComputedType { parameter, .. } => {
                 let parameter = self.symbols.display(parameter.symbol());
@@ -2036,6 +2089,18 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 f,
                 "`{}` is quantified, so it is read only at the head of a call; wrap it in an \
                  unquantified `FN` to pass it",
+                name(read)
+            ),
+            ShapeError::QuantifiedPassed { name: read, .. } => write!(
+                f,
+                "`{}` is quantified, and a splice or an `EVAL`'s offer passes its value into code, \
+                 where no instance of it is made; wrap it in an unquantified `FN` to pass it",
+                name(read)
+            ),
+            ShapeError::FellowInstance { name: read, .. } => write!(
+                f,
+                "`{}` is generic, and a binding in the same cycle reads it as a value before any \
+                 instance of it exists; call it inside a `FN` that writes its types instead",
                 name(read)
             ),
             ShapeError::EagerCycle {

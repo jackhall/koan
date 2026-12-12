@@ -29,8 +29,8 @@ gives.
 
 A parameter and return type of a callable are eager mentions of the enclosing
 shape, so a signature is read through the enclosing shape's reader: at load, the
-shape the callable is written in. A mention of one of the head's own
-parameters is the one exception ([below](#a-head-reading-its-parameters)).
+shape the callable is written in. A read of one of the head's own parameters
+is the one exception, and no mention ([below](#a-head-reading-its-parameters)).
 
 A type expression elaborates to a
 [parametric type](../../lattice/src/types/identity.md#typed-handles): a `FOR ALL` name
@@ -39,7 +39,9 @@ name at load as its lexical variable. A quantified callable's type is a
 `Scheme`, and only a signature member's whole type may be one. Where a spelling
 reads an operand concrete — an application's head, a `NEEDING` kind, a
 `WITH`'s signature — an operand naming a `FOR ALL` variable or a head parameter
-is unsupported, and a projection's owner naming one declares no member. A
+is unsupported, and a projection's owner naming one declares no member, save a
+field projection of a head's own `FOR ALL` name whose bound guarantees the
+field, which is a [piece variable](#a-head-reading-its-parameters). A
 run-bound name there is licensed by its bound
 ([below](#the-type-channel-at-load)): a field projection off one is the
 lattice's projection, and every other such spelling is refused.
@@ -58,11 +60,15 @@ registry's own doors:
   already rewrote it into, so nothing here walks a union part by part;
 - `Left & Right` is the [meet](../../lattice/src/types/relations.md#the-relations) of its
   two members, and `& [Left Right …]` its chained form — a meet that comes out
-  `Never` is a type like any other. The meet relates concrete types, so an
-  operand naming a `FOR ALL` variable or a signature's head parameter is
-  refused as `MeetOverVariable`, located at the `&`: under
+  `Never` is a type like any other. The meet relates concrete types, so where
+  an operand names a `FOR ALL` variable or a signature's head parameter and
+  some operand is no signature type, the meet is refused as
+  `MeetOverVariable`, located at the `&`: under
   `EXPR FOR ALL #[Elt] #(PICK x :(Elt & Number)) -> Elt`, each call solves
-  `Elt`, so no meet can be taken where the program loads;
+  `Elt`, so no meet can be taken where the program loads. A meet of signature
+  types is a set of applications compared by their pins' handles, so
+  `(Counter WITH {Carrier = Elt}) & Tally` stays symbolic, built whole through
+  the lattice's signature meet;
 - `:{x :Elem, …}` is the record type of its fields in written order;
 - `FN :{x :Elem, …} -> Ret` is the function type over the schema's fields and
   the return, and `EXPR #(head) -> Ret` the expression shape over the keywords
@@ -100,22 +106,58 @@ registry's own doors:
   parameter, the path is what the module *fits* that type at, as the view door
   fits it: `p.Carrier` under `p :Mapper` is the type a plain module's members
   realize, whatever type member of that name it binds, and under
-  `p :(Mapper WITH {Carrier = Number})` it is `Number`, the pin. Any other path
-  reads the module's own member. A member read is a path by its tokens
+  `p :(Mapper WITH {Carrier = Number})` it is `Number`, the pin. Where the root
+  is declared at a `FOR ALL` name, the path reads through the name's bound:
+  where the bound names the label a head parameter, what the module fits the
+  bound at, which is the pin where the bound pins it; where the bound declares
+  the label a manifest member, the module's own member, which every binding
+  has; and over a binding that is a union of modules, the union of each
+  module's. So `LET z :(m.Carrier) = m.zero` under `m :Outer` and
+  `Outer: Counter` reads the `Carrier` the module bound to `Outer` fits
+  `Counter` at. Where that declared type or bound is a meet of signature types
+  some part of which names the label a head parameter, the path is the meet's
+  one member: the type at which the module fits every part declaring the
+  label. A module fitting the meet may have no such type, so the load admits
+  the path only where every module has one — one part declares the label, the
+  parts declaring it fix it at one type, each a pin or a manifest member
+  closed under its part's pins, or each leaves it open under one bound and
+  reads it only covariantly. A manifest member is the module's own member,
+  which *fits* checks for equality, so a closed one fixes the label for a
+  manifest member over an open head parameter beside it: where `Fixed`
+  declares `Carrier` as `Number` and `Boxed` as its own open `Inner`, a body
+  path through `(Counter WITH {Carrier = Number}) & Fixed & Boxed` is
+  `Number`. The lattice's
+  [`meet_member`](../../lattice/src/types/typed.rs) classifies the meet off
+  its parts, for this path and the [head read](#a-head-reading-its-parameters)
+  alike. Parts fixing it apart refuse the path as
+  `MemberDisagrees`, and any other meet as `MemberUnsure`, unless the root is a
+  parameter whose own head reads that member, which makes a call whose module
+  lacks it no match. Any other path
+  reads the module's own member. In a head, a path rooted at one of the head's
+  own parameters is a [head read](#a-head-reading-its-parameters). A member
+  read is a path by its tokens
   ([`path_spelling`](../scope/spelling.rs)) and its root name's mention, never
   by what the root holds. At load a path is a
   [path variable](#the-type-channel-at-load). A path that reads no type is
-  `NoSuchMember`;
+  `NoSuchMember`, a path through a `FOR ALL` name whose bound declares the
+  label neither a head parameter nor a manifest member among them;
 - `TYPE OF x` is the type the value `x` carries, its operand a value name or
   a chain of member reads rooted at one, never a call. Over a parameter of the
-  head it is written in it is that head's hidden variable or declared type
-  ([below](#a-head-reading-its-parameters)); over any other operand it is the
-  operand's static type where the load knows it exactly — closed, or rigid
-  where it names a type a run binds — so under `MODULE int_order = …`,
-  `m :(TYPE OF int_order)` admits what fits `int_order`'s signature. A module
-  binder the load does not know exactly leaves it unknown, to the layer that
-  binds the module; any other operand the load does not know exactly refuses
-  as `InexactOperand`, `TYPE OF x` over a body's parameter `x :Elt` among them;
+  head it is written in it is a [head read](#a-head-reading-its-parameters),
+  elaborated with that head's group. Over any other operand, an eager mention of
+  the shape holding the type, it is the static type the walk fixed for the
+  operand, where the load knows it exactly — closed, or rigid where it names a
+  type a run binds — so under `MODULE int_order = …`,
+  `m :(TYPE OF int_order)` admits what fits `int_order`'s signature. An operand
+  holding a quantified function refuses as `Quantified`, since its type is a
+  scheme. A module binder the load does not know exactly, such as a module
+  parameter of the enclosing body, reads as the
+  [derived name](../build/README.md#derived-names) of the type its module
+  carries, which each binding of the binder answers: a body of
+  `EXPR #(KEEP m :Counter) -> Number` reads `LET n :(TYPE OF m) = m` then
+  `n.zero`. Any other operand the load does not know exactly refuses as
+  `InexactOperand`, naming the operand, `TYPE OF x` over a body's parameter
+  `x :Elt` among them, since no variable is read as its bound;
 - `Pair {Key = Number}` is a declared type constructor applied to its arguments
   by the parameter names the family declares — every parameter named once and no
   name it does not declare — and `Number -> Wrap` is the same application spelled
@@ -185,10 +227,12 @@ over the same body without the registration.
 A function type numbers its group by
 [first occurrence](../../lattice/src/types/relations.md#quantified-binders), which may
 differ from the order the group was written in, so `callable_type` hands back a
-**quantifier map** beside the handle: each `FOR ALL` name the declaration wrote,
-and each [hidden variable](#a-head-reading-its-parameters) its head's
-parameter reads introduce, paired with its index in the group. The group keeps every name, so the map is a
-permutation and a call solves each name. The knot stores the map and the
+**quantifier map** beside the handle: each `FOR ALL` name the declaration wrote
+paired with its index in the group. The group keeps every name, so a call
+solves each name. A hidden or piece variable
+([below](#a-head-reading-its-parameters)) is no name and has no entry: a
+frame fills a head read's hidden slot by its read, never from a solution, and
+the body reads a piece through its base. The knot stores the map and the
 registered shape with the function, and a call reads each type parameter's
 solution through the map.
 
@@ -215,35 +259,155 @@ type is its signature, below.
 
 In the head of an `EXPR` definition or a `FN`, and in a `:(EXPR …)` or
 `:(FN …)` type, a slot's or the return's type may read any parameter of that
-head; an operator's head reads none. Each read below is a
-**hidden variable** of the head's own `FOR ALL` group, which a call solves like
-any other, the priority classes saying which slot solves it:
+head; an operator's head reads none. A **head read** is a member read,
+`elem.Carrier`, or `TYPE OF elem`, and `elem` is its parameter. A head read is
+no mention of the enclosing shape: the shape gives each distinct read one
+**hidden slot** in the callable's body, a type-channel slot that takes no
+argument, keyed by a `TypeSymbol` minted from a digest of the tagged parameter
+and read, as a registration's key is, so no written name equals it
+([visibility](../scope/README.md#visibility)). Two reads of one spelling share
+it, and its display text is the read as written.
 
-- `elem.Carrier`, where `elem`'s declared type leaves the head parameter
-  `Carrier` unpinned, is a hidden variable bounded by `Any`, and `elem`'s
-  declared type becomes that type pinning `Carrier` to it. So
+What a read is follows its parameter's declared type, which is elaborated
+first. `elem.Carrier` is, by that type:
+
+- **the pin**, where it pins `Carrier`: under
+  `LET NumCounter = (Counter WITH {Carrier = Number})`, `elem.Carrier` over
+  `elem :NumCounter` is `Number`;
+- **that member's type**, where it declares `Carrier` a manifest member;
+- a **hidden variable** of the head's own `FOR ALL` group, where it leaves
+  `Carrier` an unpinned head parameter. The variable is bounded by `Any`
+  whatever the signature bounds `Carrier` by, since a view's carrier lies
+  under `Any` alone, and `elem`'s declared type becomes that type with
+  `Carrier` pinned to the variable, beside any pins it writes. The solve still
+  keeps the pin within `Carrier`'s bound
+  ([pins](../../lattice/src/types/solving.md#a-pin-over-a-variable)), so a call
+  whose other slots would solve it past the bound is no match. A call solves
+  the variable like any other, the priority classes saying which slot solves
+  it. So
   `EXPR #(ECHO elem :Counter) -> elem.Carrier` is
   `EXPR FOR ALL #[Carrier] #(ECHO elem :(Counter WITH {Carrier = Carrier})) -> Carrier`,
-  each call solving the variable to what the module passed fits `Counter` at.
-  The bound is `Any` whatever `Counter` bounds `Carrier` by, since a view's
-  carrier lies under `Any` alone. Where the declared type pins the label, the
-  read is the pin; where it declares the label a manifest member, that
-  member's type; otherwise it is `NoSuchMember`. A longer chain,
-  `elem.inner.Carrier`, refuses as `ParameterChain`.
-- `TYPE OF elem`, where `elem`'s declared type is closed, is a hidden variable
-  bounded by it, and `elem`'s declared type becomes that variable, so
-  `-> :(TYPE OF elem)` returns a value of the argument's own type. Where the
-  declared type is not closed — it names a `FOR ALL` name, holds one, or reads
-  another parameter — `TYPE OF elem` is that declared type.
+  each call solving the variable to what the module passed fits `Counter` at;
+- where it is a meet of signature types, **the meet's one member**: the pin
+  or manifest member's type at which the parts fixing `Carrier` fix it, those
+  agreeing, and otherwise a hidden variable as above. Every part leaving
+  `Carrier` open is pinned at that type, so a call whose module fits the parts
+  at no one `Carrier` is no match. A manifest member over a head parameter its
+  part leaves open is the module's own member, so a closed manifest member
+  beside it fixes it: `elem.Carrier` over `elem :(Fixed & Boxed)`, with
+  `Fixed` and `Boxed` as in [a path](#what-a-type-expression-is), is
+  `Number`. Parts fixing it apart refuse the read as `MemberDisagrees`, and
+  a manifest member over an open head parameter that no closed manifest member
+  fixes is `Unsupported`, whatever a pin beside it says;
+- where it is the head's own `FOR ALL` name, as in `m :Outer`, **read through
+  the name's bound**, as a [path](#what-a-type-expression-is) through such a
+  root is: the pin where the bound pins `Carrier`, the member's type where it
+  declares `Carrier` a manifest member, and otherwise a **piece variable** of
+  the head's group, the `Carrier` that `Outer`'s solution fits the bound at;
+- where it is an encloser's `FOR ALL` name, which a run binds, the
+  [derived name](../build/README.md#derived-names) `(MEMBER Carrier OF Outer)`,
+  which reads the path through the name's bound at each binding and lies
+  between `Never` and `Any` at load.
 
-A parameter whose type reads itself, directly or through other parameters,
-refuses as `ParameterCycle`. A hidden variable is never found by name — a
-`Carrier` written in the body names whatever it names outside — and its name is
-render-only: the label, or the parameter's name capitalized (`Elem`), with the
-smallest free integer suffix where the group already holds that name
-(`Carrier2`). A head with a hidden variable is quantified, so a `FN` reading its
-parameters is a quantified function, and a function type reading its own
-parameters inside another type is refused as `Quantified`.
+A declared type, or a bound, with no `Carrier` refuses the read as
+`NoSuchMember`. Over an encloser's name the read adds no variable, so the
+nested head below is not quantified, and the program prints `0`:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = ((LET zero = 0))
+EXPR FOR ALL #{Outer: Counter} #(WRAP m :Outer) -> Number = #(
+  EXPR #(INNER elem :Outer) -> elem.Carrier = #(elem.zero)
+  INNER m
+)
+PRINT (WRAP ints)
+```
+
+`TYPE OF elem` is a hidden variable bounded by `elem`'s declared type where
+that type is closed, and `elem`'s declared type becomes the variable, so
+`-> :(TYPE OF elem)` returns a value of the argument's own type. Where the
+declared type is not closed — a `FOR ALL` name of the head or of an encloser,
+spelled through an alias or not, a type holding one, or one reading another
+parameter — `TYPE OF elem` is that declared type.
+
+**Pieces.** A piece variable's binding is a piece of another variable of the
+group, its **base**: the member `Carrier` its base's solution fits the base's
+bound at, or a field of that solution. The scheme records the binding as part
+of its identity
+([the node vocabulary](../../lattice/src/types/vocabulary.md#the-node-vocabulary)).
+A field projection of the head's own `FOR ALL` name, `Elt.size`, is a piece
+variable where the name's bound guarantees the field; a piece of a piece,
+`Elt.inner.size`, is `Unsupported`, and so is a piece read inside a function
+type the head declares, `f :(FN :{} -> :(Elt.size))`, whatever that type's
+parameters: a head reads a piece at a slot or its return alone. No priority class solves a piece: a call
+pins it to the piece of its base's solution once the class fixing the base
+fixes it, and admits each slot typed at it then, or in the slot's own class
+where that comes later. So a slot typed at a piece alone may be written
+before the slot typed at its base, and a call admits as it does with the
+base's slot written first
+([a piece of another variable](../../lattice/src/types/solving.md#a-piece-of-another-variable)).
+This prints `5`:
+
+```koan
+EXPR FOR ALL #{Elt: :{size :Number}} #(SIZE n :(Elt.size) OF x :Elt) -> Number = #(n)
+PRINT (SIZE 5 OF {size = 1, width = 2})
+```
+
+An argument that does not fit the pinned piece is a non-match, and the call
+falls through to the next overload.
+
+**In the body** a hidden variable is the lexical variable of its hidden slot,
+and a piece variable is the piece of its base's lexical variable: the
+[projection](../../lattice/src/types/vocabulary.md#the-node-vocabulary)
+`(FIELD size OF Elt)`, or the derived name `(MEMBER Carrier OF Outer)`. So
+under `-> m.Carrier` the body `#(m.zero)`'s result, `(VALUE zero OF Outer)`,
+is checked against `(MEMBER Carrier OF Outer)` at each binding. This prints
+`0`, and `LET n :Number` loads, since `ints`'s type is exact and the call pins
+the piece at load:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = ((LET zero = 0))
+EXPR FOR ALL #{Outer: Counter} #(WRAP m :Outer) -> m.Carrier = #(m.zero)
+LET n :Number = (WRAP ints)
+PRINT n
+```
+
+**One rule fills every hidden slot.** At each call the frame fills a hidden
+slot with its read applied to its parameter's declared type at that call —
+`TYPE OF elem` with the type it retyped `elem` to, `elem.Carrier` with the
+member that type declares, or, over a `FOR ALL` name, what its module fits
+the name's bound at — and never reads the call's solution for it
+([the body runner](../program/README.md#the-body-runner)). Where the read is a
+variable, that is the call's solution for it, and a pin, a manifest member's
+type, a derived name or a declared type is filled the same way.
+
+**Order and refusals.** Each parameter's declared type is elaborated before
+any read of it, so a read of a parameter whose type is still being elaborated,
+as under `#(BOTH a :(TYPE OF b) AND b :(TYPE OF a))`, refuses as
+`ParameterCycle`, naming that parameter. A read through a member of the
+parameter, `elem.inner.Carrier` or `TYPE OF elem.inner`, refuses as
+`ParameterChain`.
+
+**Names.** A hidden variable is never found by name — a `Carrier` written in
+the body names whatever it names outside — and its name is render-only: the
+label, or the parameter's name capitalized (`Elem`), with the smallest free
+integer suffix where the group already holds that name (`Carrier2`). A piece
+variable is listed under no `FOR ALL` and renders as its piece over its base's
+name, `(FIELD size OF Elt)` or `(MEMBER Carrier OF Outer)`. Every message shows
+a read as written in the head, `elem.Carrier` or `TYPE OF elem`.
+
+**Quantified by its type.** A callable is quantified where its load-time type
+is a scheme. A hidden or piece variable makes its head one; a pin, a manifest
+member's type, a derived name or a declared type does not. So
+`LET fixed = FN EXPR #(FIXED elem :NumCounter) -> elem.Carrier = #(elem.zero)`
+binds no quantified function, and a list may hold it: `[fixed]` loads. A `FN`
+whose reads make it a scheme is a quantified function
+([quantified types](../../design/quantified-types.md#where-a-quantified-function-is-instantiated)),
+a function type whose reads make it one is refused inside another type as
+`Quantified`, and a scheme with a piece variable is read only at the head of a
+call, as one with a variable a slot binds is
+([limits](../../design/quantified-types.md#limits)).
 
 **A `:Type` parameter the head's types read.** A slot's or the return's type
 may name a `:Type` parameter of its own head:
@@ -264,8 +428,9 @@ by name or through a signature that declares the callable. So
 `TWICE #(1 + 2) AS Number` is a `Number` at load. In the body, `Ty` is the
 group's variable, a [lexical variable](#the-type-channel-at-load) as every
 `FOR ALL` name is, and a frame binds it once, to the type value the call
-passed. The head is quantified by its syntax, as a `FOR ALL` makes one, so the
-callable is read only at the head of a call
+passed. The head is quantified by its type, as a `FOR ALL` makes one: its
+load-time type is a scheme. No wanted type fixes a variable a slot binds, so
+the callable is read only at the head of a call
 ([quantified types](../../design/quantified-types.md#a-for-all-lives-on-a-declaration)),
 and a function type naming its own `:Type` parameter is admitted only where
 `:(FN FOR ALL …)` is. This is how a callable generic over its result is
@@ -536,13 +701,16 @@ fact rests in the unit record. A load-time type is one of three:
   key's list holds answers each call: the run reads the value.
 
 **What a run binds.** A type-channel slot whose value only a run supplies: a
-callable's `FOR ALL` parameter, a `:Type` parameter, a name
+callable's `FOR ALL` parameter, a `:Type` parameter, a head read's hidden slot
+([above](#a-head-reading-its-parameters)), a name
 [`USING … SCOPE`](../scope/README.md#names-that-arrive-at-run-time) surfaces, and
 a quote's hole, `\` mark or `$` name whose source is not closed. The load-time
 reader answers each with a **lexical
 variable**, a [rigid node](../../lattice/src/types/vocabulary.md#the-node-vocabulary) of its
 own: positional by its **level**, named as the name is, and lying between
-`Never` and its bound where it is a `FOR ALL` name and `Any` otherwise. A
+`Never` and its bound where it is a `FOR ALL` name or a hidden slot — a
+`TYPE OF elem` over `elem :{size :Number}` lies under `{size :Number}`, so the
+body reads `elem.size` — and `Any` otherwise. A
 level is a text fact: the shape numbers every type-name slot of every body
 along the lexical chain ([`Shapes::level`](../scope/README.md#load-time-types)),
 a closed type binder included, which keeps a level it never uses — the names
@@ -576,7 +744,9 @@ declared return like with like. Every `FOR ALL` name is such a variable, a name
 only the return reads included: under
 `EXPR FOR ALL #[Elt] #(KIND x :Elt) -> Type = #(Elt)` the body reads `Elt` as
 rigid, and each call binds it. A `:Type` parameter the head's types read is
-one of these names ([a head reading its parameters](#a-head-reading-its-parameters)).
+one of these names. A hidden variable is the lexical variable of its hidden
+slot, and a piece variable the piece of its base's lexical variable
+([a head reading its parameters](#a-head-reading-its-parameters)).
 
 **Paths.** A [path](#what-a-type-expression-is) is typed as a **path
 variable**: the variable of its class, a lattice variable of its own kind named
@@ -588,7 +758,12 @@ spellings of one path share it, and the shape numbers each spelled identity at
 a level past every name level of its chain, in first-spelling order
 ([path spellings](../scope/README.md#load-time-types)). Where the root's
 declared type names the label a head parameter, the entry records that
-application, read off a parameter's type or an annotated binder's. Dispatch's
+application, read off a parameter's type or an annotated binder's
+([`declared_through`](paths.rs)). A root declared at a `FOR ALL` name is read
+through the name's bound: the entry records the bound where it names the label
+a head parameter, and nothing where it declares the label a manifest member,
+which the module's own member answers at every binding; a bound declaring
+neither refuses the path as `NoSuchMember`. Dispatch's
 [walk](../dispatch/README.md#paths) resolves every path a unit spells, before
 the unit's declarations, to a closed type or a class off the module's content
 tree, and the reader reads each through that resolution: closed as it is, and
@@ -598,7 +773,10 @@ entry point with a request (`Stop::Unresolved`): the walk resolves the path and
 types the fact again. A path variable
 is closed by its root's binding: a module binder's binding is written into the
 variables of the classes its paths read
-([module substitution](../build/README.md#derived-names)). A **type binder over
+([module substitution](../build/README.md#derived-names)), each through
+[`path_binding`](paths.rs), the one door the run reads a path through too,
+which over a binding that is a union of modules gives the union of each
+module's answer. A **type binder over
 a path** reads through the path's resolution in `Declaring` mode: closed where
 the resolution is closed, and its class's variable otherwise.
 
@@ -752,7 +930,10 @@ never a guess:
 - `NotAType` — a type name bound to something other than a type value;
 - `NoSuchMember` — a projection naming a union tag or record field its owner
   does not declare, or off an owner with neither — `Number.z`, or a ring of
-  newtypes with no record type under it;
+  newtypes with no record type under it — and a head read or a path whose
+  parameter's declared type, or the bound of the `FOR ALL` name its root is
+  declared at, declares no type member of its label: `m.Carrier` under
+  `m :Outer` and `Outer: Module`;
 - `Unlicensed` — a spelling over a run-bound name its bound does not license
   ([what a bound licenses](#the-type-channel-at-load)): a field projection the
   bound does not guarantee, a variant read, or an application, a `WITH`, a
@@ -763,9 +944,23 @@ never a guess:
   scheme or a `SIG`'s own group, that names a run-bound name;
 - `Quantified` — a quantified function type or expression shape written
   anywhere but as the whole type of a signature's `VAL` member or a signature's
-  keyworded head;
+  keyworded head, and a `TYPE OF` whose operand holds a quantified function;
 - `MeetOverVariable` — a meet one of whose operands names a `FOR ALL` variable
-  or a signature's head parameter;
+  or a signature's head parameter, and another of which is no signature type;
+- `MemberDisagrees` — a head read or a path through a meet whose parts fix
+  its label, by a pin or a manifest member closed under its part's pins, at
+  different types, so no module has one such member. It names the meet;
+- `MemberUnsure` — a path a body reads through a meet that a module fitting it
+  may give no one member of its label: a part fixing the label beside a part
+  leaving it open, open parts under different bounds or one reading it other
+  than covariantly, or a manifest member over a head parameter its part leaves
+  open beside a pin or a part leaving the label open, with no closed manifest
+  member fixing it ([a path](#what-a-type-expression-is)). It names the meet;
+- `PinOutsideBound` — a closed `WITH` pin outside the bound of the head
+  parameter it pins, a view's carrier read at the bound it was sealed under,
+  so no module fits the application: `Counter WITH {Carrier = (Number | Str)}`
+  under `Counter FOR ALL #{Carrier: Number}`. It names the parameter, the pin
+  and the bound;
 - `CycleWithoutNominal` — a type declaration that names itself through
   signatures and aliases alone ([above](#one-window-per-component)), at the
   member the door refuses. It names that member;
@@ -773,15 +968,17 @@ never a guess:
   group holds 64 or more names, or with 64 or more parameters or slots: a call's
   stored solve names each slot and pinned variable by a bit
   ([static types](../dispatch/README.md#static-types));
-- `ParameterChain` — a head's type reading a type member of its parameter
-  through another member, `elem.inner.Carrier`;
+- `ParameterChain` — a head's type reading its parameter through one of the
+  parameter's members, `elem.inner.Carrier` or `TYPE OF elem.inner`. It names
+  the read as written;
 - `ParameterCycle` — a parameter whose type reads itself through its head's
   parameters, `a :(TYPE OF b)` beside `b :(TYPE OF a)`. It names the parameter;
 - `InexactOperand` — a `TYPE OF` over a value that is no parameter of its head
   and whose static type the load knows neither exactly nor as a module
   binder's. It names the operand;
 - `Unsupported` — any other spelling: a `_` field, a `TYPE OF` operand that is
-  no name or member chain rooted at one, an outer quantifier read
+  no name or member chain rooted at one, a piece of a piece of a head's own
+  `FOR ALL` name, `Elt.inner.size`, an outer quantifier read
   under a nested group, a head that is a run-bound name, an application whose
   arguments are not exactly the
   parameters its constructor declares, a `WITH` over anything but a declared
@@ -882,9 +1079,6 @@ every fact through its `TypeContext`.
 
 ## Open work
 
-- [A head reading its parameters' types](../../roadmap/types/head-parameter-reads.md)
-  — [a head reading its parameters](#a-head-reading-its-parameters), `TYPE OF`,
-  and the `ParameterChain`, `ParameterCycle` and `InexactOperand` refusals.
 - [Families as parameters](../../roadmap/features/families-as-parameters.md) —
   higher-kinded head parameters, and a constructor application leaving a
   parameter unpinned.
@@ -892,5 +1086,6 @@ every fact through its `TypeContext`.
   — a `FOR ALL` bound inside a type naming a run-bound name, which
   `BoundOverRunBound` refuses.
 - [Unplanned work](../../roadmap/types/README.md#unplanned-work) — a
-  family's variance, which no declaration states, and a head projecting a
-  `FOR ALL` name.
+  family's variance, which no declaration states; a scheme with a variable a
+  slot binds or a piece variable, read only at the head of a call; and a
+  generic callable inside another type, which `Quantified` refuses.

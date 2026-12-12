@@ -14,7 +14,7 @@ use bumpstorage::{BumpAllocator, BumpVec};
 
 use super::chain::TypeChain;
 use super::handle::{Handle, KType, Naming, Parametric, Scheme, TypeHandle};
-use super::node::{Group, TypeNode};
+use super::node::{Binding, Group, TypeNode};
 use super::run::Elements;
 use super::stored::Linked;
 use super::tiers::Habitat;
@@ -139,8 +139,8 @@ pub(super) fn map_slots<'s, 'run, H: Copy>(
 pub(super) struct Shape<'run> {
     pub(super) quantifiers: &'run [TypeSymbol],
     pub(super) bounds: &'run [KType],
-    /// Each variable's binding slot, in group order ([`Group::binding`]).
-    pub(super) binding: &'run [Option<u16>],
+    /// Each variable's binding, in group order ([`Group::binding`]).
+    pub(super) binding: &'run [Binding],
     pub(super) elements: Elements<'run, Linked<'run>>,
     pub(super) classes: Classes<'run>,
     pub(super) ret: Linked<'run>,
