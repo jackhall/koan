@@ -109,7 +109,9 @@ members alone, so a written `:(rr.c.Carrier)` faults at run with
 
 ## Dependencies
 
-**Requires:** none — the building and arm tree nodes it reads past are laid.
+**Requires:**
+
+- [What the load decided of a binder](binder-facts.md) — the fact a new way of tracing a module writes.
 
 **Unblocks:**
 

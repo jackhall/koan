@@ -87,7 +87,9 @@ It faults alike with the view held by a `LET`, and over a view of a view.
 
 ## Dependencies
 
-**Requires:** none — the tree term the view tree node joins is laid.
+**Requires:**
+
+- [What the load decided of a binder](binder-facts.md) — the fact a new way of tracing a module writes.
 
 **Unblocks:**
 

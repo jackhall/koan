@@ -317,7 +317,7 @@ released with that branch.
 - [What the agent tier keeps](../roadmap/one-build/agent-tier-keeps.md) — the
   warm tier for the types a frame closes over load content, and a type closed
   over run content kept across hops.
-- [An opaque view nested in a module, laid at load](../roadmap/one-build/opaque-views-nested-at-load.md)
+- [An opaque view nested in a module, laid at load](../roadmap/module-tracing/opaque-views-nested-at-load.md)
   — a closed tree whose slot holds an opaque view, which the run views today.
 - [Presizing a branch](../roadmap/performance/branch-presizing.md) — a branch
   laid at a predicted size.

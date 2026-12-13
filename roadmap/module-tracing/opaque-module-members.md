@@ -80,6 +80,8 @@ EXPR #(DOUBLE n :Number) -> Number = #(n)
 
 ## Dependencies
 
-**Requires:** none.
+**Requires:**
+
+- [What the load decided of a binder](binder-facts.md) — the fact a new way of tracing a module writes.
 
 **Unblocks:** none — a leaf.

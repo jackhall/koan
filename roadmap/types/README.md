@@ -26,7 +26,6 @@ hand.
 
 - [What a `FOR ALL` group states of its names](group-constraints.md)
 - [A nested projection](nested-projection.md)
-- [An opaque value a module holds](opaque-module-members.md)
 - [A scheme inside a type over an encloser's names](schemes-inside-types.md)
 - [Types held in record values](types-in-records.md)
 

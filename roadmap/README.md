@@ -15,6 +15,7 @@ share design constraints and ship together. Each has a README naming what the pr
 buys the language and listing its ready-to-start items. The projects are
 [features/](features/README.md), what the language can say and do;
 [one-build/](one-build/README.md), what the load decides, laid once and written out;
+[module-tracing/](module-tracing/README.md), how far the load follows a module;
 [types/](types/README.md), what a type can say and what type a value has; and
 [performance/](performance/README.md), what a program pays at the size its data sets.
 
@@ -37,23 +38,22 @@ subdirectory's README carries its own slice.
 - [Dict defaults](features/dict-defaults.md)
 - [Families as parameters](features/families-as-parameters.md)
 - [Yielding iterators](features/yielding-iterators.md)
+- [What the load decided of a binder](module-tracing/binder-facts.md)
+- [Reads that gather](module-tracing/gathering-read-doors.md)
+- [One layout per site rule](module-tracing/site-question-layouts.md)
+- [An unfilled typing that writes nothing](module-tracing/unfilled-typing-writes.md)
+- [The walk's indices, phases and sentinels as types](module-tracing/walk-vocabulary.md)
 - [A program owns its source](one-build/a-program-owns-its-source.md)
 - [What the agent tier keeps](one-build/agent-tier-keeps.md)
-- [A callee read by a member path or a call's result](one-build/callees-read-by-path.md)
 - [An `EVAL` types its code before it runs](one-build/eval-typed-at-entry.md)
 - [An exhaustive check](one-build/exhaustive-check.md)
-- [A module read out of a nominal parameter](one-build/nominal-parameters-traced.md)
-- [An opaque view nested in a module, laid at load](one-build/opaque-views-nested-at-load.md)
 - [A refused program stays loaded](one-build/refused-programs-stay-loaded.md)
 - [The run reads site answers](one-build/run-reads-site-answers.md)
 - [A small union split where it is bound](one-build/small-unions-split.md)
-- [A module passed through a member of a view or of a body that captures](one-build/view-members-traced.md)
-- [A module passed through a view](one-build/views-traced.md)
 - [Recursion over run-time types](performance/recursion-over-run-time-types.md)
 - [Placing a verdict without probing](performance/verdict-placement.md)
 - [What a `FOR ALL` group states of its names](types/group-constraints.md)
 - [A nested projection](types/nested-projection.md)
-- [An opaque value a module holds](types/opaque-module-members.md)
 - [A scheme inside a type over an encloser's names](types/schemes-inside-types.md)
 - [Types held in record values](types/types-in-records.md)
 

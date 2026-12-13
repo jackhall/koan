@@ -51,6 +51,8 @@ A member read through a view's tree builds the nested view through the door
 the lay's tree case takes (`nested_view_tree` in
 [`trees.rs`](../../src/dispatch/graph/trees.rs)), so one fix serves both.
 
-**Requires:** none.
+**Requires:**
+
+- [What the load decided of a binder](binder-facts.md) — the fact a new way of tracing a module writes.
 
 **Unblocks:** none — a leaf.

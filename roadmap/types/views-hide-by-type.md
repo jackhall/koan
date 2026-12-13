@@ -174,17 +174,17 @@ The pick among a union's members is
 [splitting a small union](../one-build/small-unions-split.md)'s, which the
 union's-tag direction touches. The coerced members this removes are one of the
 sources
-[a view nested at load](../one-build/opaque-views-nested-at-load.md) counts.
+[a view nested at load](../module-tracing/opaque-views-nested-at-load.md) counts.
 
 **Requires:**
 
-- [A module passed through a view](../one-build/views-traced.md) — a view's
+- [A module passed through a view](../module-tracing/views-traced.md) — a view's
   judgement made at load.
-- [A module passed through a member of a view or of a body that captures](../one-build/view-members-traced.md)
+- [A module passed through a member of a view or of a body that captures](../module-tracing/view-members-traced.md)
   — a member read past a view, typed at load.
-- [A callee read by a member path or a call's result](../one-build/callees-read-by-path.md)
+- [A callee read by a member path or a call's result](../module-tracing/callees-read-by-path.md)
   — a view's function member followed at load.
-- [A module read out of a nominal parameter](../one-build/nominal-parameters-traced.md)
+- [A module read out of a nominal parameter](../module-tracing/nominal-parameters-traced.md)
   — a view read back out of a record or union parameter.
 - [An `EVAL` types its code before it runs](../one-build/eval-typed-at-entry.md)
   — the one typing left as the program runs.

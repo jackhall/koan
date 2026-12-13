@@ -629,9 +629,15 @@ its door and no more.
   — where a type a frame closes stays warm across hops.
 - [An exhaustive check](../../roadmap/one-build/exhaustive-check.md) — an
   opt-in load that also starts from every entry, keeping only refusals.
-- [A module passed through a view](../../roadmap/one-build/views-traced.md)
+- [What the load decided of a binder](../../roadmap/module-tracing/binder-facts.md)
+  — who gives a binder its content, a fact the folds read in place of a type.
+- [One layout per site rule](../../roadmap/module-tracing/site-question-layouts.md)
+  — a stored site question's arms and asks placed by one type.
+- [Reads that gather](../../roadmap/module-tracing/gathering-read-doors.md) — a
+  fact read through a door that gathers its unit.
+- [A module passed through a view](../../roadmap/module-tracing/views-traced.md)
   — the view tree node in a call's mapping.
-- [A module passed through a member of a view or of a body that captures](../../roadmap/one-build/view-members-traced.md)
+- [A module passed through a member of a view or of a body that captures](../../roadmap/module-tracing/view-members-traced.md)
   — a member chain read past both.
-- [A callee read by a member path or a call's result](../../roadmap/one-build/callees-read-by-path.md)
+- [A callee read by a member path or a call's result](../../roadmap/module-tracing/callees-read-by-path.md)
   — a callee the text does not name reached by a call's edge.

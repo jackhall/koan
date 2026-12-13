@@ -140,7 +140,7 @@ instead, one overload per member, which is what a program writes today.
 
 ### What a record or union parameter binds
 
-**Asked by** [a module read out of a nominal parameter](../roadmap/one-build/nominal-parameters-traced.md)
+**Asked by** [a module read out of a nominal parameter](../roadmap/module-tracing/nominal-parameters-traced.md)
 (what the parameter binds),
 [types held in record values](../roadmap/types/types-in-records.md) (a type
 read off a record parameter) and
@@ -197,9 +197,9 @@ at the parts a body reads.
 
 ### A member read through a body that captures
 
-**Asked by** [a module passed through a member of a view or of a body that captures](../roadmap/one-build/view-members-traced.md)
+**Asked by** [a module passed through a member of a view or of a body that captures](../roadmap/module-tracing/view-members-traced.md)
 (a member through a body that captures); shared by
-[a callee read by a member path](../roadmap/one-build/callees-read-by-path.md),
+[a callee read by a member path](../roadmap/module-tracing/callees-read-by-path.md),
 whose functor-built callee is read the same way once its builder's argument
 is a parameter.
 
