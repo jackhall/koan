@@ -72,6 +72,11 @@
 //! the pass fixes rests in the records of the units that fixed it, which
 //! [`evaluate`](super::evaluate) reads through [`LoadFacts`](crate::scope::LoadFacts).
 //!
+//! Where a unit settles a module binder — a slot at the unit's step 5, once its content tree is
+//! known, a parameter at its seed, a part where it is held, a quote's code's capture at the code's
+//! entry — the binder door ([`binders`]) decides who gives it its content and records it, the one
+//! place a carried name is minted. A read of the binder notes what that decision says it reads.
+//!
 //! A node is read here exactly as the evaluator reads it, through its [`Form`]. A shape's code is
 //! typed before its statements, so an `EVAL` finds it typed. It is typed twice: once for its records,
 //! where an unmarked key's hole is a candidate the load cannot read, since a `USING` may fill it;
@@ -220,7 +225,7 @@ use crate::parse::{ExpressionPart, KExpression, KLiteral, KeyElement, ListItem, 
 use crate::scope::{
     Address, Arms, Bare, Binder, BinderAt, BodyClass, BodyShape, Born, BuiltinIndex, Candidate,
     CandidateList, CandidateRoute, CaptureChain, CaptureSlot, CaptureSource, Carrier, Closing,
-    ComponentIndex, Contribution, Coordinate, Cut, Elimination, Frontier, Guard, Identity,
+    ComponentIndex, Contribution, Coordinate, Cut, Elimination, Frontier, Giver, Guard, Identity,
     InstanceRead, Kept, Keyed, Lands, Leaf, Listed, MemberWanted, Mention, NamedVariable,
     Narrowing, NeverSatisfied, Noted, Offer, OpaqueUse, PathEntry, PathName, Pick, Point, Points,
     Position, Resolution, Restamp, Retypes, Root, Route, Segment, ShapeError, ShapeKind, Shaped,
@@ -244,6 +249,7 @@ use crate::values::{
 };
 
 mod arms;
+pub(super) mod binders;
 mod catching;
 mod lookups;
 mod paths;
@@ -253,6 +259,7 @@ mod trees;
 mod types;
 mod views;
 
+use binders::BoundBy;
 use trees::Written;
 
 use super::builtins::Native;
@@ -322,6 +329,7 @@ pub(super) fn walk<'graph: 'o, 'tier: 'o, 'o, S: Store<'o>>(
         open_path: None,
         components: BumpVec::new_in(scratch),
         leaf_binders: std::cell::RefCell::new(bump_table(scratch)),
+        carried: std::cell::RefCell::new(bump_table(scratch)),
     };
     pass.body(None, shapes.root())?;
     debug_assert!(
@@ -344,8 +352,8 @@ fn keyed<'o, K: Ord + Copy, V: Copy>(lay: impl Lays<'o>, entries: &[(K, V)]) -> 
     Keyed::from_sorted(collect(lay, entries.iter().copied()))
 }
 
-/// Keep the newest of `held`'s records at each site: the latest written last.
-fn newest<T>(held: &mut BumpVec<'_, (Site, T)>) {
+/// Keep the newest of `held`'s records at each key: the latest written last.
+fn newest<K: Ord + Copy, T>(held: &mut BumpVec<'_, (K, T)>) {
     // A stable sort keeps the records at one site in order, the newest last.
     held.sort_by_key(|(site, _)| *site);
     held.reverse();
@@ -528,7 +536,6 @@ enum Wrote {
     Traced(Site),
     Settled(usize),
     Minting(usize),
-    Held(usize),
     Instance(usize),
     Named(usize),
     Route(usize),
@@ -536,7 +543,7 @@ enum Wrote {
     Retype(usize),
     Tree(usize),
     Picks(usize),
-    Content(usize),
+    Giver(usize),
 }
 
 /// One shape on the chain, innermost last, with what the walk has fixed of it so far, each fact
@@ -590,8 +597,6 @@ struct Level<'p, 'o, 'graph> {
     exits: bool,
     /// The shape's own minting sites.
     minting: BumpVec<'p, (Site, Tag)>,
-    /// Each part held in place ([`Typed::held`]).
-    held: BumpVec<'p, (Site, Tree<'o>, Tag)>,
     /// Each part typed ahead of the member read reading it, which the read's typing takes as it
     /// is ([`Pass::typed_ahead`]).
     ahead: BumpVec<'p, Site>,
@@ -605,8 +610,9 @@ struct Level<'p, 'o, 'graph> {
     /// Each `:|` ascription's site, beside its operand's content tree.
     trees: BumpVec<'p, (Site, &'o Tree<'o>, Tag)>,
     picks: BumpVec<'p, (Site, &'o [Pick<'o>], Tag)>,
-    /// Each module binder's content tree, by slot: what a binding of it is read against.
-    contents: BumpVec<'p, (Slot, Tree<'o>, Tag)>,
+    /// Who gives each module binder its content, by address — a slot or a part held in place —
+    /// and a `MODULE` or `GROUP` body's closed built value ([`Typed::givers`]).
+    givers: BumpVec<'p, (Address, Giver<'o>, Tag)>,
     /// A `MODULE` or `GROUP` body's signature, written over names, where the walk typed one: the
     /// decided name on whether every member is exact ([`Typed::signature`]).
     signature: Option<Parametric>,
@@ -743,6 +749,9 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     components: BumpVec<'p, (usize, &'graph [Slot])>,
     /// Each binder a leaf of an open tree reads in the run being typed, by the tree's identity.
     leaf_binders: std::cell::RefCell<BumpBackedMap<'p, Identity, &'p [Binder]>>,
+    /// The term of the name of the type each module binder carries, by binder: minted once
+    /// ([`carried`](Pass::carried)).
+    carried: std::cell::RefCell<BumpBackedMap<'p, Unknown, crate::scope::CarriedTerm>>,
 }
 
 /// A reach the walk keeps ([`Pass::reached`]): the reading shape, the class, and how many content
@@ -1188,14 +1197,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             retypes: BumpVec::new_in(scratch),
             exits: false,
             minting: BumpVec::new_in(scratch),
-            held: BumpVec::new_in(scratch),
             ahead: BumpVec::new_in(scratch),
             closed: 0,
             folded: 0,
             minted_within: false,
             trees: BumpVec::new_in(scratch),
             picks: BumpVec::new_in(scratch),
-            contents: BumpVec::new_in(scratch),
+            givers: BumpVec::new_in(scratch),
             signature: None,
             statement: 0,
             captures: None,
@@ -1227,6 +1235,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let segment = shape.segment();
         let code = shape.kind() == ShapeKind::Code;
         let callable = shape.kind() == ShapeKind::Callable;
+        let entered = self.demand.stack.len();
         if callable {
             self.enter(segment);
         }
@@ -1272,6 +1281,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
             Err(error) if code => {
                 // A refused quote's rules closed nothing, but a binding may change its refusal.
+                self.abandon(entered);
                 self.unreached(shape);
                 let frontier = self.unwound(open, shape);
                 let refused = Closing {
@@ -1596,7 +1606,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut traced = BumpVec::new_in(scratch);
         let mut settled = BumpVec::new_in(scratch);
         let mut minting = BumpVec::new_in(scratch);
-        let mut held = BumpVec::new_in(scratch);
         let mut instances = BumpVec::new_in(scratch);
         let mut named = BumpVec::new_in(scratch);
         let mut routes = BumpVec::new_in(scratch);
@@ -1604,7 +1613,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut retypes = BumpVec::new_in(scratch);
         let mut trees = BumpVec::new_in(scratch);
         let mut picks = BumpVec::new_in(scratch);
-        let mut contents = BumpVec::new_in(scratch);
+        let mut givers = BumpVec::new_in(scratch);
         for wrote in wrote.iter().copied() {
             match wrote {
                 Wrote::Declared(slot) => {
@@ -1683,12 +1692,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         minting.push(site);
                     }
                 }
-                Wrote::Held(index) => {
-                    let (site, tree, tag) = at.held[index];
-                    if ours(tag) {
-                        held.push((site, tree));
-                    }
-                }
                 Wrote::Instance(index) => {
                     let (site, read, held) = at.instances[index];
                     if ours(held) {
@@ -1731,10 +1734,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         picks.push((site, picked));
                     }
                 }
-                Wrote::Content(index) => {
-                    let (slot, tree, held) = at.contents[index];
+                Wrote::Giver(index) => {
+                    let (address, giver, held) = at.givers[index];
                     if ours(held) {
-                        contents.push((slot, tree));
+                        givers.push((address, giver));
                     }
                 }
             }
@@ -1745,7 +1748,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Keyed::from_sorted(collect(lay, sites.iter().copied()))
         };
         let (settled, minting) = (sites(&mut settled), sites(&mut minting));
-        newest(&mut held);
+        newest(&mut givers);
         newest(&mut instances);
         newest(&mut named);
         newest(&mut routes);
@@ -1771,9 +1774,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             retypes: Keyed::sorted(lay, &mut retypes),
             trees: Keyed::sorted(lay, &mut trees),
             picks: Keyed::sorted(lay, &mut picks),
-            contents: Keyed::sorted(lay, &mut contents),
+            givers: Keyed::sorted(lay, &mut givers),
             minting,
-            held: Keyed::sorted(lay, &mut held),
             signature: at.signature,
             exits,
             closed,
@@ -1855,8 +1857,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 let unit = self.shapes.slot_unit(body, slot);
                 let member = (self.store.fact(unit))
                     .and_then(|(facts, _)| facts.typed.get(body))
-                    .and_then(|(_, typed)| typed.contents.get(slot))
-                    .map(|(_, tree)| *tree);
+                    .and_then(|(_, typed)| typed.givers.get(Address::Slot(slot)))
+                    .and_then(|(_, giver)| giver.tree());
                 pending.extend(member);
             }
         }
@@ -1960,6 +1962,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// it at, as `entering` says.
     fn entry(&mut self, level: usize, entering: Entering) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
+        self.settle_captures(level);
         for slot in shape.holds(UnitIndex::ENTRY).slots.iter().copied() {
             if self.unfilled {
                 self.seed_entry_slot(level, slot, entering)?;
@@ -2034,14 +2037,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     if pinned.lower != pinned.upper
                         && declared == Parametric::from(KType::EMPTY_SIGNATURE) =>
                 {
-                    let term = crate::scope::DerivedTerm::Carried {
-                        binder: self.unknown_at(level, slot),
-                        name: Carrier::Binder(name),
-                        lower: KType::NEVER.into(),
-                        bound: declared,
-                    };
-                    let Ok(derived) = self.derive(term);
-                    Interval::point(derived)
+                    let binder = self.unknown_at(level, slot);
+                    Interval::point(
+                        self.carried(binder, Carrier::Binder(name), under(declared))
+                            .ty(),
+                    )
                 }
                 _ => pinned,
             };
@@ -2051,7 +2051,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
         }
         // The seed a binding of the binder writes into: pinned at its paths where it is.
-        self.note_own(level, slot, own, None);
+        let shape = self.chain[level].shape;
+        if !self.unfilled
+            && shape.position_of(slot) == Position::PARAMETER
+            && let Bound::Type(typed) = own
+        {
+            self.settle_binder(level, Address::Slot(slot), typed, None, BoundBy::Parameter);
+        }
         Ok(())
     }
 
@@ -2185,7 +2191,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 (None, None) => continue,
             };
             let tree = self.slot_tree(trees::Scope::Chain(level), slot, site)?;
-            self.record_content(level, slot, tree, site);
+            let Bound::Type(typed) = self.binder_fact(level, slot) else {
+                continue;
+            };
+            self.settle_binder(
+                level,
+                Address::Slot(slot),
+                typed,
+                Some((tree, site)),
+                BoundBy::Statement,
+            );
         }
         Ok(())
     }
@@ -2216,8 +2231,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let site = self.site(level, rhs);
         let tree = self.slot_tree(trees::Scope::Chain(level), slot, site)?;
-        if matches!(tree, Tree::Building { .. }) && tree.closed() {
-            self.record_built(level, slot, tree);
+        if let Bound::Type(typed) = self.binder_fact(level, slot) {
+            let content = Some((tree, site));
+            self.settle_binder(
+                level,
+                Address::Slot(slot),
+                typed,
+                content,
+                BoundBy::Statement,
+            );
         }
         Ok(())
     }
@@ -2310,8 +2332,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Variable::Derived { term, .. } if !seen.contains(&term) => {
                     seen.push(term);
                     if let Some(name) = self.store.derived_name(term) {
-                        if let crate::scope::DerivedTerm::Carried { binder, .. } = name.term
-                            && binder.segment == segment
+                        if let crate::scope::DerivedTerm::Carried(carried) = name.term
+                            && carried.binder().segment == segment
                         {
                             return true;
                         }
@@ -2402,13 +2424,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let (types, scratch) = (self.types, self.scratch);
         let carried = |pass: &mut Self| {
             binder.map(|(binder, name)| {
-                let Ok(derived) = pass.derive(crate::scope::DerivedTerm::Carried {
+                pass.carried(
                     binder,
-                    name: Carrier::Binder(name),
-                    lower: KType::NEVER.into(),
-                    bound: KType::EMPTY_SIGNATURE.into(),
-                });
-                derived
+                    Carrier::Binder(name),
+                    under(KType::EMPTY_SIGNATURE.into()),
+                )
+                .ty()
             })
         };
         let unknown = |pass: &mut Self| {
@@ -2739,6 +2760,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     fn write_closing(&mut self, segment: Segment, closing: Closing<'o>, frontier: Frontier<'o>) {
         self.store
             .write_close(segment, resident(self.lay, closing), frontier);
+    }
+
+    /// Drop each callable a refused quote's code entered and left unfinished, from `depth` of the
+    /// demand stack up: a refusal inside one ended its walk, so none closes, and the code's
+    /// refusal stands for them.
+    fn abandon(&mut self, depth: usize) {
+        let mut dropped = BumpVec::new_in(self.scratch);
+        dropped.extend(self.demand.stack.drain(depth..));
+        for member in dropped.iter() {
+            if let Some(mark) = self.demand.marks.get_mut(member) {
+                mark.on_stack = false;
+            }
+        }
+        (self.demand.pending).retain(|(pending, _, _)| !dropped.contains(pending));
     }
 
     /// Enter the callable `segment` on the demand stack.
@@ -3775,7 +3810,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
                 _ => value,
             };
-            self.note_own(level, *member, Bound::Type(value), tree);
             typed.push((*member, Bound::Type(value)));
         }
         Ok(typed)
@@ -3795,14 +3829,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if tree.closed() || self.exact_over_read(unknown, value, tree) {
             return value;
         }
-        let term = crate::scope::DerivedTerm::Carried {
-            binder: unknown,
-            name,
-            lower: value.lower,
-            bound: value.upper,
-        };
-        let Ok(derived) = self.derive(term);
-        Interval::point(derived)
+        Interval::point(self.carried(unknown, name, value).ty())
     }
 
     /// The index of the statement that binds `member` in the shape at `level`, where one does.
@@ -4242,8 +4269,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// walk holds it there.
     pub(super) fn held_type(&self, level: usize, site: Site) -> Option<Interval> {
         let at = &self.chain[level];
-        (at.held.iter())
-            .any(|(held, _, _)| *held == site)
+        (at.givers.iter())
+            .any(|(held, _, _)| *held == Address::Held(site))
             .then(|| at.parts.get(&site).map(|(typed, _)| *typed))
             .flatten()
     }
@@ -5192,13 +5219,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Whether `form`, of static type `typed`, is what a holder holds whole, a `LET` binder's
-    /// right-hand side or a part held in place alike: a call, an `EVAL` or a `:|` of a module's
-    /// kind, whose module the run builds.
+    /// right-hand side or a part held in place alike: a call, an `EVAL` or a `:|` of a module
+    /// type ([`holds_module`](Self::holds_module)), whose module the run builds.
     fn holds_whole(&self, form: Form<'graph>, typed: Interval) -> bool {
         matches!(
             form,
             Form::Call(..) | Form::Eval(_) | Form::Ascribe(_, Ascription::Opaque)
-        ) && judge::kind_above(self, self.types, self.scratch, typed.upper) == KKind::Signature
+        ) && self.holds_module(typed)
     }
 
     /// `typed`, the static type of the [part held in place](Self::held_in_place) at `site` of the
@@ -5218,7 +5245,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let held = self.held_at(unknown, Carrier::Written(source), typed, tree);
         if !tree.closed() || judge::static_of(self.types, held.upper).is_none() {
-            self.record_held(level, site, tree);
+            let content = Some((tree, site));
+            self.settle_binder(level, Address::Held(site), held, content, BoundBy::Held);
         }
         held
     }
@@ -5247,6 +5275,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if let Form::Eval(_) = form {
             return self.bound_at_its_paths(level, named, typed);
         }
+        // The kind asks whether the value is a module's at every binding, to build its tree.
         if !matches!(
             form,
             Form::Call(..) | Form::Apply(_) | Form::Ascribe(..) | Form::Member { .. }
@@ -5865,6 +5894,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if judge::module_decided(self, types, scratch, declared) == Some(false) {
             return Err(refusals[1]);
         }
+        // The kind asks whether the retype rule's fit is at a signature.
         if judge::kind_above(self, types, scratch, typed.upper) != KKind::Signature
             || judge::kind_above(self, types, scratch, declared) != KKind::Signature
         {
@@ -6058,7 +6088,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             None => &[refusal],
         };
         self.lay_refusals(level, site, SiteRule::Hold, &asks, refusals);
-        // Only a module may be exact at a signature, so a value no binding makes one asks nothing.
+        // Only a module may be exact at a signature, so a value no binding makes one asks nothing:
+        // the kind asks exactness at a signature.
         let module = judge::kind_above(self, types, scratch, typed.upper) == KKind::Signature;
         // A module over names is pinned at its paths instead ([`held`](Self::held)).
         let exact = ((module && judge::exact(self, types, scratch, typed))
@@ -6647,48 +6678,43 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         } = self.follow(level, coordinate);
         if crossed
             && let Some(entered) = entered
-            && let Some(typed) = self.crossing(entered, landing)
+            && let Some(typed) = self.crossing(entered)
         {
             return Bound::Type(typed);
         }
         self.read_landed(level, landing)
     }
 
-    /// The type of a read crossing into a quote's code through its capture `entered`, landing at
-    /// `landing`, written over the capture, where the code binds the capture itself: a module
+    /// The type of a read crossing into a quote's code through its capture `entered`, written over
+    /// the capture, where the code binds the capture itself: a module
     /// binder's capture holds the module whose carried type a binding of the capture names
     /// ([`DerivedTerm::Carried`]). A source exact at a closed type is the type every module it holds
     /// carries. `None` for any other capture, read as its source is.
     ///
     /// [`DerivedTerm::Carried`]: crate::scope::DerivedTerm::Carried
-    fn crossing(&self, entered: Unknown, landing: Landing) -> Option<Interval> {
+    fn crossing(&self, entered: Unknown) -> Option<Interval> {
         let Address::Capture(capture) = entered.at else {
             return None;
         };
         match self.shape_at(entered.segment).captures()[capture.index()].name {
-            BinderSymbol::Value(name) => {
-                let Landing::Slot { level, slot } = landing else {
-                    return None;
+            BinderSymbol::Value(_) => {
+                // The source is the one `settle_captures` named the capture over, found the
+                // same way; the read gathers and notes it.
+                let (level, slot) =
+                    self.capture_source(self.level_of(entered.segment)?, capture)?;
+                self.binder_at(level, slot);
+                let (_, exact) = self.captured_module(level, slot)?;
+                let given = match self.giver(entered) {
+                    Some(Giver::Entry(Some(carried))) => Some(carried.ty()),
+                    _ => None,
                 };
-                let Bound::Type(source) = self.binder_at(level, slot) else {
-                    return None;
-                };
-                self.module_unknown(level, slot, Bound::Type(source))?;
-                let exact = (source.lower == source.upper)
-                    .then(|| judge::static_of(self.types, source.upper))
-                    .flatten();
-                Some(Interval::point(match exact {
-                    Some(exact) => exact.into(),
-                    None => {
+                Some(Interval::point(match (exact, given) {
+                    (Some(exact), _) => exact.into(),
+                    (None, Some(carried)) => {
                         self.note_named_unknown(entered);
-                        let Ok(derived) = self.derive(crate::scope::DerivedTerm::Carried {
-                            binder: entered,
-                            name: Carrier::Binder(name),
-                            lower: KType::NEVER.into(),
-                            bound: KType::EMPTY_SIGNATURE.into(),
-                        });
-                        derived
+                        carried
                     }
+                    (None, None) => unreachable!("a module capture is settled at its code's entry"),
                 }))
             }
             _ => None,
@@ -8975,6 +9001,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return Ok(true);
         }
         let (types, scratch) = (self.types, self.scratch);
+        // The kind asks whether the value is a module's at every binding, to search its tree.
         if judge::kind_above(self, types, scratch, typed.upper) != KKind::Signature {
             return Ok(false);
         }

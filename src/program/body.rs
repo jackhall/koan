@@ -84,12 +84,12 @@ use crate::scheduler::{
     Action, Held, Placement, Received, Request, Slot as Asked, Step, StepError, Taken, Use,
 };
 use crate::scope::Encloser;
-use crate::scope::{Address, AtRun, Bare, Bound, Lands, Sealing, Tree, UnitIndex, Unknown};
+use crate::scope::{Address, AtRun, Bare, Bound, Sealing, Tree, UnitIndex, Unknown};
 use crate::scope::{Binding, CaptureSlot, CodeRefused, EntryRefusal, Shapes};
 use crate::scope::{BodyShape, Component, Position, ShapeKind, Site, Slot, Unit, UnitWork};
 use crate::scope::{CaptureSource, ClosureBindings, Code, CodeSyntax, ComposedRoot, Facts};
 use crate::scope::{CoercionRefused, Fault, Inner, Line, Trace, Untieable};
-use crate::scope::{Coordinate, ParameterBinding, Retypes, Static, Target};
+use crate::scope::{Coordinate, ParameterBinding, Retypes, SeamKind, Static, Target};
 use crate::scope::{IMPLICIT, Payload, ShapeError, relaid_error};
 use crate::symbols::{BinderSymbol, HeadRead, KeySymbol, Symbol, TypeSymbol};
 use crate::type_lattice::{
@@ -1829,16 +1829,17 @@ fn frame_binding<'graph, 'here>(
             if value.as_type().is_none() {
                 let waited = facts.entry_waits(shape).contains(&at);
                 let seam = match at {
-                    Address::Slot(slot) if !waited => {
-                        let seams = facts.statement_seams(shape);
-                        let rooting = facts.rooting_seams(shape).binary_search(&slot).is_ok();
-                        let seen = (facts.content(shape, slot))
-                            .is_some_and(|tree| !matches!(tree, Tree::Leaf(_)) && !rooting);
-                        let closed =
-                            matches!(facts.declared_type(types, shape, slot), Static::Closed(_));
-                        seams.binary_search(&slot).is_ok() && !seen && !closed
+                    Address::Slot(slot) if !waited => facts.statement_seam(shape, slot).is_some(),
+                    Address::Capture(capture) => {
+                        let named = facts.binds_capture(shape, capture);
+                        // The law: a capture the load names holds a module at run, or its entry
+                        // waits on it.
+                        debug_assert!(
+                            !named || waited || value.as_module().is_some(),
+                            "the load names {capture:?} of {segment:?}, which holds no module"
+                        );
+                        named
                     }
-                    Address::Capture(_) => value.as_module().is_some(),
                     _ => false,
                 };
                 if !waited && !seam {
@@ -1854,27 +1855,19 @@ fn frame_binding<'graph, 'here>(
                 continue;
             };
             staged.push((unknown, bound));
-            // A module a callable captures is bound at the encloser's binder it reads, too: the
-            // callable's records name a path through it by the binder rooting its chain.
-            if let Address::Capture(capture) = at
-                && capture.index() < shape.captures().len()
-                && value.as_module().is_some()
-                && let Some(Lands::Binder { at: home, slot }) = shapes.follow(
-                    segment,
-                    Coordinate::Activation {
-                        hops: 0,
-                        target: Target::Capture(capture),
-                    },
-                )
-                && home != segment
+            // A module a callable captures is bound at the encloser's binder it reads, too, where
+            // the load names it: the callable's records name a path through it by the binder
+            // rooting its chain. A binder capture of a quote's code's capture lands where that
+            // capture does, so a callable inside the code reads the same binder.
+            let layout = matches!(at, Address::Capture(capture)
+                if (capture.index().checked_sub(shape.captures().len()))
+                    .is_some_and(|past| past < shapes.layout(segment).len()));
+            if !layout
+                && let Address::Capture(taken) = unknown.at
+                && let Some(binder) = facts.capture_lands(code.shape(unknown.segment), taken)
+                && !staged.iter().any(|(each, _)| *each == binder)
             {
-                let binder = Unknown {
-                    segment: home,
-                    at: Address::Slot(slot),
-                };
-                if !staged.iter().any(|(each, _)| *each == binder) {
-                    staged.push((binder, bound));
-                }
+                staged.push((binder, bound));
             }
         }
         // Each part its body holds in place and has bound, at its held site.
@@ -2649,30 +2642,48 @@ fn bound_at_seams<'graph, 'here>(
     }
     let scratch = Bump::new();
     let mut bound = false;
-    for slot in seams {
-        let ran = shape.unit_of_slot(*slot).run_index();
+    for seam in seams {
+        let slot = seam.slot;
+        let ran = shape.unit_of_slot(slot).run_index();
         if !ran.is_some_and(|ran| (from..to).contains(&ran)) {
             continue;
         }
         let unknown = Unknown {
             segment: shape.segment(),
-            at: Address::Slot(*slot),
+            at: Address::Slot(slot),
         };
-        // A seam is a binder whose content the facts hold only as a leaf: an action's result, a
-        // call that does not unfold. One whose tree they build, closed or over other binders, or
-        // whose declaration they close, was decided where they were — save one an open path is
-        // rooted at, which the path reads off what the run binds.
-        let rooting = facts.rooting_seams(shape).binary_search(slot).is_ok();
-        let seen = (facts.content(shape, *slot))
-            .is_some_and(|tree| !matches!(tree, Tree::Leaf(_)) && !rooting);
-        let closed = seen || matches!(facts.declared_type(types, shape, *slot), Static::Closed(_));
-        if closed || facts.binds(unknown) {
+        // The law: the frame binds a slot at its statement where its giver is its statement, a
+        // path through an open tree is rooted at it, or it is a type name the load left open.
+        debug_assert!(
+            match seam.kind {
+                SeamKind::Named => matches!(
+                    facts.giver(shape, Address::Slot(slot)),
+                    Some(crate::scope::Giver::Statement(_))
+                ),
+                SeamKind::Rooted => true,
+                SeamKind::Type => facts.declares_open(shape, slot),
+            },
+            "{seam:?} of {:?} is bound at its statement",
+            shape.segment()
+        );
+        if facts.binds(unknown) {
             continue;
         }
-        let memo = at.digest_memo(local(*slot));
-        bound |= (view.bound(*slot))
-            .and_then(|value| bound_of(&scratch, value, types, &scratch, memo))
-            .is_some();
+        let value = view.bound(slot);
+        // The law, against the run: a named or rooted seam holds a module, a type seam a type,
+        // and the frame binds each.
+        debug_assert!(
+            value.is_some_and(|value| match seam.kind {
+                SeamKind::Named | SeamKind::Rooted => value.as_module().is_some(),
+                SeamKind::Type => value.as_type().is_some(),
+            }),
+            "{seam:?} of {:?} holds what its kind says at run",
+            shape.segment()
+        );
+        let memo = at.digest_memo(local(slot));
+        let one = value.and_then(|value| bound_of(&scratch, value, types, &scratch, memo));
+        debug_assert!(one.is_some(), "{seam:?} of {:?} is bound", shape.segment());
+        bound |= one.is_some();
     }
     // The seam's slots are bound: a base record's types close under what the frame binds now.
     if bound && step.instances().is_some() {

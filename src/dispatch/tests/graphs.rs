@@ -184,7 +184,8 @@ fn answers_under_the_module(
         let unit = (load.own_units())
             .find_map(|(unit, (unit_facts, _))| {
                 let (_, typed) = unit_facts.typed.get(root.segment())?;
-                typed.contents.get(slot).map(|(_, tree)| (unit, *tree))
+                let (_, giver) = typed.givers.get(crate::scope::Address::Slot(slot))?;
+                giver.tree().map(|tree| (unit, tree))
             })
             .map(|(_, tree)| tree)
             .expect("the module's content is laid");
@@ -1737,6 +1738,70 @@ fn two_holders_of_one_unit_read_by_one_question_refuse_at_the_load_alike_spelled
         "{inline_refused}"
     );
     assert_eq!(unplaced(&inline_refused), unplaced(&held_refused));
+}
+
+#[test]
+fn a_holder_at_a_union_of_module_types_answers_as_its_let_spelling() {
+    // A holder whose static type is a union of signature applications, then of names each
+    // bounded by a signature: each is a module type, so the holder is laid as its spelling in
+    // place is.
+    let applications = "SIG Holds FOR ALL #[Zero] = #[(VAL zero :Zero)]
+EXPR #(MK x :Number) -> (Holds WITH {Zero = Number}) = #(
+  MODULE b OVER #[x] = (LET zero = x)
+  b
+)
+EXPR #(MK x :Str) -> (Holds WITH {Zero = Str}) = #(
+  MODULE b OVER #[x] = (LET zero = x)
+  b
+)
+";
+    let inline = format!(
+        "{applications}EXPR FOR ALL #[Elt] #(USE x :Elt) -> Elt = #(
+  (MK x).zero
+)
+PRINT (USE 1)"
+    );
+    assert!(
+        !answered(&inline).held.is_empty(),
+        "the call is held in place"
+    );
+    spelled_alike(
+        &format!(
+            "{applications}EXPR FOR ALL #[Elt] #(USE x :Elt) -> Elt = #(
+  LET h = (MK x)
+  h.zero
+)
+PRINT (USE 1)"
+        ),
+        &inline,
+    );
+    let bounded = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+NEWTYPE Link = :{next :(Link | Null)}
+LET chain = (Link {next = null})
+EXPR #(MAKE m :Counter link :Link) -> Counter = #(MAKE m (ATTR link next))
+EXPR #(MAKE m :Counter end :Null) -> Counter = #(m)
+";
+    let inline = format!(
+        "{bounded}EXPR #(USE n :Number) -> Number = #(
+  (MAKE ints chain).zero
+)
+PRINT (USE 1)"
+    );
+    assert!(
+        !answered(&inline).held.is_empty(),
+        "the call is held in place"
+    );
+    spelled_alike(
+        &format!(
+            "{bounded}EXPR #(USE n :Number) -> Number = #(
+  LET r = (MAKE ints chain)
+  r.zero
+)
+PRINT (USE 1)"
+        ),
+        &inline,
+    );
 }
 
 #[test]

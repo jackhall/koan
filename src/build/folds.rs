@@ -5,8 +5,15 @@
 //! - **Entry and seams.** The parameters a callable's, a block's or a quote's code's entry binds
 //!   are those some unit beneath it holds in its frontier, its entry aside, whose seam — the latest
 //!   bind site among its frontier's unknowns — is that entry; and the slots any body binds at a
-//!   statement that any frontier holds are its statement seams. Each frontier's sites and names are
-//!   read once, through a memo shared by every frontier that reads it.
+//!   statement that any frontier holds and the run binds are its statement seams, each of one
+//!   [`SeamKind`]: a binder given at its statement, one a path through an open tree is rooted at,
+//!   or a type name whose declaration the load left open. Each frontier's sites and names are read
+//!   once, through a memo shared by every frontier that reads it.
+//! - **Binders.** The module binders a body captures that its frontiers note, and the parts each
+//!   body holds in place.
+//! - **Capture gate.** The captures a frame binds at entry, and the binder of a body around it
+//!   each builder capture lands at, laid once every body's waits, seams and binders are: the
+//!   frame reads them and follows no capture itself.
 //! - **Contract.** Each lexical variable a contribution or a solution names is composed by every
 //!   callable, `MODULE` body or quote's code between the body reading it and its home. The walk
 //!   refuses a `MODULE` body composing a type its `OVER` list does not name. A quote's code also
@@ -15,16 +22,14 @@
 
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
 use crate::scope::{
-    Address, BindSite, Binder, BinderAt, BodyClass, Caching, Cut, Flattened, Folds, Frontier,
-    LoadFacts, Position, Resolved, Root, Segment, ShapeKind, Shapes, Site, Slot, UnitIndex,
-    Unknown,
+    Address, BindSite, Binder, BinderAt, BodyClass, BodyShape, Caching, CaptureSlot, Coordinate,
+    Cut, Flattened, Folds, Frontier, Giver, Lands, LoadFacts, Position, Resolved, Root, Seam,
+    SeamKind, Segment, ShapeKind, Shapes, Site, Slot, Target, UnitIndex, Unknown,
 };
 
-/// The folds of every body `load` holds records for, by segment, laid through `lay`, the types
-/// its static types are interned in read through `types`.
+/// The folds of every body `load` holds records for, by segment, laid through `lay`.
 pub fn fold<'o>(
     load: &LoadFacts<'o>,
-    types: &crate::values::Chain<'_, '_, '_, '_>,
     lay: impl Lays<'o>,
     scratch: BumpAllocator<'_>,
 ) -> &'o [Folds<'o>] {
@@ -66,36 +71,15 @@ pub fn fold<'o>(
             }
         }));
         frontiers.push((unit.segment, unit.unit, frontier));
-        // A binder typed as the type it carries is rooting: the run binds it at its statement,
-        // whatever content the load built.
-        for (segment, typed) in facts.typed.entries() {
-            for (slot, holding) in typed.binders.entries() {
-                let crate::scope::Holding::Type(held) = holding else {
-                    continue;
-                };
-                let unknown = Unknown {
-                    segment: *segment,
-                    at: Address::Slot(*slot),
-                };
-                let own = crate::scope::free_variables(types, scratch, held.upper.into())
-                    .iter()
-                    .any(|variable| match variable {
-                        crate::type_lattice::Variable::Derived { term, .. } => matches!(
-                            load.term_of(*term),
-                            Some(crate::scope::DerivedTerm::Carried { binder, .. }) if binder == unknown
-                        ),
-                        _ => false,
-                    });
-                if own {
-                    rooting.push((*segment, *slot));
-                }
-            }
-        }
         for (segment, typed) in facts.typed.entries() {
             held.extend(
-                (typed.held.iter())
-                    .filter(|(site, _)| binds_held(shapes, *segment, *site))
-                    .map(|(site, _)| (*segment, *site)),
+                (typed.givers.iter())
+                    .filter_map(|(address, _)| match address {
+                        Address::Held(site) => Some(*site),
+                        _ => None,
+                    })
+                    .filter(|site| binds_held(shapes, *segment, *site))
+                    .map(|site| (*segment, site)),
             );
         }
         for named in facts.named_variables {
@@ -138,9 +122,10 @@ pub fn fold<'o>(
                 caching: None,
                 waits: &[],
                 seams: &[],
-                rooting: &[],
                 contract,
                 binders: collect(lay, binders[segment.index() as usize].iter().copied()),
+                captures: &[],
+                landings: &[],
                 held: held_in(segment),
             });
             continue;
@@ -161,22 +146,154 @@ pub fn fold<'o>(
         folds.push(Folds {
             caching: Some(resident(lay, caching)),
             waits,
-            seams: collect(lay, seaming[from..to].iter().map(|(_, slot)| *slot)),
-            rooting: {
-                let mut slots = BumpVec::new_in(scratch);
-                slots.extend(
-                    (seaming[from..to].iter())
-                        .filter(|at| rooting.binary_search(at).is_ok())
-                        .map(|(_, slot)| *slot),
-                );
-                collect(lay, slots.iter().copied())
+            seams: {
+                let mut seams = BumpVec::new_in(scratch);
+                seams.extend(seaming[from..to].iter().filter_map(|(_, slot)| {
+                    let kind = seam_kind(load, shape, *slot, &rooting)?;
+                    Some(Seam { slot: *slot, kind })
+                }));
+                collect(lay, seams.iter().copied())
             },
             contract,
             binders: collect(lay, binders[segment.index() as usize].iter().copied()),
+            captures: &[],
+            landings: &[],
             held: held_in(segment),
         });
     }
+    // The capture gate reads every body's waits, seams and binders, so it is laid once they are.
+    for at in 0..folds.len() {
+        let gate = Gate {
+            load,
+            folds: &folds,
+        };
+        let shape = &shapes.bodies()[at];
+        let mut captures = BumpVec::new_in(scratch);
+        let mut landings = BumpVec::new_in(scratch);
+        let segment = shape.segment();
+        let (builders, layout) = (shape.captures().len(), shapes.layout(segment).len());
+        let closure = builders + layout + folds[at].binders.len();
+        for index in 0..closure {
+            let capture = CaptureSlot(index as u32);
+            if gate.binds(shape, capture) {
+                captures.push(capture);
+            }
+            if index < builders
+                && let Some(binder) = gate.lands(segment, capture)
+            {
+                landings.push((capture, binder));
+            }
+        }
+        folds[at].captures = collect(lay, captures.iter().copied());
+        folds[at].landings = collect(lay, landings.iter().copied());
+    }
     collect(lay, folds.iter().copied())
+}
+
+/// The frame's capture gate, read off the load's givers and the folds laid so far: which captures
+/// a frame binds at entry, and the binder of a body around it each builder capture lands at.
+struct Gate<'g, 'o> {
+    load: &'g LoadFacts<'o>,
+    folds: &'g [Folds<'o>],
+}
+
+impl Gate<'_, '_> {
+    /// Whether a frame of `shape` binds its capture `capture` at entry, as the load names it: the
+    /// entry waits on it; or its source is a binder the run binds, a binder capture's past the
+    /// builder captures and the layout as the folds list it, a builder capture's where it lands;
+    /// or it is a builder capture whose source crosses a quote's code's capture the code's entry
+    /// binds.
+    fn binds(&self, shape: &BodyShape<'_>, capture: CaptureSlot) -> bool {
+        let segment = shape.segment();
+        let folds = &self.folds[segment.index() as usize];
+        let shapes = self.load.shapes();
+        let (builders, layout) = (shape.captures().len(), shapes.layout(segment).len());
+        if folds.waits.contains(&Address::Capture(capture)) {
+            return true;
+        }
+        if let Some(past) = capture.index().checked_sub(builders + layout) {
+            return (folds.binders.get(past)).is_some_and(|source| self.run_binds(*source));
+        }
+        capture.index() < builders && self.lands_bound(segment, capture)
+    }
+
+    /// The binder of a body around `segment` its builder capture `capture` lands at, where it reads
+    /// a module the run binds.
+    fn lands(&self, segment: Segment, capture: CaptureSlot) -> Option<Unknown> {
+        let Some(Lands::Binder { at, slot }) = self.load.shapes().follow(segment, read(capture))
+        else {
+            return None;
+        };
+        (at != segment && self.lands_bound(segment, capture)).then_some(Unknown {
+            segment: at,
+            at: Address::Slot(slot),
+        })
+    }
+
+    /// Whether the builder capture `capture` of `segment` reads a module the run binds: through a
+    /// quote's code's capture the code's entry binds, or at a binder the run binds.
+    fn lands_bound(&self, segment: Segment, capture: CaptureSlot) -> bool {
+        let shapes = self.load.shapes();
+        self.crosses_given(segment, capture)
+            || matches!(shapes.follow(segment, read(capture)), Some(Lands::Binder { at, slot })
+                if self.run_binds(Unknown { segment: at, at: Address::Slot(slot) }))
+    }
+
+    /// Whether the run binds `binder`, a module binder, as the load names it: its giver is its
+    /// body's entry or its statement, or its body binds it at its statement as a seam.
+    fn run_binds(&self, binder: Unknown) -> bool {
+        let shape = self.load.shapes().shape_at(binder.segment);
+        let given = matches!(
+            self.load.giver(shape, binder.at),
+            Some(Giver::Entry(_) | Giver::Statement(_))
+        );
+        let seams = self.folds[binder.segment.index() as usize].seams;
+        given
+            || matches!(binder.at, Address::Slot(slot)
+                if seams.binary_search_by_key(&slot, |seam| seam.slot).is_ok())
+    }
+
+    /// Whether the builder capture `capture` of `segment` is read, along its source, through a
+    /// quote's code's capture the code's entry binds: a module the load settled as given there.
+    fn crosses_given(&self, segment: Segment, capture: CaptureSlot) -> bool {
+        let shapes = self.load.shapes();
+        let mut given = false;
+        crate::scope::follow(shapes, segment, read(capture), |at, taken| {
+            let crossed = shapes.shape_at(at);
+            given |= crossed.kind() == ShapeKind::Code
+                && matches!(
+                    self.load.giver(crossed, Address::Capture(taken)),
+                    Some(Giver::Entry(_))
+                );
+        });
+        given
+    }
+}
+
+/// The coordinate of the capture `capture`, read in its own body.
+fn read(capture: CaptureSlot) -> Coordinate {
+    Coordinate::Activation {
+        hops: 0,
+        target: Target::Capture(capture),
+    }
+}
+
+/// Why the frame binds the statement seam `slot` of `shape`, where it does: its giver is its
+/// statement, a path through an open tree is rooted at it (`rooting`, by body and slot, sorted), or
+/// it is a type name whose declaration the load left open.
+fn seam_kind(
+    load: &LoadFacts<'_>,
+    shape: &crate::scope::BodyShape<'_>,
+    slot: Slot,
+    rooting: &[(Segment, Slot)],
+) -> Option<SeamKind> {
+    if let Some(Giver::Statement(_)) = load.giver(shape, Address::Slot(slot)) {
+        return Some(SeamKind::Named);
+    }
+    if rooting.binary_search(&(shape.segment(), slot)).is_ok() {
+        return Some(SeamKind::Rooted);
+    }
+    load.declares_open(shape, slot).then_some(SeamKind::Type)
 }
 
 /// Whether the part held in place at `site` of `segment` binds at a statement of its own: one in

@@ -432,3 +432,67 @@ fn code_equals_code_born_under_a_binding_its_content_composes_alike() {
                   PRINT ((SUM 5) == (SUM \"s\"))";
     assert_eq!(run(source), "false\ntrue\ntrue\ntrue");
 }
+
+#[test]
+fn a_refusal_in_a_callable_inside_a_quote_s_code_refuses_the_eval_running_it() {
+    // The code's refusal stands for the callable it refused in: the load lays the rest of the
+    // program, and the `EVAL` reports it.
+    let read = "EXPR FOR ALL #[Elt] #(GO p :Elt) -> Str = #(
+  EVAL #(
+    (LET r = $p)
+    (LET f = (FN :{x :Number} -> Str = #(
+      (LET kept :(TYPE OF r) = r)
+      (\"done\")
+    )))
+    (f {x = 1})
+  ) -> Str
+)
+PRINT (GO 1)";
+    let refused = run(read);
+    assert!(
+        refused.starts_with("error: <test>:5:17: `:(TYPE OF r)` reads a value whose type the load does not know exactly"),
+        "{refused}"
+    );
+    let written = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(GO p :Shaped) -> Str = #(
+  EVAL #(
+    (LET r1 = ($p :! $Shaped))
+    (LET f = (FN :{x :Number} -> Str = #(
+      (LET kept :(Shaped WITH {Shape = r1.Shape}) = r1)
+      (\"done\")
+    )))
+    (f {x = 1})
+  ) -> Str
+)
+MODULE ma = (LET s = 1)
+PRINT (GO ma)";
+    let refused = run(written);
+    assert!(
+        refused.starts_with("error: <test>:6:17: Shaped is bound where the program runs"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_callable_inside_a_quote_s_code_reads_a_path_through_a_module_the_code_captures() {
+    // `r1` is a view over the code's capture of `p`: `f` binds the capture, and its run binds the
+    // binder of `GO` the capture lands at, which the path's class reads through.
+    for kept in ["($Shaped WITH {Shape = r1.Shape})", "(TYPE OF r1)"] {
+        let source = format!(
+            "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(GO p :Shaped) -> Str = #(
+  EVAL #(
+    (LET r1 = ($p :! $Shaped))
+    (LET f = (FN :{{x :Number}} -> Str = #(
+      (LET kept :{kept} = r1)
+      (\"done\")
+    )))
+    (f {{x = 1}})
+  ) -> Str
+)
+MODULE ma = (LET s = 1)
+PRINT (GO ma)"
+        );
+        assert_eq!(run(&source), "done", "{source}");
+    }
+}

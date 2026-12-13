@@ -16,7 +16,7 @@ use crate::type_lattice::{DeclaredType, Parametric, Term, TypeDigest};
 use crate::values::ContentDigest;
 
 use super::derived::Derived;
-use super::facts::{Frontier, UnitId};
+use super::facts::{Address, Frontier, UnitId};
 use super::keyed::Keyed;
 use super::records::{Closing, Held, UnitFacts, UnitRecord};
 use super::shape::{Segment, ShapeError};
@@ -78,16 +78,22 @@ impl<'a> BuildLayer<'a> {
         );
         if cfg!(debug_assertions) {
             for (id, facts) in typed(units) {
-                let placed = facts.typed.iter().all(|(segment, typed)| {
-                    let mut slots = (typed.declared.iter().map(|(slot, _)| *slot))
-                        .chain(typed.registered.iter().map(|(slot, _)| *slot))
-                        .chain(typed.binders.iter().map(|(slot, _)| *slot))
-                        .chain(typed.contents.iter().map(|(slot, _)| *slot));
-                    slots.all(|slot| shapes.slot_unit(*segment, slot) == id)
-                        && (typed.statements.iter())
-                            .all(|(index, _)| shapes.running(*segment, *index) == id)
-                }) && (facts.born.iter())
-                    .all(|(body, _)| shapes.birth_unit(*body) == Some(id));
+                let placed =
+                    facts.typed.iter().all(|(segment, typed)| {
+                        let mut slots =
+                            (typed.declared.iter().map(|(slot, _)| *slot))
+                                .chain(typed.registered.iter().map(|(slot, _)| *slot))
+                                .chain(typed.binders.iter().map(|(slot, _)| *slot))
+                                .chain(typed.givers.iter().filter_map(
+                                    |(address, _)| match address {
+                                        Address::Slot(slot) => Some(*slot),
+                                        _ => None,
+                                    },
+                                ));
+                        slots.all(|slot| shapes.slot_unit(*segment, slot) == id)
+                            && (typed.statements.iter())
+                                .all(|(index, _)| shapes.running(*segment, *index) == id)
+                    }) && (facts.born.iter()).all(|(body, _)| shapes.birth_unit(*body) == Some(id));
                 assert!(
                     placed,
                     "a slot's, statement's or birth's fact lies in the unit the shape names"
@@ -191,7 +197,9 @@ fn computed_trees<'a>(
     let computed = typed(units)
         .flat_map(|(_, facts)| facts.typed.iter())
         .flat_map(|(_, typed)| {
-            (typed.contents.iter().map(|(_, tree)| tree))
+            (typed.givers.iter())
+                .filter(|(address, _)| matches!(address, Address::Slot(_)))
+                .filter_map(|(_, giver)| giver.tree_held())
                 .chain(typed.trees.iter().map(|(_, tree)| *tree))
         });
     closed_trees(lay, scratch, computed)

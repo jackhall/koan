@@ -26,6 +26,7 @@ use crate::type_lattice::{
 };
 use crate::values::{Chain, ContentDigest, Restamping, Retype, Weight};
 
+use super::binders::{Giver, Seam, SeamKind};
 use super::build_layer::BuildLayer;
 use super::composition::Composition;
 use super::derived::{Derived, DerivedName, DerivedTerm};
@@ -115,7 +116,7 @@ pub fn reads_module_binders<'n>(
     (super::free_variables(types, scratch, key).iter()).any(|variable| match variable {
         Variable::Path { .. } => true,
         Variable::Derived { term, .. } => names(*term).is_some_and(|name| match name.term {
-            DerivedTerm::Carried { .. } => true,
+            DerivedTerm::Carried(_) => true,
             term => {
                 let mut reads = false;
                 term.each_type(&mut |operand| {
@@ -166,15 +167,13 @@ pub struct Typed<'a> {
     /// Each `:|` over a body-born module whose content is closed, beside its keyworded members'
     /// picks.
     pub picks: Keyed<'a, (Site, &'a [Pick<'a>])>,
-    /// Each module binder's content tree, by slot, where the load read one, and a `MODULE` or
-    /// `GROUP` body's value binder's where it holds a record value or a variant the load closed.
-    pub contents: Keyed<'a, (Slot, Tree<'a>)>,
+    /// Who gives each module binder its content, by its address: a slot, or a part held in place
+    /// — a call, an `EVAL` or a `:|` written inline whose value's type is the name its holder
+    /// gives it ([`Address::Held`]); and a `MODULE` or `GROUP` body's value binder's closed
+    /// content where it holds a record value or a variant the load built.
+    pub givers: Keyed<'a, (Address, Giver<'a>)>,
     /// The body's own minting sites.
     pub minting: Keyed<'a, Site>,
-    /// Each part the walk holds in place: a call, an `EVAL` or a `:|` written inline whose value's
-    /// type is the name its holder gives it ([`Address::Held`]), beside its content tree: what a
-    /// class's variable is read through the part by.
-    pub held: Keyed<'a, (Site, Tree<'a>)>,
     /// A `MODULE` or `GROUP` body's signature, written over names, where the walk typed one: the
     /// decided name on whether every member is exact, the signature where each is and `Never`
     /// where one is not.
@@ -241,9 +240,8 @@ impl Typed<'_> {
         retypes: Keyed::EMPTY,
         trees: Keyed::EMPTY,
         picks: Keyed::EMPTY,
-        contents: Keyed::EMPTY,
+        givers: Keyed::EMPTY,
         minting: Keyed::EMPTY,
-        held: Keyed::EMPTY,
         signature: None,
         exits: false,
         closed: 0,
@@ -348,19 +346,23 @@ pub struct Folds<'a> {
     /// A callable's or a block's parameters, or a quote's code's captures, that some unit beneath
     /// it waits on with its entry as its seam: what its frame's entry binds.
     pub waits: &'a [Address],
-    /// A body's slots bound at a statement that some unit's frontier holds: where the frame running
-    /// it binds again once the statement binds them.
-    pub seams: &'a [Slot],
-    /// The seams bound at their statement whatever content the load built for them, sorted: those
-    /// a path the load reads off the run's binding is rooted at, and binders typed as the type
-    /// they carry.
-    pub rooting: &'a [Slot],
+    /// A body's slots bound at a statement that some unit's frontier holds and the run binds,
+    /// sorted, each beside why: where the frame running it binds again once the statement binds
+    /// them.
+    pub seams: &'a [Seam],
     /// Which of the body's type captures its content composes, parallel to its layout.
     pub contract: &'a [bool],
     /// A callable's or `MODULE` body's captures past its type captures, sorted: each binder of a
     /// body around it that some unit inside it reads through no type capture, which a frame of it
     /// binds. Its content composes none: the walk's content tree of the body holds none either.
     pub binders: &'a [Unknown],
+    /// The captures a frame of the body binds at entry, sorted: those its entry waits on, and a
+    /// module capture whose source the run binds or whose read crosses a quote's code's capture
+    /// that code's entry binds. The frame's capture gate, decided once by the load.
+    pub captures: &'a [CaptureSlot],
+    /// Each builder capture of the body, sorted, that lands at a binder of a body around it the run
+    /// binds: a frame that binds the capture binds that binder too, at the same module.
+    pub landings: &'a [(CaptureSlot, Unknown)],
     /// The sites of the parts the body holds in place that bind at a statement of their own or
     /// their encloser's, sorted: a held part's index is its rank, the slot its activation keeps
     /// its value in.
@@ -1595,6 +1597,16 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.resolved(types, shape.segment(), declared.unwrap_or(Static::Unknown))
     }
 
+    /// Whether the binder at `slot` of `shape` is a type name the load's record leaves open, as
+    /// the walk fixed it, before any binding.
+    pub fn declares_open(&self, shape: &BodyShape<'_>, slot: Slot) -> bool {
+        matches!(shape.slot_name(slot), BinderSymbol::Type(_))
+            && !matches!(
+                self.at_slot(shape, slot, |typed| typed.declared),
+                Some(Static::Closed(_))
+            )
+    }
+
     /// What the load fixed for the registration at `slot` of `shape`.
     pub fn registered_type(
         &self,
@@ -2507,10 +2519,34 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.resolved_laying(types, scratch, shape.segment(), selected)
     }
 
+    /// Who gives the binder at `address` of `shape` its content, where the load decided it: a
+    /// slot's in its unit's record, a part held in place's in its site's.
+    pub fn giver(&self, shape: &BodyShape<'_>, address: Address) -> Option<Giver<'a>> {
+        match address {
+            Address::Slot(slot) => {
+                let unit = self.0.shapes().slot_unit(shape.segment(), slot);
+                let typed = self.typed_in(shape, unit)?;
+                typed.givers.get(address).map(|(_, giver)| *giver)
+            }
+            Address::Held(site) => {
+                let held = Held::Site(shape.segment(), site);
+                self.fact(shape, held, |typed| typed.givers, address)
+            }
+            Address::Capture(_) => {
+                let entry = UnitId {
+                    segment: shape.segment(),
+                    unit: super::shape::UnitIndex::ENTRY,
+                };
+                let typed = self.typed_in(shape, entry)?;
+                typed.givers.get(address).map(|(_, giver)| *giver)
+            }
+        }
+    }
+
     /// The content tree of the module the binder at `slot` of `shape` holds, or of the record value
     /// or variant a `MODULE` or `GROUP` body's binder holds, if the load read it.
     pub fn content(&self, shape: &BodyShape<'_>, slot: Slot) -> Option<Tree<'a>> {
-        self.at_slot(shape, slot, |typed| typed.contents)
+        self.giver(shape, Address::Slot(slot))?.tree()
     }
 
     /// What each parameter of the call by name whose argument sits at `site` of `shape` is solved
@@ -2531,17 +2567,19 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.resolved_laying(types, scratch, shape.segment(), named)
     }
 
-    /// The slots `shape` binds at a statement that some unit's frontier holds.
-    pub fn rooting_seams(&self, shape: &BodyShape<'_>) -> &'a [Slot] {
-        self.0
-            .folds(shape.segment())
-            .map_or(&[], |folds| folds.rooting)
-    }
-
-    pub fn statement_seams(&self, shape: &BodyShape<'_>) -> &'a [Slot] {
+    /// The slots `shape` binds at a statement that some unit's frontier holds and the run binds,
+    /// sorted, each beside why.
+    pub fn statement_seams(&self, shape: &BodyShape<'_>) -> &'a [Seam] {
         self.0
             .folds(shape.segment())
             .map_or(&[], |folds| folds.seams)
+    }
+
+    /// Why the frame of `shape` binds `slot` at its statement, where it does.
+    pub fn statement_seam(&self, shape: &BodyShape<'_>, slot: Slot) -> Option<SeamKind> {
+        let seams = self.statement_seams(shape);
+        let at = seams.binary_search_by_key(&slot, |seam| seam.slot).ok()?;
+        Some(seams[at].kind)
     }
 
     /// The sites of the parts `shape` holds in place, sorted: each one's rank is its held slot.
@@ -2562,6 +2600,22 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.0
             .folds(shape.segment())
             .map_or(&[], |folds| folds.waits)
+    }
+
+    /// Whether a frame of `shape` binds its capture `capture` at entry ([`Folds::captures`]).
+    pub fn binds_capture(&self, shape: &BodyShape<'_>, capture: CaptureSlot) -> bool {
+        (self.0.folds(shape.segment()))
+            .is_some_and(|folds| folds.captures.binary_search(&capture).is_ok())
+    }
+
+    /// The binder of a body around `shape` that its builder capture `capture` lands at, where a
+    /// frame binding the capture binds it too ([`Folds::landings`]).
+    pub fn capture_lands(&self, shape: &BodyShape<'_>, capture: CaptureSlot) -> Option<Unknown> {
+        let landings = self.0.folds(shape.segment())?.landings;
+        let at = landings
+            .binary_search_by_key(&capture, |(each, _)| *each)
+            .ok()?;
+        Some(landings[at].1)
     }
 
     /// How many of `shape`'s slots keep a digest memo.

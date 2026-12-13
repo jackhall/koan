@@ -414,13 +414,19 @@ impl From<std::convert::Infallible> for Unwalked {
     }
 }
 
-/// A path a walk's reader met before the walk resolved it: the path `index` of
-/// [`BodyShape::spelled`](super::BodyShape::spelled) of the shape at `segment`. The walk resolves
-/// it and types again, so a walk never reads a path it holds no resolution for.
+/// A path a walk's reader met before the walk held it. The walk resolves it and types again, so a
+/// walk never reads a path it holds no entry for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Unresolved {
-    pub segment: Segment,
-    pub index: u32,
+pub enum Unresolved {
+    /// The path `index` of [`BodyShape::spelled`](super::BodyShape::spelled) of the shape at
+    /// `segment`, which the walk resolves.
+    Spelled { segment: Segment, index: u32 },
+    /// A path of `class` whose root the shape at `segment` reaches, through which a `TYPE OF` in
+    /// it reads the class's variable: the walk mints it.
+    Class {
+        segment: Segment,
+        class: crate::type_lattice::PathClass,
+    },
 }
 
 /// Where a type that erases what it holds, or `Module`, was written on a binder or a return, which

@@ -39,7 +39,7 @@ use crate::scope::{
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, KType, Members, Parametric, SigSchema, TypeNode, substitute_parameters,
+    DeclaredType, KType, Members, Parametric, PathClass, SigSchema, TypeNode, substitute_parameters,
 };
 use crate::values::{Chain, Knotted, Value};
 
@@ -70,13 +70,21 @@ pub trait TypeContext<'graph, 'o> {
     /// A recorded type expression's type, for a surfaced head reading its ascription.
     fn expression(&self, segment: Segment, site: Site) -> StaticType<'o>;
     /// The static type of the value `coordinate`, read in `segment`, lands at, for a `TYPE OF`
-    /// over it: what the walk holds, a point where it knows the type exactly, and a module binder
-    /// it does not know exactly as the derived name of the type its module carries. `None` where
-    /// `segment` is not on the walk's chain.
+    /// over it: what the walk holds, one point as it is, and a module binder whose static type is
+    /// not one point as the name it carries beside it. `None` where `segment` is not on the
+    /// walk's chain.
     fn value_holding(&self, segment: Segment, coordinate: Coordinate) -> Option<Holding<'o>>;
     /// What the path at `level` of the chain `root` roots resolves to, where the walk resolved it:
     /// `None` where it has not yet, which the reader asks it to.
     fn resolution(&self, root: Segment, level: usize) -> Option<Resolved>;
+    /// The read of `class`'s variable `segment` makes, through a path of the class whose root
+    /// `segment` reaches: `None` where it reaches none, a request where the walk holds no such
+    /// path yet.
+    fn class_variable(
+        &self,
+        segment: Segment,
+        class: PathClass,
+    ) -> Result<Option<Variable>, Unresolved>;
     /// Gather `unknowns`: each the binding leaves unbound, of a shape on the reader's chain.
     fn note(&self, unknowns: &[Unknown]);
     /// Where a judgement door marks, and what names its derived names: a walk, which names every
@@ -384,7 +392,7 @@ where
             Err(unwalked) => return Ok(TypeAt::Unknown(unwalked)),
         };
         let root = shapes.chain_root(segment);
-        let unresolved = Unresolved {
+        let unresolved = Unresolved::Spelled {
             segment,
             index: index as u32,
         };
@@ -446,41 +454,51 @@ where
     }
 
     /// The walk's static type of the value at `at`: exact where it is one point, and then a
-    /// rigid read of each lexical variable it holds, which a binding closes by level, and of each
-    /// derived name, which a binding answers. One over a path's variable is no exact type here.
-    fn value_type(&self, at: Coordinate, types: &Chain<'_, '_, '_, '_>) -> ValueAt {
+    /// rigid read of each lexical variable it holds, which a binding closes by level, of each
+    /// path class's variable, through a path the walk holds, which a binding of its root closes,
+    /// and of each derived name, which a binding answers.
+    fn value_type(
+        &self,
+        at: Coordinate,
+        types: &Chain<'_, '_, '_, '_>,
+    ) -> Result<ValueAt, Unresolved> {
         use crate::type_lattice::Variable as Free;
         let segment = self.shape.segment();
         let typed = match self.context.value_holding(segment, at) {
             Some(Holding::Type(typed)) => typed,
-            Some(Holding::Scheme(..)) => return ValueAt::Scheme,
-            None => return ValueAt::Inexact,
+            Some(Holding::Scheme(..)) => return Ok(ValueAt::Scheme),
+            None => return Ok(ValueAt::Inexact),
         };
         if typed.lower != typed.upper {
-            return ValueAt::Inexact;
+            return Ok(ValueAt::Inexact);
         }
         let exact = typed.upper;
         if super::judge::static_of(types, exact).is_some() {
-            return ValueAt::Exact(exact);
+            return Ok(ValueAt::Exact(exact));
         }
         let held = super::judge::free_variables(types, self.tools.scratch, exact.into());
         for variable in held.iter() {
             match *variable {
                 Free::Lexical { level, .. } => {
                     let Some(at) = self.shapes().coordinate_of(segment, level) else {
-                        return ValueAt::Inexact;
+                        return Ok(ValueAt::Inexact);
                     };
                     if let Some(unknown) = self.shapes().unknown_of_level(segment, level) {
                         self.note(unknown);
                     }
                     self.read(Variable::Type { level, at });
                 }
+                // A class's variable: a binding of the path's root closes it.
+                Free::Path { class, .. } => match self.context.class_variable(segment, class)? {
+                    Some(read) => self.read(read),
+                    None => return Ok(ValueAt::Inexact),
+                },
                 Free::Derived { .. } => {}
-                _ => return ValueAt::Inexact,
+                _ => return Ok(ValueAt::Inexact),
             }
         }
         self.rigid.set(self.rigid.get() + 1);
-        ValueAt::Exact(exact)
+        Ok(ValueAt::Exact(exact))
     }
 
     fn written_bound(

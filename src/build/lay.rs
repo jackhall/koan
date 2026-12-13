@@ -1395,8 +1395,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                         return false;
                     };
                     match name.term {
-                        DerivedTerm::Carried { binder, .. } => {
-                            let name = self.site_name(binder, NameKind::Carried, bound);
+                        DerivedTerm::Carried(carried) => {
+                            let name = self.site_name(carried.binder(), NameKind::Carried, bound);
                             push(into, (name, NameVariable::Derived(term)));
                             continue;
                         }

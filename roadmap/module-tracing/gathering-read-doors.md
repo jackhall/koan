@@ -6,11 +6,12 @@ read must gather that unit so the reader's
 read. The read and the gather are separate calls:
 
 - Most read doors in [`reads.rs`](../../src/dispatch/walk/reads.rs) gather.
-  Three skip it on purpose and say so.
+  Three skip it on purpose and say so, as does `giver` in
+  [`binders.rs`](../../src/dispatch/walk/binders.rs), which leans on every
+  reader gathering the binder's static type.
 - Some skip it silently: `signature_of` over a body on the chain, whose field
-  carries no unit; `local_content`, which drops the unit it reads; `note_own`
-  and `held_type`, which read a level's table directly; `held_identities`,
-  which reads a unit's record raw.
+  carries no unit; `held_type`, which reads a level's table directly;
+  `held_identities`, which reads a unit's record raw.
 - Some memo tables keep no unit and replay nothing on a hit: the views'
   `steps`, `rebuilds`, `modules` and `sides`
   ([`views.rs`](../../src/dispatch/walk/views.rs)), and `leaf_binders`. A

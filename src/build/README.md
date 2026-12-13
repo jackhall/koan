@@ -322,8 +322,11 @@ static type's upper end, so every judgement over it is a question a binding
 answers. A binder has one such name, minted once over its static ends where
 the load settles the binder, and every read of the type it carries takes it,
 `TYPE OF` included: the binder's static type where that is one point at the
-name, else a name beside a static type that is not one point. A `MODULE` binder whose signature the load cannot compute is typed
-by one decided name: its signature where every member is exact, and the
+name, else a name beside a static type that is not one point. The name's one
+constructor takes a token only the walk's binder door
+([`binders`](../dispatch/walk/binders.rs)) makes, so no other site can mint
+one. A `MODULE` binder whose signature the load cannot compute is typed by one
+decided name: its signature where every member is exact, and the
 type its module carries where one is not
 ([static types](../dispatch/README.md#static-types)). Its content tree stays
 its body's, and the run binds it at its statement, whatever that tree.
@@ -402,9 +405,16 @@ type:
   ([which binders are names](../../design/binding-graph.md#which-bind-site-owns-a-question)),
   one a class reads an open tree through, or a type name whose declaration the
   load did not close. A slot a frontier holds that is none of those, such as a
-  binder other names give, is no seam. A captured module is bound at entry
-  where the load names it: a module binder the body's frontiers read, or a
-  capture whose read crosses a quote's code's capture the load names.
+  binder other names give, is no seam.
+- **Capture gate.** Laid once every body's entry, seams and captured binders
+  are, it lists the captures a body's frame binds at entry: those its entry
+  waits on, a captured module whose source binder the run binds (its giver is
+  its body's entry or its statement, or it is a statement seam), and a
+  capture whose read crosses a quote's code's capture that code's entry
+  binds. Beside each builder capture that lands at such a binder of a body
+  around it, it names that binder, which the frame binds to the same module.
+  The frame binds a captured module only where the gate lists it, never by
+  testing the value it holds, and follows no capture itself.
 - **Contract.** Each lexical variable a contribution or a solution names is
   composed by every callable, `MODULE` body or quote's code between the body
   reading it and its home, marked in that body's
@@ -455,9 +465,11 @@ does the same over its own records when it is composed.
   names bare; a bare leaf on a binder at the parameter's own declared type
   passes the binder's two names on, and a holder its carried name alone.
 - **Holders** ([`held`](lay/held.rs)). A `LET` binder whose right-hand side
-  is a call, or an `EVAL` or a `:|` of a module's kind, is a **holder**: a
-  bind site of its own, which owns the questions reading it. So is a part held
-  in place, the call, `EVAL` or `:|` written inline. A call's type is its declaration's, the
+  is a call, or an `EVAL` or a `:|` typed at a module type
+  ([which binders are names](../../design/binding-graph.md#which-bind-site-owns-a-question)),
+  is a **holder**: a bind site of its own, which owns the questions reading
+  it. So is a part held in place, the call, `EVAL` or `:|` written inline. A
+  call's type is its declaration's, the
   call's mapping written in, so no question inside the callee types a holder,
   and no result is taken through a callee's answers. Where the answer that
   selects the call's callee gives the holder its type, one decided name per
@@ -636,8 +648,6 @@ its door and no more.
   — where a type a frame closes stays warm across hops.
 - [An exhaustive check](../../roadmap/one-build/exhaustive-check.md) — an
   opt-in load that also starts from every entry, keeping only refusals.
-- [What the load decided of a binder](../../roadmap/module-tracing/binder-facts.md)
-  — who gives a binder its content, a fact the folds read in place of a type.
 - [One layout per site rule](../../roadmap/module-tracing/site-question-layouts.md)
   — a stored site question's arms and asks placed by one type.
 - [Reads that gather](../../roadmap/module-tracing/gathering-read-doors.md) — a

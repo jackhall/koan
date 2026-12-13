@@ -66,7 +66,7 @@ use crate::elaborate::judge::{self, NoMarks};
 use crate::memory::{BumpVec, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::Built as Building;
-use crate::scope::{ArmNode, IMPLICIT, Part};
+use crate::scope::{Address, ArmNode, IMPLICIT, Part};
 use crate::scope::{
     Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource, Coordinate,
     Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding, Passing, Point,
@@ -1498,9 +1498,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         part: &'graph ExpressionPart<'graph>,
     ) -> Read<'o, Tree<'o>> {
         let at = self.chain[level].shape.site(part);
-        let held = (self.chain[level].held.iter())
-            .find(|(held, ..)| *held == at)
-            .map(|(_, tree, tag)| (*tree, *tag));
+        let held = (self.chain[level].givers.iter())
+            .find(|(held, ..)| *held == Address::Held(at))
+            .and_then(|(_, giver, tag)| Some((giver.tree()?, *tag)));
         match held {
             Some((tree, tag)) => {
                 self.gather(tag);
@@ -1744,23 +1744,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
     fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
         let (parent, _) = self.shapes.parent(body)?;
         let level = self.level_of(parent)?;
-        let shape = self.chain[level].shape;
-        let slot = shape.birthing(body)?;
-        let unknown = self.unknown_at(level, slot);
-        let crate::scope::Holding::Type(held) = self.binder_fact(level, slot) else {
-            return None;
-        };
-        let own = judge::free_variables(self.types, self.scratch, DeclaredType::Type(held.upper))
-            .iter()
-            .any(|variable| match variable {
-                crate::type_lattice::Variable::Derived { term, .. } => {
-                    self.store.derived_name(*term).is_some_and(|name| {
-                        matches!(name.term, crate::scope::DerivedTerm::Carried { binder, .. } if binder == unknown)
-                    })
-                }
-                _ => false,
-            });
-        own.then_some(crate::scope::Binder {
+        let slot = self.chain[level].shape.birthing(body)?;
+        let given = self.giver(self.unknown_at(level, slot))?;
+        matches!(given, crate::scope::Giver::Statement(_)).then_some(crate::scope::Binder {
             body: parent,
             at: crate::scope::BinderAt::Slot(slot),
         })

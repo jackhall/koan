@@ -28,6 +28,7 @@
 
 mod activation;
 mod application;
+mod binders;
 mod build_layer;
 mod builtins;
 mod channels;
@@ -73,13 +74,14 @@ pub(crate) use spelling::{
 
 pub use crate::type_lattice::DerivedId;
 pub use activation::{Activation, ActivationView, Reading};
+pub use binders::{CarriedName, Giver, NamedBinder, Seam, SeamKind, TextContent};
 pub use build_layer::BuildLayer;
 pub use builtins::Builtins;
 pub use closure::{ClosureBindings, Encloser};
 pub use composition::{ComposedSyntax, Composition, quote_paths};
 pub use derived::{
-    Binds, Carrier, Decider, Derived, DerivedName, DerivedTerm, LevelsOnly, NameAddress, Spellings,
-    handed,
+    Binds, CarriedTerm, Carrier, Decider, Derived, DerivedName, DerivedTerm, LevelsOnly,
+    NameAddress, Spellings, handed,
 };
 pub(crate) use facts::Flattened;
 pub use facts::{

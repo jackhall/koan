@@ -971,3 +971,65 @@ LET v = (MATCH (xs 0) UNDER Result WITH #{
 })";
     assert_eq!(ends_of(read), "[Never, Number]");
 }
+
+/// Who gives the binder `name` of `shape` its content, as the load settled it: `text`, `through`,
+/// `entry` or `statement`, `named` beside the last two where it carries a name.
+fn giver(program: &Program<'_>, shape: &BodyShape<'_>, name: &str) -> &'static str {
+    use crate::scope::{Address, Giver, NamedBinder};
+    match program
+        .facts()
+        .giver(shape, Address::Slot(slot(program, shape, name)))
+    {
+        None => "none",
+        Some(Giver::Text(_)) => "text",
+        Some(Giver::Through(_)) => "through",
+        Some(Giver::Entry(None)) => "entry",
+        Some(Giver::Entry(Some(_))) => "entry named",
+        Some(Giver::Statement(NamedBinder { carried: None, .. })) => "statement",
+        Some(Giver::Statement(NamedBinder {
+            carried: Some(_), ..
+        })) => "statement named",
+    }
+}
+
+#[test]
+fn the_load_settles_who_gives_each_module_binder_its_content() {
+    // A module the text builds closed.
+    loaded("MODULE ints = ((LET zero = 0))", |program| {
+        assert_eq!(giver(program, program.shape(), "ints"), "text");
+    });
+    // A `:Module` parameter carries a name its entry binds; a view over it is given by it.
+    let viewed = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(GO p :Module) -> Number = #(
+  LET r1 = (p :! Shaped)
+  MODULE user OVER #[r1] = (
+    LET b :(r1.Shape) = 1)
+  user.b)
+MODULE ma = (LET s = 1)
+PRINT (GO ma)";
+    loaded(viewed, |program| {
+        let go = super::generic::expressed(program, program.shape(), "GO");
+        assert_eq!(giver(program, go, "p"), "entry named");
+        assert_eq!(giver(program, go, "r1"), "through");
+    });
+    // A holder of an `EVAL`'s module is given at its statement, typed exactly.
+    let built = "SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
+EXPR #(REPORT code :Expression) -> Str = #(
+  LET built = (EVAL code -> Boxed)
+  LET kept :(built.Sample) = built.sample
+  \"done\"
+)
+PRINT (REPORT #(MODULE made = (LET sample = \"hi\")))";
+    loaded(built, |program| {
+        let report = super::generic::expressed(program, program.shape(), "REPORT");
+        assert_eq!(giver(program, report, "built"), "statement");
+    });
+    // A module whose static type is not one point carries a name beside it.
+    let wide = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)
+MODULE ma = (LET s = (WIDE 1))
+PRINT ma.s";
+    loaded(wide, |program| {
+        assert_eq!(giver(program, program.shape(), "ma"), "statement named");
+    });
+}

@@ -19,11 +19,11 @@ of them, so tables that must agree agree by how their writers are written:
   statement cursor is swapped and restored around two early returns
   ([`paths.rs`](../../src/dispatch/walk/paths.rs)); `open_path` carries a
   result out of a call.
-- **Outside the walk.** A fold's rooting seams are a subset of its seams by
-  how the fold builds them, and a capture's offset past the type captures is
-  computed at three sites
+- **Outside the walk.** A capture's offset past the type captures is
+  computed at several sites
   ([`records.rs`](../../src/scope/records.rs),
-  [`body.rs`](../../src/program/body.rs)).
+  [`body.rs`](../../src/program/body.rs),
+  [`folds.rs`](../../src/build/folds.rs)).
 
 **Acceptance criteria.**
 
@@ -48,7 +48,6 @@ of them, so tables that must agree agree by how their writers are written:
 
 **Requires:**
 
-- [What the load decided of a binder](binder-facts.md) — the binder tables as one fact.
 - [The walk's indices, phases and sentinels as types](walk-vocabulary.md) — the index types the owners are keyed by.
 - [One layout per site rule](site-question-layouts.md) — the site tables as one type.
 - [Reads that gather](gathering-read-doors.md) — a level's tables behind their doors.

@@ -8,17 +8,18 @@
 //! closing record keeps its first overlap for the `EVAL` running it to report. A binding that makes
 //! a deferred body's part no code refuses it in its words ([`SiteRule::NeverCode`]).
 
-use crate::elaborate::judge::{self, Derives};
+use crate::elaborate::judge;
 use crate::elaborate::{self, Signatures, Stop, Tools, TypeContext};
 use crate::elaborate::{SignatureMember, signature_member};
 use crate::memory::{BumpVec, Lays, resident};
 use crate::scope::{
     BodyShape, Born, Component, Coordinate, Located, NeverSatisfied, PathName, Payload, Position,
     Question, Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes, Site, SiteRule, Slot,
-    StaticCallable, StaticRegistered, StaticType, Store, TypeExpression, Unknown,
+    StaticCallable, StaticRegistered, StaticType, Store, TypeExpression, Unknown, Unresolved,
+    Variable,
 };
 use crate::symbols::BinderSymbol;
-use crate::type_lattice::{DeclaredType, Interval, KType, Parametric};
+use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, PathClass};
 
 use super::super::check::overlap;
 use super::{Bound, Pass, Tag};
@@ -60,33 +61,36 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, '
         let Bound::Type(typed) = held else {
             return Some(held);
         };
-        let exact = typed.lower == typed.upper;
-        if exact && judge::static_of(self.types, typed.upper).is_some() {
+        // A read one point is that type: closed, the name a binder or a quote's code's capture is
+        // typed at, or written over the paths of the names behind the binder, which their binding
+        // closes.
+        if typed.lower == typed.upper {
             return Some(held);
         }
-        // A module binder the load does not know as one closed type carries a type each binding
-        // of it answers, as a read crossing into a quote's code through its capture does.
-        let Some((at, slot)) = self.landed_slot(level, coordinate) else {
-            return Some(held);
-        };
-        let (Some(binder), BinderSymbol::Value(name)) = (
-            self.module_unknown(at, slot, held),
-            self.chain[at].shape.slot_name(slot),
-        ) else {
-            return Some(held);
-        };
-        self.note_named_unknown(binder);
-        let Ok(derived) = self.derive(crate::scope::DerivedTerm::Carried {
-            binder,
-            name: crate::scope::Carrier::Binder(name),
-            lower: KType::NEVER.into(),
-            bound: KType::EMPTY_SIGNATURE.into(),
-        });
-        Some(Bound::Type(Interval::point(derived)))
+        // A module binder whose static type is not one point carries a name beside it, which
+        // every binding of it answers.
+        let carried = (self.landed_slot(level, coordinate))
+            .and_then(|(at, slot)| self.giver(self.unknown_at(at, slot)))
+            .and_then(|giver| giver.carried());
+        Some(match carried {
+            Some(carried) => Bound::Type(Interval::point(carried.ty())),
+            None => held,
+        })
     }
 
     fn resolution(&self, root: Segment, level: usize) -> Option<Resolved> {
         self.resolution_at(root, level)
+    }
+
+    fn class_variable(
+        &self,
+        segment: Segment,
+        class: PathClass,
+    ) -> Result<Option<Variable>, Unresolved> {
+        match self.level_of(segment) {
+            Some(level) => self.class_variable(level, class),
+            None => Ok(None),
+        }
     }
 
     fn note(&self, unknowns: &[Unknown]) {
@@ -142,7 +146,8 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
 
     /// `attempt`, typed again after each path it asks for is resolved ([`Stop::Unresolved`]): what
     /// an asking attempt gathered is dropped, so what it types is gathered once. It ends, since
-    /// each request resolves one more of the chain's paths or refuses.
+    /// each request resolves one more of the chain's paths, mints one a `TYPE OF` reads a class
+    /// through, or refuses.
     fn typing<T>(
         &mut self,
         mut attempt: impl FnMut(&Self) -> Result<T, Stop<'o>>,

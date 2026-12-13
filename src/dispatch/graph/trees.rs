@@ -131,12 +131,9 @@ pub trait TreeFacts<'p, 'o>: Derives {
     /// Memoize what the closed view of `identity` binds, where nothing is memoized yet.
     fn file_viewed(&mut self, identity: Identity, viewed: Option<Exposure<'o, 'p>>);
 
-    /// The binder birthing the `MODULE` body `body`, where its static type is its own carried name
-    /// and it lies on the reader's chain: the run binds it at its statement. `None` by default.
-    fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
-        let _ = body;
-        None
-    }
+    /// The binder birthing the `MODULE` body `body`, where the load settled it as given at its
+    /// statement and it lies on the reader's chain: the run binds it at its statement.
+    fn born(&self, body: Segment) -> Option<crate::scope::Binder>;
 
     /// Note a read a test counts.
     fn note(&self, note: Note) {

@@ -10,6 +10,8 @@ use crate::memory::{Bump, BumpAllocator, BumpVec, Lays, resident};
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, PathClass, Scheme};
 use crate::values::{Chain, Retype};
 
+use super::binders::Giver;
+use super::facts::Address;
 use super::keyed::Keyed;
 use super::records::{AtRun, Born, Closing, Restamp, Retypes, Typed, UnitFacts};
 use super::shape::{NeverSatisfied, Repeated, ShapeError};
@@ -201,9 +203,8 @@ fn typed_types(typed: &Typed<'_>, each: &mut Each<'_>) {
         retypes,
         trees,
         picks: _,
-        contents,
+        givers,
         minting: _,
-        held: _,
         signature,
         exits: _,
         closed: _,
@@ -270,8 +271,11 @@ fn typed_types(typed: &Typed<'_>, each: &mut Each<'_>) {
     for (_, tree) in trees.iter() {
         tree_types(tree, each);
     }
-    for (_, tree) in contents.iter() {
-        tree_types(tree, each);
+    // A part held in place's tree names nothing its record's types do not.
+    for (address, giver) in givers.iter() {
+        if let (Address::Slot(_), Some(tree)) = (address, giver.tree()) {
+            tree_types(&tree, each);
+        }
     }
     if let Some(signature) = signature {
         each((*signature).into());
@@ -1837,9 +1841,8 @@ impl<'l> CloseLaying<'l> for Typed<'l> {
             retypes,
             trees,
             picks,
-            contents,
+            givers,
             minting,
-            held,
             signature,
             exits,
             closed,
@@ -1870,11 +1873,8 @@ impl<'l> CloseLaying<'l> for Typed<'l> {
                 substituted_tree(closer, *tree).unwrap_or(tree)
             }),
             picks,
-            contents: close_keyed(closer, contents, |tree, closer| {
-                substituted_tree(closer, tree).map_or(tree, |tree| *tree)
-            }),
+            givers: close_givers(closer, givers),
             minting,
-            held,
             signature: signature.map(|signature| {
                 match closer.close(DeclaredType::Type(signature)) {
                     Closed::Type(DeclaredType::Type(closed)) => closed.into(),
@@ -1886,6 +1886,27 @@ impl<'l> CloseLaying<'l> for Typed<'l> {
             closed,
             folded,
         }
+    }
+}
+
+/// `givers` with each slot's content tree closed under the closer's binding: a part held in
+/// place's stays as the walk laid it.
+fn close_givers<'l>(
+    closer: &mut impl Laying<'l>,
+    givers: Keyed<'l, (Address, Giver<'l>)>,
+) -> Keyed<'l, (Address, Giver<'l>)> {
+    let entries = close_slice(closer, givers.entries(), |(address, giver), closer| {
+        let giver = match address {
+            Address::Slot(_) => {
+                giver.with_tree(|tree| substituted_tree(closer, tree).map_or(tree, |tree| *tree))
+            }
+            Address::Held(_) | Address::Capture(_) => giver,
+        };
+        (address, giver)
+    });
+    match std::ptr::eq(entries, givers.entries()) {
+        true => givers,
+        false => Keyed::from_sorted(entries),
     }
 }
 

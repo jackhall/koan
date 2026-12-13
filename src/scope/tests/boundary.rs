@@ -1,7 +1,9 @@
 //! The import boundary and the storage discipline, as a test over this module's own source.
 //!
-//! `scope` may name `memory`, `parse`, `source`, `symbols`, `type_lattice` and `values` and nothing
-//! else in the crate —
+//! `scope` may name `memory`, `parse`, `source`, `symbols`, `type_lattice` and `values`, and of
+//! `dispatch` only the token a carried name is minted from, until
+//! [one build](../../../roadmap/one-build/README.md) merges the two, and nothing else in the
+//! crate —
 //! no scheduler type; outside its tests it holds no owning heap type, so everything it builds —
 //! a refused build's errors included — rests in program storage or a region; and it spells no
 //! lifetime `cellgraph` and `memory` retired. The compiler checks none of that, so this
@@ -9,6 +11,7 @@
 
 /// The path prefixes `scope` may name, beside the macro that mints a static name.
 const PREFIXES: &[&str] = &[
+    "crate::dispatch::Minting",
     "crate::memory",
     "crate::parse",
     "crate::scope",

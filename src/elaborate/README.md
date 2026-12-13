@@ -149,16 +149,21 @@ registry's own doors:
   head it is written in it is a [head read](#a-head-reading-its-parameters),
   elaborated with that head's group. Over any other operand, an eager mention of
   the shape holding the type, it is the static type the walk fixed for the
-  operand, where the load knows it exactly — closed, or rigid where it names a
-  type a run binds — so under `MODULE int_order = …`,
-  `m :(TYPE OF int_order)` admits what fits `int_order`'s signature. An operand
-  holding a quantified function refuses as `Quantified`, since its type is a
-  scheme. A module binder the load does not know exactly, such as a module
-  parameter of the enclosing body, reads as the
-  [derived name](../build/README.md#derived-names) of the type its module
-  carries, which each binding of the binder answers: a body of
+  operand, where that is one point — closed, or rigid where it names a type a
+  run binds: a lexical variable, a derived name, or a
+  [path variable](#the-type-channel-at-load) read through a path of its class
+  the shape reaches, which a binding of the path's root closes. So under
+  `MODULE int_order = …`, `m :(TYPE OF int_order)` admits what fits
+  `int_order`'s signature; a body of
   `EXPR #(KEEP m :Counter) -> Number` reads `LET n :(TYPE OF m) = m` then
-  `n.zero`. Any other operand the load does not know exactly refuses as
+  `n.zero`, `m`'s static type written over its own paths; and after
+  `LET r1 = (p :! Shaped)`, `:(TYPE OF r1)` is `r1`'s static type written over
+  `p`'s paths, since a binder other names give is no name of its own. An
+  operand holding a quantified function refuses as `Quantified`, since its type
+  is a scheme. A module binder whose static type is not one point reads as the
+  [derived name](../build/README.md#derived-names) of the type its module
+  carries, the one name the load mints for the binder, which each binding of it
+  answers. Any other operand the load does not know exactly refuses as
   `InexactOperand`, naming the operand, `TYPE OF x` over a body's parameter
   `x :Elt` among them, since no variable is read as its bound;
 - `Pair {Key = Number}` is a declared type constructor applied to its arguments

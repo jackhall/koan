@@ -672,3 +672,102 @@ fn a_closure_over_a_statement_bound_name_decides_its_call_where_both_names_bind(
     assert_eq!(ran.printed, "nn");
     assert!(chosen.contains(&(segment, site)), "{chosen:?}");
 }
+
+#[test]
+fn a_frame_binds_at_its_statements_what_the_load_names() {
+    // The frame law's debug assertions are the oracle: each frame binds a slot at its statement
+    // exactly where its giver is its statement, a path through an open tree roots at it, or it
+    // is a type name the load left open. `r` is bound by rooting through `r.zero`; `built`, a
+    // module its holder's names give, is no seam.
+    for (source, printed) in [
+        (
+            "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(GO p :Module) -> Number = #(
+  LET r1 = (p :! Shaped)
+  MODULE user OVER #[r1] = (
+    LET b :(r1.Shape) = 1)
+  user.b)
+MODULE ma = (LET s = 1)
+PRINT (GO ma)",
+            "1",
+        ),
+        (
+            "SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
+EXPR #(REPORT code :Expression) -> Str = #(
+  LET built = (EVAL code -> Boxed)
+  LET kept :(built.Sample) = built.sample
+  \"done\"
+)
+PRINT (REPORT #(MODULE made = (LET sample = \"hi\")))",
+            "done",
+        ),
+        (
+            "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)
+MODULE ma = (LET s = (WIDE 1))
+PRINT ma.s",
+            "1",
+        ),
+        (
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+EXPR #(GIVE m :Counter x :Number) -> Counter = #(m)
+EXPR #(GIVE m :Counter x :Str) -> Counter = #(m)
+EXPR #(USE n :(Number | Str)) -> Number = #(
+  LET r = (GIVE ints n)
+  r.zero
+)
+PRINT (USE 1)",
+            "0",
+        ),
+        (
+            "SIG Holds FOR ALL #[Zero] = #[(VAL zero :Zero)]
+EXPR FOR ALL #[Elt] #(MK x :Elt) -> (Holds WITH {Zero = Elt}) = #(
+  MODULE built OVER #[x] = (LET zero = x)
+  built
+)
+EXPR FOR ALL #[Elt] #(USE x :Elt) -> Elt = #(
+  LET h = (MK x)
+  h.zero
+)
+PRINT (USE 1)",
+            "1",
+        ),
+    ] {
+        assert_eq!(super::run(source), printed, "{source}");
+    }
+}
+
+#[test]
+fn a_captured_module_is_bound_where_the_load_names_it() {
+    // `r` is given by `p`, so the code's capture of it carries a name its entry binds: the `EVAL`
+    // refuses at its entry, before anything prints, where a gate reading `r`'s giver would print
+    // `inside` and fail at the run.
+    let refused = super::run(
+        "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(USE p :Module) -> Number = #(
+  LET r = (p :! Shaped)
+  EVAL #(
+    (PRINT \"inside\")
+    ($r.s + 1)
+  ) -> Number
+)
+MODULE mb = (LET s = \"one\")
+PRINT (USE mb)",
+    );
+    assert!(
+        refused.starts_with(
+            "error: <test>:6:5: no overload of `_ + _` takes this function at a type that fixes its group"
+        ),
+        "{refused}"
+    );
+    // A closed module a callable captures still runs.
+    assert_eq!(
+        super::run(
+            "MODULE ints = (LET zero = 0)
+EXPR #(SHOW x :Number) -> Number = #(ints.zero + x)
+PRINT (SHOW 1)"
+        ),
+        "1"
+    );
+}

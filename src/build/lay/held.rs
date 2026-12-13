@@ -20,7 +20,7 @@ use bindgraph::Site as GraphSite;
 
 use super::{Fold, GraphTerm, NameId, NameKind, TermId};
 use crate::memory::{BumpVec, Lays};
-use crate::scope::{Address, DerivedTerm, Holding, Position, Segment, Unknown};
+use crate::scope::{Address, DerivedTerm, Giver, Holding, Position, Segment, Unknown};
 use crate::type_lattice::{Interval, TypeNode};
 
 impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
@@ -47,7 +47,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     }
 
     /// Whether `unknown` is a holder binding at a statement: a `LET` binder of a statement, or a
-    /// part held in place.
+    /// part held in place, whatever gives it its content.
     fn holds_a_call(&self, unknown: Unknown) -> bool {
         let shape = self.shapes.shape_at(unknown.segment);
         let held = match unknown.at {
@@ -58,6 +58,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             Address::Capture(_) => false,
         };
         held && matches!(self.bound_at(unknown), GraphSite::Statement(..))
+    }
+
+    /// Who gives `unknown` its content, as the load settled it.
+    fn giver(&self, unknown: Unknown) -> Option<Giver<'g>> {
+        self.load
+            .giver(self.shapes.shape_at(unknown.segment), unknown.at)
     }
 
     /// The holder `unknown`'s arrival: the carried term over its static ends, those of the carried
@@ -79,24 +85,19 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     }
 
     /// `typed`, the static type of the holder `unknown`, read through the carried name it is
-    /// where it is one: that name's ends, which a binding writes into.
+    /// typed at where it is one: that name's ends, which a binding writes into.
     fn own_ends(&self, unknown: Unknown, typed: Interval) -> Interval {
-        if typed.lower != typed.upper {
+        let Some(carried) = self.giver(unknown).and_then(|giver| giver.carried()) else {
+            return typed;
+        };
+        if typed != Interval::point(carried.ty()) {
             return typed;
         }
-        let TypeNode::Derived { term, .. } = self.types.node(typed.upper) else {
+        let TypeNode::Derived { term, .. } = self.types.node(carried.ty()) else {
             return typed;
         };
         match self.load.derived_name(term).map(|name| name.term) {
-            Some(DerivedTerm::Carried {
-                binder,
-                lower,
-                bound,
-                ..
-            }) if binder == unknown => Interval {
-                lower,
-                upper: bound,
-            },
+            Some(DerivedTerm::Carried(term)) => term.ends(),
             _ => typed,
         }
     }

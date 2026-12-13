@@ -66,8 +66,13 @@ pub trait Reads<'graph> {
         None
     }
 
-    /// The type of the value the binding at `at` holds, as the load knows it.
-    fn value_type(&self, at: Coordinate, types: &Chain<'_, '_, '_, '_>) -> ValueAt;
+    /// The type of the value the binding at `at` holds, as the load knows it: a request where the
+    /// walk holds no path a class it is read through needs.
+    fn value_type(
+        &self,
+        at: Coordinate,
+        types: &Chain<'_, '_, '_, '_>,
+    ) -> Result<ValueAt, Unresolved>;
 
     /// Where a judgement over what this reader read marks, and what names its derived names.
     fn marks(&self) -> &dyn super::judge::Derives<Unwalked = Self::Unwalked>;

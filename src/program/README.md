@@ -622,8 +622,10 @@ program's, its folds, its binding graph and the instances frames under it make.
 
 At each **bind site** of its body — its entry, a holder, an `EVAL`'s result, a
 `USING`'s surfaced names — the runner reads what its slots and captures bind
-(`frame_binding`, `bound_of`: a type value as its type, a module value by its
-content digest beside the module as a view reads it), and finds or makes the
+where the load names them, its entry's waits, its statement seams and its
+capture gate ([the folds](../build/README.md#the-folds)) (`frame_binding`,
+`bound_of`: a type value as its type, a module value by its content digest
+beside the module as a view reads it), and finds or makes the
 instance of the site's node through the instances of its base's graph the step
 lends, its handle written into the frame's slab
 ([instances at run](../build/README.md#instances-at-run)). Every node and

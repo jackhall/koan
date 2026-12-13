@@ -203,6 +203,7 @@ src/
 │   ├── shapes/memos.rs   where a content digest's memos sit: the slots a `:|` reads a module's captures from, and each call handing one on bare
 │   ├── facts.rs          the solver's vocabulary — Unknown, each gathered beside its Mark (named, or open with the judgement left undecided), Frontier, UnitId, Bound, Binding — and the Store trait the load's walk runs over
 │   ├── records.rs        the walk's unit records (UnitFacts, holding Typed and the birth records, Born) and closing records (Closing), the load's Folds, and the readers over them: LoadFacts over one load's, and Facts over the load or composition a cell rests on and the instances its frame holds, the read door the run and the suites read every fact through, each reader of a typed fact taking the frame's chain and minting what it names; at_run, a run-side read
+│   ├── binders.rs        Giver — who gives a module binder its content (the text, other names, its body's entry or its statement), recorded once per binder in its unit record; CarriedName, the name of the type a binder carries, built only from the walk's Minting token; Seam and SeamKind, why a frame binds a slot at its statement
 │   ├── record_types.rs   the type visitor over unit and closing records: every type one names, each destructured whole so a new type-bearing field does not compile unvisited; beside it the Closer mapper, which closes a shared record's facts under a binding, copying a slice only where a type in it closes
 │   ├── question.rs       Question / Answer — what a discrete door judged of a run-bound name; answer, the closed re-ask; rebound, the substitution of a binding into a type
 │   ├── site.rs           SiteQuestion / SiteAnswer — the stored site question: a rule's asks written over names, its decision function decide, and a payload per outcome; Selection, a use's selection kept as a value
@@ -321,6 +322,7 @@ src/
     ├── check.rs          the overlap check: a user overload taking operands a builtin overload at its key already takes
     ├── walk.rs           the load's one walk: its driver over bodies and units, the demand stack's components, and its value half — a static type for every value expression and binder, each keyworded use's candidates narrowed and chosen by them, and the return, ascription, view and EVAL checks
     ├── walk/reads.rs     the walk's façade: every read and write of a fact through the store, each unit's frontier gathered
+    ├── walk/binders.rs   the binder door: settle_binder and settle_captures decide and write each module binder's giver, holds_module is the one test that a binder holds a module, and carried mints a binder's one carried name
     ├── walk/arms.rs      a MATCH at load: each arm's it, the arms a run can take and the one the load chooses, and the MATCH's static type; under a bare family clause, each arm's it read off the scrutinee's static type
     ├── walk/catching.rs  an EVAL … EXCEPT at load: the EVAL's static type spanned with its block's, the block entered with its it exactly Fault
     ├── walk/types.rs     the walk as the type half's TypeContext, and a unit's declarations, type expressions, registrations and births

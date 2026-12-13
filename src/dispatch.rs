@@ -42,6 +42,7 @@ mod lookup;
 mod rules;
 mod select;
 mod walk;
+pub(crate) use walk::binders::Minting;
 
 #[cfg(test)]
 mod tests;

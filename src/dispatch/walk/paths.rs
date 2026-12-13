@@ -49,7 +49,7 @@ use crate::elaborate::{SignatureMember, applied_member, signature_member};
 use crate::memory::{BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
 use crate::parse::ExpressionPart;
 use crate::scope::{
-    Binder, BinderAt, BodyShape, Callable, CaptureSlot, CaptureSource, Closed, Coordinate,
+    Address, Binder, BinderAt, BodyShape, Callable, CaptureSlot, CaptureSource, Closed, Coordinate,
     Elaboration, Holder, Identity, Leaf, PathEntry, PathName, Position, Registered, Resolution,
     Resolved, Root, Segment, ShapeError, ShapeKind, Site, Slot, SpelledRoot, Static,
     StaticCallable, StaticRegistered, StaticType, Store, Target, Tree, Unknown, Unresolved,
@@ -501,10 +501,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// leaves it unresolved — a path met while it is itself being resolved — so each request
     /// either resolves one more path or ends the typing.
     pub(super) fn resolve_asked(&mut self, asked: Unresolved) -> Read<'o, ()> {
+        let (segment, index) = match asked {
+            Unresolved::Spelled { segment, index } => (segment, index as usize),
+            Unresolved::Class { segment, class } => {
+                let level = (self.chain.iter())
+                    .rposition(|at| at.shape.segment() == segment)
+                    .expect("a walk's reader reads a shape on the walk's chain");
+                // The path the read takes: the retry finds it, or reaches none and is inexact.
+                if let Some(witness) = self.reachable(level, class) {
+                    self.witnessed(level, witness);
+                }
+                return Ok(());
+            }
+        };
         let level = (self.chain.iter())
-            .rposition(|at| at.shape.segment() == asked.segment)
+            .rposition(|at| at.shape.segment() == segment)
             .expect("a walk's reader reads a shape on the walk's chain");
-        let index = asked.index as usize;
         self.resolve_spelled(level, index)?;
         let shape = self.chain[level].shape;
         let root = self.shapes.chain_root(shape.segment());
@@ -763,8 +775,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // A parameter's static type is read for its paths' sake, which name it already.
         let typed = match (parameter, binder.at) {
             (true, BinderAt::Slot(slot)) => self.binder_fact(home, slot),
-            (_, BinderAt::Slot(slot)) => self.binder_holding(home, slot, Some(tree)),
-            (_, BinderAt::Held(held)) => self.held_holding(home, held, tree),
+            (_, BinderAt::Slot(slot)) => self.binder_at(home, slot),
+            (_, BinderAt::Held(held)) => self.held_holding(home, held),
         };
         let (held, exact) = match typed {
             // An exact root over names resolves its paths by class, which a binding substitutes,
@@ -1352,8 +1364,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 continue;
             };
             let member = (facts.typed.get(body))
-                .and_then(|(_, typed)| typed.contents.get(slot))
-                .map(|(_, tree)| *tree);
+                .and_then(|(_, typed)| typed.givers.get(Address::Slot(slot)))
+                .and_then(|(_, giver)| giver.tree());
             if let Some(member) = member
                 && self.member_holding(member, identity, headers, chain, seen, read)
             {
@@ -1363,6 +1375,36 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
         }
         false
+    }
+
+    /// The read of `class`'s variable the shape at `level` makes, as [`located`] locates one: through
+    /// a path of the class whose root the shape reaches. `None` where it reaches none; a request
+    /// where the walk holds no such path yet, which [`witnessed`](Self::witnessed) mints.
+    ///
+    /// [`located`]: Pass::located
+    pub(super) fn class_variable(
+        &self,
+        level: usize,
+        class: PathClass,
+    ) -> Result<Option<crate::scope::Variable>, Unresolved> {
+        let Some(witness) = self.reachable(level, class) else {
+            return Ok(None);
+        };
+        let (label, through) = (witness.of.entry.label, witness.of.entry.through);
+        let name = PathEntry::minted(witness.root, witness.chain, label, through);
+        let segment = self.chain[level].shape.segment();
+        let (_, resolution) =
+            (self.paths[self.table(level)].at(name)).ok_or(Unresolved::Class { segment, class })?;
+        // An unfilled typing mints the path but resolves nothing, as an instance site's does.
+        if let Some((_, tag)) = resolution {
+            self.gather(tag);
+        }
+        Ok(Some(crate::scope::Variable::Path {
+            class,
+            at: witness.coordinate,
+            root: self.chain_root_segment(level),
+            entry: name,
+        }))
     }
 
     /// The path `witness` reads its class through, held in the table of the chain `level` sits

@@ -92,8 +92,11 @@ the text does not fix lands at a **holder**, a bind site of its own, with a
 the run builds, a call whose result an answer decides. A `MODULE` binder the
 load cannot sign, since a member's type is not one type, is exactly the type
 it carries, and the run binds it at its statement as it binds a holder. A `LET` over a call,
-an `EVAL` or a `:|` of a module's kind is a holder even where it is typed as a
-union of signatures, as the same expression written in place is. A holder owns the questions
+an `EVAL` or a `:|` typed at a **module type** — a signature, an application
+of one, a meet of those, a union of any of these, or a name bounded by any of
+these — is a holder, as the same expression written in place is: one test
+says a binder holds a module, so a union of signatures, or of names each
+bounded by one, is a holder too. A holder owns the questions
 that read it, whatever gives it its type. Where an answer through the call
 gives the type, the evaluation that follows the call makes the holder's
 instance under it, as it makes a callee's; where none does, the run binds the
@@ -106,6 +109,17 @@ order the run reaches them, so no two holders share a statement. Written in a
 `MODULE` body, the two spellings agree on output, refusal, selection and
 instances, though not on the module's type: a `LET` there is a member. A `LET` whose type the text writes over earlier names is no name
 at all, and a question reading it reads the names behind it.
+
+So each module binder — a slot, a part held in place, a quote's code's
+capture — has one **giver**, who gives it its content: the text, which built
+it closed; the other names its tree reads through; its body's entry; or its
+statement. The load decides it once, where the binder's unit settles it and a
+capture at its code's entry, and records it in the unit record
+([load-time types](../src/scope/README.md#load-time-types)); a read notes what
+the giver says it reads, and a frame binds a binder at its statement, or a
+captured module at its entry, only where the load names that bind site,
+never by testing the value it holds
+([the folds](../src/build/README.md#the-folds)).
 
 Along one chain the order is `BindsAfter`'s: an outer body's entry before an
 inner body's, a body's entry before the bind sites inside it in order, and an

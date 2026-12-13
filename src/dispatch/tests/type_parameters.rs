@@ -10,10 +10,11 @@
 //! piece variable, which every call pins to that piece of the name's solution.
 
 use crate::scope::Static;
-use crate::type_lattice::{DeclaredType, KType};
+use crate::type_lattice::{DeclaredType, Interval, KType};
 
+use super::generic::expressed;
 use super::run;
-use super::statics::{loaded, slot, top};
+use super::statics::{interval, loaded, slot, top};
 
 const TWICE: &str = "EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = #(\n  \
                      EVAL body -> Ty\n  \
@@ -731,6 +732,128 @@ fn a_body_reads_the_type_of_a_value_the_load_knows_exactly() {
                 n.zero\n\
                 )\nPRINT (KEEP ints)";
     assert_eq!(run(kept), "0");
+}
+
+#[test]
+fn a_module_binder_carries_one_name_its_type_reads_take() {
+    // `r`'s static type is the name of the type it carries, and `:(TYPE OF r)` reads that name,
+    // not a second one minted for the read.
+    let named = "SIG Counter = #[(VAL zero :Number)]
+SIG Tagged = #[(VAL tag :Str)]
+EXPR #(SHOW m :(Counter | Tagged)) -> Str = #(
+  LET r = m
+  LET kept :(TYPE OF r) = r
+  \"done\"
+)
+MODULE ints = (LET zero = 0)
+PRINT (SHOW ints)";
+    loaded(named, |program| {
+        let show = expressed(program, program.shape(), "SHOW");
+        let annotation =
+            (show.annotation(slot(program, show, "kept"))).expect("`kept` is annotated");
+        let read = (program.facts()).typed_expression(
+            &program.tiers().resting(),
+            show,
+            show.site(annotation),
+        );
+        let Static::Rigid { value, .. } = read else {
+            panic!("`:(TYPE OF r)` reads a name each binding answers: {read:?}");
+        };
+        assert_eq!(Interval::point(value), interval(program, show, "r"));
+    });
+    assert_eq!(run(named), "done");
+    // A parameter its header does not type as `:Module` reads one name too.
+    let parameter = "SIG Counter = #[(VAL zero :Number)]
+SIG Tagged = #[(VAL tag :Str)]
+EXPR #(SHOW m :(Counter | Tagged)) -> Str = #(
+  LET kept :(TYPE OF m) = m
+  \"done\"
+)
+MODULE ints = (LET zero = 0)
+PRINT (SHOW ints)";
+    assert_eq!(run(parameter), "done");
+}
+
+#[test]
+fn the_type_of_a_binder_other_names_give_is_written_over_theirs() {
+    // `r1`'s content is `p`'s, retyped: `:(TYPE OF r1)` is `r1`'s static type, written over `p`'s
+    // paths, which a binding of `p` closes; no name of `r1`.
+    let viewed = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(GO p :Module) -> Str = #(
+  LET r1 = (p :! Shaped)
+  LET kept :(TYPE OF r1) = r1
+  \"done\"
+)
+MODULE ma = (LET s = 1)
+PRINT (GO ma)";
+    loaded(viewed, |program| {
+        let go = expressed(program, program.shape(), "GO");
+        let annotation = (go.annotation(slot(program, go, "kept"))).expect("`kept` is annotated");
+        let read =
+            (program.facts()).typed_expression(&program.tiers().resting(), go, go.site(annotation));
+        let Static::Rigid { value, .. } = read else {
+            panic!("`:(TYPE OF r1)` reads a type over `p`'s paths: {read:?}");
+        };
+        assert_eq!(Interval::point(value), interval(program, go, "r1"));
+    });
+    assert_eq!(run(viewed), "done");
+    // A member read through a parameter, a parameter's alias, and a read from a nested callable.
+    let read = [
+        "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+SIG Outer = #[(VAL inner :Shaped)]
+EXPR #(GO p :Outer) -> Str = #(
+  LET got = p.inner
+  LET kept :(TYPE OF got) = got
+  \"done\"
+)
+MODULE ma = (LET s = 1)
+MODULE outer = (LET inner = ma)
+PRINT (GO outer)",
+        "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(GO p :Shaped) -> Str = #(
+  LET r = p
+  LET kept :(TYPE OF r) = r
+  \"done\"
+)
+MODULE ma = (LET s = 1)
+PRINT (GO ma)",
+        "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(GO p :Shaped) -> Str = #(
+  LET r = p
+  LET f = (FN :{x :Number} -> Str = #(
+    LET kept :(TYPE OF r) = r
+    \"done\"
+  ))
+  f {x = 1}
+)
+MODULE ma = (LET s = 1)
+PRINT (GO ma)",
+    ];
+    for source in read {
+        assert_eq!(run(source), "done", "{source}");
+    }
+}
+
+#[test]
+fn a_misuse_of_the_type_of_a_binder_other_names_give_is_refused_at_load() {
+    // `kept.s` is `p`'s `Shape`, a `Str` under the one binding the program makes: the load
+    // refuses it before anything prints.
+    let source = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(GO p :Module) -> Number = #(
+  LET r1 = (p :! Shaped)
+  LET kept :(TYPE OF r1) = r1
+  NEEDS kept.s
+)
+MODULE mb = (LET s = \"one\")
+PRINT \"start\"
+PRINT (GO mb)";
+    let refused = run(source);
+    assert!(refused.starts_with("load: "), "{refused}");
+    assert!(
+        refused.contains("no overload of `NEEDS _` admits this argument"),
+        "{refused}"
+    );
 }
 
 #[test]

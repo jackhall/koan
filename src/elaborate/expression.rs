@@ -1122,7 +1122,9 @@ impl<'graph, 'x, R: Reads<'graph> + ?Sized> Elaborator<'_, '_, '_, 'x, '_, R> {
         let shape = self.reader.shape();
         let mention = shape.mention(shape.site(root)).ok_or(unsupported)?;
         let (types, scratch, marks) = (self.types, self.scratch, self.reader.marks());
-        let mut held = match self.reader.value_type(mention.coordinate, types) {
+        let read = (self.reader.value_type(mention.coordinate, types))
+            .map_err(|path| Elaboration::Unresolved { site, path })?;
+        let mut held = match read {
             ValueAt::Exact(held) => held,
             ValueAt::Scheme => return Err(Elaboration::Quantified { site }),
             ValueAt::Inexact => return Err(inexact),

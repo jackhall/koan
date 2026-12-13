@@ -82,9 +82,8 @@ as surprises, not scheduled.
 - **`scope` and `dispatch` as one module.** The load's facts (`scope`) and
   the walk and evaluation that write and read them (`dispatch`) are to merge
   into one module. Until then, a `scope` type whose one constructor only the
-  walk may call names a `dispatch` token for it, as
-  [what the load decided of a binder](../module-tracing/binder-facts.md) does
-  for a carried name.
+  walk may call names a `dispatch` token for it, as a carried name does
+  ([derived names](../../src/build/README.md#derived-names)).
 
 - **Question compression.** An admission lists each `NameQuestion` apart
   ([how an instance is found](../../design/binding-graph.md#instances)): two order

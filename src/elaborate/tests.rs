@@ -62,8 +62,14 @@ impl<'graph> Reads<'graph> for TestReading<'_, 'graph, '_> {
     }
 
     /// A hand-bound value carries its type exactly.
-    fn value_type(&self, at: Coordinate, _types: &Chain<'_, '_, '_, '_>) -> super::ValueAt {
-        super::ValueAt::Exact(self.reading.read(at).concrete_ktype().into())
+    fn value_type(
+        &self,
+        at: Coordinate,
+        _types: &Chain<'_, '_, '_, '_>,
+    ) -> Result<super::ValueAt, crate::scope::Unresolved> {
+        Ok(super::ValueAt::Exact(
+            self.reading.read(at).concrete_ktype().into(),
+        ))
     }
 
     fn type_at(&self, at: Coordinate) -> TypeAt {

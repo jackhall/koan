@@ -602,7 +602,7 @@ through that binder, as a parameter's is: the run binds `ma` at its statement,
 and the path is read off the module it carries. A module exact over names
 held at `Module`, as `LET q :Module = ma`, keeps its own type, since a retype
 to `Module` restamps every module at the type it carries: `q` is the type `ma`
-carries, which `ma`'s statement binds. A `:|` of a module's kind written in place is held as
+carries, which `ma`'s statement binds. A `:|` typed at a module type written in place is held as
 a part, as a call is, so a path the view's rule reads through it has a binder too. An
 annotated local is pinned by its annotation's hold alone, never through its
 right-hand side, which it binds retyped.

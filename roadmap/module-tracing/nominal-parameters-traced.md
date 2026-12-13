@@ -111,7 +111,6 @@ members alone, so a written `:(rr.c.Carrier)` faults at run with
 
 **Requires:**
 
-- [What the load decided of a binder](binder-facts.md) — the fact a new way of tracing a module writes.
 
 **Unblocks:**
 

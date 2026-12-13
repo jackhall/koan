@@ -1018,8 +1018,8 @@ fn bound_derived(
 ) -> Option<Parametric> {
     let term = binds.term(id)?;
     // A carried name is the type the binding binds its binder to, else its bound written over.
-    if let DerivedTerm::Carried { binder, .. } = term
-        && let Some(carried) = binds.carried(binder)
+    if let DerivedTerm::Carried(term) = term
+        && let Some(carried) = binds.carried(term.binder())
     {
         return Some(carried.into());
     }

@@ -22,12 +22,13 @@
 //! spelling its rule gives (`(ELEMENT OF Elt)`). The lattice's `Term` is a type's minting term, a
 //! different thing.
 
+use crate::dispatch::Minting;
 use crate::memory::{BumpAllocator, BumpVec, Lays, collect};
 use crate::source::SourceRef;
 use crate::symbols::{SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, DerivedId, KType, Parametric, PathClass, Variable, bound_above, display_name,
-    join,
+    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Variable, bound_above,
+    display_name, join,
 };
 use crate::values::Chain;
 use crate::values::digest::{DigestHasher, Tag};
@@ -47,6 +48,56 @@ use super::typed::Resolved;
 pub enum Carrier {
     Binder(ValueSymbol),
     Written(SourceRef),
+}
+
+/// The term of the name of the type a module binder carries ([`DerivedTerm::Carried`]). Its
+/// fields are private: only [`new`](Self::new), which takes a [`Minting`] token only the walk's
+/// binder door makes, builds one, so no other site mints a binder's carried name.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CarriedTerm {
+    binder: Unknown,
+    name: Carrier,
+    lower: Parametric,
+    bound: Parametric,
+}
+
+impl CarriedTerm {
+    /// The term of the type the module binder `binder`, spelled `name`, carries, within `ends`.
+    pub(crate) fn new(_: &Minting, binder: Unknown, name: Carrier, ends: Interval) -> Self {
+        CarriedTerm {
+            binder,
+            name,
+            lower: ends.lower,
+            bound: ends.upper,
+        }
+    }
+
+    /// The module binder whose carried type this is.
+    pub fn binder(&self) -> Unknown {
+        self.binder
+    }
+
+    /// How the name is spelled.
+    pub fn name(&self) -> Carrier {
+        self.name
+    }
+
+    /// The ends every binding's carried type lies within.
+    pub fn ends(&self) -> Interval {
+        Interval {
+            lower: self.lower,
+            upper: self.bound,
+        }
+    }
+
+    /// This term with each end rewritten, as a binding writes into it.
+    fn written(self, mut end: impl FnMut(Parametric) -> Parametric) -> Self {
+        CarriedTerm {
+            lower: end(self.lower),
+            bound: end(self.bound),
+            ..self
+        }
+    }
 }
 
 /// What a derived name stands for, every type it reads written over names.
@@ -84,12 +135,7 @@ pub enum DerivedTerm<'a> {
     /// no other node spells. A `:Module` parameter's ends are `Never` and the empty signature; a
     /// module binder the run builds lies within its static type's ends, so a binding closing both
     /// to one point gives that point, as a fresh load with the binding declared types the binder.
-    Carried {
-        binder: Unknown,
-        name: Carrier,
-        lower: Parametric,
-        bound: Parametric,
-    },
+    Carried(CarriedTerm),
     /// The rigid of the name at `name`: whatever the run binds there, where no answer gives the
     /// name content, under `upper`. One per name, related to no other variable, so two names
     /// numbered alike in two bodies never meet ([`NameAddress`]).
@@ -114,8 +160,8 @@ impl DerivedTerm<'_> {
     /// Whether this is the type a module binder carries: a [`Carried`](DerivedTerm::Carried) name
     /// under a signature, so a signature at every binding. One under `Any` declares no bound.
     pub fn carries_a_module(&self) -> bool {
-        matches!(*self, DerivedTerm::Carried { bound, .. }
-            if bound != Parametric::from(KType::ANY))
+        matches!(*self, DerivedTerm::Carried(carried)
+            if carried.bound != Parametric::from(KType::ANY))
     }
 }
 
@@ -252,17 +298,12 @@ impl<'a> DerivedTerm<'a> {
                     hasher.feed(operand.digest());
                 }
             }
-            DerivedTerm::Carried {
-                binder,
-                lower,
-                bound,
-                ..
-            } => {
+            DerivedTerm::Carried(carried) => {
                 hasher
                     .count(4)
-                    .feed(binder)
-                    .feed(lower.digest())
-                    .feed(bound.digest());
+                    .feed(carried.binder)
+                    .feed(carried.lower.digest())
+                    .feed(carried.bound.digest());
             }
             DerivedTerm::Rigid { name, upper } => {
                 hasher.count(5);
@@ -295,7 +336,7 @@ impl<'a> DerivedTerm<'a> {
                 operands.iter().for_each(|operand| each((*operand).into()));
             }
             DerivedTerm::Signature { operands, .. } => operands.iter().for_each(|ty| each(*ty)),
-            DerivedTerm::Carried { .. } => {}
+            DerivedTerm::Carried(_) => {}
             DerivedTerm::Rigid { upper, .. } | DerivedTerm::Open { upper, .. } => {
                 each(upper.into());
             }
@@ -380,22 +421,11 @@ impl<'a> DerivedTerm<'a> {
                     operands: collect(scratch, each.iter().copied()),
                 }
             }
-            DerivedTerm::Carried {
-                binder,
-                name,
-                lower,
-                bound,
-            } => {
-                let mut end = |end: Parametric| match written(end.into()) {
+            DerivedTerm::Carried(carried) => {
+                DerivedTerm::Carried(carried.written(|end| match written(end.into()) {
                     DeclaredType::Type(end) => end,
                     DeclaredType::Scheme(_) => unreachable!("an end is a type"),
-                };
-                DerivedTerm::Carried {
-                    binder,
-                    name,
-                    lower: end(lower),
-                    bound: end(bound),
-                }
+                }))
             }
             // A rigid's and an open variable's bound is closed: no binding writes into it.
             DerivedTerm::Rigid { name, upper } => DerivedTerm::Rigid { name, upper },
@@ -447,8 +477,8 @@ impl<'a> DerivedTerm<'a> {
             DerivedTerm::Nominal { .. } => (KType::NEVER, KType::ANY),
             // A signature lies under the empty signature at every binding.
             DerivedTerm::Signature { .. } => (KType::NEVER, KType::EMPTY_SIGNATURE),
-            DerivedTerm::Carried { bound, .. } => {
-                (KType::NEVER, bound_above(types, scratch, bound))
+            DerivedTerm::Carried(carried) => {
+                (KType::NEVER, bound_above(types, scratch, carried.bound))
             }
             DerivedTerm::Rigid { upper, .. } | DerivedTerm::Open { upper, .. } => {
                 (KType::NEVER, upper)
@@ -517,14 +547,12 @@ impl<'a> DerivedTerm<'a> {
                 }
                 f.write_str(")")
             }
-            DerivedTerm::Carried {
-                name: Carrier::Binder(name),
-                ..
-            } => write!(f, "(CARRIED BY {})", symbols.display(name.symbol())),
-            DerivedTerm::Carried {
-                name: Carrier::Written(source),
-                ..
-            } => write!(f, "(CARRIED BY {})", source.text()),
+            DerivedTerm::Carried(carried) => match carried.name {
+                Carrier::Binder(name) => {
+                    write!(f, "(CARRIED BY {})", symbols.display(name.symbol()))
+                }
+                Carrier::Written(source) => write!(f, "(CARRIED BY {})", source.text()),
+            },
             DerivedTerm::Rigid { name, .. } => {
                 f.write_str("(RIGID ")?;
                 spell_address(f, name)?;
@@ -570,17 +598,7 @@ impl<'a> DerivedTerm<'a> {
                 signed: crate::memory::resident(lay, signed.laid(lay)),
                 operands: collect(lay, operands.iter().copied()),
             },
-            DerivedTerm::Carried {
-                binder,
-                name,
-                lower,
-                bound,
-            } => DerivedTerm::Carried {
-                binder,
-                name,
-                lower,
-                bound,
-            },
+            DerivedTerm::Carried(carried) => DerivedTerm::Carried(carried),
             DerivedTerm::Rigid { name, upper } => DerivedTerm::Rigid { name, upper },
             DerivedTerm::Open { name, upper } => DerivedTerm::Open { name, upper },
         }
@@ -673,12 +691,12 @@ pub fn handed<E>(
             ))
         }
         // A module binder closed to one point is that point.
-        DerivedTerm::Carried { lower, bound, .. }
-            if lower == bound && types.concrete(bound).is_some() =>
+        DerivedTerm::Carried(carried)
+            if carried.lower == carried.bound && types.concrete(carried.bound).is_some() =>
         {
-            Ok(Some(bound))
+            Ok(Some(carried.bound))
         }
-        DerivedTerm::Carried { .. } | DerivedTerm::Rigid { .. } | DerivedTerm::Open { .. } => {
+        DerivedTerm::Carried(_) | DerivedTerm::Rigid { .. } | DerivedTerm::Open { .. } => {
             named(name)
         }
     }

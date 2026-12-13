@@ -17,13 +17,12 @@
 //! the binding graph to answer the questions laid over it.
 
 use crate::elaborate::judge::{self, Derives, Marks, free_variables};
-use crate::elaborate::schema_of;
 use crate::memory::BumpVec;
 use crate::memory::Lays;
 use crate::scope::KeyedEntry;
 use crate::scope::{
     Address, Answer, Arms, BinderAt, BodyShape, Born, Contribution, Cut, DerivedId, DerivedTerm,
-    Frontier, Holder, Identity, InstanceRead, Mark, Narrowing, Noted, OpenKind, OpenMark, Pick,
+    Frontier, Giver, Identity, InstanceRead, Mark, Narrowing, Noted, OpenKind, OpenMark, Pick,
     Points, Posed, Question, Restamp, Route, Segment, ShapeKind, Site, SiteQuestion, Slot, Static,
     StaticCallable, StaticInstance, StaticRegistered, StaticType, Store, Traced, Tree, Typed,
     UnitFacts, UnitId, Unknown, UseStatics, in_body_of,
@@ -143,9 +142,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 let Some(name) = self.store.derived_name(term) else {
                     return;
                 };
-                if let DerivedTerm::Carried { binder, .. } = name.term {
+                if let DerivedTerm::Carried(carried) = name.term {
                     // A capture crossing into code is its source wherever a binding binds that.
-                    let mut binder = Some(binder);
+                    let mut binder = Some(carried.binder());
                     while let Some(unknown) = binder {
                         each(unknown);
                         binder = self.shapes.crossed(unknown);
@@ -385,37 +384,29 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The static type of the binder at `slot` of the shape at `level`, as the walk has it now,
-    /// and the binder itself where it is a module binder a binding may pin.
+    /// gathered as its giver says where it is a module binder.
     pub(super) fn binder_at(&self, level: usize, slot: Slot) -> Bound<'o> {
-        self.binder_holding(level, slot, None)
-    }
-
-    /// [`binder_at`](Self::binder_at) for a binder whose content tree the reader holds as `tree`,
-    /// where the walk may not have fixed it yet.
-    pub(super) fn binder_holding(
-        &self,
-        level: usize,
-        slot: Slot,
-        tree: Option<Tree<'o>>,
-    ) -> Bound<'o> {
         let (bound, tag) = self.binder_held(level, slot);
         if let Some(tag) = tag {
             self.gather(tag);
         }
         if let Some(unknown) = self.module_unknown(level, slot, bound) {
-            self.note_module(unknown, bound, tree);
+            self.note_module(unknown);
         }
         bound
     }
 
     /// The static type of the part held in place at `site` of the shape at `level`, its content
-    /// tree `tree`, gathered as [`binder_holding`](Self::binder_holding) gathers a binder's:
-    /// `[Never, Any]` where the walk holds no part there.
-    pub(super) fn held_holding(&self, level: usize, site: Site, tree: Tree<'o>) -> Bound<'o> {
+    /// gathered as [`binder_at`](Self::binder_at) gathers a binder's: `[Never, Any]` where the
+    /// walk holds no part there.
+    pub(super) fn held_holding(&self, level: usize, site: Site) -> Bound<'o> {
         let at = &self.chain[level];
-        let held = (at.held.iter().any(|(each, _, _)| *each == site))
-            .then(|| at.parts.get(&site).copied())
-            .flatten();
+        let held = (at
+            .givers
+            .iter()
+            .any(|(each, _, _)| *each == Address::Held(site)))
+        .then(|| at.parts.get(&site).copied())
+        .flatten();
         let Some((typed, tag)) = held else {
             return Bound::Type(crate::values::unknown());
         };
@@ -425,51 +416,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             at: BinderAt::Held(site),
         };
         if self.holds_module(typed) {
-            self.note_module(binder.unknown(), Bound::Type(typed), Some(tree));
+            self.note_module(binder.unknown());
         }
         Bound::Type(typed)
     }
 
-    /// Gather the module binder `unknown`, of static type `bound`, its content tree `tree` where
-    /// the reader holds it: named where `bound` is exact over its own paths, or the type it carries,
-    /// alone, which a binding of it closes to the type its retype stamps, the type it binds to;
-    /// else as a read of its content, by the names it reads through.
-    fn note_module(&self, unknown: Unknown, bound: Bound<'o>, tree: Option<Tree<'o>>) {
-        let own = match bound {
-            Bound::Type(typed) => self.exact_over_own(unknown, typed),
-            Bound::Scheme(..) => false,
-        };
-        if own {
-            return self.note_named_unknown(unknown);
+    /// Gather the module binder `unknown`, a binder of a shape on the chain, as its giver says: by
+    /// itself where the run binds it, at its body's entry or its statement; by the names its tree
+    /// reads through where those give its content; and not at all where the text does, or its
+    /// unit has not settled it: that unit is still running around the read, and notes it as it
+    /// settles it.
+    pub(super) fn note_module(&self, unknown: Unknown) {
+        match self.giver(unknown) {
+            None | Some(Giver::Text(_)) => {}
+            Some(Giver::Through(tree)) => self.note_named_of(tree),
+            Some(Giver::Entry(_) | Giver::Statement(_)) => self.note_named_unknown(unknown),
         }
-        // A local whose content the load built closed reads no name. One whose tree a binding of
-        // the names its leaves read gives whole reads those names; any other reads its own,
-        // whose binding gives the tree whole, beside them.
-        match tree.or_else(|| self.local_content(unknown)) {
-            Some(tree) if tree.closed() && !matches!(tree, Tree::Leaf(_)) => {}
-            Some(tree) if self.named_through(tree) => self.note_named_of(tree),
-            Some(tree) => {
-                self.note_named_unknown(unknown);
-                self.note_named_of(tree);
-            }
-            None => self.note_named_unknown(unknown),
-        }
-    }
-
-    /// Whether `typed`, the static type of the module binder `unknown`, is one point written over
-    /// its own paths, or the type it carries, alone: a binding of it closes such a type to the type
-    /// it binds.
-    pub(super) fn exact_over_own(&self, unknown: Unknown, typed: Interval) -> bool {
-        if typed.lower != typed.upper {
-            return false;
-        }
-        let upper = DeclaredType::Type(typed.upper);
-        (free_variables(self.types, self.scratch, upper).iter()).all(|variable| match *variable {
-            Variable::Path { class, .. } => self.class_binder(class) == Some(unknown),
-            Variable::Derived { term, .. } => matches!(self.term(term),
-                Some(DerivedTerm::Carried { binder, .. }) if binder == unknown),
-            _ => false,
-        })
     }
 
     /// Whether `typed`, the static type of the module binder `unknown` whose content tree is
@@ -503,25 +465,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             });
             names > 0 && within
         })
-    }
-
-    /// The content tree the walk holds for `unknown`, a module binder no parameter: the newest a
-    /// unit of a level the walk runs fixed, else the one its own unit read off its right-hand side
-    /// before fixing it.
-    fn local_content(&self, unknown: Unknown) -> Option<Tree<'o>> {
-        let Address::Slot(slot) = unknown.at else {
-            return None;
-        };
-        let level = self.level_of(unknown.segment)?;
-        if self.chain[level].shape.position_of(slot) == crate::scope::Position::PARAMETER {
-            return None;
-        }
-        (self.holding.get(&(unknown.segment, Holder::Slot(slot))))
-            .map(|(tree, _, _)| *tree)
-            .or_else(|| {
-                let shape = super::address(self.chain[level].shape);
-                (self.binders.get(&(shape, slot, None))).map(|(tree, _)| *tree)
-            })
     }
 
     /// Gather `binder`, of the shape at `level`, named where a content tree holds a leaf on it: a
@@ -841,31 +784,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.wrote(level, tag, Wrote::Picks(index));
     }
 
-    /// Record the content tree of the module binder at `slot` of the shape at `level`, read at
-    /// `site`.
-    pub(super) fn record_content(&mut self, level: usize, slot: Slot, tree: Tree<'o>, site: Site) {
-        let tag = self.innermost();
-        let identities = self.held_identities(tree, site);
-        let index = self.chain[level].contents.len();
-        self.chain[level].contents.push((slot, tree, tag));
-        self.wrote(level, tag, Wrote::Content(index));
-        self.hold(
-            self.chain[level].shape.segment(),
-            Holder::Slot(slot),
-            tree,
-            identities,
-            tag,
-        );
-    }
-
-    /// Record the content tree of the value binder at `slot` of the shape at `level`: a record value
-    /// or a variant the load closed, which a member read through the body reads. It holds no
-    /// module a binding binds.
-    pub(super) fn record_built(&mut self, level: usize, slot: Slot, tree: Tree<'o>) {
-        let tag = self.innermost();
-        let index = self.chain[level].contents.len();
-        self.chain[level].contents.push((slot, tree, tag));
-        self.wrote(level, tag, Wrote::Content(index));
+    /// Write `giver` for the binder at `address` of the shape at `level`, as the unit `tag` decided
+    /// it.
+    pub(super) fn write_giver(
+        &mut self,
+        level: usize,
+        address: Address,
+        giver: Giver<'o>,
+        tag: Tag,
+    ) {
+        let index = self.chain[level].givers.len();
+        self.chain[level].givers.push((address, giver, tag));
+        self.wrote(level, tag, Wrote::Giver(index));
     }
 
     /// Record that the ascription or annotated binder's type part at `site` is settled.
@@ -882,23 +812,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let index = self.chain[level].minting.len();
         self.chain[level].minting.push((site, tag));
         self.wrote(level, tag, Wrote::Minting(index));
-    }
-
-    /// Record a part of the shape at `level` held in place at `site`, its content tree `tree`:
-    /// a holder of each module the tree holds, as a module binder is.
-    pub(super) fn record_held(&mut self, level: usize, site: Site, tree: Tree<'o>) {
-        let tag = self.innermost();
-        let identities = self.held_identities(tree, site);
-        let index = self.chain[level].held.len();
-        self.chain[level].held.push((site, tree, tag));
-        self.wrote(level, tag, Wrote::Held(index));
-        self.hold(
-            self.chain[level].shape.segment(),
-            Holder::Held(site),
-            tree,
-            identities,
-            tag,
-        );
     }
 
     /// Record what the walk fixed where a quantified function is read at `site`.
@@ -1223,94 +1136,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             segment: shape.segment(),
             at: Address::Slot(slot),
         })
-    }
-
-    /// Whether a value binder of static type `typed` is a module binder: a signature, an
-    /// application of one, a meet or a union of those, or a variable bounded by any of them.
-    fn holds_module(&self, typed: Interval) -> bool {
-        let types = self.types;
-        // Only a variable's own node is read as a variable, so a type built over one is no module.
-        let Some(node) = judge::module_node(self, types, self.scratch, typed.upper) else {
-            return false;
-        };
-        let signature = match node {
-            // A signature is closed content: no substitution enters one.
-            TypeNode::Signature { .. } => judge::static_of(types, typed.upper),
-            TypeNode::SignatureApply { signature, .. } => Some(signature),
-            // A meet is a module binder's where each member is. A meet over a variable is the meet
-            // rule's name, so no member is one.
-            TypeNode::SignatureMeet { members } => {
-                return members.iter().all(|member| {
-                    let signature = match judge::node_unless_variable(types, member) {
-                        Some(TypeNode::Signature { .. }) => judge::static_of(types, member),
-                        Some(TypeNode::SignatureApply { signature, .. }) => Some(signature),
-                        _ => None,
-                    };
-                    signature
-                        .and_then(|signature| schema_of(signature, types))
-                        .is_some()
-                });
-            }
-            TypeNode::Union { members } => {
-                return members.iter().all(|member| self.declares_schema(member));
-            }
-            _ => {
-                return node
-                    .rigid_bound()
-                    .is_some_and(|bound| self.declares_schema(bound.into()));
-            }
-        };
-        signature
-            .and_then(|signature| schema_of(signature, types))
-            .is_some()
-    }
-
-    /// Whether the closed `ty` is a signature, an application of one or a union of those, each
-    /// with the schema a module binder's reads go through.
-    fn declares_schema(&self, ty: Parametric) -> bool {
-        let types = self.types;
-        let signature = match judge::node_unless_variable(types, ty) {
-            Some(TypeNode::Signature { .. }) => judge::static_of(types, ty),
-            Some(TypeNode::SignatureApply { signature, .. }) => Some(signature),
-            Some(TypeNode::Union { members }) => {
-                return members.iter().all(|member| self.declares_schema(member));
-            }
-            _ => None,
-        };
-        signature
-            .and_then(|signature| schema_of(signature, types))
-            .is_some()
-    }
-
-    /// Gather the unknown the binder at `slot` of the shape at `level`, of static type `bound`,
-    /// is itself, where it is one: a module binder, whose every read is of its content. A type
-    /// name's seed asks nothing: it is the same at load and under every binding.
-    pub(super) fn note_own(
-        &self,
-        level: usize,
-        slot: Slot,
-        bound: Bound<'o>,
-        tree: Option<Tree<'o>>,
-    ) {
-        let shape = self.chain[level].shape;
-        let homed = (self.shapes.level(shape.segment(), Address::Slot(slot))).is_some();
-        let closed = matches!(
-            self.chain[level].declared[slot.index()],
-            Some((Static::Closed(_), _))
-        );
-        // A type name's seed is the decided name of its kind's type value, the same at load and
-        // under every binding ([`kind_value`](crate::elaborate::judge::kind_value)). The chain
-        // homes type names alone.
-        if homed && !closed {
-            assert!(
-                matches!(shape.slot_name(slot), BinderSymbol::Type(_)),
-                "a homed value name"
-            );
-            return;
-        }
-        if let Some(own) = self.module_unknown(level, slot, bound) {
-            self.note_module(own, bound, tree);
-        }
     }
 
     /// How many closure slots a birth of `body` fills: its builder captures, then its layout.

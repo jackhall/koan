@@ -327,7 +327,7 @@ fn reads_a_module(
                     let Some(name) = load.derived_name(*term) else {
                         continue;
                     };
-                    if matches!(name.term, DerivedTerm::Carried { .. }) {
+                    if matches!(name.term, DerivedTerm::Carried(_)) {
                         return true;
                     }
                     name.term.each_type(&mut |ty| pending.push(ty));

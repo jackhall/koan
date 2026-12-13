@@ -314,6 +314,23 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
         }
     }
 
+    /// The binder birthing the `MODULE` body `body`, where the load settled it as given at its
+    /// statement and it lies on the reading chain, as the walk reads it.
+    fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
+        let (load, shapes) = (self.modules.load, self.modules.load.shapes());
+        let (parent, _) = shapes.parent(body)?;
+        if !shapes.encloses(parent, self.modules.segment) {
+            return None;
+        }
+        let shape = shapes.shape_at(parent);
+        let slot = shape.birthing(body)?;
+        let given = load.giver(shape, crate::scope::Address::Slot(slot))?;
+        matches!(given, crate::scope::Giver::Statement(_)).then_some(crate::scope::Binder {
+            body: parent,
+            at: crate::scope::BinderAt::Slot(slot),
+        })
+    }
+
     /// A type name's closed type, or a module binder's module: its carried name's type beside the
     /// closed tree the load computed for its content name's digest (else the digest with its bare
     /// signature and sealing), retyped where it carries a type other than its bare signature, as a

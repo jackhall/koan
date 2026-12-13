@@ -1480,3 +1480,33 @@ fn a_run_module_s_digest_is_retyped_under_a_header() {
     });
     assert_eq!(under, Some(expected));
 }
+
+/// A `MODULE` binder whose body the load cannot sign, retyped by a callee: under a binding of the
+/// name its encloser is quantified over, tree application answers which binder births the body as
+/// the walk does, so the tree is what a fresh load with the name declared builds. The callee is
+/// chosen by the name, so the load holds a call tree whose argument is the body, which the
+/// binding's selection retypes through the binder birthing it.
+#[test]
+fn a_retyped_module_its_body_cannot_sign_is_born_alike_under_a_binding() {
+    let prelude = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)
+EXPR #(SHAPE p :Module AND y :Number) -> Shaped = #(p :! Shaped)
+EXPR #(SHAPE p :Module AND y :Str) -> Shaped = #(p :! Shaped)
+";
+    let body = "#(GO x :Elt) -> Number = #(
+  MODULE ma = (LET s = (WIDE 1))
+  LET r1 = (SHAPE ma AND x)
+  1
+)
+PRINT (GO 2)";
+    let under = opened(&format!("{prelude}EXPR FOR ALL #[Elt] {body}"), |door| {
+        let f = subject(door.root());
+        let elt = unknown(door.symbols(), f, "Elt");
+        identity_under(door, &[(elt, Bound::Type(KType::NUMBER))], "r1")
+    });
+    let restarted = opened(&format!("{prelude}LET Elt = Number\nEXPR {body}"), |door| {
+        identity(door, door.load(), "r1")
+    });
+    assert!(under.is_some(), "the binding builds a tree for `r1`");
+    assert_eq!(under, restarted);
+}

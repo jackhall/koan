@@ -337,8 +337,8 @@ value's field as it does through a module's member.
 
 A **holder**, a bind site of its own that the run binds as the value lands
 ([the binding graph's text](../src/build/README.md#the-binding-graphs-text)),
-stands only at the horizon: a call the load does not unfold, or an `EVAL` of
-a module's kind. A `MODULE` binder whose signature the load cannot compute
+stands only at the horizon: a call the load does not unfold, or an `EVAL`
+typed at a module type. A `MODULE` binder whose signature the load cannot compute
 keeps its body's tree, so the load reads what it knows of the content — which
 members the body binds, the pins a retype over it shows — but is exactly the
 type it carries, which the run binds at its statement, whatever tree the load
