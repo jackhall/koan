@@ -140,7 +140,10 @@ registry's own doors:
   by what the root holds. At load a path is a
   [path variable](#the-type-channel-at-load). A path that reads no type is
   `NoSuchMember`, a path through a `FOR ALL` name whose bound declares the
-  label neither a head parameter nor a manifest member among them;
+  label neither a head parameter nor a manifest member among them. A path
+  whose root is a module a binding gives, such as a `:Module` parameter, is
+  `NoSuchMember` under a binding giving a module that lacks the label, which
+  dispatch holds as a [stored question](../dispatch/README.md#paths);
 - `TYPE OF x` is the type the value `x` carries, its operand a value name or
   a chain of member reads rooted at one, never a call. Over a parameter of the
   head it is written in it is a [head read](#a-head-reading-its-parameters),
@@ -441,10 +444,15 @@ spelled; a `FOR ALL` name only the return reads binds its bound
 
 [`self_signature`](module.rs) reads a module's own type off the activation its
 body ran in: **a value slot per value binder, at the type its value carries, and
-a manifest member per type binder, at the handle it holds**. Nothing walks a
-value — a slot's type is the memo the value already carries, which the tie
-derived — and nothing reads the source, so a module's type is a fact about what
-its body bound.
+a manifest member per type binder, at the handle it holds**. A value binder
+whose `LET` annotates it at a union is the one exception: its slot is at that
+union, which re-stamps no value, so the module declares the member where its
+author did while the value keeps its own variant. Nothing walks a value — a
+slot's type is the memo the value already carries, which the tie derived — and
+nothing reads the source but such an annotation, as the run resolved it, so a
+module's type is a fact about what its body bound. One predicate,
+`born_at_annotation`, decides the exception for the run and for the load,
+which signs a member annotated at a closed union at it.
 
 A module's signature therefore declares no head parameter: a body binds every
 name it declares. Its **operator channel** carries the

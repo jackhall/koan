@@ -395,7 +395,7 @@ fn a_quantified_member_through_a_spliced_module_parameter_is_instanced_under_the
 #[test]
 fn each_open_path_reads_back_its_tree() {
     let source = format!(
-        "{ORDERED}EXPR #(USE p :Ordered) -> Number = #(LET x :(p.Carrier) = 1)\n\
+        "{ORDERED}EXPR #(USE p :Zeroed) -> Number = #(LET x :(p.Carrier) = 1)\n\
          LET one = (asc :| Ordered)\nLET a = (BUILD one)\nLET z = a.zero"
     );
     loaded(&source, |program| {
@@ -406,7 +406,7 @@ fn each_open_path_reads_back_its_tree() {
             .map(|((_, name), _)| *name)
             .collect();
         names.sort();
-        let mut trees = names.into_iter().filter_map(|name| {
+        let trees = names.into_iter().filter_map(|name| {
             let (entry, resolution) = facts.path(&program.tiers().resting(), root, name)?;
             match resolution.resolved {
                 Resolved::Class(_) => Some((entry.label, resolution.tree)),
@@ -414,26 +414,32 @@ fn each_open_path_reads_back_its_tree() {
             }
         });
         let label = |entry| program.symbols().display(entry).to_string();
-        let (carrier, tree) = trees.next().expect("`p.Carrier` is open");
-        assert_eq!(label(carrier.symbol()), "Carrier");
-        let Tree::Leaf(Leaf::Bound { binder, chain, .. }) = tree else {
-            panic!("a leaf on `p`: {tree:?}");
-        };
-        assert!(chain.is_empty());
-        let declaring = program.shapes().shape_at(binder.body);
-        assert_eq!(
-            label(
-                declaring
-                    .slot_name(binder.slot().expect("a slot binder"))
-                    .symbol()
-            ),
-            "p"
-        );
+        // `p.Carrier` is open, read as written and as `Zeroed` leaves it unpinned: each a leaf on
+        // `p`.
+        let (leaves, trees): (Vec<_>, Vec<_>) =
+            trees.partition(|(_, tree)| matches!(tree, Tree::Leaf(_)));
+        assert!(!leaves.is_empty(), "`p.Carrier` is open");
+        for (carrier, tree) in leaves {
+            assert_eq!(label(carrier.symbol()), "Carrier");
+            let Tree::Leaf(Leaf::Bound { binder, chain, .. }) = tree else {
+                panic!("a leaf on `p`: {tree:?}");
+            };
+            assert!(chain.is_empty());
+            let declaring = program.shapes().shape_at(binder.body);
+            assert_eq!(
+                label(
+                    declaring
+                        .slot_name(binder.slot().expect("a slot binder"))
+                        .symbol()
+                ),
+                "p"
+            );
+        }
         // Each functor's `:|` over a body capturing its parameter writes a view in place whose
         // head parameter is read through that site: `MAKESET`'s and `PICK`'s `Set`, and
         // `BUILD`'s own `Carrier`. `a`'s `Carrier` is closed: `BUILD` reads `one.compare`
         // through the view the load knows, so `a` is a view it knows too.
-        let mut rest: Vec<_> = trees
+        let mut rest: Vec<_> = (trees.into_iter())
             .map(|(held, tree)| {
                 // A call is retyped to the signature its function declares, over the view.
                 let viewed = match tree {
@@ -728,14 +734,15 @@ fn a_type_over_an_open_name_and_a_path_past_the_chain_is_left_for_its_eval() {
     );
 }
 
-/// A path spelled inside a root written in place resolves before the root is typed, whether it
-/// reads through a module parameter or a closed module: the view written in place is then refused
-/// alike, as a call in a type is.
+/// A path spelled inside a root written in place resolves before the root is typed: through a
+/// module parameter it leaves the view written in place open, which is refused as a call in a type
+/// is; through a closed module it pins the view's application closed, whose view the load builds.
 #[test]
 fn a_path_inside_a_root_written_in_place_resolves_before_the_root() {
     let refused = |pin: &str| {
         run(&format!(
-            "{COUNTER}EXPR #(SUBJECT m :Module) -> Type = #(\n  \
+            "{COUNTER}MODULE nums = (LET Carrier = Number)\n\
+             EXPR #(SUBJECT m :Module) -> Type = #(\n  \
              LET Typed = :((ints :| (Counter WITH {{Carrier = {pin}}})).Carrier)\n  Typed\n)\n\
              PRINT \"loaded\""
         ))
@@ -745,7 +752,7 @@ fn a_path_inside_a_root_written_in_place_resolves_before_the_root() {
         over_a_parameter.contains("a call in a type is never made"),
         "{over_a_parameter}"
     );
-    assert_eq!(over_a_parameter, refused("ints.Carrier"));
+    assert_eq!(refused("nums.Carrier"), "loaded");
 }
 
 /// `SIG Counter`, read through `zero` alone, and `MODULE ints`, which fits it.
@@ -810,5 +817,91 @@ fn a_path_through_a_bound_without_its_label_refuses_at_load() {
              EXPR FOR ALL #{Outer: Module} #(WRAP m :Outer) -> Number = #(\n  \
              LET z :(m.Carrier) = 1\n  z\n)\nPRINT (WRAP ints)"),
         "load: <test>:4:9: Module has no member Carrier"
+    );
+}
+
+/// `SIG Shaped`, `WIDE`, returning `Number | Str`, `READ`, solving `Sh` off a `Shaped` module's
+/// member, and `MODULE ma`, whose member `s` is a `WIDE` call: a closed content tree whose module
+/// the load does not know exactly.
+const WIDENED: &str = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
+                       EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)\n\
+                       EXPR FOR ALL #[Sh] #(READ a :(Shaped WITH {Shape = Sh})) -> Sh = #(a.s)\n\
+                       MODULE ma = (LET s = (WIDE 1))\n";
+
+/// A path off a closed tree whose module the load does not know exactly is read through its root
+/// binder, which the run binds at its statement: a retype of `ma` solves `Sh` off the module it
+/// carries, through `ma` itself, an alias of it, a parameter bound to it and a callable reading
+/// it. A hold the solved type never satisfies faults where the run binds `ma`, ahead of the
+/// statements after it.
+#[test]
+fn a_hold_over_a_module_no_binding_closes_reads_its_root_at_run() {
+    let run_after = |source: &str| run(&format!("{WIDENED}{source}"));
+    assert_eq!(run_after("PRINT (READ (ma :! Shaped))"), "1");
+    assert_eq!(run_after("LET q = ma\nPRINT (READ (q :! Shaped))"), "1");
+    assert_eq!(
+        run_after("EXPR #(GO p :Module) -> :(Number | Str) = #(READ (p :! Shaped))\nPRINT (GO ma)"),
+        "1"
+    );
+    assert_eq!(
+        run_after(
+            "EXPR #(INNER u :Number) -> :(Number | Str) = #(READ (ma :! Shaped))\n\
+             PRINT (INNER 0)"
+        ),
+        "1"
+    );
+    assert_eq!(
+        run_after("LET z :Number = (READ (ma :! Shaped))\nPRINT z"),
+        "1"
+    );
+    assert_eq!(
+        run_after("PRINT \"first\"\nLET z :Str = (READ (ma :! Shaped))\nPRINT z"),
+        "error: <test>:6:1: this value is Number, which can never satisfy its annotation Str"
+    );
+}
+
+/// A `:|` of a module's kind is held as a part, as a call is, so the view the run builds binds
+/// the path through it: written in place at the top level, over a parameter, over a module
+/// capturing one, and held by a `LET`.
+#[test]
+fn an_opaque_view_is_bound_where_it_is_held() {
+    let run_after = |source: &str| run(&format!("{WIDENED}{source}"));
+    assert_eq!(run_after("PRINT (READ (ma :| Shaped))"), "Shape(1)");
+    assert_eq!(
+        run_after(
+            "EXPR #(GO p :Module) -> Null = #(\n  PRINT (READ (p :| Shaped))\n  null)\n\
+             PRINT (GO ma)"
+        ),
+        "Shape(1)\nnull"
+    );
+    assert_eq!(
+        run_after(
+            "EXPR #(GO u :Number) -> Null = #(\n  \
+             MODULE mc OVER #[u] = (LET s = (WIDE u))\n  \
+             PRINT (READ (mc :| Shaped))\n  null)\n\
+             PRINT (GO 1)"
+        ),
+        "Shape(1)\nnull"
+    );
+    assert_eq!(
+        run_after(
+            "EXPR #(GO p :Module) -> Null = #(\n  LET v = (p :| Shaped)\n  \
+             PRINT (READ v)\n  null)\nPRINT (GO ma)"
+        ),
+        "Shape(1)\nnull"
+    );
+}
+
+/// A body's type members are its text's: a path through `ma`, whose module the load does not know
+/// exactly, to a type member its body never binds refuses the load, as one through a module the
+/// load knows whole does.
+#[test]
+fn a_type_member_a_body_never_binds_refuses_the_load() {
+    assert_eq!(
+        run(&format!("{WIDENED}LET x :(ma.Foo) = 1\nPRINT x")),
+        "load: <test>:5:7: Module has no member Foo"
+    );
+    assert_eq!(
+        run("MODULE mx = (LET s = 1)\nLET x :(mx.Foo) = 1\nPRINT x"),
+        "load: <test>:2:7: SIG (s: Number) has no member Foo"
     );
 }

@@ -63,15 +63,8 @@ impl UnitFacts<'_> {
             if let Some(through) = through {
                 each((*through).into());
             }
-            let Resolution {
-                tree,
-                resolved,
-                lacks,
-            } = resolution;
+            let Resolution { tree, resolved } = resolution;
             tree_types(tree, each);
-            if let Some(lacks) = lacks {
-                each((*lacks).into());
-            }
             match resolved {
                 Resolved::Closed(ktype) => each((*ktype).into()),
                 Resolved::Over(over) => each((*over).into()),
@@ -862,13 +855,8 @@ impl Named for PathEntry<'_> {
 
 impl Named for Resolution<'_> {
     fn each_named(&self, each: &mut Each<'_>) {
-        let Resolution {
-            tree,
-            resolved,
-            lacks,
-        } = self;
+        let Resolution { tree, resolved } = self;
         tree_types(tree, each);
-        lacks.each_named(each);
         match resolved {
             Resolved::Closed(ktype) => each((*ktype).into()),
             Resolved::Over(over) => each((*over).into()),
@@ -1511,11 +1499,7 @@ impl Close for Resolution<'_> {
             },
             Resolved::Closed(_) => self.resolved,
         };
-        Resolution {
-            resolved,
-            lacks: self.lacks.map(|lacks| lacks.closed(closer)),
-            ..self
-        }
+        Resolution { resolved, ..self }
     }
 }
 
@@ -1678,6 +1662,12 @@ fn closed_error<'l, C: Laying<'l>>(
                 }
                 closer.changed |= before;
             }
+            // A missing member's owner is the type a binding gives where a stored question
+            // refuses it there.
+            ShapeError::Type {
+                error: Elaboration::NoSuchMember { owner, .. },
+                ..
+            } => *owner = owner.closed(closer),
             _ => {}
         }
     }

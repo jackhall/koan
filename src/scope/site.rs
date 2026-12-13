@@ -833,7 +833,9 @@ fn first_refusal(question: &SiteQuestion<'_>, asks: &mut dyn Asks) -> SiteAnswer
                 }
                 continue;
             }
-            (Question::Defined { .. }, answer) => answer == Some(Answer::Bool(false)),
+            (Question::Defined { .. } | Question::Declared { .. }, answer) => {
+                answer == Some(Answer::Bool(false))
+            }
             (Question::LowerEndOutside { .. }, answer) => answer == Some(Answer::Bool(true)),
             (Question::NeverSatisfies { .. }, answer) => answer == Some(Answer::Never),
             (question, _) => unreachable!("{question:?} is no refusing ask"),

@@ -89,9 +89,11 @@ they return: after a top-level `LET packed = (PACK 5)`, the root binds
 `FOR ALL` names and its `:Type` parameters. Inside a body, a value whose type
 the text does not fix lands at a **holder**, a bind site of its own, with a
 `LET` or without one: an `EVAL`'s result, a `USING`'s surfaced names, a module
-the run builds, a call whose result an answer decides. A `LET` over a call or
-an `EVAL` of a module's kind is a holder even where it is typed as a union of
-signatures, as the same call written in place is. A holder owns the questions
+the run builds, a call whose result an answer decides. A `MODULE` binder the
+load cannot sign, since a member's type is not one type, is exactly the type
+it carries, and the run binds it at its statement as it binds a holder. A `LET` over a call,
+an `EVAL` or a `:|` of a module's kind is a holder even where it is typed as a
+union of signatures, as the same expression written in place is. A holder owns the questions
 that read it, whatever gives it its type. Where an answer through the call
 gives the type, the evaluation that follows the call makes the holder's
 instance under it, as it makes a callee's; where none does, the run binds the

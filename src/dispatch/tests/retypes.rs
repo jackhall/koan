@@ -39,12 +39,12 @@ fn retyped() -> impl Strategy<Value = (Desc, String)> {
 /// One program per retype site, each retyping `value` to `desc` and ending in an evaluated node
 /// whose static type is the retype's: a bare name is read in place and never checked, so each is
 /// wrapped in a list.
-fn sites(desc: &Desc, value: &str) -> [String; 8] {
+fn sites(desc: &Desc, value: &str) -> [String; 9] {
     sites_at(&spelled(desc, &[]), &ascribed(desc, &[]), value)
 }
 
 /// [`sites`] at the type written `spelled`, and `ascribed` after a name it types.
-fn sites_at(spelled: &str, ascribed: &str, value: &str) -> [String; 8] {
+fn sites_at(spelled: &str, ascribed: &str, value: &str) -> [String; 9] {
     [
         format!("PRINT [({value} :! {spelled})]"),
         format!("LET x {ascribed} = {value}\nPRINT [x]"),
@@ -59,6 +59,10 @@ fn sites_at(spelled: &str, ascribed: &str, value: &str) -> [String; 8] {
         format!("LET o = ((Option.Some {value}) :! (Option {{Elem = {spelled}}}))\n{ARMED}"),
         // A field read through a newtype over a record, at the representation the run peels to.
         format!("NEWTYPE Kept = :{{f {ascribed}}}\nLET h = (Kept {{f = {value}}})\nPRINT [h.f]"),
+        // A module member, born at a union annotation and at what it carries otherwise, read
+        // through the signature the module is tied at; the module itself is evaluated under the
+        // net too, so the signature the load gives it holds the one the run ties.
+        format!("MODULE mm = (LET s {ascribed} = {value})\nLET whole = [mm]\nPRINT [mm.s]"),
     ]
     .map(|site| format!("{NOMINALS}\n{site}"))
 }

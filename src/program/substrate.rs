@@ -369,7 +369,7 @@ pub(crate) fn walked<'graph, 'x, L: Language>(
     let store = crate::build::LoadStore::new(writer, scratch, (shapes, spellings));
     L::facts(shapes, builtins, &store, types, scratch)?;
     let unfolded = resident(writer, store.facts(scratch));
-    let folds = crate::build::fold(unfolded, writer, scratch);
+    let folds = crate::build::fold(unfolded, types, writer, scratch);
     let folded = resident(writer, unfolded.folded(writer, folds));
     Ok(folded)
 }

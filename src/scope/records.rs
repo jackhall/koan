@@ -171,9 +171,9 @@ pub struct Typed<'a> {
     pub contents: Keyed<'a, (Slot, Tree<'a>)>,
     /// The body's own minting sites.
     pub minting: Keyed<'a, Site>,
-    /// Each part the walk holds in place: a call or an `EVAL` written inline whose value's type
-    /// is the name its holder gives it ([`Address::Held`]), beside
-    /// its content tree: what a class's variable is read through the part by.
+    /// Each part the walk holds in place: a call, an `EVAL` or a `:|` written inline whose value's
+    /// type is the name its holder gives it ([`Address::Held`]), beside its content tree: what a
+    /// class's variable is read through the part by.
     pub held: Keyed<'a, (Site, Tree<'a>)>,
     /// A `MODULE` or `GROUP` body's signature, written over names, where the walk typed one: the
     /// decided name on whether every member is exact, the signature where each is and `Never`
@@ -351,8 +351,9 @@ pub struct Folds<'a> {
     /// A body's slots bound at a statement that some unit's frontier holds: where the frame running
     /// it binds again once the statement binds them.
     pub seams: &'a [Slot],
-    /// The seams some path the load left open is rooted at, sorted: bound at their statement even
-    /// where the load built their content, which a path reads off what the run binds.
+    /// The seams bound at their statement whatever content the load built for them, sorted: those
+    /// a path the load reads off the run's binding is rooted at, and binders typed as the type
+    /// they carry.
     pub rooting: &'a [Slot],
     /// Which of the body's type captures its content composes, parallel to its layout.
     pub contract: &'a [bool],
@@ -1439,18 +1440,6 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     ) -> Elaboration {
         let shapes = self.shapes();
         let path = |root: Segment, name| self.path(types, shapes.shape_at(root), name);
-        for variable in variables {
-            if let Variable::Path { root, entry, .. } = *variable
-                && let Some((entry, resolution)) = path(root, entry)
-                && let Some(owner) = resolution.lacks
-            {
-                return Elaboration::NoSuchMember {
-                    owner,
-                    name: entry.label.symbol(),
-                    site,
-                };
-            }
-        }
         #[cfg(test)]
         rigid_at_run();
         debug_assert!(

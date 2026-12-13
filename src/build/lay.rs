@@ -65,8 +65,8 @@ use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, col
 use crate::scope::{
     Address, Answer, Asks, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf, LoadFacts,
     NameAddress, NodeCapture, Passes, Passing, PathEntry, Payload, PointAsk, Question, Resolution,
-    Resolved, Rule, Run, Segment, Selectable, ShapeKind, Shapes, Site, SiteAnswer, SiteQuestion,
-    SiteRule, Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
+    Rule, Run, Segment, Selectable, ShapeKind, Shapes, Site, SiteAnswer, SiteQuestion, SiteRule,
+    Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
 };
 use crate::source::SourceRef;
 use crate::type_lattice::{
@@ -926,8 +926,8 @@ pub fn folded<'g>(
     };
     fold.lay_bodies();
     for (_, (facts, _)) in load.own_units() {
-        for (_, (entry, resolution)) in facts.paths.iter() {
-            if let Resolved::Class(class) = resolution.resolved {
+        for ((root, _), (entry, resolution)) in facts.paths.iter() {
+            if let Some(class) = resolution.recipe_of(*root, entry) {
                 fold.classes.entry(class).or_insert((*entry, *resolution));
             }
         }

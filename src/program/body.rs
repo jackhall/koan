@@ -1832,9 +1832,8 @@ fn frame_binding<'graph, 'here>(
                     Address::Slot(slot) if !waited => {
                         let seams = facts.statement_seams(shape);
                         let rooting = facts.rooting_seams(shape).binary_search(&slot).is_ok();
-                        let seen = (facts.content(shape, slot)).is_some_and(|tree| {
-                            !matches!(tree, Tree::Leaf(_)) && (!rooting || tree.closed())
-                        });
+                        let seen = (facts.content(shape, slot))
+                            .is_some_and(|tree| !matches!(tree, Tree::Leaf(_)) && !rooting);
                         let closed =
                             matches!(facts.declared_type(types, shape, slot), Static::Closed(_));
                         seams.binary_search(&slot).is_ok() && !seen && !closed
@@ -2662,10 +2661,10 @@ fn bound_at_seams<'graph, 'here>(
         // A seam is a binder whose content the facts hold only as a leaf: an action's result, a
         // call that does not unfold. One whose tree they build, closed or over other binders, or
         // whose declaration they close, was decided where they were — save one an open path is
-        // rooted at over an open tree, which the path reads off what the run binds.
+        // rooted at, which the path reads off what the run binds.
         let rooting = facts.rooting_seams(shape).binary_search(slot).is_ok();
         let seen = (facts.content(shape, *slot))
-            .is_some_and(|tree| !matches!(tree, Tree::Leaf(_)) && (!rooting || tree.closed()));
+            .is_some_and(|tree| !matches!(tree, Tree::Leaf(_)) && !rooting);
         let closed = seen || matches!(facts.declared_type(types, shape, *slot), Static::Closed(_));
         if closed || facts.binds(unknown) {
             continue;

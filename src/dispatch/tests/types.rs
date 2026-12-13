@@ -17,7 +17,7 @@ use crate::values::BuildBudget;
 use crate::values::tests::reading;
 
 use super::statics::loaded;
-use super::{Koan, output};
+use super::{Koan, output, run};
 
 /// Why `source` does not load, rendered.
 fn refused(source: &str) -> String {
@@ -123,22 +123,6 @@ fn type_name(program: &Program<'_>, name: &str) -> TypeSymbol {
 /// The lexical variable `name` at `level`, bounded by `Any`.
 fn lexical(program: &Program<'_>, level: usize, name: &str) -> Parametric {
     super::statics::lexical(program, level, name, KType::ANY)
-}
-
-/// The variable of the class the path `entry` resolved to, named `name`.
-fn path_variable(program: &Program<'_>, entry: &PathEntry<'_>, name: &str) -> Parametric {
-    let root = program
-        .shapes()
-        .shape_at(program.shapes().chain_root(program.shape().segment()));
-    let (_, resolution) = (program
-        .facts()
-        .path(&program.tiers().resting(), root, entry.name))
-    .expect("the entry is resolved");
-    let crate::scope::Resolved::Class(class) = resolution.resolved else {
-        panic!("an open path")
-    };
-    let name = TypeSymbol::declared(name, program.symbols()).expect("a Type token");
-    reading(program.tiers(), &Bump::new()).path_variable(class, name, KType::ANY)
 }
 
 /// The slot of the type binder `name` in `shape`.
@@ -675,17 +659,6 @@ fn path_entry<'graph>(program: &Program<'graph>, variables: &[Variable]) -> Path
         .expect("a path variable reads a minted entry")
 }
 
-/// The path variable `typed` is rigid over: its value, a lexical variable, and its entry.
-fn path<'graph>(
-    program: &Program<'graph>,
-    typed: StaticType<'graph>,
-) -> (Parametric, PathEntry<'graph>) {
-    let Static::Rigid { value, variables } = typed else {
-        panic!("a rigid type, not {typed:?}")
-    };
-    (value, path_entry(program, variables))
-}
-
 /// Each path `shape`'s spellings read: its chain root and level.
 fn path_reads(facts: &LoadFacts<'_>, shape: &BodyShape<'_>) -> Vec<(crate::scope::Segment, usize)> {
     (shape.spelled().iter())
@@ -694,14 +667,14 @@ fn path_reads(facts: &LoadFacts<'_>, shape: &BodyShape<'_>) -> Vec<(crate::scope
 }
 
 /// Paths through a module binder past every name level: two spellings of one path read one entry,
-/// closed through its resolution (ruling 32), and a label the module lacks is a path variable of
-/// its own.
+/// closed through its resolution (ruling 32), another label is another path, and a label the
+/// module lacks refuses the load.
 #[test]
 fn a_path_through_a_module_name_is_one_variable_past_every_name_level() {
-    let source = "MODULE ints = (LET Carrier = Number)\n\
+    let source = "MODULE ints = ((LET Carrier = Number) (LET Other = Str))\n\
                   LET x :(ints.Carrier) = 1\n\
                   LET y :(ints.Carrier) = 2\n\
-                  LET z :(ints.Other) = 3";
+                  LET z :(ints.Other) = \"s\"";
     loaded(source, |program| {
         let (facts, shape) = (program.facts(), program.shape());
         for statement in [1, 2] {
@@ -711,22 +684,17 @@ fn a_path_through_a_module_name_is_one_variable_past_every_name_level() {
             let typed = facts.typed_expression(&program.tiers().resting(), shape, expression.site);
             assert_eq!(closed(typed), KType::NUMBER, "statement {statement}");
         }
-        // `ints`'s own `Carrier` takes level 0; the paths start past it.
+        // `ints`'s own `Carrier` and `Other` take levels 0 and 1; the paths start past them.
         let [x, y, z] = path_reads(facts, shape)[..] else {
             panic!("three path reads")
         };
-        assert_eq!((x.1, y.1), (1, 1), "two spellings of one path share it");
-        assert_eq!(z.1, 2, "another label is another path");
-        let [expression] = written_in(shape, 3)[..] else {
-            panic!("one type expression in statement 3")
-        };
-        let (value, entry) = path(
-            program,
-            facts.typed_expression(&program.tiers().resting(), shape, expression.site),
-        );
-        assert_eq!(value, path_variable(program, &entry, "Other"));
-        assert!(entry.through.is_none(), "a binder with no declared type");
+        assert_eq!((x.1, y.1), (2, 2), "two spellings of one path share it");
+        assert_eq!(z.1, 3, "another label is another path");
     });
+    assert_eq!(
+        run("MODULE ints = (LET Carrier = Number)\nLET z :(ints.Other) = 3"),
+        "load: <test>:2:7: SIG (Carrier: Number) has no member Other"
+    );
 }
 
 #[test]

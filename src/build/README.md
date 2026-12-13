@@ -319,7 +319,11 @@ static type is not one type over the names its content reads through — itself,
 its tree's names and the other holders of its tree — is typed, as a `:Module`
 parameter is, by the derived name of the type its module carries, under its
 static type's upper end, so every judgement over it is a question a binding
-answers.
+answers. A `MODULE` binder whose signature the load cannot compute is typed
+by one decided name: its signature where every member is exact, and the
+type its module carries where one is not
+([static types](../dispatch/README.md#static-types)). Its content tree stays
+its body's, and the run binds it at its statement, whatever that tree.
 
 A type member read through a parameter declared at a `FOR ALL` name, where
 the reading shape holds no binder of that parameter — a nested head's
@@ -390,7 +394,10 @@ type:
 - **Entry and seams.** The parameters a callable's, a block's or a quote's
   code's entry binds are those some unit beneath it holds in its frontier, its
   entry aside, whose seam is that entry; the slots any body binds at a
-  statement that any frontier holds are its statement seams.
+  statement that any frontier holds are its statement seams. A statement seam
+  is **rooting**, bound at its statement whatever content tree the load built
+  for it, where a class reads an open tree through it or where it is typed as
+  the type it carries.
 - **Contract.** Each lexical variable a contribution or a solution names is
   composed by every callable, `MODULE` body or quote's code between the body
   reading it and its home, marked in that body's
@@ -419,9 +426,11 @@ does the same over its own records when it is composed.
   module carries and its content. Each binds where its unknown binds. A
   derived name other than a decided one is no name: a question reading it
   reads the names its term is written over. A path class's variable is no
-  name either: a question reading it reads the names its recipe reads, the
-  content name only where the class reads the binder's identity, under a
-  view or another tree over the binder.
+  name either: a question reading it reads the names its
+  [recipe](../dispatch/README.md#paths) reads, the content name only where
+  the class reads the binder's identity, under a view or another tree over
+  the binder. A class's recipe is the path of the class that its own
+  application and tree name, never an alias of it.
 - **Answered names** are the decided derived names, one per segment reading
   each: its deciding question laid at the segment's closing, and an
   `AnswersName` edge on each of its arms giving that arm's type.
@@ -439,9 +448,9 @@ does the same over its own records when it is composed.
   names bare; a bare leaf on a binder at the parameter's own declared type
   passes the binder's two names on, and a holder its carried name alone.
 - **Holders** ([`held`](lay/held.rs)). A `LET` binder whose right-hand side
-  is a call, or an `EVAL` of a module's kind, is a **holder**: a bind site of
-  its own, which owns the questions reading it. So is a part held in place,
-  the call or `EVAL` written inline. A call's type is its declaration's, the
+  is a call, or an `EVAL` or a `:|` of a module's kind, is a **holder**: a
+  bind site of its own, which owns the questions reading it. So is a part held
+  in place, the call, `EVAL` or `:|` written inline. A call's type is its declaration's, the
   call's mapping written in, so no question inside the callee types a holder,
   and no result is taken through a callee's answers. Where the answer that
   selects the call's callee gives the holder its type, one decided name per

@@ -24,6 +24,7 @@ mod generate;
 mod generic;
 mod graphs;
 mod held;
+mod inexact_reads;
 mod instances;
 mod lexical;
 mod licensed;

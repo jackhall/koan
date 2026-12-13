@@ -42,7 +42,7 @@ use super::signed::{Signed, sealed_signature};
 use super::typed::Resolved;
 
 /// How a [`DerivedTerm::Carried`] name is spelled: by the binder holding the module, or by the
-/// call or `EVAL` written in place that a holder holds.
+/// call, `EVAL` or `:|` written in place that a holder holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Carrier {
     Binder(ValueSymbol),

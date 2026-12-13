@@ -35,6 +35,32 @@ LET code = #($..parts)
 EVAL code -> Number
 ```
 
+The load checks a written quote's declared result at the `EVAL`, outside the
+code. Where the last statement's type is written over a name only the code's
+frame binds, no bind site owns that check
+([which bind site owns a question](../../design/binding-graph.md#which-bind-site-owns-a-question)),
+and a build with debug assertions panics at load. This panics, and should
+print `1`:
+
+```koan
+LET code = #(
+  SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+  EXPR #(MK x :Number) -> Shaped = #(MODULE m OVER #[x] = (LET s = x))
+  LET held = (MK 1)
+  held.s)
+PRINT (EVAL code -> Number)
+```
+
+So does code reading a name its `EVAL` never offers:
+
+```koan
+LET Num = :Number
+LET code = #(
+  EXPR #(MK x :Number) -> Num = #(x)
+  MK 1)
+PRINT (EVAL code -> Number)
+```
+
 So `EXCEPT`, which hands a handler the refusal an entry makes
 ([catching](../../src/dispatch/README.md#catching)), sees only the typing
 refusals the load already made of the code's text, and under the `kind`
@@ -81,6 +107,10 @@ PRINT (RETRY #(missing) TIMES 1000)
   the entry, with `kind` `Returned`: over the composed `code` above,
   `EVAL code -> Number EXCEPT #(it.kind)` yields `Returned` and prints neither
   `inside` nor `two`.
+- A written quote's declared-result check is owned by a bind site of the code.
+  The first `MK` program above prints `1`; with `PRINT "inside"` before
+  `held.s`, `EVAL code -> Str EXCEPT #(it.kind)` yields `Returned` and never
+  prints `inside`. The second stops with `unbound name 'Num'`.
 - The tutorial's list of kinds holds `Type` and `Returned` beside the kinds
   an entry already raises.
 - Code composed once is typed once for each list of types its entry binds: a
@@ -112,6 +142,8 @@ PRINT (RETRY #(missing) TIMES 1000)
   already does; or typed at the entry like composed code, so that only an
   `EVAL` that runs is refused. With an `EXCEPT` written on the `EVAL`, the
   first refuses a program whose handler would have run.
+- *Who owns a written quote's declared-result check — decided.* The code's
+  entry, as a body's return check is its body's.
 - *Where a composition's typing is kept — open.* Beside the composition's
   other facts, found by the code's digest, keyed by the types its entry
   binds; or in the instance the entry makes

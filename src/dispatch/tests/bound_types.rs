@@ -329,6 +329,29 @@ fn a_stored_solve_fixes_an_instance_its_binding_solves() {
     assert_eq!(under, Ok(restarted));
 }
 
+/// `SUBJECT`'s body: `m`, a module whose member `first` is typed `(Number | Item)` and whose
+/// `Held` reads `Other`, and `t` reads `m` alone.
+const INEXACT: &str = "#(SUBJECT y :Item) -> Number = #(\n  \
+                       EXPR #(WD z :Item) -> :(Number | Item) = #(z)\n  \
+                       MODULE m OVER #[y Other (WD _)] = (\n    \
+                       LET first = (WD y)\n    LET Held = :(LIST OF Other))\n  \
+                       LET t = m\n  t\n  1\n)";
+
+/// A module the load cannot sign is one decided name, which a binding decides again as a fresh
+/// load does: under `Item := Number`, `Other` left unbound, `first` is exact and `m` and `t` are
+/// its signature over `Other`, as a fresh load with `Item` declared types them.
+#[test]
+fn an_inexact_module_under_a_partial_binding_is_what_a_fresh_load_takes() {
+    let source = format!("LET Bound = :Number\nEXPR FOR ALL #[Item Other] {INEXACT}");
+    let (load, under) = load_and_under(&source, "Item", ["m", "t"]);
+    let restarted = restarted(
+        &format!("LET Item = :Number\nEXPR FOR ALL #[Other] {INEXACT}"),
+        ["m", "t"],
+    );
+    assert_ne!(load, restarted, "the load leaves `m` to the binding");
+    assert_eq!(under, Ok(restarted));
+}
+
 /// Three `OP` overloads, one quantified over the element of a list.
 const OPS: &str = "EXPR #(OP x :Number) -> Str = #(\"n\")\n\
                    EXPR #(OP x :Str) -> Number = #(1)\n\

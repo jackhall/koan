@@ -86,20 +86,23 @@
 //! beside the guards, where the walk closes the union clause.
 //!
 //! A `MODULE` or `GROUP` binder's body is typed where its binder is, since it runs inline, and the
-//! binder is exactly the signature the run ties where every member is exact
-//! ([`module_signature`](crate::elaborate::module_signature)), else at most `Module`. A `:|`
-//! ascription is a view: refused where every run's view door refuses it — an operand that can never
-//! be a module, a closed type that is no one application of a signature — or where an exact operand
-//! can never fit it; exactly the view's signature over a tree the load sees all of, and at most the
-//! type otherwise. A `:!` is a retype, held to its type as an annotation is; a module exact at a
-//! closed type is exactly the application the run pins it at ([`pinned_at_fit`]), and refused where
-//! it fits none. A member read `m.f` is typed by its [rule](super::rules), which reads the member
-//! off the operand's signature, and refused where a signature its lower end is lacks the member. A
-//! value the run retypes by its fit at a signature leaving a head parameter unpinned is typed
-//! exactly at that signature pinned at the paths through the binder it is rooted at ([`paths`]). A
-//! `USING … SCOPE` body is typed as a block, each surfaced name at the member read it names; a key
-//! it surfaces is a spread typed by the one head its operand declares there, at most *maybe*, since
-//! a view carries every overload its member admits.
+//! binder is exactly the signature the run ties where every member is exact or annotated at a
+//! closed union, which it is born at ([`module_signature`](crate::elaborate::module_signature)),
+//! else exactly the type it carries, which the run binds at its statement as a rooting seam: one
+//! decided name, the signature where a binding makes every member exact.
+//!
+//! A `:|` ascription is a view: refused where every run's view door refuses it — an operand that
+//! can never be a module, a closed type that is no one application of a signature — or where an
+//! exact operand can never fit it; exactly the view's signature over a tree the load sees all of,
+//! and at most the type otherwise. A `:!` is a retype, held to its type as an annotation is; a
+//! module exact at a closed type is exactly the application the run pins it at ([`pinned_at_fit`]),
+//! and refused where it fits none. A member read `m.f` is typed by its [rule](super::rules), which
+//! reads the member off the operand's signature, and refused where a signature its lower end is
+//! lacks the member. A value the run retypes by its fit at a signature leaving a head parameter
+//! unpinned is typed exactly at that signature pinned at the paths through the binder it is rooted
+//! at ([`paths`]). A `USING … SCOPE` body is typed as a block, each surfaced name at the member
+//! read it names; a key it surfaces is a spread typed by the one head its operand declares there,
+//! at most *maybe*, since a view carries every overload its member admits.
 //!
 //! A static type is over [`Parametric`] types: it may hold the lexical variables of its chain. A
 //! binder of a quantified callable is typed by its scheme — a module body's plain `LET` member, or a
@@ -201,8 +204,10 @@
 
 use std::cell::Cell;
 
-use crate::elaborate::judge::{self, Derives, NoMarks};
-use crate::elaborate::{SignatureMember, declares_nominal, module_signing, signature_member};
+use crate::elaborate::judge::{self, Derives};
+use crate::elaborate::{
+    SignatureMember, born_at_annotation, declares_nominal, module_signing, signature_member,
+};
 use crate::knot::module::layout;
 use crate::knot::module::view::{self, Ascription, Exposure, Operand};
 use crate::knot::{BuiltinFunction, KBuiltins};
@@ -2269,7 +2274,57 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let last = |pass: &mut Self, at: usize| Ok(pass.last_statement(at));
         let (last, popped) = self.inline(level, nested, entering, last)?;
         self.fold(level, &popped);
-        Ok(last)
+        Ok(last.map(|last| self.leaving(nested, last)))
+    }
+
+    /// `typed`, a static type read in the body `nested`, as it leaves the body: each name the body
+    /// binds — a type name its `USING … SCOPE` surfaces, the type a module binder of it carries —
+    /// read through its ends, below at the lower end and above at the upper, as is each derived
+    /// name over one. No question outside the body can read a name no binding there writes.
+    fn leaving(&self, nested: &BodyShape<'_>, typed: Interval) -> Interval {
+        let (types, scratch) = (self.types, self.scratch);
+        let mut own = BumpVec::new_in(scratch);
+        own.extend(
+            (0..nested.slots() as u32).filter_map(|slot| {
+                (self.shapes).level(nested.segment(), Address::Slot(Slot(slot)))
+            }),
+        );
+        let segment = nested.segment();
+        let mut leaves = |variable| self.reads_own(variable, segment, &own);
+        Interval {
+            lower: judge::read_outside(types, scratch, typed.lower, Side::Below, &mut leaves),
+            upper: judge::read_outside(types, scratch, typed.upper, Side::Above, &mut leaves),
+        }
+    }
+
+    /// Whether `variable` reads a name the body `segment` binds: a lexical variable at one of
+    /// `levels`, its own, or the type a module binder of it carries; or a derived name whose term,
+    /// through the derived names it reads in turn, names one.
+    fn reads_own(&self, variable: Variable, segment: Segment, levels: &[usize]) -> bool {
+        let (types, scratch) = (self.types, self.scratch);
+        let (mut pending, mut seen) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
+        pending.push(variable);
+        while let Some(variable) = pending.pop() {
+            match variable {
+                Variable::Lexical { level, .. } if levels.contains(&level) => return true,
+                Variable::Derived { term, .. } if !seen.contains(&term) => {
+                    seen.push(term);
+                    if let Some(name) = self.store.derived_name(term) {
+                        if let crate::scope::DerivedTerm::Carried { binder, .. } = name.term
+                            && binder.segment == segment
+                        {
+                            return true;
+                        }
+                        name.term.each_type(&mut |ty| {
+                            pending
+                                .extend(judge::free_variables(types, scratch, ty).iter().copied());
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Keep `signature`, the exact signature of the `MODULE` or `GROUP` body `segment` just typed,
@@ -2296,12 +2351,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `level`. The body runs inline before its binder is tied, so it is typed here. Exactly the
     /// signature the run ties ([`module_signature`](crate::elaborate::module_signature)) where the
     /// load knows every member exactly — each value binder at a closed point or a closed scheme,
-    /// each type binder and each registration closed — and at most `Module` otherwise.
+    /// or annotated at a closed union, which it is born at, each type binder and each registration
+    /// closed — and exactly the type the binder carries otherwise ([`signed`](Self::signed)).
     fn module(
         &mut self,
         level: usize,
         body: &'graph BodyShape<'graph>,
     ) -> Result<Interval, ShapeError<'o>> {
+        // The binder birthing `body`: the type it carries is the type where a member is inexact.
+        let shape = self.chain[level].shape;
+        let binder =
+            (shape.birthing(body.segment())).and_then(|slot| match shape.slot_name(slot) {
+                BinderSymbol::Value(name) => Some((self.unknown_at(level, slot), name)),
+                _ => None,
+            });
         let signed = |pass: &mut Self, at: usize| {
             if let Some((segment, error)) = pass.unlisted
                 && segment == body.segment()
@@ -2309,7 +2372,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 pass.unlisted = None;
                 return Err(error);
             }
-            let (typed, signature) = pass.signed(at, body)?;
+            let (typed, signature) = pass.signed(at, body, binder)?;
             if let Some(signature) = signature
                 && !pass.unfilled
             {
@@ -2325,17 +2388,36 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The signature of the `MODULE` or `GROUP` body at `level`, written over names, beside its
-    /// static type: the point at it where each value member is one type, else, on whether each
-    /// inexact member's ends are one, that point or at most the empty signature. The signature is
-    /// kept where every member is one type at every binding. At most the empty signature where a
-    /// member is unknown before the run.
+    /// static type: the point at it where each value member is one type or born at its annotation
+    /// ([`member_born_at`](Self::member_born_at)), else, on whether each inexact member's ends are
+    /// one, that point or the type `binder`, the body's binder, carries: one decided name, which
+    /// is also the signature kept. The type `binder` carries alone where a member is unknown before
+    /// the run; at most the empty signature for a body no value binder births.
     fn signed(
         &mut self,
         level: usize,
         body: &'graph BodyShape<'graph>,
+        binder: Option<(Unknown, crate::symbols::ValueSymbol)>,
     ) -> Result<(Interval, Option<Parametric>), ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
-        let unknown = Ok((under(KType::EMPTY_SIGNATURE.into()), None));
+        let carried = |pass: &mut Self| {
+            binder.map(|(binder, name)| {
+                let Ok(derived) = pass.derive(crate::scope::DerivedTerm::Carried {
+                    binder,
+                    name: Carrier::Binder(name),
+                    lower: KType::NEVER.into(),
+                    bound: KType::EMPTY_SIGNATURE.into(),
+                });
+                derived
+            })
+        };
+        let unknown = |pass: &mut Self| {
+            let typed = match carried(pass) {
+                Some(carried) => Interval::point(carried),
+                None => under(KType::EMPTY_SIGNATURE.into()),
+            };
+            Ok((typed, None))
+        };
         let mut members = BumpVec::with_capacity_in(body.slots(), scratch);
         let mut keyworded = BumpVec::new_in(scratch);
         let mut inexact = BumpVec::new_in(scratch);
@@ -2344,7 +2426,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let (bound, _) = self.chain[level].binders[index];
             let member = match body.slot_name(slot) {
                 BinderSymbol::Value(_) => match bound {
+                    // A member annotated at a closed union is born at it, whatever it carries.
+                    Bound::Type(_) if let Some(union) = self.member_born_at(level, body, slot) => {
+                        DeclaredType::Type(union.into())
+                    }
                     Bound::Type(typed) => {
+                        // A member typed over a name the body binds is read through its ends.
+                        let typed = self.leaving(body, typed);
                         if typed.lower != typed.upper {
                             inexact.push(Question::Same {
                                 a: typed.lower.into(),
@@ -2355,10 +2443,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     }
                     // A member's scheme, closed or written over names. One beside bounds over
                     // names is no lattice node: a signature's schemes bound closed types.
-                    Bound::Scheme(_, rebounds) if !rebounds.is_empty() => return unknown,
+                    Bound::Scheme(_, rebounds) if !rebounds.is_empty() => return unknown(self),
                     Bound::Scheme(scheme, _) => {
                         if !self.signs_scheme(level, slot) {
-                            return unknown;
+                            return unknown(self);
                         }
                         DeclaredType::Scheme(scheme)
                     }
@@ -2366,13 +2454,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 BinderSymbol::Type(_) => match self.declared_cell(body, slot) {
                     Static::Closed(held) => DeclaredType::Type(held.into()),
                     Static::Rigid { value, .. } => DeclaredType::Type(value),
-                    Static::Unknown => return unknown,
+                    Static::Unknown => return unknown(self),
                 },
                 BinderSymbol::Registration(_) => {
                     match self.resolved_registered(self.registered_cell(body, slot)) {
                         Static::Closed(registered) => keyworded.push(registered.shape.into()),
                         Static::Rigid { value, .. } => keyworded.push(value.shape),
-                        Static::Unknown => return unknown,
+                        Static::Unknown => return unknown(self),
                     }
                     continue;
                 }
@@ -2400,7 +2488,31 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         );
         // The signature every run ties is the lower end: the signature where every member is
         // exact, `Never` where one is not, so it is laid at load and under every binding alike.
+        if !inexact.is_empty()
+            && let Some(carried) = carried(self)
+        {
+            let typed = judge::when_all(self, types, scratch, &inexact, &mut || signature, carried);
+            return Ok((Interval::point(typed), Some(typed)));
+        }
         Ok((Interval { lower, upper }, Some(lower)))
+    }
+
+    /// The closed union the value member at `slot` of the module body `body`, at `level`, is born
+    /// at: its `LET`'s annotation, where the load closed it and [`born_at_annotation`] holds, as
+    /// the run's self-signature reads it. An annotation over names is left to the member's static
+    /// type.
+    fn member_born_at(
+        &self,
+        level: usize,
+        body: &'graph BodyShape<'graph>,
+        slot: Slot,
+    ) -> Option<KType> {
+        let annotation = body.annotation(slot)?;
+        let typed = self.type_cell(body, self.site(level, annotation));
+        match self.resolved_type(typed) {
+            Static::Closed(closed) if born_at_annotation(self.types, closed) => Some(closed),
+            _ => None,
+        }
     }
 
     /// Whether the member at `slot` of the module body at `level`, holding a scheme, is signed at
@@ -3637,8 +3749,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 None => value,
             };
             // A member's content tree, which its unit fixes once every member is typed: a module
-            // binder's, or a holder's of a call or `EVAL` of a module's kind, as a part held in
-            // place is.
+            // binder's, or a holder's of a call, `EVAL` or `:|` of a module's kind, as a part held
+            // in place is.
             let tree = match shape.rhs(*member) {
                 Some(rhs)
                     if !self.unfilled
@@ -5029,9 +5141,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// `typed`, the static type of a call, ascription, `EVAL` or member read at `site` of the shape
     /// at `level` the evaluator reads as `form`, [as its binder holds it](Self::viewed_whole): a
-    /// call or an `EVAL` of a module that no `LET` binds whole is held in place, its own binder, so
-    /// typed as a `LET` binder's right-hand side is and then held
-    /// ([`hold_in_place`](Self::hold_in_place)).
+    /// call, an `EVAL` or a `:|` of a module that no `LET` binds whole is held in place, its own
+    /// binder, so typed as a `LET` binder's right-hand side is and then held
+    /// ([`hold_in_place`](Self::hold_in_place)). An annotated binder holds its right-hand side
+    /// retyped to the annotation, whose hold pins it, so it names nothing here.
     fn viewed_tree(
         &mut self,
         level: usize,
@@ -5040,9 +5153,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         typed: Interval,
     ) -> Result<Interval, ShapeError<'o>> {
         let held = self.held_in_place(level, form, written, typed);
+        let shape = self.chain[level].shape;
         let named = match held {
             Some((site, _)) => Some(BinderAt::Held(site)),
-            None => self.binding_whole(level, written).map(BinderAt::Slot),
+            None => (self.binding_whole(level, written))
+                .filter(|slot| shape.annotation(*slot).is_none())
+                .map(BinderAt::Slot),
         };
         let viewed = self.viewed_whole(level, form, written, typed, named)?;
         let Some((site, source)) = held else {
@@ -5052,9 +5168,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Ok(self.hold_in_place(level, (site, source), viewed, tree))
     }
 
-    /// The site of the call or `EVAL` `form`, written as `written` in the shape at `level` and of
-    /// static type `typed`, beside its source, where it is held in place: a part of a module no
-    /// `LET` binds whole.
+    /// The site of the call, `EVAL` or `:|` `form`, written as `written` in the shape at `level`
+    /// and of static type `typed`, beside its source, where it is held in place: a part of a
+    /// module no `LET` binds whole.
     fn held_in_place(
         &self,
         level: usize,
@@ -5062,7 +5178,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         written: Written,
         typed: Interval,
     ) -> Option<(Site, SourceRef)> {
-        let (Written::Part(site), Form::Call(node, _) | Form::Eval(node)) = (written, form) else {
+        let (
+            Written::Part(site),
+            Form::Call(node, _) | Form::Eval(node) | Form::Ascribe(node, Ascription::Opaque),
+        ) = (written, form)
+        else {
             return None;
         };
         (!self.unfilled
@@ -5072,15 +5192,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Whether `form`, of static type `typed`, is what a holder holds whole, a `LET` binder's
-    /// right-hand side or a part held in place alike: a call or an `EVAL` of a module's kind.
+    /// right-hand side or a part held in place alike: a call, an `EVAL` or a `:|` of a module's
+    /// kind, whose module the run builds.
     fn holds_whole(&self, form: Form<'graph>, typed: Interval) -> bool {
-        matches!(form, Form::Call(..) | Form::Eval(_))
-            && judge::kind_above(self, self.types, self.scratch, typed.upper) == KKind::Signature
+        matches!(
+            form,
+            Form::Call(..) | Form::Eval(_) | Form::Ascribe(_, Ascription::Opaque)
+        ) && judge::kind_above(self, self.types, self.scratch, typed.upper) == KKind::Signature
     }
 
     /// `typed`, the static type of the [part held in place](Self::held_in_place) at `site` of the
     /// shape at `level`, at `source`, with content `tree`: held through the door a `LET` binder's
-    /// holder is, and recorded held where its tree is open, so a leaf on it has a slot to read.
+    /// holder is, and recorded held where its tree is open or its type is not closed, so a leaf
+    /// on it, or a path a `:|` view's rule reads through it, has a slot to read.
     fn hold_in_place(
         &mut self,
         level: usize,
@@ -5093,7 +5217,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             at: Address::Held(site),
         };
         let held = self.held_at(unknown, Carrier::Written(source), typed, tree);
-        if !tree.closed() {
+        if !tree.closed() || judge::static_of(self.types, held.upper).is_none() {
             self.record_held(level, site, tree);
         }
         held
@@ -5486,15 +5610,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 if let Some(signature) = signature
                     && let Some(bare) = tree.bare().digest()
                 {
-                    // A closed tree's operand is closed where it is exact, so no binding closes
-                    // it: reading it closed judges nothing.
+                    // A closed tree's operand is closed where the load signs its body; one typed
+                    // as the type its binder carries is closed by that binder's binding.
                     let exact = judge::exact(self, types, scratch, typed)
                         .then(|| judge::static_of(types, typed.upper))
                         .flatten();
-                    debug_assert!(
-                        !judge::exact(&NoMarks, types, scratch, typed) || exact.is_some(),
-                        "an exact operand of a closed tree is closed"
-                    );
                     debug_assert!(
                         exact.is_none() || seen.is_none() || exact == seen,
                         "a tree reads the type its operand carries"
@@ -5968,6 +6088,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let at = carried.into();
             let how = Restamping::Point;
             return Ok((Interval::point(carried.into()), Some(Restamp { how, at })));
+        }
+        // A module exact over names held at `Module` keeps its own point, since the restamp target
+        // of any module at `Module` is that module.
+        if module
+            && judge::exact(self, types, scratch, typed)
+            && judge::static_of(types, declared) == Some(KType::EMPTY_SIGNATURE)
+        {
+            return Ok((typed, None));
         }
         let restamp = judge::restamp(self, types, scratch, declared);
         Ok((judge::retyped(self, types, scratch, declared), restamp))
@@ -7463,7 +7591,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             },
             _ => unknown(),
         };
-        self.route_by_name(level, node, Bound::Type(typed), Some(applied.upper));
+        // A member read off an unseen module may be quantified, which a call by name never solves:
+        // the call decides its route.
+        let over_names = member.is_none().then_some(applied.upper);
+        self.route_by_name(level, node, Bound::Type(typed), over_names);
         if porous_site(self.types, payload)
             && !self.holds_nothing_minted_part(level, argument, payload)?
         {
@@ -7586,6 +7717,47 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 field: *name,
                 at: node.source,
             });
+        }
+        // A `MODULE` body's value members are its text's, whatever its members carry, and a module
+        // the load computes declares its signature's: a read of one it never binds refuses the
+        // load, as a type member's does.
+        if node.cache().builtin_shape().map(|form| form.id) == Some(BuiltinShapeId::Attribute)
+            && let [receiver, label] = &given[..]
+            && let Some([member @ BinderSymbol::Value(_)]) = label.names
+            && !(receiver.typed.lower == receiver.typed.upper
+                && judge::static_of(types, receiver.typed.upper).is_some())
+            && let Some(Wanted::Evaluated(part)) = wanted.first()
+        {
+            let lacking = match self.tree(level, part)? {
+                Tree::Body { body, .. } if self.shapes.shape_at(body).slot(*member).is_none() => {
+                    let signature = self.signature_of(self.shapes.shape_at(body));
+                    Some(signature.unwrap_or(KType::EMPTY_SIGNATURE))
+                }
+                Tree::Digest(
+                    _,
+                    Some(Bare {
+                        signature: Some(signature),
+                        ..
+                    }),
+                ) if !judge::bound_declares(
+                    &judge::NoMarks,
+                    types,
+                    scratch,
+                    (*signature).into(),
+                    *member,
+                ) =>
+                {
+                    Some(*signature)
+                }
+                _ => None,
+            };
+            if let Some(of) = lacking {
+                return Err(ShapeError::NoMember {
+                    of: of.into(),
+                    member: *member,
+                    at: node.source,
+                });
+            }
         }
         let arguments = typed_of(&given, scratch);
         // What each argument names as a type, for a candidate's slot binding a variable.
@@ -9127,7 +9299,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// traced code is written, so nothing composed or `USING` filled it.
     fn traced(&self, level: usize, operand: &'graph ExpressionPart<'graph>) -> Option<Parametric> {
         let code = self.traced_code(level, operand)?;
-        Some(self.ran_of(code)?.upper)
+        let upper = self.ran_of(code)?.upper;
+        // A result over a name a statement of the code binds reads it through its bound: the
+        // code is staged, so the ask laid at the `EVAL` cannot read inside it.
+        let mut inner = false;
+        for variable in judge::free_variables(self.types, self.scratch, DeclaredType::Type(upper))
+            .iter()
+            .copied()
+        {
+            self.each_unknown_of(code.segment(), variable, &mut |unknown| {
+                inner |= !matches!(unknown.at, Address::Capture(_))
+                    && self.shapes.encloses(code.segment(), unknown.segment);
+            });
+        }
+        if inner {
+            return Some(judge::upper_end(self.types, self.scratch, upper).into());
+        }
+        Some(upper)
     }
 
     /// The code shape the part `operand` runs, where the load traces it to a written quote: the

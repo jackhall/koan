@@ -46,7 +46,7 @@
 
 use crate::elaborate::judge;
 use crate::elaborate::{SignatureMember, applied_member, signature_member};
-use crate::memory::{BumpBackedMap, BumpVec, bump_table, collect};
+use crate::memory::{BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
 use crate::parse::ExpressionPart;
 use crate::scope::{
     Binder, BinderAt, BodyShape, Callable, CaptureSlot, CaptureSource, Closed, Coordinate,
@@ -62,6 +62,7 @@ use crate::type_lattice::{
 };
 
 use super::super::graph::classes::{ClassFacts, ClassOf, Classes};
+use super::super::graph::trees::leaves_unpinned;
 use super::reads::Part;
 use super::trees::Scope;
 use super::{Bound, Pass, Tag, under, unknown};
@@ -93,6 +94,10 @@ struct Entry<'o> {
     /// type once the walk first needs it.
     through: bool,
     resolution: Option<(Resolution<'o>, Tag)>,
+    /// The signature the root holds at every run, written over names, where the path may read no
+    /// type member off it: the load refuses the path where it is a signature, and lays a question a
+    /// binding answers where it is a variable.
+    lacks: Option<Parametric>,
 }
 
 /// What a path reads of the binder its root names ([`binder_root`](Pass::binder_root)).
@@ -131,7 +136,7 @@ impl<'o> ChainPaths<'_, 'o, '_> {
 
     /// Note that `entry` resolved to `resolution`.
     fn resolved(&mut self, entry: PathEntry<'o>, resolution: Resolution<'o>) {
-        if let Resolved::Class(class) = resolution.resolved {
+        if let Some(class) = resolution.recipe_of(self.root.segment(), &entry) {
             (self.classes)
                 .entry(class)
                 .or_insert(ClassOf { entry, resolution });
@@ -232,6 +237,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 entry,
                 through: true,
                 resolution: None,
+                lacks: None,
             },
         );
         entry
@@ -258,6 +264,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     entry,
                     through: false,
                     resolution: None,
+                    lacks: None,
                 },
             );
         }
@@ -347,7 +354,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             judge::node_unless_variable(self.types, typed.upper),
             Some(TypeNode::Signature { .. } | TypeNode::SignatureApply { .. })
         );
-        (typed.lower == typed.upper && application && !self.leaves_unpinned(typed.upper))
+        (typed.lower == typed.upper && application && !leaves_unpinned(self.types, typed.upper))
             .then_some(typed.upper)
     }
 
@@ -437,6 +444,42 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         self.open_path = None;
         let resolved = self.resolve_path(level, entry)?;
+        // A path whose root holds, at every run, a signature declaring no such member has none at
+        // any run: the load refuses it, as it refuses a value member read of one.
+        // One whose root a binding gives is refused where the binding gives a module lacking it,
+        // as the walk words it here: a stored question module substitution answers.
+        let table = self.table(level);
+        if let Some(owner) = (self.paths[table].at_entry(entry.name)).and_then(|held| held.lacks) {
+            let site = shape.site(spelled.part);
+            let statement = &shape.body()[spelled.statement as usize];
+            let refusal = ShapeError::Type {
+                error: Elaboration::NoSuchMember {
+                    owner,
+                    name: entry.label.symbol(),
+                    site,
+                },
+                at: source_of(shape, statement, site).unwrap_or(statement.source),
+            };
+            match (judge::node_unless_variable(self.types, owner), resolved) {
+                (Some(_), _) => return Err(refusal),
+                (None, Resolved::Class(class)) => {
+                    let path = self.types.path_variable(class, entry.label, KType::ANY);
+                    let declared = crate::scope::Question::Declared { path, owner };
+                    self.lay_decided(
+                        level,
+                        site,
+                        crate::scope::SiteRule::Application,
+                        &[declared],
+                        |pass| {
+                            pass.lay.fill(1, |_| {
+                                crate::scope::Payload::Refusal(resident(pass.lay, refusal))
+                            })
+                        },
+                    );
+                }
+                (None, Resolved::Closed(_) | Resolved::Over(_)) => {}
+            }
+        }
         // A path a type reads through a module built in place that does not resolve closed refuses
         // the load, since the run builds no module there; a type binder reads it as unknown.
         // A type binder binds at its statement's unit, so only that unit's slots may declare.
@@ -499,13 +542,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.paths[table].resolving.push(entry.name);
         let resolution = self.resolve_entry(level, entry);
         self.paths[table].resolving.pop();
-        let (resolution, at) = resolution?;
+        let (resolution, at, lacks) = resolution?;
         if let (Root::Inline { .. }, Resolved::Class(_), Some(at)) =
             (entry.root, resolution.resolved, at)
         {
             self.open_path = Some(at);
         }
         self.settle(level, entry, resolution);
+        let table = self.table(level);
+        if let Some(held) = self.paths[table].entries.get_mut(&entry.name) {
+            held.lacks = lacks;
+        }
         Ok(resolution.resolved)
     }
 
@@ -537,22 +584,25 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return resolution.resolved;
         }
         let resolved = Resolved::Class(self.class_of(level, entry, tree));
-        let resolution = Resolution {
-            tree,
-            resolved,
-            lacks: None,
-        };
+        let resolution = Resolution { tree, resolved };
         self.settle(level, entry, resolution);
         resolved
     }
 
     /// `entry`'s resolution, read from `level`, beside where its root is written where it is
-    /// written in place.
+    /// written in place, and the signature its root lacks the member in ([`Entry::lacks`]).
     fn resolve_entry(
         &mut self,
         level: usize,
         entry: PathEntry<'o>,
-    ) -> Read<'o, (Resolution<'o>, Option<crate::source::SourceRef>)> {
+    ) -> Read<
+        'o,
+        (
+            Resolution<'o>,
+            Option<crate::source::SourceRef>,
+            Option<Parametric>,
+        ),
+    > {
         let types = self.types;
         let (root, held, exact, site, at) = match entry.root {
             Root::Binder(binder) => match self.binder_root(level, binder)? {
@@ -570,8 +620,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         Resolution {
                             tree: leaf,
                             resolved,
-                            lacks: None,
                         },
+                        None,
                         None,
                     ));
                 }
@@ -634,9 +684,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Ok(resolved) => (resolved, None, tree),
                 Err(lacks) => {
                     // A path whose tree holds a leaf no binder names is read through its root
-                    // binder, as a parameter's is: a binding of the root gives it whole.
+                    // binder, as a parameter's is: a binding of the root gives it whole. So is
+                    // one off a closed tree whose module the load does not know exactly — a body
+                    // over a call returning a union — which no binding of names would close: the
+                    // run binds the root at its statement, its carried module the path's.
                     let tree = match entry.root {
                         Root::Binder(binder) if tree.identity() == Identity::Unnamed => {
+                            Tree::bound(binder, entry.chain, None)
+                        }
+                        Root::Binder(binder)
+                            if tree.closed() && held.is_none() && view.is_none() =>
+                        {
+                            self.note_named_unknown(binder.unknown());
                             Tree::bound(binder, entry.chain, None)
                         }
                         _ => tree,
@@ -648,14 +707,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     )
                 }
             };
-        Ok((
-            Resolution {
-                tree,
-                resolved,
-                lacks,
-            },
-            at,
-        ))
+        Ok((Resolution { tree, resolved }, at, lacks))
     }
 
     /// What a path reads of the binder `binder` its root names, read from `level`. `None` where
@@ -697,8 +749,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 true => self.note_named_unknown(unknown),
                 // A root's paths close by module substitution where its tree reads only names a
                 // binding substitutes, which shows the signature or the carriers the paths are
-                // read off.
-                false if self.named_through(tree) => self.note_named_of(tree),
+                // read off — save a view's, whose carriers the run mints: its root is named.
+                false if self.named_through(tree) && !matches!(tree.bare(), Tree::View { .. }) => {
+                    self.note_named_of(tree)
+                }
                 // Any other root is named too: a binding of it gives the tree whole.
                 false => {
                     self.note_named_unknown(unknown);
@@ -1477,24 +1531,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             )
     }
 
-    /// Whether the signature type `member` leaves a head parameter unpinned.
-    fn leaves_unpinned(&self, member: Parametric) -> bool {
-        let types = self.types;
-        let (signature, pins) = match judge::node_unless_variable(types, member) {
-            Some(TypeNode::Signature { .. }) => (judge::static_of(types, member), None),
-            Some(TypeNode::SignatureApply { signature, pins }) => (Some(signature), Some(pins)),
-            _ => return false,
-        };
-        let Some(schema) = signature.and_then(|each| crate::elaborate::schema_of(each, types))
-        else {
-            return false;
-        };
-        (schema.parameters.iter()).any(|(name, _)| {
-            let parameter = BinderSymbol::Type(*name);
-            !pins.is_some_and(|pins| pins.iter().any(|(pin, _)| pin == parameter))
-        })
-    }
-
     /// `typed`, the static type of a value the run retypes by its fit to `declared`, rooted at
     /// `root` through `chain` in the shape at `level`: where it is at most `declared`, a signature
     /// or an application leaving a head parameter unpinned, exactly `declared` pinned at the paths
@@ -1523,7 +1559,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     Some((signature, pins)) => {
                         types.signature_apply(self.scratch, signature, &pins)
                     }
-                    None if self.leaves_unpinned(member) => return Ok(typed),
+                    None if leaves_unpinned(self.types, member) => return Ok(typed),
                     None => member,
                 });
             }

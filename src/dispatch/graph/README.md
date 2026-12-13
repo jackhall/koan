@@ -28,6 +28,9 @@ answered name no answer gives content is its rigid, named by its address too.
   the closed door, or [the rigid answer](../../scope/rigid.rs) where a
   position stays open. Each position whose content holds an open variable or
   a rigid is freshened apart from every other, so no judgement relates two.
+  Whether a path's type member is declared is asked through module
+  substitution instead: yes where it resolves the path's class, no where the
+  module the binding gives declares no such member.
 - **Apply.** `apply` writes a binding into a term, each name it leaves open
   written as its open variable, and gives nothing where a derived name's rule
   cannot compute over the content. A module a call passes by its content tree
@@ -47,7 +50,10 @@ answered name no answer gives content is its rigid, named by its address too.
 Two closed functions read a module binder's content under a binding, each over
 the laid facts and the binding's content alone, the walk one caller of each:
 **module substitution** ([`classes.rs`](classes.rs)), what a binding makes a
-path class's variable and what a path reads off a module's content tree; and
+path class's variable and what a path reads off a module's content tree,
+through the module the class's recipe tree shows: a leaf's by the type its
+binder carries, a retype's by its restamp target over what its source shows,
+a closed tree's by its signature; and
 **tree application** ([`trees.rs`](trees.rs)), a content tree with a call or
 a binding written into its leaves and the views, retypes, member reads, record
 values and variants over it built again, and a `MATCH` arm's `it` reduced

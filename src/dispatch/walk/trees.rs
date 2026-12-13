@@ -1741,6 +1741,31 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
         None
     }
 
+    fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
+        let (parent, _) = self.shapes.parent(body)?;
+        let level = self.level_of(parent)?;
+        let shape = self.chain[level].shape;
+        let slot = shape.birthing(body)?;
+        let unknown = self.unknown_at(level, slot);
+        let crate::scope::Holding::Type(held) = self.binder_fact(level, slot) else {
+            return None;
+        };
+        let own = judge::free_variables(self.types, self.scratch, DeclaredType::Type(held.upper))
+            .iter()
+            .any(|variable| match variable {
+                crate::type_lattice::Variable::Derived { term, .. } => {
+                    self.store.derived_name(*term).is_some_and(|name| {
+                        matches!(name.term, crate::scope::DerivedTerm::Carried { binder, .. } if binder == unknown)
+                    })
+                }
+                _ => false,
+            });
+        own.then_some(crate::scope::Binder {
+            body: parent,
+            at: crate::scope::BinderAt::Slot(slot),
+        })
+    }
+
     fn bound(&self, _: crate::scope::Unknown) -> Option<crate::scope::Bound<'o>> {
         None
     }

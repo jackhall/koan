@@ -1311,6 +1311,9 @@ pub(super) enum Statement {
     ModuleBody,
     /// A local `MODULE` body over `Elt` whose members never name it.
     ModuleOverName,
+    /// A local `MODULE` over `x` whose member a call returning `:(Number | Elt)` holds, and a read
+    /// of the member: exact where a binding makes `Elt` a `Number`, else the type it carries.
+    ModuleOverUnion,
     /// A local `MODULE` body over a local alias of a type written over `Elt`.
     ModuleOverAlias,
     /// Two local callables over `Elt`, each calling the other: one component.
@@ -1854,6 +1857,7 @@ fn statement() -> impl Strategy<Value = Statement> {
         1 => Just(Statement::LocalRegistration),
         1 => Just(Statement::ModuleBody),
         1 => Just(Statement::ModuleOverName),
+        1 => Just(Statement::ModuleOverUnion),
         1 => Just(Statement::ModuleOverAlias),
         1 => Just(Statement::Component),
         1 => Just(Statement::RigidInstance),
@@ -2280,6 +2284,11 @@ impl Statement {
                 format!("MODULE md{index} OVER #[Elt] = (LET f = (FN :{{y :Elt}} -> Elt = #(y)))")
             }
             Statement::ModuleOverName => format!("MODULE mn{index} OVER #[Elt] = (LET f = 7)"),
+            Statement::ModuleOverUnion => format!(
+                "EXPR #(WD{letter} y :Elt) -> :(Number | Elt) = #(y)\n  \
+                 MODULE mu{index} OVER #[x (WD{letter} _)] = (LET s = (WD{letter} x))\n  \
+                 LET w{index} = mu{index}.s"
+            ),
             Statement::ModuleOverAlias => format!(
                 "LET Row{index} = :(LIST OF Elt)\n  \
                  MODULE ma{index} OVER #[Row{index}] = \

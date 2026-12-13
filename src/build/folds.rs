@@ -20,9 +20,11 @@ use crate::scope::{
     Unknown,
 };
 
-/// The folds of every body `load` holds records for, by segment, laid through `lay`.
+/// The folds of every body `load` holds records for, by segment, laid through `lay`, the types
+/// its static types are interned in read through `types`.
 pub fn fold<'o>(
     load: &LoadFacts<'o>,
+    types: &crate::values::Chain<'_, '_, '_, '_>,
     lay: impl Lays<'o>,
     scratch: BumpAllocator<'_>,
 ) -> &'o [Folds<'o>] {
@@ -49,7 +51,8 @@ pub fn fold<'o>(
                 None => capture_binder(shapes, unit.segment, home, &mut binders),
             }
         }
-        // A part held in place is no seam: the run binds its held slot whatever its content.
+        // A part held in place is no seam: the run binds its held slot whatever its content. A
+        // class read off a closed tree reads nothing the run binds.
         rooting.extend((facts.paths.iter()).filter_map(|(_, (entry, resolution))| {
             match (entry.root, resolution.resolved) {
                 (
@@ -58,11 +61,36 @@ pub fn fold<'o>(
                         at: BinderAt::Slot(slot),
                     }),
                     Resolved::Class(_),
-                ) => Some((body, slot)),
+                ) if !resolution.tree.closed() => Some((body, slot)),
                 _ => None,
             }
         }));
         frontiers.push((unit.segment, unit.unit, frontier));
+        // A binder typed as the type it carries is rooting: the run binds it at its statement,
+        // whatever content the load built.
+        for (segment, typed) in facts.typed.entries() {
+            for (slot, holding) in typed.binders.entries() {
+                let crate::scope::Holding::Type(held) = holding else {
+                    continue;
+                };
+                let unknown = Unknown {
+                    segment: *segment,
+                    at: Address::Slot(*slot),
+                };
+                let own = crate::scope::free_variables(types, scratch, held.upper.into())
+                    .iter()
+                    .any(|variable| match variable {
+                        crate::type_lattice::Variable::Derived { term, .. } => matches!(
+                            load.term_of(*term),
+                            Some(crate::scope::DerivedTerm::Carried { binder, .. }) if binder == unknown
+                        ),
+                        _ => false,
+                    });
+                if own {
+                    rooting.push((*segment, *slot));
+                }
+            }
+        }
         for (segment, typed) in facts.typed.entries() {
             held.extend(
                 (typed.held.iter())

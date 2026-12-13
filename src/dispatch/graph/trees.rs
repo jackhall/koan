@@ -131,6 +131,13 @@ pub trait TreeFacts<'p, 'o>: Derives {
     /// Memoize what the closed view of `identity` binds, where nothing is memoized yet.
     fn file_viewed(&mut self, identity: Identity, viewed: Option<Exposure<'o, 'p>>);
 
+    /// The binder birthing the `MODULE` body `body`, where its static type is its own carried name
+    /// and it lies on the reader's chain: the run binds it at its statement. `None` by default.
+    fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
+        let _ = body;
+        None
+    }
+
     /// Note a read a test counts.
     fn note(&self, note: Note) {
         let _ = note;
@@ -523,6 +530,18 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                     }
                     (None, _) => unnamed,
                 }
+            }
+            // A header pinning every head parameter is the restamp target at every own type.
+            None if tree.closed() && !leaves_unpinned(types, declared.into()) => {
+                Tree::retyped_closed(declared, resident(self.lay, tree))
+            }
+            // A body whose binder is typed as the type it carries reads through that binder, which
+            // the run binds at its statement.
+            None if let Tree::Body { body, .. } = tree
+                && let Some(binder) = self.facts.born(body) =>
+            {
+                let leaf = Tree::bound(binder, &[], None);
+                Tree::retyped(types, declared.into(), resident(self.lay, leaf))
             }
             None if tree.closed() => unnamed,
             None => Tree::retyped(types, declared.into(), resident(self.lay, tree)),
@@ -1608,4 +1627,21 @@ pub fn inside(shapes: &Shapes<'_>, mut body: Segment, callee: Segment) -> bool {
             None => return false,
         }
     }
+}
+
+/// Whether `member`, a signature or an application, leaves a head parameter unpinned: a retype to
+/// it re-stamps at what the run's fit solves.
+pub(crate) fn leaves_unpinned(types: &Chain<'_, '_, '_, '_>, member: Parametric) -> bool {
+    let (signature, pins) = match judge::node_unless_variable(types, member) {
+        Some(TypeNode::Signature { .. }) => (judge::static_of(types, member), None),
+        Some(TypeNode::SignatureApply { signature, pins }) => (Some(signature), Some(pins)),
+        _ => return false,
+    };
+    let Some(schema) = signature.and_then(|each| crate::elaborate::schema_of(each, types)) else {
+        return false;
+    };
+    (schema.parameters.iter()).any(|(name, _)| {
+        let parameter = BinderSymbol::Type(*name);
+        !pins.is_some_and(|pins| pins.iter().any(|(pin, _)| pin == parameter))
+    })
 }

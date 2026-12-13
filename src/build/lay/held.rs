@@ -10,11 +10,11 @@
 //! name no binding writes in, the run binds the holder as the value lands
 //! ([the binding graph](../../../design/binding-graph.md)).
 //!
-//! A part held in place — a call or an `EVAL` written inline, whose value's type is its holder's
-//! name ([`Address::Held`]) — is a holder too, with a statement of its own in its owning body, laid
-//! before its unit's in the order the run binds it: within a unit, a holder after every holder
-//! inside it, and after every holder to its left. Its unit's calls inside it are laid at its
-//! statement.
+//! A part held in place — a call, an `EVAL` or a `:|` written inline, whose value's type is its
+//! holder's name ([`Address::Held`]) — is a holder too, with a statement of its own in its owning
+//! body, laid before its unit's in the order the run binds it: within a unit, a holder after every
+//! holder inside it, and after every holder to its left. Its unit's calls inside it are laid at
+//! its statement.
 
 use bindgraph::Site as GraphSite;
 

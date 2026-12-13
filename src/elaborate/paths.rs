@@ -172,7 +172,7 @@ pub fn path_binding(
 /// The signature of the module a module of signature `signature` holds through the value members
 /// `chain` names, each step's read off the one before it. `None` where a step names no member at
 /// a type, or names a head parameter its application leaves unpinned.
-pub(super) fn member_module(
+pub fn member_module(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     signature: KType,

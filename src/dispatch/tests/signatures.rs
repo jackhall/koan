@@ -423,3 +423,22 @@ fn a_function_over_a_piece_fits_a_signature_by_its_piece() {
         "{rigid}"
     );
 }
+
+/// A type name a `USING … SCOPE` surfaces, which its signature leaves abstract, leaves its block
+/// read through its bound: a callable's return check outside the block reads no name only the
+/// block binds, whether the operand is held in place or bound by a `LET`.
+#[test]
+fn a_surfaced_type_name_leaves_its_block_read_through_its_bound() {
+    let shaped = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
+                  MODULE m = (LET s = 5)\n";
+    for (operand, bound) in [("(n :! Shaped)", ""), ("k", "  LET k = (n :! Shaped)\n")] {
+        let source = format!(
+            "{shaped}EXPR #(OPEN n :Shaped) -> Number = #(\n\
+             {bound}  USING {operand} SCOPE (\n\
+             \x20   LET x :Shape = s\n\
+             \x20   x))\n\
+             PRINT (OPEN m)"
+        );
+        assert_eq!(run(&source), "5", "{source}");
+    }
+}

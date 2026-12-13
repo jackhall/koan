@@ -271,8 +271,8 @@ pub struct Binder {
     pub at: BinderAt,
 }
 
-/// Where a binder's value is held: a slot of its body, or the held slot of a call or an `EVAL`
-/// written in place, its own holder, by its site.
+/// Where a binder's value is held: a slot of its body, or the held slot of a call, an `EVAL` or
+/// a `:|` written in place, its own holder, by its site.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BinderAt {
     Slot(Slot),

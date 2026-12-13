@@ -945,12 +945,21 @@ impl fmt::Debug for PathEntry<'_> {
 pub struct Resolution<'graph> {
     pub tree: Tree<'graph>,
     pub resolved: Resolved,
-    /// The signature the root holds at every run, written over names, where the path may read no
-    /// type member off it: a run that finds none refuses the path, naming it.
-    pub lacks: Option<Parametric>,
 }
 
 impl Resolution<'_> {
+    /// The class `entry`, a path of the chain the body `root` roots, is a recipe of: the one its
+    /// own application and tree name. `None` where it resolved closed, or reads another class off
+    /// a pin of its root's application — an alias, whose application may name the class itself.
+    pub fn recipe_of(&self, root: Segment, entry: &PathEntry<'_>) -> Option<PathClass> {
+        let Resolved::Class(class) = self.resolved else {
+            return None;
+        };
+        let own = Resolved::class_of(entry.label, entry.through, self.tree.identity())
+            .unwrap_or_else(|| Resolved::own_class(root, entry.name));
+        (own == class).then_some(class)
+    }
+
     /// The type the path is at every run, where the load resolved it to one.
     pub fn closed(&self) -> Option<KType> {
         match self.resolved {

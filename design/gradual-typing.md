@@ -148,11 +148,18 @@ applications the module fits, pinned at what *fits* solves for each head
 parameter left open; each run pins afresh, so the load calls such a retype
 exact only where it computes the pins itself. A union keeps each variant's own
 type, and `Any` and `Value` re-stamp nothing, nor do `Module` and `Code`, which
-every module and every quote satisfies; the load closes a retype to an erasing
-type at that type itself, the value opaque
+every module and every quote satisfies. A `MODULE` or `GROUP` member annotated
+at a union is nonetheless born at it: the module's signature declares the
+member at the union, while its value keeps its own variant, so after
+`UNION Maybe = #{Some: Number, None: Null}`,
+`MODULE m = (LET s :Maybe = (Maybe.None null))` is `SIG (s: :(None | Some))`,
+and a retype of `m` to a signature declaring `(VAL s :Shape)` pins `Shape` at
+the union. A member annotated at `Module` or `Code` is born at what it
+carries, so a member read through it loads as through a plain binder. The load
+closes a retype to an erasing type at that type itself, the value opaque
 ([below](#erasing-types-and-opaque-values)). A knot member — a function, a
-module, a quote's code, a data node — takes the type as a header beside it, as a record
-value carries its own
+module, a quote's code, a data node — takes the type as a header beside it, as
+a record value carries its own
 ([the type memo](../src/values/README.md#the-type-memo-and-satisfies)), and a
 member a cyclic component ties under an annotation is born at it, so a fellow
 reaching it through the knot sees the declared type too. A callee seen at a

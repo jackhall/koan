@@ -52,7 +52,6 @@ subdirectory's README carries its own slice.
 - [Recursion over run-time types](performance/recursion-over-run-time-types.md)
 - [Placing a verdict without probing](performance/verdict-placement.md)
 - [What a `FOR ALL` group states of its names](types/group-constraints.md)
-- [A module's type where a member is inexact](types/inexact-module-members.md)
 - [A nested projection](types/nested-projection.md)
 - [An opaque value a module holds](types/opaque-module-members.md)
 - [A scheme inside a type over an encloser's names](types/schemes-inside-types.md)

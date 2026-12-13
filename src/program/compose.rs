@@ -76,7 +76,7 @@ pub(crate) fn composed<'a, 'graph, L: Language>(
     let unfolded = resident(writer, store.facts(&scratch));
     let facts = resident(
         writer,
-        unfolded.folded(writer, fold(unfolded, writer, &scratch)),
+        unfolded.folded(writer, fold(unfolded, &types, writer, &scratch)),
     );
     let refusal = match walked {
         Err(error) => Some(relaid_error(bump, &error)),

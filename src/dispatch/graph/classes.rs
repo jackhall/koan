@@ -90,6 +90,11 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
             };
             held.and_then(|held| read(held, entry.chain))
                 .or_else(|| view.and_then(|view| read(view, &[])))
+                // A closed tree past the chain shows the module every run reads it off.
+                .or_else(|| {
+                    let shown = tree.closed().then(|| self.shown(tree)).flatten();
+                    shown.and_then(|shown| read(shown, &[]))
+                })
         });
         // A module retyped to a closed signature, as a frame's return retypes it, holds each
         // member that signature fixes: the run's restamp target only pins more of it.
@@ -137,6 +142,15 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                 Some(held) => through.and_then(|_| {
                     self.declaring_none(Parametric::from(held), entry.chain, entry.label)
                 }),
+                // A body's type members are its text's, whatever its members carry: one binding
+                // no such type member declares none at any run, over `Module`.
+                None if let (Tree::Body { body, .. }, None) = (tree, entry.through)
+                    && (self.shapes.shape_at(body))
+                        .slot(BinderSymbol::Type(entry.label))
+                        .is_none() =>
+                {
+                    Some(KType::EMPTY_SIGNATURE.into())
+                }
                 None => exact.filter(|exact| {
                     judge::node_unless_variable(types, *exact).is_none()
                         || self
@@ -218,7 +232,23 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
     /// ([`Resolved::class_of`]). `None` where the walk holds no path of the class, or the binding
     /// leaves it as it is.
     pub fn class_bound(&self, segment: Segment, class: PathClass) -> Option<Resolved> {
-        let of = self.facts.class_of(class)?;
+        self.class_outcome(segment, class).ok()
+    }
+
+    /// [`class_bound`](Self::class_bound), beside the signature the module the binding gives
+    /// declares no such member in, where it reads one: what a stored [`Question::Declared`]
+    /// refuses at.
+    ///
+    /// [`Question::Declared`]: crate::scope::Question::Declared
+    pub fn class_outcome(
+        &self,
+        segment: Segment,
+        class: PathClass,
+    ) -> Result<Resolved, Option<Parametric>> {
+        let Some(of) = self.facts.class_of(class) else {
+            return Err(None);
+        };
+        let mut lacks = None;
         // A root the binding binds, itself or through another holder of its tree, is exactly the
         // module it carries, whatever its tree's leaves read: the path is read off that, as a
         // fresh load with the root declared reads it.
@@ -232,15 +262,14 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                     _ => None,
                 },
             };
-            let resolved = (self.resolved_off(
+            match self.resolved_off(
                 entry,
                 closed,
                 (Some(carried), None, None),
                 of.resolution.tree,
-            ))
-            .ok();
-            if resolved.is_some() {
-                return resolved;
+            ) {
+                Ok(resolved) => return Ok(resolved),
+                Err(missing) => lacks = lacks.or(missing),
             }
         }
         let tree = of.resolution.tree;
@@ -257,7 +286,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                     (Some(closed.into()), Some(Some(closed)))
                 }
                 Closed::Partial(DeclaredType::Type(partial)) => (Some(partial), None),
-                _ => return None,
+                _ => return Err(lacks),
             },
         };
         match tree {
@@ -270,40 +299,39 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                     && let Some(carrier) =
                         crate::type_lattice::member(built.to.bindings, of.entry.label)
                 {
-                    return judge::static_of(self.types, carrier).map(Resolved::Closed);
+                    return judge::static_of(self.types, carrier)
+                        .map(Resolved::Closed)
+                        .ok_or(lacks);
                 }
             }
             _ => {}
         }
-        // The root as the binding shows it: a bound leaf's module, by the type it carries, read
-        // through the leaf's chain; then the substituted tree, by the signature it shows closed.
-        let leaf = match tree {
-            Tree::Leaf(Leaf::Bound {
-                binder,
-                chain,
-                within: None,
-                ..
-            }) => {
-                (self.facts.carried(binder.unknown())).map(|carried| (carried, None, chain, tree))
-            }
-            _ => None,
-        };
+        // The root as the binding shows it: the recipe's tree, read before substitution through
+        // the types its leaves carry and its retypes' targets ([`shown`](Self::shown)); then the
+        // substituted tree, by the signature it shows closed.
+        let leaf = self.shown(tree).map(|held| (held, None, &[][..], tree));
         let applied = substituted.and_then(|tree| {
             let held = self.shown(tree)?;
             Some((held, Some(held.into()), &[][..], tree))
         });
         for (held, exact, chain, tree) in leaf.into_iter().chain(applied) {
             let entry = PathEntry { chain, ..of.entry };
-            if let Ok(resolved) = self.resolved_off(entry, closed, (Some(held), exact, None), tree)
-            {
-                return Some(resolved);
+            match self.resolved_off(entry, closed, (Some(held), exact, None), tree) {
+                Ok(resolved) => return Ok(resolved),
+                Err(missing) => lacks = lacks.or(missing),
             }
+        }
+        // A module the binding gives that declares no such member renames no class.
+        if lacks.is_some_and(|owner| judge::static_of(self.types, owner).is_some()) {
+            return Err(lacks);
         }
         // The class the paths fall in, the binding written into their application and tree.
         let tree = substituted.unwrap_or(tree);
-        let renamed = Resolved::class_of(of.entry.label, through, tree.identity())?;
+        let Some(renamed) = Resolved::class_of(of.entry.label, through, tree.identity()) else {
+            return Err(lacks);
+        };
         if renamed == class {
-            return None;
+            return Err(lacks);
         }
         let entry = PathEntry {
             through,
@@ -313,11 +341,10 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         let resolution = Resolution {
             tree,
             resolved: Resolved::Class(renamed),
-            ..of.resolution
         };
         self.facts
             .file_class(renamed, ClassOf { entry, resolution });
-        Some(Resolved::Class(renamed))
+        Ok(Resolved::Class(renamed))
     }
 
     /// The type the module the binding binds to `root`'s binder carries, where it binds one.
@@ -347,9 +374,40 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                 Tree::View { .. } => viewed(*source),
                 _ => None,
             }
-            .or_else(|| judge::static_of(self.types, carried)),
+            .or_else(|| {
+                // A retype shows its restamp target over what its source shows.
+                let to = judge::static_of(self.types, carried)?;
+                Some(match self.shown(*source) {
+                    Some(own) => {
+                        match crate::values::retype_target(self.types, self.scratch, own.into(), to)
+                        {
+                            DeclaredType::Type(target) => target,
+                            DeclaredType::Scheme(_) => to,
+                        }
+                    }
+                    None => to,
+                })
+            }),
             Tree::Digest(_, Some(bare)) => bare.signature,
             Tree::Body { body, .. } => self.facts.signature(body),
+            // A leaf's module, by the type its binder carries under the binding, read through the
+            // leaf's chain.
+            Tree::Leaf(Leaf::Bound {
+                binder,
+                chain,
+                within: None,
+                ..
+            })
+            | Tree::Leaf(Leaf::Call {
+                holder: Some(binder),
+                chain,
+                ..
+            }) => crate::elaborate::member_module(
+                self.types,
+                self.scratch,
+                self.facts.carried(binder.unknown())?,
+                chain,
+            ),
             _ => None,
         }
     }

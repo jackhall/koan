@@ -97,7 +97,7 @@ fn a_type_member_is_read_through_a_module_name() {
     assert_eq!(run(source), "Number\n1\ns");
     assert_eq!(
         run("MODULE ints = (LET Carrier = Number)\nPRINT ints.Nope"),
-        "error: SIG (Carrier: Number) has no member Nope"
+        "load: <test>:2:7: SIG (Carrier: Number) has no member Nope"
     );
 }
 
@@ -199,29 +199,35 @@ fn a_member_a_parameter_s_parametric_signature_lacks_refuses_the_load_uncalled()
         )),
         "load: <test>:3:40: SIG FOR ALL #{Carrier: Any} (zero: Carrier) has no member extra"
     );
-    // What it declares loads; so does a type member it lacks, which the run refuses, as it does
-    // through a module the load sees whole; and through `:Module`, the argument decides.
+    // What it declares loads, and through `:Module` the argument decides; a type member it lacks
+    // refuses the load, as it does through a module the load sees whole, since the call retypes
+    // the argument to the parameter's signature.
     assert_eq!(
         run(&format!(
             "{counter}LET zero = (FN :{{m :Counter}} -> Number = #(m.zero))\n\
              LET carrier = (FN :{{m :Counter}} -> Type = #(m.Carrier))\n\
              LET extra = (FN :{{m :Module}} -> Str = #(m.extra))\n\
-             LET missing = (FN :{{m :Counter}} -> Type = #(m.Missing))\n\
-             PRINT (zero {{m = ints}})\nPRINT (carrier {{m = ints}})\nPRINT (extra {{m = ints}})\n\
-             PRINT (missing {{m = ints}})"
+             PRINT (zero {{m = ints}})\nPRINT (carrier {{m = ints}})\nPRINT (extra {{m = ints}})"
         )),
-        "0\nNumber\ne\nerror: SIG FOR ALL #{Carrier: Any} (zero: Carrier) WITH {Carrier = Number} \
-         has no member Missing\n  in :(FN :{m :SIG FOR ALL #{Carrier: Any} (zero: Carrier)} -> \
-         Type) (missing {m = ints}) at <test>:10:7"
+        "0\nNumber\ne"
     );
-    // A type member a `:Module` parameter's module lacks refuses where the argument decides it.
     assert_eq!(
         run(&format!(
-            "{counter}LET missing = (FN :{{m :Module}} -> Number = #(\n  LET Ks = :(m.Missing)\n  1\n))\n\
+            "{counter}LET missing = (FN :{{m :Counter}} -> Type = #(m.Missing))\nPRINT \"start\""
+        )),
+        "load: <test>:3:45: SIG FOR ALL #{Carrier: Any} (zero: Carrier) WITH {Carrier = Carrier} \
+         has no member Missing"
+    );
+    // A type member a `:Module` parameter's module lacks refuses the load where the build makes
+    // the call's instance, naming the call.
+    assert_eq!(
+        run(&format!(
+            "{counter}PRINT \"start\"\n\
+             LET missing = (FN :{{m :Module}} -> Number = #(\n  LET Ks = :(m.Missing)\n  1\n))\n\
              PRINT (missing {{m = ints}})"
         )),
-        "error: SIG (Carrier: Number, zero: Number, extra: Str) has no member Missing\n  \
-         in :(FN :{m :Module} -> Number) (missing {m = ints}) at <test>:7:7"
+        "load: <test>:5:12: SIG (Carrier: Number, zero: Number, extra: Str) has no member Missing\n  \
+         in (missing {m = ints}) at <test>:8:7"
     );
 }
 
@@ -361,11 +367,12 @@ fn a_module_binder_is_exactly_the_signature_the_run_ties() {
         .to_string()
     });
     assert_eq!(run(&format!("{source}PRINT m")), at_load);
-    // A member whose static type is at most another makes the binder at most `Module`.
+    // A member whose static type is at most another makes the binder exactly the type it
+    // carries, which the run binds at its statement.
     let inexact = "MODULE m = (LET x = (EVAL #(1) -> (Number | Str)))";
     loaded(inexact, |program| {
         let typed = interval(program, program.shape(), "m");
-        assert!(!typed.is_exact());
+        assert!(typed.is_exact());
         assert_eq!(
             display_name(
                 typed.upper,
@@ -373,9 +380,98 @@ fn a_module_binder_is_exactly_the_signature_the_run_ties() {
                 program.symbols()
             )
             .to_string(),
-            "Module"
+            "(CARRIED BY m)"
         );
     });
+    // A member annotated at a closed union is born at it, so the binder is exact there.
+    for (module, signed) in [
+        (
+            "MODULE m = (LET s :Maybe = (Maybe.None null))\n",
+            "SIG (s: :(None | Some))",
+        ),
+        (
+            "MODULE m = (LET s :(Number | Str) = 5)\n",
+            "SIG (s: :(Number | Str))",
+        ),
+    ] {
+        let source = format!("{MAYBE}{module}");
+        let at_load = loaded(&source, |program| {
+            let typed = interval(program, program.shape(), "m");
+            assert!(typed.is_exact(), "{module}");
+            display_name(
+                typed.upper,
+                &reading(program.tiers(), &Bump::new()),
+                program.symbols(),
+            )
+            .to_string()
+        });
+        assert_eq!(at_load, signed, "{module}");
+        assert_eq!(run(&format!("{source}PRINT m")), signed, "{module}");
+    }
+}
+
+/// `UNION Maybe` and `SIG Shaped`, whose head parameter its one member reads.
+const MAYBE: &str = "UNION Maybe = #{Some: Number, None: Null}\n\
+                     SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n";
+
+/// A member annotated at a union is born at it; any other member, `Module`- and `Code`-annotated
+/// ones among them, at what it carries. A retype at a signature then pins the head parameter the
+/// member reads at the union, which a surfaced name reads a variant of.
+#[test]
+fn a_member_annotated_at_a_union_is_born_at_it() {
+    assert_eq!(
+        run(&format!(
+            "{MAYBE}MODULE m = (LET s = (Maybe.None null))\nPRINT m"
+        )),
+        "SIG (s: None)"
+    );
+    assert_eq!(
+        run("MODULE inner = (LET x = 1)\n\
+             MODULE m = ((LET held :Module = inner) (LET q :Code = #(1 + 2)))\n\
+             PRINT m\nPRINT m.held.x"),
+        "SIG (q: Expression, held: SIG (x: Number))\n1"
+    );
+    assert_eq!(
+        run(&format!(
+            "{MAYBE}MODULE m = (LET s :Maybe = (Maybe.None null))\n\
+             PRINT (USING (m :! Shaped) SCOPE (\n\
+             \x20 LET x :(Shape.None) = (Maybe.None null)\n\
+             \x20 x))"
+        )),
+        "None(null)"
+    );
+    assert_eq!(
+        run(&format!(
+            "{MAYBE}MODULE k = (LET s :(Number | Str) = 5)\n\
+             PRINT (k :! (Shaped WITH {{Shape = Number}}))"
+        )),
+        "load: <test>:4:7: this value is SIG (s: :(Number | Str)), which can never satisfy its \
+         ascription SIG FOR ALL #{Shape: Any} (s: Shape) WITH {Shape = Number}"
+    );
+}
+
+/// A functor's module held by an annotated `LET` is held at the annotation, never pinned at the
+/// binder's paths through its right-hand side: a type no signature is refused as one the value can
+/// never satisfy, and a signature reads its member.
+#[test]
+fn an_annotated_let_over_a_functor_call_is_held_at_its_annotation() {
+    let functor = format!(
+        "{MAYBE}EXPR FOR ALL #[Elem] #(MK x :Elem) -> Shaped = #(\n\
+         \x20 MODULE made OVER #[x] = ((LET s = x)))\n"
+    );
+    assert_eq!(
+        run(&format!("{functor}LET q :Str = (MK 5)")),
+        "load: <test>:5:1: this value is SIG FOR ALL #{Shape: Any} (s: Shape), which can never \
+         satisfy its annotation Str"
+    );
+    assert_eq!(
+        run(&format!(
+            "{functor}LET q :Shaped = (MK 5)\n\
+             LET r :(Shaped WITH {{Shape = Number}}) = (MK 5)\n\
+             PRINT q.s\nPRINT r.s"
+        )),
+        "5\n5"
+    );
 }
 
 /// `MODULE m` binding a quantified `pick`.

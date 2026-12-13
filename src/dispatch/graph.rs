@@ -318,6 +318,32 @@ pub fn ask<'g>(
         modules,
         naming,
     };
+    // A path's type member is declared where module substitution resolves it, and missing where
+    // the module the binding gives declares none.
+    if let Question::Declared { path, .. } = question
+        && let crate::type_lattice::TypeNode::Path { class, .. } = types.node(*path)
+        && let Some(modules) = modules
+    {
+        let facts = Substituting {
+            writes: &writes,
+            modules,
+            types,
+            scratch,
+            recipe: Cell::new(None),
+            applied: Cell::new(None),
+        };
+        let classes = Classes {
+            types,
+            scratch,
+            shapes: modules.load.shapes(),
+            facts: &facts,
+        };
+        return match classes.class_outcome(modules.segment, class) {
+            Ok(_) => Some(Answer::Bool(true)),
+            Err(Some(owner)) if types.concrete(owner).is_some() => Some(Answer::Bool(false)),
+            Err(_) => None,
+        };
+    }
     let (asked, _) = question.substituted(types, scratch, &writes);
     let terms = |id| (naming.names)(id).map(|name| name.term);
     rigid_answer(types, scratch, &terms, &asked).or_else(|| match asked {

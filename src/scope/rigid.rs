@@ -106,6 +106,7 @@ pub fn rigid_answer<'term>(
         Question::Restamp { .. }
         | Question::Outranks { .. }
         | Question::Defined { .. }
+        | Question::Declared { .. }
         | Question::Closed { .. } => None,
     }
 }

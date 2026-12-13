@@ -359,7 +359,10 @@ fixed:
   is at most `Any`, an arm's `it` is the scrutinee retyped to its guard
   ([matching](#matching)), and a name a `USING` surfaces is at
   most the member read of its operand it names;
-- a block has its last statement's type, and a bucket declaration is `Null`;
+- a block has its last statement's type, each type name the block binds — a
+  name its `USING … SCOPE` surfaces — read through its bound as the type leaves
+  it, above at the upper end and below at the lower, since outside the block
+  only its bound holds at every run; and a bucket declaration is `Null`;
 - an ascription `e :! T` is, like a parameter, exactly `T` where the retype
   makes it so and at most `T` otherwise. A module operand exact at its own
   signature, at a closed `T`, is exactly the application the run re-stamps it
@@ -471,11 +474,30 @@ fixed:
   lacks it too;
 - a `MODULE` or `GROUP` binder is exactly the signature the run ties where the
   load knows every member exactly — each value binder at a closed point or a
-  closed scheme, each type binder and registration closed — and at most
-  `Module` otherwise. A member aliasing a quantified function,
-  `LET also = pick` or `LET also = other.pick`, is signed at the scheme of the
-  function it reads, through any chain of such aliases, so `m.also` is an
-  instance site as `m.pick` is, and the `also` a `USING m SCOPE` body surfaces
+  closed scheme, or annotated at a closed union, at which it is born
+  ([where a call runs](../../design/gradual-typing.md#where-a-call-runs)), each
+  type binder and registration closed — and exactly the type it carries
+  otherwise: one decided name, that signature on a binding making every member
+  exact and the binder's carried name on any other, so a binding and a fresh
+  load type it alike. The run binds such a binder at its statement, whatever
+  content tree the load built for it, as it binds a holder. A member typed over
+  a name the body binds, such as a nested module binder's carried name, is read
+  through its ends, so a nested module the load cannot sign leaves its encloser
+  unsigned too. A body's members are its text's, whatever they carry: a value
+  member read through a module body that binds no such member, or through a
+  module whose computed signature declares none, refuses the load, so
+
+  ```koan
+  EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)
+  MODULE ma = (LET s = (WIDE 1))
+  PRINT ma.t
+  ```
+
+  refuses the load as `Module has no member t`. A
+  member aliasing a quantified function, `LET also = pick` or
+  `LET also = other.pick`, is signed at the scheme of the function it reads,
+  through any chain of such aliases, so `m.also` is an instance site as
+  `m.pick` is, and the `also` a `USING m SCOPE` body surfaces
   is read only at the head of a call (below). Its body runs inline, so it is
   typed where its binder is;
 - a `:|` ascription is a view, as the run reads it. A view refuses the
@@ -572,7 +594,18 @@ that captures `o`. A binder the binding binds is exactly the
 module it carries, so its paths pin nothing. A value retyped in place has no
 binder through which every walk reaches its path's class, so it stays at most
 the signature type, and `ECHO (rr.c :! Counter)` over a parameter
-`rr :{c :Module}` is refused at load.
+`rr :{c :Module}` is refused at load. A path through a binder whose content
+tree and declared application are closed but whose module the load does not
+know exactly, as `(ma :! Counter)` over a top-level
+`MODULE ma = (LET zero = (WIDE 1))`, `WIDE` returning `Number | Str`, is read
+through that binder, as a parameter's is: the run binds `ma` at its statement,
+and the path is read off the module it carries. A module exact over names
+held at `Module`, as `LET q :Module = ma`, keeps its own type, since a retype
+to `Module` restamps every module at the type it carries: `q` is the type `ma`
+carries, which `ma`'s statement binds. A `:|` of a module's kind written in place is held as
+a part, as a call is, so a path the view's rule reads through it has a binder too. An
+annotated local is pinned by its annotation's hold alone, never through its
+right-hand side, which it binds retyped.
 A read through a record's field stays at most its type too, since the run
 reads a path through module members alone. A meet of applications stays at
 most itself.
@@ -1407,6 +1440,39 @@ class whose variable the frame's binding closes, by
 once its root's binding is known. A law holds the run's read door never to
 yield a rigid fact: every fact a frame reads is closed at the load or under
 the frame's binding ([instances at run](../build/README.md#instances-at-run)).
+A class's **recipe** is the path of the class that its own application and
+tree name; a path reading the class off a pin of its root's application is an
+alias of it, whose application may name the class itself, and is never its
+recipe. Module substitution closes a class off the module the recipe's tree
+shows: a bound leaf's module by the type its binder carries under the binding,
+read through the leaf's chain; a retype's restamp target over what its source
+shows, so a header hiding a pin, `(mb :! Outer)` under
+`SIG Outer = #[(VAL inner :Shaped)]`, shows the pin `mb`'s member carries; and
+a closed tree by the signature it shows, which the load reads too, so a path
+through a closed tree is closed at load. The walk keeps a closed retype at a
+header pinning every head parameter, and reads a retype of a body whose binder
+is typed as the type it carries through a leaf on that binder, which the run
+binds at its statement.
+
+A path whose root holds, at every run, a signature declaring no such member
+refuses the load as `NoSuchMember`. Where that signature is written over the
+names a binding gives, the walk lays a stored site question, `Declared`,
+beside the refusal as its payload, which module substitution answers: no
+where the module the binding gives declares no such member. So an instance
+the build makes refuses the load at the call that makes it, and one the run
+makes faults at the call, worded under the binding:
+
+```koan
+EXPR #(MISSING m :Module) -> Number = #(
+  LET Ks = :(m.Missing)
+  1)
+MODULE me = (LET s = 1)
+PRINT (MISSING me)
+```
+
+refuses the load as `SIG (s: Number) has no member Missing`, in
+`(MISSING me)`.
+
 The walk adds no capture for a path. A class is **reachable** from a shape by its
 content alone, whatever order the walk resolved its paths in: where a binder
 the shape reaches through its blocks and builder captures holds a module of

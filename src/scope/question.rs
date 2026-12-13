@@ -85,6 +85,11 @@ pub enum Question<'a> {
         rule: Rule,
         operands: &'a [DeclaredType<Parametric>],
     },
+    /// Whether the module a path reads through declares the path's type member: `path`, the
+    /// path's own type, which module substitution resolves where it does, and refuses where the
+    /// module the binding gives declares no such member; `owner`, the module's type the refusal
+    /// names, which a binding words.
+    Declared { path: Parametric, owner: Parametric },
     /// Whether `ty` is a function type, as an instance is wanted at one.
     IsFunction { ty: Parametric },
     /// Whether `ty` is closed: a surfaced signature head, which a frame retypes its value to only
@@ -158,6 +163,7 @@ impl Answer {
                 | Question::Module { .. }
                 | Question::Under { .. }
                 | Question::Defined { .. }
+                | Question::Declared { .. }
                 | Question::IsFunction { .. }
                 | Question::Closed { .. }
                 | Question::Outranks { .. },
@@ -250,6 +256,7 @@ impl<'a> Question<'a> {
                     | Rule::Fill { .. },
                 ..
             } => OpenKind::Solve,
+            Question::Declared { .. } => OpenKind::Spells,
             Question::IsFunction { .. } => OpenKind::Instance,
             Question::Closed { .. } => OpenKind::Retype,
         }
@@ -266,6 +273,7 @@ impl<'a> Question<'a> {
             | Question::Module { .. }
             | Question::Under { .. }
             | Question::Defined { .. }
+            | Question::Declared { .. }
             | Question::IsFunction { .. }
             | Question::Closed { .. }
             | Question::Outranks { .. } => 2,
@@ -296,6 +304,7 @@ impl<'a> Question<'a> {
             | Question::Module { .. }
             | Question::Under { .. }
             | Question::Defined { .. }
+            | Question::Declared { .. }
             | Question::IsFunction { .. }
             | Question::Closed { .. }
             | Question::Outranks { .. } => bool(),
@@ -350,6 +359,10 @@ impl<'a> Question<'a> {
                 }
             }
             Question::Defined { operands, .. } => operands.iter().for_each(|ty| each(*ty)),
+            Question::Declared { path, owner } => {
+                each((*path).into());
+                each((*owner).into());
+            }
             Question::IsFunction { ty } => each((*ty).into()),
             Question::Closed { ty } => each(*ty),
             Question::Outranks { a, b, .. } => {
@@ -414,6 +427,7 @@ impl<'a> Question<'a> {
                 rule,
                 operands: collect(lay, operands.iter().copied()),
             },
+            Question::Declared { path, owner } => Question::Declared { path, owner },
             Question::IsFunction { ty } => Question::IsFunction { ty },
             Question::Closed { ty } => Question::Closed { ty },
             Question::Outranks { a, b, class } => Question::Outranks {
@@ -536,6 +550,10 @@ impl<'a> Question<'a> {
                 rule,
                 operands: lay.fill(operands.len(), |at| declared(operands[at])),
             },
+            Question::Declared { path, owner } => Question::Declared {
+                path: parametric(&mut declared, path),
+                owner: parametric(&mut declared, owner),
+            },
             Question::IsFunction { ty } => Question::IsFunction {
                 ty: parametric(&mut declared, ty),
             },
@@ -622,6 +640,7 @@ impl Question<'_> {
             }
             Question::IsFunction { .. } => Some(14),
             Question::Closed { .. } => Some(16),
+            Question::Declared { .. } => Some(17),
             Question::Outranks { class, .. } => {
                 hasher.count(15).count(usize::from(class));
                 None
@@ -831,6 +850,8 @@ pub fn answer(
                 .then(|| Answer::Bool(rule.closed(types, scratch, &closed).is_some()))
         }
         Question::Closed { ty } => Some(Answer::Bool(types.concrete_declared(ty).is_some())),
+        // A path module substitution resolves is declared; one it refuses, `graph::ask` answers.
+        Question::Declared { path, .. } => types.concrete(path).map(|_| Answer::Bool(true)),
         Question::IsFunction { ty } => (types.concrete(ty))
             .map(|ty| Answer::Bool(matches!(types.node(ty), TypeNode::KFunction { .. }))),
         Question::Outranks { a, b, class } => (types.concrete_declared(a.ty))

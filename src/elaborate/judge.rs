@@ -520,6 +520,31 @@ pub fn read_points(
     read_through(types, scratch, ty, side, interval)
 }
 
+/// `ty` as a reader outside the chain its names were typed in reads it: each variable `leaves`
+/// holds for — a block's own lexical variable, a derived name over one — read at its own ends by
+/// variance, `side` choosing which end a covariant position takes. Those ends hold whatever a
+/// binding gives the variable, so it marks nothing
+/// ([the load and the run agree](../../design/gradual-typing.md#the-load-and-the-run-agree)).
+pub fn read_outside(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    side: Side,
+    leaves: &mut impl FnMut(Variable) -> bool,
+) -> Parametric {
+    read_through(types, scratch, ty, side, &mut |variable| match variable {
+        Variable::Lexical { lower, bound, .. } | Variable::Derived { lower, bound, .. }
+            if leaves(variable) =>
+        {
+            Some(Interval {
+                lower: lower.into(),
+                upper: bound.into(),
+            })
+        }
+        _ => None,
+    })
+}
+
 /// Where no value of the static type `value` can ever satisfy `wanted`, the refusal over both,
 /// worded where it renders ([`NeverSatisfied`]): its upper end, read through its bound, meets
 /// `wanted` at `Never`, or else its lower end, read below its variables, lies outside it. `None`

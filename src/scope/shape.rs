@@ -1103,6 +1103,14 @@ impl<'graph> BodyShape<'graph> {
         self.binder(slot).birth.map(|(_, body)| body)
     }
 
+    /// The first slot whose binder births `body`, a body nested in this shape ([`Self::births`]).
+    pub fn birthing(&self, body: Segment) -> Option<Slot> {
+        (0..self.slots() as u32).map(Slot).find(|slot| {
+            self.births(*slot)
+                .is_some_and(|born| born.segment() == body)
+        })
+    }
+
     /// Where the body the binder at `slot` births sits in this shape's own node — what a caller
     /// that must ask for that body by site names it by.
     pub fn birth_site(&self, slot: Slot) -> Option<Site> {
