@@ -22,8 +22,15 @@ it under a binding. The two agree on each rule's layout by convention:
 - **Decided twice.** The walk computes what it takes at a site, and the
   decision function computes it again from the asks; `lay_taken` hands both
   to [the law](../../src/build/README.md#properties) that compares them.
+- **Contributions.** A laid contribution is `Static::Unknown` where its slot
+  solves nothing, where the load reads nothing of its argument's type, and
+  where the argument contributes the type it carries. The walk's readers take
+  it as the last only because the list they scan holds contributing slots.
 - **Candidate sets.** Kept and always-admitting candidates are bits of a
-  `u64` with no check on how many a use keeps.
+  `u64` with no check on how many a use keeps, each bit at the candidate's
+  position among the candidates asked. A candidate is also numbered by its
+  position in its list, and both numberings are bare integers, so one passed
+  for the other compiles.
 
 **Acceptance criteria.**
 
@@ -36,7 +43,11 @@ it under a binding. The two agree on each rule's layout by convention:
 - The walk computes no outcome of its own: what it takes at a site is the
   decision function's answer over each ask's rigid answer.
 - A call by name's and a keyworded use's contributions are laid by one
-  builder.
+  builder, and each laid contribution says which case it is: its slot solves
+  nothing, the load reads nothing of its argument's type, the argument
+  contributes the type it carries, or it contributes a type the load knows.
+- A candidate's position in its list and its position among the candidates
+  asked are two types, and a candidate set is keyed by one of them.
 - A use keeping more than sixty-four candidates loads, or is refused in
   words that name the limit.
 

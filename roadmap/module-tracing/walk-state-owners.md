@@ -13,8 +13,12 @@ of them, so tables that must agree agree by how their writers are written:
   its minting sites once each while the count counts each typing.
 - **The write log.** A level table's write is laid only where a matching
   entry is logged, and a body's signature reaches its record around the log.
-- **Trees.** A tree's memo is keyed without the binder its read names; a
-  provisional tree is kept on the chain and not in the binder memo.
+- **Trees.** A tree's memo is keyed without the binder its read names. On
+  the chain a provisional tree is frozen in the tree memo, and a binder's
+  tree is kept out of the binder memo only where the binder's own read falls
+  back, not where its right-hand side's tree is provisional
+  ([`trees.rs`](../../src/dispatch/walk/trees.rs)). A call leaf holding a
+  candidate the load could not resolve is settled.
 - **Fields as channels.** `ahead` is a stack some pushes never pop; a level's
   statement cursor is swapped and restored around two early returns
   ([`paths.rs`](../../src/dispatch/walk/paths.rs)); `open_path` carries a
@@ -30,6 +34,8 @@ of them, so tables that must agree agree by how their writers are written:
 - The walk's tables are fields of owner types with private state: the chain,
   the units and their gatherings, the holders, the tree memos, the view memos
   and the demand bookkeeping. No method outside an owner reads its fields.
+- A provisional tree, a call leaf holding an unresolved candidate among
+  them, is kept out of every memo that freezes a tree.
 - A reach is recomputed after any write to what it reads: a test records a
   built tree and a module's retyped members and finds the next reach fresh.
 - A unit's count of closed views is the number of its minting sites that are
