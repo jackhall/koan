@@ -14,7 +14,7 @@ use crate::values::unknown;
 
 use super::super::builtins::fault_type;
 use super::arms::spanned;
-use super::{Entering, Pass};
+use super::{ChainLevel, Entering, Pass};
 
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
@@ -23,7 +23,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `Fault`, and the two spanned.
     pub(super) fn excepted(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
     ) -> Result<Interval, ShapeError<'o>> {
         let evaluated = self.eval(level, node)?;

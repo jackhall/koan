@@ -31,10 +31,10 @@ use crate::parse::quoted_body;
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
     Address, AsWritten, BodyShape, Builtins, Callable, CaptureSlot, CaptureSource, Component,
-    Coordinate, Elaboration, FunctionGroupMap, Holding, ParameterBinding, PathName, Question,
-    Registered, Registration, Repeated, Resolved, Segment, ShapeError, ShapeGroupMap, ShapeKind,
-    Shapes, Site, Slot, Static, StaticCallable, StaticRegistered, StaticType, SurfacedHead, Target,
-    TypeExpression, Unknown, Unresolved, Variable, source_of,
+    Coordinate, Elaboration, FunctionGroupMap, Holding, LexicalLevel, ParameterBinding, PathName,
+    Question, Registered, Registration, Repeated, Resolved, Segment, ShapeError, ShapeGroupMap,
+    ShapeKind, Shapes, Site, Slot, Static, StaticCallable, StaticRegistered, StaticType,
+    SurfacedHead, Target, TypeExpression, Unknown, Unresolved, Variable, source_of,
 };
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, SymbolInterner, TypeSymbol, ValueSymbol};
@@ -206,7 +206,8 @@ where
                 Static::Rigid { value, variables } => {
                     for variable in variables {
                         if let Variable::Type { level, .. } = variable
-                            && let Some(unknown) = self.shapes().unknown_of_level(segment, *level)
+                            && let Some(unknown) = (self.shapes())
+                                .unknown_of_level(segment, LexicalLevel::of_node(*level))
                         {
                             self.note(unknown);
                         }
@@ -342,7 +343,7 @@ where
         };
         let level =
             (self.shapes().level(segment, address)).expect("a run-bound type name has its level");
-        self.tools.types.lexical(level, name, bound)
+        self.tools.types.lexical(level.node_level(), name, bound)
     }
 
     /// The lexical variable `variable` of a run-bound name, read at `at`.
@@ -469,10 +470,10 @@ where
             Some(Holding::Scheme(..)) => return Ok(ValueAt::Scheme),
             None => return Ok(ValueAt::Inexact),
         };
-        if typed.lower != typed.upper {
+        // Not spelled as one type, the value reads as inexact (widens).
+        let Some(exact) = super::judge::spelled_point(typed) else {
             return Ok(ValueAt::Inexact);
-        }
-        let exact = typed.upper;
+        };
         if super::judge::static_of(types, exact).is_some() {
             return Ok(ValueAt::Exact(exact));
         }
@@ -480,13 +481,17 @@ where
         for variable in held.iter() {
             match *variable {
                 Free::Lexical { level, .. } => {
+                    let level = LexicalLevel::of_node(level);
                     let Some(at) = self.shapes().coordinate_of(segment, level) else {
                         return Ok(ValueAt::Inexact);
                     };
                     if let Some(unknown) = self.shapes().unknown_of_level(segment, level) {
                         self.note(unknown);
                     }
-                    self.read(Variable::Type { level, at });
+                    self.read(Variable::Type {
+                        level: level.node_level(),
+                        at,
+                    });
                 }
                 // A class's variable: a binding of the path's root closes it.
                 Free::Path { class, .. } => match self.context.class_variable(segment, class)? {
@@ -507,7 +512,7 @@ where
         types: &Chain<'_, '_, '_, '_>,
     ) -> Option<AsWritten> {
         let level = super::judge::lexical_level(types, variable)?;
-        self.shapes().written_bound(self.shape.segment(), level)
+        (self.shapes()).written_bound(self.shape.segment(), LexicalLevel::of_node(level))
     }
 
     fn type_at(&self, at: Coordinate) -> TypeAt {
@@ -1213,7 +1218,7 @@ where
                 let address = Address::Slot(slot);
                 let level = (context.shapes().level(body.segment(), address))
                     .expect("a `FOR ALL` name has its level");
-                types.lexical(level, name, *bound)
+                types.lexical(level.node_level(), name, *bound)
             }),
     );
     for at in 0..levels.len() {

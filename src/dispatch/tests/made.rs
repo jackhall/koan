@@ -109,7 +109,7 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
                     NameKind::Carried | NameKind::Content => None,
                 };
                 site.push(Named {
-                    variable: variable.map(NameVariable::Level),
+                    variable: variable.map(|level| NameVariable::Level(level.node_level())),
                     address: held.address,
                     upper: held.upper,
                     content: Some(content),

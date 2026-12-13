@@ -22,6 +22,17 @@ use super::heads::{judge_signed, signature_outside};
 use super::question::{Answer, Question, answer, never_overlaps, unsatisfiable};
 use super::rule::Rule;
 
+/// `interval`'s one type, where its two ends are one handle: a test that lays no question, so an
+/// instance keeps the arm the load took. Its caller owes that its arm for `None` claims no more
+/// than its arm for `Some`: it widens (reads the value as inexact), renames (gives the value
+/// another name for the same type, as a carried name does), asks by hand (poses the question
+/// itself), or refuses the text by a language rule (as `TYPE OF` refuses an inexact operand). A
+/// rule whose instances must take the sharper arm asks whether the ends are the same type instead,
+/// a question the walk's judgement doors pose.
+pub fn spelled_point<T: Copy + Eq>(interval: Interval<T>) -> Option<T> {
+    interval.is_exact().then_some(interval.upper)
+}
+
 /// The answer every binding gives `question`, where one does: the closed door's over closed types;
 /// over names, each kind's rule below. `terms` reads a derived name's term, for a name that is a
 /// signature at every binding. `None` is undecided: a binding decides it.

@@ -38,7 +38,7 @@ use super::shape::{
     BodyShape, Candidate, CaptureSlot, Coordinate, Lands, Located, Segment, ShapeError, Site, Slot,
     Target,
 };
-use super::shapes::Shapes;
+use super::shapes::{LexicalLevel, Shapes};
 use super::site::{
     AskedBy, Passing, Payload, Selectable, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule,
 };
@@ -174,10 +174,8 @@ pub struct Typed<'a> {
     pub givers: Keyed<'a, (Address, Giver<'a>)>,
     /// The body's own minting sites.
     pub minting: Keyed<'a, Site>,
-    /// A `MODULE` or `GROUP` body's signature, written over names, where the walk typed one: the
-    /// decided name on whether every member is exact, the signature where each is and `Never`
-    /// where one is not.
-    pub signature: Option<Parametric>,
+    /// A `MODULE` or `GROUP` body's signature, where the walk typed one.
+    pub signature: Option<BodySignature>,
     /// What the unit's facts give the body's class, which its closing folds: a porous exit, how many of its minting sites are views over closed trees, and
     /// the run mints of the blocks and module bodies it ran.
     pub exits: bool,
@@ -273,14 +271,74 @@ pub struct Born<'a> {
     pub instance: Option<StaticInstance<'a>>,
 }
 
+/// The signature each run of a `MODULE` or `GROUP` body ties, as the load knows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BodySignature {
+    /// Every run ties this closed type.
+    Closed(KType),
+    /// A type written over names a binding closes: a decided name over whether each member is
+    /// exact, the type the body's binder carries, or a signature over lexical variables.
+    Named(Parametric),
+    /// A member is inexact and no binder carries a type: no run ties a signature the load names.
+    Untied,
+}
+
+impl BodySignature {
+    /// The signature the walk kept, `kept`, as each reader reads it, `concrete` closing it where
+    /// it is closed: the one constructor, and the only reader of `Never`, which a decided name
+    /// gives where a member is inexact and no binder carries a type.
+    pub fn of(kept: Parametric, concrete: impl FnOnce(Parametric) -> Option<KType>) -> Self {
+        match concrete(kept) {
+            Some(closed) if closed == KType::NEVER => BodySignature::Untied,
+            Some(closed) => BodySignature::Closed(closed),
+            None => BodySignature::Named(kept),
+        }
+    }
+
+    /// The closed signature every run ties, where the load knows one.
+    pub fn closed(self) -> Option<KType> {
+        match self {
+            BodySignature::Closed(closed) => Some(closed),
+            BodySignature::Named(_) | BodySignature::Untied => None,
+        }
+    }
+
+    /// The type it hands a reader of every type a record names.
+    pub fn named(self) -> Parametric {
+        match self {
+            BodySignature::Closed(closed) => closed.into(),
+            BodySignature::Named(named) => named,
+            BodySignature::Untied => KType::NEVER.into(),
+        }
+    }
+}
+
+/// What a call into a callable unfolds to.
+#[derive(Clone, Copy, Debug)]
+pub enum Summary<'a> {
+    /// Not a callable, or a callable with no statement: nothing to unfold.
+    Absent,
+    /// A callable in a recursive component: it never unfolds.
+    Recursive,
+    /// A callable outside a recursion: the tree of its last statement.
+    Last(Tree<'a>),
+}
+
+impl<'a> Summary<'a> {
+    /// The tree a call unfolds to, where it unfolds.
+    pub fn last(self) -> Option<Tree<'a>> {
+        match self {
+            Summary::Last(tree) => Some(tree),
+            Summary::Absent | Summary::Recursive => None,
+        }
+    }
+}
+
 /// What the walk computes for an owning body once its units and deferred bodies are typed.
 #[derive(Clone, Copy, Debug)]
 pub struct Closing<'a> {
     pub class: Option<BodyClass>,
-    /// A callable's summary: `Some(None)` where it has none, a recursive one among them.
-    pub summary: Option<Option<Tree<'a>>>,
-    /// Whether the callable lies in a recursive component: it never unfolds.
-    pub recursive: bool,
+    pub summary: Summary<'a>,
     /// A quote's code's last statement's static type as a traced `EVAL` runs it unfilled.
     pub ran: Option<Interval<Parametric>>,
     /// Why a quote's code does not type, reported when an `EVAL` runs it.
@@ -374,7 +432,7 @@ pub struct Folds<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NamedVariable {
     pub reading: Segment,
-    pub level: usize,
+    pub level: LexicalLevel,
 }
 
 /// The fact readers over a source of records: [`LoadFacts`] over one load's, [`Facts`] over the
@@ -1699,7 +1757,7 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     }
 
     /// Each lexical variable `shape` declares, by level, beside where its activation holds it.
-    pub fn homes(&self, shape: &BodyShape<'_>) -> &'a [(usize, Target)] {
+    pub fn homes(&self, shape: &BodyShape<'_>) -> &'a [(LexicalLevel, Target)] {
         self.0.shapes().homes(shape.segment())
     }
 
@@ -1785,7 +1843,7 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         Some(refusal.closed_laying(&mut Capturing {
             types,
             lay: scratch,
-            bound: &|level| match shapes.home(segment, level)? {
+            bound: &|level| match shapes.home(segment, LexicalLevel::of_node(level))? {
                 Target::Capture(capture) => (captured.borrow_mut())(capture),
                 Target::Local(_) => None,
             },

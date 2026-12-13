@@ -13,7 +13,7 @@
 
 use std::cell::Cell;
 
-use crate::elaborate::judge::{self, Derives, Marks};
+use crate::elaborate::judge::{Derives, Marks};
 use crate::knot::module::view::{Exposure, Operand};
 use crate::memory::{BumpAllocator, bump_table, resident};
 use crate::scope::{
@@ -42,11 +42,11 @@ pub struct Modules<'m, 'g> {
 impl<'g> Modules<'_, 'g> {
     /// The signature every run of the `MODULE` or `GROUP` body `body` ties, where the load typed it
     /// exactly.
-    fn signature(&self, types: &Chain<'_, '_, '_, '_>, body: Segment) -> Option<KType> {
+    fn signature(&self, body: Segment) -> Option<KType> {
         let unit = self.load.shapes().birth_unit(body)?;
         let (facts, _) = self.load.unit(unit)?;
         let (_, typed) = facts.typed.get(body)?;
-        judge::static_of(types, typed.signature?).filter(|held| *held != KType::NEVER)
+        typed.signature?.closed()
     }
 
     /// The module the passed tree `tree`, written at `site`, is with `writes` written in by tree
@@ -170,7 +170,7 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
     }
 
     fn signature(&self, body: Segment) -> Option<KType> {
-        self.modules.signature(self.types, body)
+        self.modules.signature(body)
     }
 
     /// The recipe's content tree with the binding substituted, where it differs. A binding a fresh
@@ -271,14 +271,12 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
     }
 
     fn signature(&self, body: Segment) -> Option<KType> {
-        self.modules.signature(self.types, body)
+        self.modules.signature(body)
     }
 
     /// The callee's laid summary: none for a callee in a recursive component.
     fn summary(&mut self, callee: Segment) -> Read<'x, Option<Tree<'x>>> {
-        Ok((self.modules.load.closing(callee))
-            .filter(|(closing, _)| !closing.recursive)
-            .and_then(|(closing, _)| closing.summary.flatten()))
+        Ok((self.modules.load.closing(callee)).and_then(|(closing, _)| closing.summary.last()))
     }
 
     /// The module the binding binds a binder of `segment`, or of a block around it out to the

@@ -199,13 +199,41 @@ pub enum Identity {
     Unnamed,
 }
 
-/// One closure of a knot: its body, the solution it is an instance at, which may be written over
-/// names, and each capture its content composes, beside its closure slot.
+/// One closure of a knot: its body, the solution it is born at, and each capture its content
+/// composes, beside its closure slot.
 #[derive(Clone, Copy)]
 pub struct KnotNode<'graph> {
     pub body: Segment,
-    pub instance: &'graph [Parametric],
+    pub born: BornAt<'graph>,
     pub captures: &'graph [(u32, NodeCapture<'graph>)],
+}
+
+/// The solution a knot's closure is born at.
+#[derive(Clone, Copy, Debug)]
+pub enum BornAt<'graph> {
+    /// Its body has no `FOR ALL` group.
+    Unquantified,
+    /// Its body is quantified and its binder keeps the scheme: no instance.
+    Scheme,
+    /// Its body is quantified and born at this solution, by index in its group, closed or written
+    /// over names. Never empty.
+    Solution(&'graph [Parametric]),
+}
+
+impl<'graph> BornAt<'graph> {
+    /// The solution a content digest reads: empty where it is born at none, as a run's closure
+    /// digests it.
+    pub fn digested(self) -> &'graph [Parametric] {
+        match self {
+            BornAt::Solution(solution) => solution,
+            BornAt::Unquantified | BornAt::Scheme => &[],
+        }
+    }
+
+    /// The point solved for the group's variable at `index`: `None` where it is born at none.
+    pub fn point(self, index: usize) -> Option<Parametric> {
+        self.digested().get(index).copied()
+    }
 }
 
 /// What a closure in a knot captures: a fellow of its knot, by index, or a value's tree.
@@ -254,14 +282,33 @@ pub struct Called<'graph> {
     pub selection: Selection<'graph>,
 }
 
-/// A candidate of a [`Called`]: its callable body, `None` for one no body of the program's
-/// declares — a builtin — each argument's parameter slot there in the call's slot order, and
-/// whether a `FOR ALL` group quantifies it.
+/// A candidate of a [`Called`]: what it calls, each argument's parameter slot there in the call's
+/// slot order, and whether a `FOR ALL` group quantifies it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Callee<'graph> {
-    pub body: Option<Segment>,
+    pub body: CalleeBody,
     pub parameters: &'graph [Slot],
     pub quantified: bool,
+}
+
+/// What a call candidate calls: a builtin, a callable body of the program's, or one the load
+/// could not resolve to either — a registration whose capture crosses into a quote's code, a hole,
+/// a name a quote's code is offered, or a registration not typed yet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CalleeBody {
+    Builtin,
+    Body(Segment),
+    Unresolved,
+}
+
+impl CalleeBody {
+    /// The callable body it calls, for a reader that unfolds only a body.
+    pub fn body(self) -> Option<Segment> {
+        match self {
+            CalleeBody::Body(body) => Some(body),
+            CalleeBody::Builtin | CalleeBody::Unresolved => None,
+        }
+    }
 }
 
 /// A binder, by the body declaring it and where its activation holds it there.
@@ -440,11 +487,11 @@ impl<'graph> Tree<'graph> {
                     };
                     (*slot as usize, digest)
                 });
-                function_content(code(node.body), node.instance, captures)
+                function_content(code(node.body), node.born.digested(), captures)
             });
             member_digest(knot_digest(members.len(), contents), index as usize)
         });
-        let over_names = (members.iter().flat_map(|node| node.instance))
+        let over_names = (members.iter().flat_map(|node| node.born.digested()))
             .any(|solved| types.concrete(*solved).is_none());
         Tree::Knot {
             members,
@@ -610,9 +657,10 @@ impl<'graph> Tree<'graph> {
             let mut hasher = DigestHasher::new(Tag::Leaf);
             hasher.count(3).count(call.callees.len());
             for callee in call.callees {
+                // A builtin and an unresolved candidate digest alike: neither unfolds.
                 match callee.body {
-                    Some(body) => hasher.count(1).count(body.index() as usize),
-                    None => hasher.count(0),
+                    CalleeBody::Body(body) => hasher.count(1).count(body.index() as usize),
+                    CalleeBody::Builtin | CalleeBody::Unresolved => hasher.count(0),
                 };
             }
             hasher.count(chain.len());

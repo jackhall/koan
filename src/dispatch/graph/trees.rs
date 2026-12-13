@@ -30,10 +30,10 @@ use crate::knot::module::view::{self, Exposure, Operand, Unascribable};
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
 use crate::parse::KLiteral;
 use crate::scope::{
-    Address, ArmClause, ArmGuard, ArmNode, Arms, Bare, Binder, BodyShape, Bound, Built, Called,
-    Closed, Elimination, Guard, Identity, KnotNode, Leaf, NodeCapture, Part, Position, Revealed,
-    Sealing, Segment, ShapeError, ShapeKind, Shapes, ShownParts, Site, Slot, Static,
-    StaticCallable, Tree, Unfolded, Unknown, Within, closed_variant, declared_field,
+    Address, ArmClause, ArmGuard, ArmNode, Arms, Bare, Binder, BodyShape, BornAt, Bound, Built,
+    Called, Closed, Elimination, Guard, Identity, KnotNode, Leaf, LexicalLevel, NodeCapture, Part,
+    Position, Revealed, Sealing, Segment, ShapeError, ShapeKind, Shapes, ShownParts, Site, Slot,
+    Static, StaticCallable, Tree, Unfolded, Unknown, Within, closed_variant, declared_field,
 };
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
@@ -501,7 +501,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
             Tree::Knot { members, index, .. } => {
                 let node = members[index as usize];
                 let own = match self.facts.callable(node.body) {
-                    Static::Closed(callable) if node.instance.is_empty() => {
+                    Static::Closed(callable) if matches!(node.born, BornAt::Unquantified) => {
                         callable.ktype.as_type()
                     }
                     _ => None,
@@ -1070,7 +1070,9 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         }
         let open = |ty: &Parametric| judge::static_of(self.types, *ty).is_none();
         let own = match tree {
-            Tree::Knot { members, .. } => members.iter().any(|node| node.instance.iter().any(open)),
+            Tree::Knot { members, .. } => {
+                (members.iter()).any(|node| node.born.digested().iter().any(open))
+            }
             Tree::View {
                 application,
                 admitted,
@@ -1147,10 +1149,15 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                             },
                         ));
                     }
-                    let instance =
-                        (node.instance.iter()).map(|solved| self.substituted_type(*solved, by));
+                    let born = match node.born {
+                        BornAt::Solution(solution) => BornAt::Solution(collect(
+                            self.lay,
+                            (solution.iter()).map(|solved| self.substituted_type(*solved, by)),
+                        )),
+                        unsolved => unsolved,
+                    };
                     nodes.push(KnotNode {
-                        instance: collect(self.lay, instance),
+                        born,
                         captures: collect(self.lay, captures.iter().copied()),
                         ..*node
                     });
@@ -1378,7 +1385,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
             (call.solution.iter())
                 .find(|(slot, _)| {
                     callee.slot_name(*slot) == BinderSymbol::Type(name)
-                        && (self.shapes).level(call.callee, Address::Slot(*slot)) == Some(level)
+                        && (self.shapes).level(call.callee, Address::Slot(*slot))
+                            == Some(LexicalLevel::of_node(level))
                 })
                 .map(|(_, point)| Interval::point(*point))
         };
@@ -1457,7 +1465,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         };
         let position = selection.candidates[usize::from(at)].position;
         let callee = called.callees[usize::from(position)];
-        let Some(body) = callee.body else {
+        let Some(body) = callee.body.body() else {
             return Ok(leaf);
         };
         let mut arguments = BumpVec::with_capacity_in(called.arguments.len(), self.scratch);

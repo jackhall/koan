@@ -13,7 +13,10 @@ use crate::values::{Chain, Retype};
 use super::binders::Giver;
 use super::facts::Address;
 use super::keyed::Keyed;
-use super::records::{AtRun, Born, Closing, Restamp, Retypes, Typed, UnitFacts};
+use super::records::{
+    AtRun, BodySignature, Born, Closing, Restamp, Retypes, Summary, Typed, UnitFacts,
+};
+use super::rigid::spelled_point;
 use super::shape::{NeverSatisfied, Repeated, ShapeError};
 use super::site::{Passing, Selection};
 use super::tree::{
@@ -82,7 +85,6 @@ impl Closing<'_> {
         let Closing {
             class: _,
             summary,
-            recursive: _,
             ran,
             refusal,
             overlap,
@@ -98,7 +100,7 @@ impl Closing<'_> {
             retype.each_named(each);
         }
         returns.each_named(each);
-        if let Some(Some(summary)) = summary {
+        if let Summary::Last(summary) = summary {
             tree_types(summary, each);
         }
         if let Some(ran) = ran {
@@ -278,7 +280,7 @@ fn typed_types(typed: &Typed<'_>, each: &mut Each<'_>) {
         }
     }
     if let Some(signature) = signature {
-        each((*signature).into());
+        each(signature.named().into());
     }
 }
 
@@ -364,10 +366,10 @@ fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMu
             for member in *members {
                 let KnotNode {
                     body: _,
-                    instance,
+                    born,
                     captures,
                 } = member;
-                instance.iter().for_each(|ktype| each((*ktype).into()));
+                (born.digested().iter()).for_each(|ktype| each((*ktype).into()));
                 for (_, capture) in *captures {
                     match capture {
                         NodeCapture::Fellow(_) => {}
@@ -1421,7 +1423,10 @@ impl Close for Contribution<'_> {
         let lower = close_parametric(closer, value.lower);
         match (lower, upper) {
             (_, Ok(upper)) if upper != KType::ANY => Static::Closed(upper),
-            (Ok(lower), Ok(upper)) if lower == upper => Static::Closed(upper),
+            // Two closed ends not spelled as one read `Unknown` (widens).
+            (Ok(lower), Ok(upper)) if spelled_point(Interval { lower, upper }).is_some() => {
+                Static::Closed(upper)
+            }
             (Ok(_), Ok(_)) => Static::Unknown,
             (lower, upper) => {
                 let either =
@@ -1875,12 +1880,16 @@ impl<'l> CloseLaying<'l> for Typed<'l> {
             picks,
             givers: close_givers(closer, givers),
             minting,
-            signature: signature.map(|signature| {
-                match closer.close(DeclaredType::Type(signature)) {
-                    Closed::Type(DeclaredType::Type(closed)) => closed.into(),
-                    Closed::Partial(DeclaredType::Type(partial)) => partial,
-                    _ => signature,
+            signature: signature.map(|signature| match signature {
+                BodySignature::Named(named) => {
+                    let closed = match closer.close(DeclaredType::Type(named)) {
+                        Closed::Type(DeclaredType::Type(closed)) => closed.into(),
+                        Closed::Partial(DeclaredType::Type(partial)) => partial,
+                        _ => named,
+                    };
+                    BodySignature::of(closed, |ty| closer.concrete(ty))
                 }
+                held => held,
             }),
             exits,
             closed,

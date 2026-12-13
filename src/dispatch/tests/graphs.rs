@@ -200,7 +200,7 @@ fn answers_under_the_module(
             .get(body)
             .expect("the module's body is typed");
         let signature = (typed.signature)
-            .and_then(|signature| types.concrete(signature))
+            .and_then(|signature| signature.closed())
             .expect("the module's signature is closed");
         let bare = Bare {
             signature: Some(signature),

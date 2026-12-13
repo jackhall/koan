@@ -30,7 +30,7 @@ use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Step, TypeN
 
 use super::super::builtins::result_type;
 use super::super::lookup::bound;
-use super::Bound;
+use super::{Bound, ChainLevel};
 
 /// The `Result` parameter `name` names, as a construction's argument.
 pub(super) fn variant(name: &str) -> BinderSymbol {
@@ -108,7 +108,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// by name. Refused where the argument's lower end can never read the head.
     pub(super) fn read(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         (_, typed): (&'graph ExpressionPart<'graph>, Bound),
         argument: &'graph ExpressionPart<'graph>,

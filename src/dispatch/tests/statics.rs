@@ -4,7 +4,7 @@
 use crate::memory::Bump;
 use crate::parse::ExpressionPart;
 use crate::program::{CellSubstrate, Program};
-use crate::scope::{BodyShape, Narrowing, ShapeKind, Slot, Static};
+use crate::scope::{BodyShape, Narrowing, ShapeKind, Slot, Static, Summary};
 use crate::symbols::TypeSymbol;
 use crate::type_lattice::{
     DeclaredType, Interval, KType, Parametric, TypeNode, Verdict, display_name, outranks,
@@ -794,11 +794,12 @@ fn by_names(program: &Program<'_>) -> Vec<String> {
                 out.push(format!("{path} #{index} = {}", typed(shape, index)));
             }
             if let Some((closing, _)) = program.facts().closing(shape.segment()) {
-                let summary = closing.summary.map(|summary| summary.is_some());
-                out.push(format!(
-                    "{path} recursive {} summary {summary:?}",
-                    closing.recursive
-                ));
+                let summary = match closing.summary {
+                    Summary::Absent => "absent",
+                    Summary::Recursive => "recursive",
+                    Summary::Last(_) => "last",
+                };
+                out.push(format!("{path} summary {summary}"));
             }
         }
     }

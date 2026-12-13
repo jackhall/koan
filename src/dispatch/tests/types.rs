@@ -222,7 +222,10 @@ fn a_callable_records_where_its_for_all_names_live() {
                 [lexical(program, 0, "Elt")]
             );
             let slot = type_slot(program, body, "Elt");
-            assert_eq!(facts.homes(body), [(0, Target::Local(slot))]);
+            assert_eq!(
+                facts.homes(body),
+                [(crate::scope::LexicalLevel::of_node(0), Target::Local(slot))]
+            );
         },
     );
 }
@@ -547,7 +550,8 @@ fn a_quote_s_holes_are_rigid_variables() {
             panic!("the hole is one name")
         };
         assert_eq!(value, types.list(lexical(program, level, "Tee")));
-        let homed = program.shapes().unknown_of_level(hole.segment(), level);
+        let homed = (program.shapes())
+            .unknown_of_level(hole.segment(), crate::scope::LexicalLevel::of_node(level));
         assert_eq!(homed.map(|unknown| unknown.segment), Some(hole.segment()));
         assert_eq!(closed(only(program, alias)), types.list(KType::NUMBER));
     });

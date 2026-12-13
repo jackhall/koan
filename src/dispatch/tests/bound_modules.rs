@@ -446,7 +446,7 @@ fn a_member_read_through_a_run_bound_name_is_what_a_fresh_load_reads() {
                         at: Address::Slot(*slot),
                     }) == elt =>
                 {
-                    Some((*level, bound))
+                    Some((level.node_level(), bound))
                 }
                 _ => None,
             })

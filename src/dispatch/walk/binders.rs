@@ -22,7 +22,7 @@ use crate::scope::{
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, TypeNode, Variable};
 
-use super::{Bound, Landing, Pass, ShapeKind};
+use super::{Bound, ChainLevel, Landing, Pass, ShapeKind};
 
 /// The token a [`CarriedTerm`] is built from: only this file makes one.
 pub(crate) struct Minting(());
@@ -67,7 +67,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// its static type, `content` its content tree beside the site it is read at, where it has one.
     pub(super) fn settle_binder(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         address: Address,
         typed: Interval,
         content: Option<(Tree<'o>, Site)>,
@@ -131,7 +131,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let tree = tree?;
         let named = |carried| Some(Giver::Statement(NamedBinder { carried, tree }));
-        if name.is_some_and(|name| typed == Interval::point(name.ty())) {
+        // Spelled as other than the name's type, it is given as below (widens).
+        if name.is_some_and(|name| judge::spelled_point(typed) == Some(name.ty())) {
             return named(name);
         }
         if let Tree::Leaf(_) = tree {
@@ -156,12 +157,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let BinderSymbol::Value(name) = self.shape_at(unknown.segment).slot_name(slot) else {
             return None;
         };
-        (typed.lower != typed.upper).then(|| self.carried(unknown, Carrier::Binder(name), typed))
+        // Not spelled as one type, the binder carries a name for it (renames).
+        (judge::spelled_point(typed).is_none())
+            .then(|| self.carried(unknown, Carrier::Binder(name), typed))
     }
 
     /// The binder the capture `at` of the quote's code at `level` reads across the code, as its
     /// level and slot: `None` where its read does not cross the code or lands at no binder.
-    pub(super) fn capture_source(&self, level: usize, at: CaptureSlot) -> Option<(usize, Slot)> {
+    pub(super) fn capture_source(
+        &self,
+        level: ChainLevel,
+        at: CaptureSlot,
+    ) -> Option<(ChainLevel, Slot)> {
         let coordinate = Coordinate::Activation {
             hops: 0,
             target: Target::Capture(at),
@@ -185,16 +192,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// binds ([`settle_captures`](Self::settle_captures)).
     pub(super) fn captured_module(
         &self,
-        level: usize,
+        level: ChainLevel,
         slot: Slot,
     ) -> Option<(Interval, Option<KType>)> {
         let Bound::Type(source) = self.binder_fact(level, slot) else {
             return None;
         };
         self.module_unknown(level, slot, Bound::Type(source))?;
-        let exact = (source.lower == source.upper)
-            .then(|| judge::static_of(self.types, source.upper))
-            .flatten();
+        // Not one closed type, the binder reads as inexact (widens).
+        let exact = judge::closed_point(self.types, source);
         Some((source, exact))
     }
 
@@ -202,7 +208,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// at the code's entry: no giver where the source is exactly one closed type, which every
     /// module it holds carries; else the name of the type the capture carries, which the code's
     /// entry binds. A read of the source is no read the entry waits on, so this notes nothing.
-    pub(super) fn settle_captures(&mut self, level: usize) {
+    pub(super) fn settle_captures(&mut self, level: ChainLevel) {
         // `crossing` reads what this writes, through the same `capture_source` and
         // `captured_module`.
         let shape = self.chain[level].shape;
@@ -250,10 +256,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// its own paths, or the type it carries, alone: a binding of it closes such a type to the type
     /// it binds.
     pub(super) fn exact_over_own(&self, unknown: Unknown, typed: Interval) -> bool {
-        if typed.lower != typed.upper {
+        // Not spelled as one type, it is not one point (widens).
+        let Some(point) = judge::spelled_point(typed) else {
             return false;
-        }
-        let upper = DeclaredType::Type(typed.upper);
+        };
+        let upper = DeclaredType::Type(point);
         (free_variables(self.types, self.scratch, upper).iter()).all(|variable| match *variable {
             Variable::Path { class, .. } => self.class_binder(class) == Some(unknown),
             Variable::Derived { term, .. } => matches!(self.term(term),

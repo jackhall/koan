@@ -88,6 +88,7 @@ use crate::program::{
 };
 use crate::scheduler::{Held, KeptPart, Request, Slot as Asked, Step, StepError, Taken, Use};
 use crate::scope::Inner;
+use crate::scope::spelled_point;
 use crate::scope::{
     AtRun, BodyShape, CandidateList, CandidateRoute, Contribution, Coordinate, Elaboration,
     Elimination, EntryRefusal, Fault, Guard, HandedTo, IMPLICIT, InstanceRead, Located, Narrowing,
@@ -1011,8 +1012,8 @@ fn spread<'step, 'graph, 'here>(
     let decided = (at.view.facts())
         .value_type(&at.types, shape, shape.site(part))
         .and_then(|typed| closed_ends(&at.types, typed))
-        .filter(|typed| typed.is_exact())
-        .map(|typed| typed.upper);
+        // Not spelled as one closed type, the run merges its cells' types (widens).
+        .and_then(spelled_point);
     finish_built(step, at, parts, |writer, types, values| {
         let scratch = Bump::new();
         // Each spread is a piece, and so is each run of items between two.
@@ -1101,8 +1102,8 @@ fn container<'step, 'graph, 'here, 'scratch>(
     // ([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)).
     let decided = (node_type(at))
         .and_then(|typed| closed_ends(&at.types, typed))
-        .filter(|typed| typed.is_exact())
-        .map(|typed| typed.upper)
+        // Not spelled as one closed type, the run merges its cells' types (widens).
+        .and_then(spelled_point)
         .filter(|ktype| {
             matches!(
                 (part, at.types.node(*ktype)),

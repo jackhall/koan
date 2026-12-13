@@ -513,7 +513,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     }
                     _ => {
                         let retyped = judge::retyped(self, types, scratch, declared.into());
-                        judge::exact(self, types, scratch, retyped)
+                        judge::judged_point(self, types, scratch, retyped)
                             .then_some(Carried::Typed(declared))
                     }
                 }

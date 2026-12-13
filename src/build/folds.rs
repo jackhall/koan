@@ -23,8 +23,8 @@
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
 use crate::scope::{
     Address, BindSite, Binder, BinderAt, BodyClass, BodyShape, Caching, CaptureSlot, Coordinate,
-    Cut, Flattened, Folds, Frontier, Giver, Lands, LoadFacts, Position, Resolved, Root, Seam,
-    SeamKind, Segment, ShapeKind, Shapes, Site, Slot, Target, UnitIndex, Unknown,
+    Cut, Flattened, Folds, Frontier, Giver, Lands, LexicalLevel, LoadFacts, Position, Resolved,
+    Root, Seam, SeamKind, Segment, ShapeKind, Shapes, Site, Slot, Target, UnitIndex, Unknown,
 };
 
 /// The folds of every body `load` holds records for, by segment, laid through `lay`.
@@ -498,7 +498,7 @@ fn summarize<'x>(
 fn compose_code(
     shapes: &Shapes<'_>,
     reading: Segment,
-    level: usize,
+    level: LexicalLevel,
     contract: &mut BumpVec<'_, BumpVec<'_, bool>>,
 ) {
     let mut at = reading;
@@ -549,7 +549,7 @@ fn capture_binder(
 fn compose(
     shapes: &Shapes<'_>,
     reading: Segment,
-    level: usize,
+    level: LexicalLevel,
     contract: &mut BumpVec<'_, BumpVec<'_, bool>>,
 ) {
     let mut at = reading;

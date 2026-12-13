@@ -66,7 +66,7 @@ use crate::elaborate::judge::{self, NoMarks};
 use crate::memory::{BumpVec, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::Built as Building;
-use crate::scope::{Address, ArmNode, IMPLICIT, Part};
+use crate::scope::{Address, ArmNode, BornAt, CalleeBody, IMPLICIT, LexicalLevel, Part, Summary};
 use crate::scope::{
     Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource, Coordinate,
     Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding, Passing, Point,
@@ -82,16 +82,52 @@ use super::super::evaluate::{Form, Wanted, of_node, of_part, slots};
 use super::super::graph::trees::{
     self as graph, Apply, Fit, Note, TreeFacts, named_type, type_tree,
 };
-use super::{Landing, Pass, address};
+use super::indices::{CapturesAddress, ChainLevel, ShapeAddress};
+use super::{Landing, Pass};
 use crate::knot::module::view::Ascription;
 use crate::knot::module::view::Exposure;
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
 
+/// What a call candidate at a coordinate calls ([`Pass::selected_body`]).
+enum Selected<'graph, 'o> {
+    Builtin,
+    Body {
+        callee: &'graph BodyShape<'graph>,
+        names: &'o [BinderSymbol],
+        quantifier_map: ShapeGroupMap<'o>,
+        closed: bool,
+    },
+    Unresolved,
+}
+
+impl<'graph, 'o> Selected<'graph, 'o> {
+    /// The callable body it calls, beside its parameter names, its `FOR ALL` names and whether its
+    /// registered type is closed; `None` for a builtin or an unresolved candidate.
+    fn body(
+        self,
+    ) -> Option<(
+        &'graph BodyShape<'graph>,
+        &'o [BinderSymbol],
+        ShapeGroupMap<'o>,
+        bool,
+    )> {
+        match self {
+            Selected::Body {
+                callee,
+                names,
+                quantifier_map,
+                closed,
+            } => Some((callee, names, quantifier_map, closed)),
+            Selected::Builtin | Selected::Unresolved => None,
+        }
+    }
+}
+
 /// Where a tree is read: a shape on the chain, or a `MODULE` body read through its tree.
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'o, 'graph> {
-    Chain(usize),
+    Chain(ChainLevel),
     Body {
         shape: &'graph BodyShape<'graph>,
         captures: &'o [(u32, Tree<'o>)],
@@ -118,7 +154,12 @@ impl Shaped {
 
 /// What a `:|`'s fit solved over its underlying, where the load knows it, beside the type its
 /// source carries, the member it shows that its source hides, and the unit that read them.
-pub(super) type Fitted = (Option<KType>, Option<KType>, Option<Revealed>, super::Tag);
+pub(super) type Fitted = (
+    Option<KType>,
+    Option<KType>,
+    Option<Revealed>,
+    super::RanUnit,
+);
 
 /// A binder's tree as [`binder_tree`](Pass::binder_tree) builds it: settled, or a fallback the
 /// walk's progress could still sharpen, which each return names.
@@ -178,7 +219,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// A chain level whose chain `scope` reads its paths in.
-    fn scope_level(&self, scope: Scope<'o, 'graph>) -> usize {
+    fn scope_level(&self, scope: Scope<'o, 'graph>) -> ChainLevel {
         match scope {
             Scope::Chain(level) => level,
             Scope::Body { shape, .. } => self.body_level(shape),
@@ -188,11 +229,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// A chain level whose chain the body `shape` reads its paths in: its own chain's root where
     /// that chain is being typed — the program's always is; a quote's code's while a tree read
     /// inside it names a body the code captured — else the chain being typed.
-    pub(super) fn body_level(&self, shape: &BodyShape<'graph>) -> usize {
+    pub(super) fn body_level(&self, shape: &BodyShape<'graph>) -> ChainLevel {
         let root = self.shape_at(self.shapes.chain_root(shape.segment()));
-        (self.chain.iter())
-            .rposition(|level| level.roots_chain && std::ptr::eq(level.shape, root))
-            .unwrap_or(self.chain.len() - 1)
+        (self.chain)
+            .position_from_innermost(|level| level.roots_chain && std::ptr::eq(level.shape, root))
+            .unwrap_or(self.chain.innermost())
     }
 
     /// The callable cell of the body `body`, read through its own chain's path resolutions.
@@ -203,14 +244,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The tree of `part`, read in the shape at chain level `level`.
     pub(super) fn tree(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Read<'o, Tree<'o>> {
         self.tree_in(Scope::Chain(level), part, None)
     }
 
     /// The summary of the callable body at chain level `level`: the tree of its last statement.
-    pub(super) fn summarize(&mut self, level: usize) -> Read<'o, Option<Tree<'o>>> {
+    pub(super) fn summarize(&mut self, level: ChainLevel) -> Read<'o, Option<Tree<'o>>> {
         let shape = self.chain[level].shape;
         let Some(last) = shape.body().len().checked_sub(1) else {
             return Ok(None);
@@ -254,7 +295,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Read<'o, Tree<'o>> {
         let shape = self.scope_shape(scope);
         if let Scope::Chain(_) = scope
-            && let Some((tree, tag)) = self.trees.get(&(address(shape), written)).copied()
+            && let Some((tree, tag)) = self.trees.get(&(ShapeAddress::of(shape), written)).copied()
         {
             self.gather(tag);
             return Ok(tree);
@@ -272,7 +313,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         if let Scope::Chain(_) = scope {
             let tag = self.innermost();
-            self.trees.insert((address(shape), written), (tree, tag));
+            self.trees
+                .insert((ShapeAddress::of(shape), written), (tree, tag));
         }
         Ok(tree)
     }
@@ -398,7 +440,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     hops: 0,
                     target: Target::Capture(capture),
                 } => match shape.top_capture(capture) {
-                    Some(top) => self.slot_tree(Scope::Chain(0), top, site)?,
+                    Some(top) => self.slot_tree(Scope::Chain(ChainLevel::ROOT), top, site)?,
                     None => (captures.iter())
                         .find(|(at, _)| *at as usize == capture.index())
                         .map_or(unnamed, |(_, tree)| *tree),
@@ -418,11 +460,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         slot: Slot,
         site: Site,
     ) -> Read<'o, Tree<'o>> {
-        let key = (address(self.scope_shape(scope)), slot);
+        let key = (ShapeAddress::of(self.scope_shape(scope)), slot);
         // A body read through its tree is read under the tree's captures, by their address.
         let under = match scope {
             Scope::Chain(_) => None,
-            Scope::Body { captures, .. } => Some(captures.as_ptr().addr()),
+            Scope::Body { captures, .. } => Some(CapturesAddress::of(captures)),
         };
         if let Some((tree, tag)) = self.binders.get(&(key.0, slot, under)).copied() {
             self.gather(tag);
@@ -485,7 +527,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 return Some((own, true));
             }
         }
-        Some((self.types.lexical(level, name, KType::ANY), settled))
+        Some((
+            self.types.lexical(level.node_level(), name, KType::ANY),
+            settled,
+        ))
     }
 
     /// [`slot_tree`](Self::slot_tree) unmemoized.
@@ -588,7 +633,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         else {
             return Ok(None);
         };
-        let Some(outer) = level.checked_sub(1) else {
+        let Some(outer) = level.outer() else {
             return Ok(None);
         };
         let super::Entering::Surfaced(_, _, operand) = self.entering_of(outer, shape) else {
@@ -618,7 +663,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if shape.arm().is_none() || shape.slot_name(slot) != it {
             return Ok(None);
         }
-        let Some(outer) = level.checked_sub(1) else {
+        let Some(outer) = level.outer() else {
             return Ok(None);
         };
         let parent = self
@@ -654,7 +699,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// field's tree beside its own type, in symbol order.
     fn record_building(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         fields: &'graph [(BinderSymbol, ExpressionPart<'graph>)],
         site: Site,
     ) -> Read<'o, Tree<'o>> {
@@ -674,7 +719,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// tagged value, over its payload's tree. `None` for any other application.
     fn construction_building(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         site: Site,
     ) -> Read<'o, Option<Tree<'o>>> {
@@ -701,14 +746,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The type the walk typed `part` of the shape at `level` at, where it is one point, closed or
     /// written over names.
-    fn point_of(&self, level: usize, part: &'graph ExpressionPart<'graph>) -> Option<Parametric> {
+    fn point_of(
+        &self,
+        level: ChainLevel,
+        part: &'graph ExpressionPart<'graph>,
+    ) -> Option<Parametric> {
         let typed = self.part_type(level, self.site(level, part))?;
-        judge::exact(self, self.types, self.scratch, typed).then_some(typed.upper)
+        judge::judged_point(self, self.types, self.scratch, typed).then_some(typed.upper)
     }
 
     /// The tree of the part held in place at `site` of the shape at `level`: its own, built as a
     /// `LET` binder's right-hand side is, with a leaf on its held binder where it falls back.
-    pub(super) fn held_tree(&mut self, level: usize, site: Site) -> Read<'o, Tree<'o>> {
+    pub(super) fn held_tree(&mut self, level: ChainLevel, site: Site) -> Read<'o, Tree<'o>> {
         let shape = self.chain[level].shape;
         let node = &shape.body()[self.statement_holding(level, site)];
         let part = part_of(shape, node, site).expect("a part held in place lies in its statement");
@@ -769,7 +818,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     // A body with no statement reads nothing, so captures nothing.
                     let captures = match shape.body().first() {
                         Some(first) => self.builder_captures(
-                            Scope::Chain(level - 1),
+                            Scope::Chain(
+                                level
+                                    .outer()
+                                    .expect("a body with captures is nested in a shape"),
+                            ),
                             shape,
                             shape.site_of_node(first),
                         )?,
@@ -857,7 +910,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             if !self.typed_on_demand(body)? {
                 return Ok(None);
             }
-            let Some(instance) = self.born_at(body, keeps_scheme) else {
+            let Some(born) = self.born_at(body, keeps_scheme) else {
                 return Ok(None);
             };
             let mut captures = BumpVec::with_capacity_in(self.capture_count(body), self.scratch);
@@ -879,7 +932,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
             members.push(KnotNode {
                 body: body.segment(),
-                instance,
+                born,
                 captures: collect(self.lay, captures.iter().copied()),
             });
         }
@@ -892,23 +945,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The solution the closure `body` is born at: its born instance where the load fixed one,
-    /// closed or written over names, and nothing where it is born unquantified or, its binder
-    /// keeping its scheme, quantified. `None` where the load cannot say.
-    fn born_at(
-        &self,
-        body: &'graph BodyShape<'graph>,
-        keeps_scheme: bool,
-    ) -> Option<&'o [Parametric]> {
+    /// closed or written over names; unquantified; or, its binder keeping its scheme, quantified
+    /// at none. `None` where the load cannot say.
+    fn born_at(&self, body: &'graph BodyShape<'graph>, keeps_scheme: bool) -> Option<BornAt<'o>> {
         match self.born_instance(body) {
-            Some(StaticInstance::Closed { solution, .. }) => Some(collect(
+            Some(StaticInstance::Closed { solution, .. }) => Some(BornAt::Solution(collect(
                 self.lay,
                 solution.iter().map(|solved| Parametric::from(*solved)),
-            )),
-            Some(StaticInstance::Rigid { solution, .. }) => Some(solution),
+            ))),
+            Some(StaticInstance::Rigid { solution, .. }) => Some(BornAt::Solution(solution)),
             None => match self.callable_of(body) {
-                Static::Closed(callable) if callable.ktype.as_type().is_some() => Some(&[]),
-                Static::Rigid { value, .. } if value.ktype.as_type().is_some() => Some(&[]),
-                Static::Closed(_) | Static::Rigid { .. } if keeps_scheme => Some(&[]),
+                Static::Closed(callable) if callable.ktype.as_type().is_some() => {
+                    Some(BornAt::Unquantified)
+                }
+                Static::Rigid { value, .. } if value.ktype.as_type().is_some() => {
+                    Some(BornAt::Unquantified)
+                }
+                Static::Closed(_) | Static::Rigid { .. } if keeps_scheme => Some(BornAt::Scheme),
                 // A scheme born with no instance is not typed yet, or never typed.
                 _ => None,
             },
@@ -922,7 +975,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// selection never unfolds it, so the tree is one at load and under every binding.
     fn keyworded(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         named: Option<BinderAt>,
     ) -> Read<'o, Option<Tree<'o>>> {
@@ -972,7 +1025,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// an argument no evaluated part.
     fn call_leaf(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         selection: &'o Selection<'o>,
         named: Option<BinderAt>,
@@ -988,14 +1041,26 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let Candidate::One(coordinate) = candidate else {
                 return Ok(None);
             };
-            let Some((callee, names, quantifier_map, _)) = self.selected_body(level, *coordinate)
-            else {
-                callees.push(Callee {
-                    body: None,
-                    parameters: &[],
-                    quantified: false,
-                });
-                continue;
+            let unbodied = |body| Callee {
+                body,
+                parameters: &[],
+                quantified: false,
+            };
+            let (callee, names, quantifier_map) = match self.selected_body(level, *coordinate) {
+                Selected::Body {
+                    callee,
+                    names,
+                    quantifier_map,
+                    ..
+                } => (callee, names, quantifier_map),
+                Selected::Builtin => {
+                    callees.push(unbodied(CalleeBody::Builtin));
+                    continue;
+                }
+                Selected::Unresolved => {
+                    callees.push(unbodied(CalleeBody::Unresolved));
+                    continue;
+                }
             };
             let mut parameters = BumpVec::with_capacity_in(wanted.len(), self.scratch);
             for position in 0..wanted.len() {
@@ -1006,7 +1071,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 parameters.push(parameter);
             }
             callees.push(Callee {
-                body: Some(callee.segment()),
+                body: CalleeBody::Body(callee.segment()),
                 parameters: collect(self.lay, parameters.iter().copied()),
                 quantified: !quantifier_map.is_empty(),
             });
@@ -1046,7 +1111,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     #[allow(clippy::type_complexity)]
     fn selected_callee(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         coordinate: Coordinate,
         site: Site,
     ) -> Option<(
@@ -1054,7 +1119,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         &'o [BinderSymbol],
         Option<BumpVec<'p, (Slot, Parametric)>>,
     )> {
-        let (callee, names, quantifier_map, _) = self.selected_body(level, coordinate)?;
+        let (callee, names, quantifier_map, _) = self.selected_body(level, coordinate).body()?;
         let mut solution = BumpVec::new_in(self.scratch);
         if quantifier_map.is_empty() {
             return Some((callee, names, Some(solution)));
@@ -1074,43 +1139,41 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Some((callee, names, Some(solution)))
     }
 
-    /// The callable body a use in the shape at `level` that selected `coordinate` calls: a
-    /// registration's the chain declares, uncrossed, beside its parameter names in slot order, its
-    /// `FOR ALL` names and whether its registered type is closed. `None` where it calls none, or
-    /// its registered type is unknown or its parameters unnamed.
-    #[allow(clippy::type_complexity)]
-    fn selected_body(
-        &mut self,
-        level: usize,
-        coordinate: Coordinate,
-    ) -> Option<(
-        &'graph BodyShape<'graph>,
-        &'o [BinderSymbol],
-        ShapeGroupMap<'o>,
-        bool,
-    )> {
+    /// What a use in the shape at `level` that selected `coordinate` calls: a builtin; a
+    /// registration's callable body the chain declares, uncrossed, beside its parameter names in
+    /// slot order, its `FOR ALL` names and whether its registered type is closed; or unresolved,
+    /// where the landing is open or crossed, or the registered type unknown or its parameters
+    /// unnamed.
+    fn selected_body(&mut self, level: ChainLevel, coordinate: Coordinate) -> Selected<'graph, 'o> {
         let followed = self.follow(level, coordinate);
-        let Landing::Slot { level: home, slot } = followed.landing else {
-            return None;
+        let (home, slot) = match followed.landing {
+            Landing::Builtin(_) => return Selected::Builtin,
+            Landing::Slot { level, slot } => (level, slot),
+            Landing::Open { .. } => return Selected::Unresolved,
         };
         let declaring = self.chain[home].shape;
         let (Some(callee), Some(_)) = (declaring.births(slot), declaring.registration(slot)) else {
-            return None;
+            return Selected::Unresolved;
         };
         if followed.crossed || callee.kind() != ShapeKind::Callable {
-            return None;
+            return Selected::Unresolved;
         }
         let (parameters, quantifier_map, closed) = match self
             .resolved_registered(self.registered_cell(declaring, slot))
         {
             Static::Closed(registered) => (registered.parameters, registered.quantifier_map, true),
             Static::Rigid { value, .. } => (value.parameters, value.quantifier_map, false),
-            Static::Unknown => return None,
+            Static::Unknown => return Selected::Unresolved,
         };
         let ParameterBinding::Named(names) = parameters else {
-            return None;
+            return Selected::Unresolved;
         };
-        Some((callee, names, quantifier_map, closed))
+        Selected::Body {
+            callee,
+            names,
+            quantifier_map,
+            closed,
+        }
     }
 
     /// What the keyworded use `node` of the shape at `level` passes at the slots of the callable
@@ -1122,14 +1185,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// trace follows at is left out. `None` where it calls no such body.
     pub(super) fn passing(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         coordinate: Coordinate,
         site: Site,
         solved: &dyn Fn(usize) -> Solved,
     ) -> Option<(Segment, BumpVec<'p, (Slot, Passing<'o>)>)> {
         // Content is passed only where the registration is closed.
-        let Some((callee, names, quantifier_map, true)) = self.selected_body(level, coordinate)
+        let Some((callee, names, quantifier_map, true)) =
+            self.selected_body(level, coordinate).body()
         else {
             return None;
         };
@@ -1198,7 +1262,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// parameter's module names only where the name is bound to a module's type.
     fn solved_argument(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
         solved: Solved,
         site: Site,
@@ -1214,8 +1278,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     return None;
                 }
                 let tree = self.part_tree(level, part).ok()?;
+                // A rigid point the interval is not spelled as gives no tree (widens).
                 if let Solved::Rigid(point) = solved
-                    && (typed.lower != point || typed.upper != point)
+                    && judge::spelled_point(typed) != Some(point)
                     && !self.passed_at_own_name(level, tree, point)
                 {
                     return None;
@@ -1233,7 +1298,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// ([`fixed_point`](Self::fixed_point)), and only the content the trace follows.
     pub(super) fn trace(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         coordinate: Coordinate,
         site: Site,
@@ -1284,7 +1349,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// solves and binds only once retyped. Kept at the head's site, where the text lists the call.
     pub(super) fn trace_by_name(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         intervals: Option<&[Interval]>,
     ) {
@@ -1324,12 +1389,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 let Some((slot, _)) = callee.slot(BinderSymbol::Type(name)) else {
                     continue;
                 };
-                let point = match member.instance.get(index) {
-                    Some(point) => Some(*point),
+                let point = match member.born.point(index) {
+                    Some(point) => Some(point),
                     None if headed => None,
                     None => (intervals.and_then(|intervals| intervals.get(index)))
                         .filter(|interval| {
-                            judge::exact(&NoMarks, self.types, self.scratch, **interval)
+                            judge::judged_point(&NoMarks, self.types, self.scratch, **interval)
                         })
                         .map(|interval| interval.upper),
                 };
@@ -1409,7 +1474,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// What a `FOR ALL` name solved to `point`, in a use in the shape at `level`, passes: its
     /// closed point, or the `FOR ALL` name of the callable owning the shape that `point` is
     /// exactly, passed on. `None` for any other point.
-    fn fixed_point(&self, level: usize, point: Parametric) -> Option<Fixed> {
+    fn fixed_point(&self, level: ChainLevel, point: Parametric) -> Option<Fixed> {
         if let Some(closed) = judge::static_of(self.types, point) {
             return Some(Fixed::Type(closed));
         }
@@ -1423,7 +1488,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if owner.kind() != ShapeKind::Callable {
             return None;
         }
-        let Some(Target::Local(slot)) = self.shapes.home(owner.segment(), variable) else {
+        let Some(Target::Local(slot)) = self
+            .shapes
+            .home(owner.segment(), LexicalLevel::of_node(variable))
+        else {
             return None;
         };
         let typed = matches!(owner.slot_name(slot), BinderSymbol::Type(_));
@@ -1438,7 +1506,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// closed.
     fn fixed_argument(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
         declared: Option<KType>,
         site: Site,
@@ -1474,7 +1542,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// own declared type is left bare: a retype to the type it is already retyped to is none.
     fn passed_tree(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
         declared: KType,
         site: Site,
@@ -1494,7 +1562,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// reads as its `LET` spelling does.
     fn part_tree(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Read<'o, Tree<'o>> {
         let at = self.chain[level].shape.site(part);
@@ -1513,7 +1581,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Whether `tree`, read in the shape at `level`, is a bare leaf on a parameter of the callable
     /// owning the shape typed at the bare `FOR ALL` name `point` is: a frame retyping it to `point`
     /// retypes it to the type its own frame retyped it to.
-    fn passed_at_own_name(&self, level: usize, tree: Tree<'o>, point: Parametric) -> bool {
+    fn passed_at_own_name(&self, level: ChainLevel, tree: Tree<'o>, point: Parametric) -> bool {
         let Some(Fixed::Passed(name_slot)) = self.fixed_point(level, point) else {
             return false;
         };
@@ -1580,7 +1648,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// names: `None` for any other part.
     pub(super) fn type_value(
         &self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<StaticType<'o>> {
         let shape = self.chain[level].shape;
@@ -1598,7 +1666,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// literal: `None` where it does not unfold.
     fn by_name(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
     ) -> Read<'o, Option<Tree<'o>>> {
         let [head, argument] = node.parts else {
@@ -1643,10 +1711,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         // The shape `body` is nested in is on the chain, since a read reaches only definitions in
         // scope; the chain above it is set aside while the body is walked.
-        let Some(parent) = (0..self.chain.len()).rev().find(|level| {
-            (self.chain[*level].shape.nested_shapes().iter())
-                .any(|(_, nested)| std::ptr::eq(*nested, body))
-        }) else {
+        let Some(parent) = (self.chain.levels().rev())
+            .find(|(_, level)| {
+                (level.shape.nested_shapes().iter()).any(|(_, nested)| std::ptr::eq(*nested, body))
+            })
+            .map(|(level, _)| level)
+        else {
             return Ok(false);
         };
         let shape = self.chain[parent].shape;
@@ -1661,8 +1731,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if fellow {
             return Ok(false);
         }
-        let mut stash = BumpVec::with_capacity_in(self.chain.len() - parent - 1, self.scratch);
-        stash.extend(self.chain.drain(parent + 1..));
+        let stash = self.chain.split_off_above(parent);
         let walked = self.body(Some(parent), body);
         self.chain.extend(stash);
         walked?;
@@ -1734,7 +1803,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
         if self.unfilled || !self.kept_call(callee)? {
             return Ok(None);
         }
-        Ok(self.summary_of(callee).flatten())
+        Ok(self.summary_of(callee).and_then(Summary::last))
     }
 
     fn held(&self, _: Segment, _: Identity) -> Option<Tree<'o>> {

@@ -96,6 +96,23 @@ pub enum Origin<'graph> {
     Run(KExpression<'graph>),
 }
 
+/// A lexical variable's level along the lexical chain of bodies that declares it, as a type node
+/// numbers it. Not a position on a walk's chain.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct LexicalLevel(usize);
+
+impl LexicalLevel {
+    /// The level a lattice node spells.
+    pub fn of_node(level: usize) -> Self {
+        LexicalLevel(level)
+    }
+
+    /// The level to spell in a lattice node.
+    pub fn node_level(self) -> usize {
+        self.0
+    }
+}
+
 /// The levels one shape numbers along its chain.
 #[derive(Clone, Copy)]
 struct Levels<'graph> {
@@ -103,24 +120,24 @@ struct Levels<'graph> {
     /// it: its own `FOR ALL` names in written order, its other type names in slot order, then its
     /// captures naming a type that no body around it binds — every one at a chain root, and at a
     /// quote's code each one its `EVAL` or its entry binds.
-    homes: &'graph [(usize, Target)],
+    homes: &'graph [(LexicalLevel, Target)],
     /// [`homes`](Self::homes) by where the activation holds each name, sorted.
-    levels_by_home: &'graph [(Target, usize)],
+    levels_by_home: &'graph [(Target, LexicalLevel)],
     /// The level of each of [`BodyShape::spelled`]'s paths, parallel to it: `None` for one that
     /// names no identity.
     paths: &'graph [Option<usize>],
     /// A callable's, a `MODULE` body's or a written quote's code's closure layout past its builder
     /// captures: each run-bound type name of the bodies around it on its chain that is bound when
     /// its birth runs, by level, beside where the birth reads it in the activation around it.
-    layout: &'graph [(usize, Coordinate)],
+    layout: &'graph [(LexicalLevel, Coordinate)],
 }
 
 impl Levels<'_> {
     /// Where the activation holds the name at `level`, where the shape declares it: its homes'
     /// levels run on from the first.
-    fn home(&self, level: usize) -> Option<Target> {
+    fn home(&self, level: LexicalLevel) -> Option<Target> {
         let (base, _) = self.homes.first()?;
-        let (_, home) = self.homes.get(level.checked_sub(*base)?)?;
+        let (_, home) = self.homes.get(level.0.checked_sub(base.0)?)?;
         Some(*home)
     }
 }
@@ -403,18 +420,18 @@ impl Shapes<'_> {
 
 impl Shapes<'_> {
     /// Each run-bound type name `segment` declares, by level, beside where its activation holds it.
-    pub fn homes(&self, segment: Segment) -> &[(usize, Target)] {
+    pub fn homes(&self, segment: Segment) -> &[(LexicalLevel, Target)] {
         self.levels[segment.index() as usize].homes
     }
 
     /// Where `segment`'s activation holds the run-bound type name at `level`, where it declares it.
-    pub fn home(&self, segment: Segment, level: usize) -> Option<Target> {
+    pub fn home(&self, segment: Segment, level: LexicalLevel) -> Option<Target> {
         self.levels[segment.index() as usize].home(level)
     }
 
     /// The unknown the run-bound type name at `level` is, read from `segment`: the first body
     /// outward from it that homes the level.
-    pub fn unknown_of_level(&self, mut segment: Segment, level: usize) -> Option<Unknown> {
+    pub fn unknown_of_level(&self, mut segment: Segment, level: LexicalLevel) -> Option<Unknown> {
         loop {
             if let Some(target) = self.home(segment, level) {
                 return Some(Unknown {
@@ -432,7 +449,7 @@ impl Shapes<'_> {
     /// Whether the run-bound type name at `level`, read from `segment`, is a type binder the first
     /// body outward holding it in a slot of its own declares: a declaration the load left unknown,
     /// which no bound describes, rather than a `FOR ALL` name or a type parameter.
-    pub fn declares_type(&self, mut segment: Segment, level: usize) -> bool {
+    pub fn declares_type(&self, mut segment: Segment, level: LexicalLevel) -> bool {
         loop {
             match self.home(segment, level) {
                 Some(Target::Local(slot)) => {
@@ -449,7 +466,7 @@ impl Shapes<'_> {
     /// The bound the run-bound type name at `level`, read from `segment`, was written with: the
     /// first body outward that declares it in a slot of its own, its callable's `FOR ALL` group
     /// entry. `None` for a name written with no bound, and for one no callable's group declares.
-    pub fn written_bound(&self, mut segment: Segment, level: usize) -> Option<AsWritten> {
+    pub fn written_bound(&self, mut segment: Segment, level: LexicalLevel) -> Option<AsWritten> {
         let declared = loop {
             match self.home(segment, level) {
                 Some(Target::Local(slot)) => break (self.shape_at(segment), slot),
@@ -478,7 +495,7 @@ impl Shapes<'_> {
     }
 
     /// The level of the run-bound type name `address` of `segment`; `None` for any other address.
-    pub fn level(&self, segment: Segment, address: Address) -> Option<usize> {
+    pub fn level(&self, segment: Segment, address: Address) -> Option<LexicalLevel> {
         let target = match address {
             Address::Slot(slot) => Target::Local(slot),
             Address::Capture(capture) => Target::Capture(capture),
@@ -576,7 +593,9 @@ fn number_names<'graph>(
         }
     }
     let next = base + homes.len();
-    let laid = writer.fill(homes.len(), |index| (base + index, homes[index]));
+    let laid = writer.fill(homes.len(), |index| {
+        (LexicalLevel(base + index), homes[index])
+    });
     let mut by_home = BumpVec::with_capacity_in(homes.len(), scratch);
     by_home.extend(laid.iter().map(|(level, home)| (*home, *level)));
     by_home.sort_unstable();
@@ -607,14 +626,14 @@ impl Shapes<'_> {
     /// The closure layout of `segment` past its builder captures, a callable's, a `MODULE` body's or
     /// a written quote's code's: entry `i` is closure slot `captures().len() + i`. Empty for any
     /// other kind, and for composed code, which roots a chain of its own.
-    pub fn layout(&self, segment: Segment) -> &[(usize, Coordinate)] {
+    pub fn layout(&self, segment: Segment) -> &[(LexicalLevel, Coordinate)] {
         self.levels[segment.index() as usize].layout
     }
 
     /// Where an activation of `segment` reads the run-bound type name at `level`: its own slot or
     /// capture, a hop per block around it, or a slot of its closure's layout. `None` past the chain
     /// root, and for a level no body around it binds when it runs.
-    pub fn coordinate_of(&self, segment: Segment, level: usize) -> Option<Coordinate> {
+    pub fn coordinate_of(&self, segment: Segment, level: LexicalLevel) -> Option<Coordinate> {
         let table = Table {
             bodies: self.bodies,
             parents: self.parents,
@@ -647,7 +666,7 @@ impl<'graph> Table<'_, 'graph> {
         writer: Writer<'graph, '_>,
         scratch: BumpAllocator<'_>,
         segment: Segment,
-    ) -> &'graph [(usize, Coordinate)] {
+    ) -> &'graph [(LexicalLevel, Coordinate)] {
         let mut entries = BumpVec::new_in(scratch);
         let (mut holder, mut statement) = self.parent(segment).expect("a nested body has a parent");
         let reader = holder;
@@ -675,7 +694,7 @@ impl<'graph> Table<'_, 'graph> {
         collect(writer, entries.iter().copied())
     }
 
-    fn coordinate_of(&self, segment: Segment, level: usize) -> Option<Coordinate> {
+    fn coordinate_of(&self, segment: Segment, level: LexicalLevel) -> Option<Coordinate> {
         let mut at = segment;
         let mut hops = 0;
         loop {

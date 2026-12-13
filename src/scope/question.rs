@@ -680,6 +680,7 @@ impl<'x> Levels<'x> {
             let Some(level) = shapes.level(unknown.segment, unknown.at) else {
                 continue;
             };
+            let level = level.node_level();
             if dense.len() <= level {
                 dense.resize(level + 1, None);
             }

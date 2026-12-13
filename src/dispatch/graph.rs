@@ -58,7 +58,7 @@ use crate::memory::{BumpAllocator, BumpVec, resident};
 use crate::scope::{
     Answer, Bare, Binds, CloseLaying, Closed, Closer, DerivedName, DerivedTerm, LoadFacts,
     NameAddress, Payload, Question, Resolved, Segment, ShapeError, SiteAnswer, Spellings, Unknown,
-    answer, free_variables, rebound, rigid_answer,
+    answer, free_variables, rebound, rigid_answer, spelled_point,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -703,11 +703,12 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
                     DeclaredType::Type(ty) => self.types.concrete(ty),
                     DeclaredType::Scheme(_) => None,
                 };
+                // Ends not spelled as one fix nothing (widens).
                 match (closed(lower), closed(upper)) {
                     (Some(lower), Some(upper)) => {
-                        (lower == upper).then_some(Content::Carried(upper))
+                        spelled_point(Interval { lower, upper }).map(Content::Carried)
                     }
-                    _ => (lower == upper).then_some(Content::Type(upper)),
+                    _ => spelled_point(Interval { lower, upper }).map(Content::Type),
                 }
             }
             GraphTerm::Tree {
@@ -1199,7 +1200,7 @@ fn with_writes<'graph: 'g, 'g, R>(
         match bound {
             crate::scope::Bound::Type(closed) => {
                 let level = shapes.level(unknown.segment, unknown.at);
-                let variable = level.map(NameVariable::Level);
+                let variable = level.map(|level| NameVariable::Level(level.node_level()));
                 named.push(name(
                     variable,
                     Content::Type(DeclaredType::Type(closed.into())),

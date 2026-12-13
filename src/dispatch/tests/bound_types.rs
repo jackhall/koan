@@ -485,7 +485,7 @@ const SIGNS: &str = "#(SUBJECT y :Item) -> Number = #(\n  \
 fn signatures(door: &Door<'_, '_>) -> Vec<String> {
     let mut laid: Vec<String> = (door.load().own_units())
         .flat_map(|(_, (unit, _))| unit.typed.iter().filter_map(|(_, typed)| typed.signature))
-        .map(|signature| display_name(signature, door.types, door.symbols()).to_string())
+        .map(|signature| display_name(signature.named(), door.types, door.symbols()).to_string())
         .collect();
     laid.sort();
     laid.dedup();

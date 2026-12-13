@@ -4,7 +4,9 @@
 use crate::memory::{Bump, BumpVec, Lays, program_storage};
 use crate::type_lattice::KType;
 
-use super::super::{Address, Binding, Bound, Cut, Frontier, Noted, Segment, Slot, Unknown};
+use super::super::{
+    Address, Binding, BodySignature, Bound, Cut, Frontier, Noted, Segment, Slot, Unknown,
+};
 
 // `scope` holds no heap outside its tests, so the flattening every test reads lives here.
 impl<'a> Frontier<'a> {
@@ -178,4 +180,27 @@ fn a_binding_wakes_exactly_the_frontiers_naming_what_it_binds() {
     assert!(binding.bound(unknown(1, 3)).is_none());
     assert!(!binding.extends(apart));
     assert!(binding.extends(Binding::EMPTY));
+}
+
+/// A body's signature says its case by construction: a closed `Never` alone is untied, any other
+/// closed type is what every run ties, and a type the reader cannot close stays written over names.
+#[test]
+fn a_body_signature_reads_never_alone_as_untied() {
+    let closed = |ty| {
+        Some(ty)
+            .filter(|ty| *ty != KType::ANY.into())
+            .map(|_| KType::NUMBER)
+    };
+    assert_eq!(
+        BodySignature::of(KType::NEVER.into(), |_| Some(KType::NEVER)),
+        BodySignature::Untied
+    );
+    assert_eq!(
+        BodySignature::of(KType::NUMBER.into(), closed),
+        BodySignature::Closed(KType::NUMBER)
+    );
+    let open = KType::ANY.into();
+    assert_eq!(BodySignature::of(open, closed), BodySignature::Named(open));
+    assert_eq!(BodySignature::Untied.closed(), None);
+    assert_eq!(BodySignature::Untied.named(), KType::NEVER.into());
 }

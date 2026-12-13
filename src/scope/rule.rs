@@ -32,6 +32,7 @@ use super::heads::{
     pin_outside_bound, pinned, shown_view, signature_lacks, signature_value, signature_value_below,
     variants,
 };
+use super::rigid::spelled_point;
 use super::typed::rebuilt_scheme;
 
 #[cfg(test)]
@@ -533,9 +534,10 @@ impl Rule {
                 Some(*b)
             }
             // A retype that is a point over names is one at every binding: its head decides it.
+            // Spelled otherwise, it is left to the binding (widens).
             (Rule::Retyped, [DeclaredType::Type(declared)]) => {
                 let retyped = retyped_to(types, scratch, *declared);
-                (retyped == Interval::point(*declared)).then_some(*declared)
+                (spelled_point(retyped) == Some(*declared)).then_some(*declared)
             }
             _ => None,
         };
@@ -971,7 +973,8 @@ fn fill_closed<'x>(
     operands: &[DeclaredType<KType>],
     filled: usize,
 ) -> Option<&'x [KType]> {
-    if pairs(operands).all(|(lower, upper)| lower == upper) {
+    // A pair not spelled as one point leaves the fill to its ends (widens).
+    if pairs(operands).all(|(lower, upper)| spelled_point(Interval { lower, upper }).is_some()) {
         let points = pairs(operands).take(filled).map(|(_, upper)| upper);
         let fill = filled_union(types, scratch, points);
         return Some(scratch.alloc_slice_copy(&[fill, fill]));
@@ -1013,11 +1016,10 @@ fn fill_spelled<'x>(
         types.union_of(scratch, &lowers),
         types.union_of(scratch, &uppers),
     );
+    // Two closed ends not spelled as one widen the lower end to none.
     let inexact = pairs(operands).any(|(lower, upper)| {
-        let closed = |ty| types.concrete(ty);
-        closed(lower)
-            .zip(closed(upper))
-            .is_some_and(|(a, b)| a != b)
+        let closed = |ty| types.concrete(ty).is_some();
+        closed(lower) && closed(upper) && spelled_point(Interval { lower, upper }).is_none()
     });
     let spelled = match (plain, inexact) {
         (true, _) => [Some(lower), Some(upper)],

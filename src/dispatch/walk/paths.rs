@@ -63,9 +63,11 @@ use crate::type_lattice::{
 
 use super::super::graph::classes::{ClassFacts, ClassOf, Classes};
 use super::super::graph::trees::leaves_unpinned;
+use super::indices::ChainLevel;
+use super::indices::Tag;
 use super::reads::Part;
 use super::trees::Scope;
-use super::{Bound, Pass, Tag, under, unknown};
+use super::{Bound, Pass, RanUnit, under, unknown};
 use crate::knot::module::view::Exposure;
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
@@ -93,7 +95,7 @@ struct Entry<'o> {
     /// Whether the entry's `through` is read: a spelled identity's is read off its root's declared
     /// type once the walk first needs it.
     through: bool,
-    resolution: Option<(Resolution<'o>, Tag)>,
+    resolution: Option<(Resolution<'o>, RanUnit)>,
     /// The signature the root holds at every run, written over names, where the path may read no
     /// type member off it: the load refuses the path where it is a signature, and lays a question a
     /// binding answers where it is a variable.
@@ -129,7 +131,7 @@ impl<'o> ChainPaths<'_, 'o, '_> {
     }
 
     /// The entry `name`, beside its resolution, where the walk holds it.
-    fn at(&self, name: PathName) -> Option<(PathEntry<'o>, Option<(Resolution<'o>, Tag)>)> {
+    fn at(&self, name: PathName) -> Option<(PathEntry<'o>, Option<(Resolution<'o>, RanUnit)>)> {
         let held = self.at_entry(name)?;
         Some((held.entry, held.resolution))
     }
@@ -176,7 +178,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         &self,
         root: Segment,
         name: PathName,
-    ) -> Option<(Resolution<'o>, Tag)> {
+    ) -> Option<(Resolution<'o>, RanUnit)> {
         let table = (self.paths.iter())
             .rev()
             .find(|table| table.root.segment() == root)?;
@@ -187,15 +189,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The chain level of the root of the chain `level` sits on.
-    pub(super) fn chain_root(&self, level: usize) -> usize {
-        (0..=level)
-            .rev()
+    pub(super) fn chain_root(&self, level: ChainLevel) -> ChainLevel {
+        level
+            .down_to_root()
             .find(|at| self.chain[*at].roots_chain)
             .expect("every chain has a root")
     }
 
     /// The index in `paths` of the table of the chain `level` sits on.
-    fn table(&self, level: usize) -> usize {
+    fn table(&self, level: ChainLevel) -> usize {
         let table = self.chain[level].paths;
         debug_assert!(
             table < self.paths.len(),
@@ -205,7 +207,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The segment of the body rooting the chain `level` sits on.
-    pub(super) fn chain_root_segment(&self, level: usize) -> Segment {
+    pub(super) fn chain_root_segment(&self, level: ChainLevel) -> Segment {
         self.paths[self.table(level)].root.segment()
     }
 
@@ -213,7 +215,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `through`: the one held already, or a new one, named by that content.
     fn path(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         root: Root,
         chain: &[ValueSymbol],
         label: TypeSymbol,
@@ -245,7 +247,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The entry the shape at `level` spells at `index` of [`BodyShape::spelled`], held from its
     /// first read on, its application read: `None` where the shape numbers it no level.
-    fn spelled_entry(&mut self, level: usize, index: usize) -> Option<PathEntry<'o>> {
+    fn spelled_entry(&mut self, level: ChainLevel, index: usize) -> Option<PathEntry<'o>> {
         let shape = self.chain[level].shape;
         let id = shape.spelled()[index].id?;
         let name = PathName::Spelled(self.shapes.path_level(shape.segment(), index).ok()?);
@@ -275,7 +277,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Read the application of the entry `name` of the chain `level` sits on, where it is a
     /// spelled identity's not read yet: its root's declared type, where it leaves the label an
     /// unpinned head parameter.
-    fn read_through_of(&mut self, level: usize, name: PathName) {
+    fn read_through_of(&mut self, level: ChainLevel, name: PathName) {
         let table = self.table(level);
         let Some(held) = self.paths[table].at_entry(name) else {
             return;
@@ -323,7 +325,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// unannotated binder is exactly, pinning every head parameter
     /// ([`at_its_paths`](Self::at_its_paths)), so a path written through it is one class with a
     /// member read through it.
-    fn declared_root(&self, level: usize, binder: Binder) -> Option<Parametric> {
+    fn declared_root(&self, level: ChainLevel, binder: Binder) -> Option<Parametric> {
         let shape = self.shape_at(binder.body);
         let slot = binder.slot()?;
         if shape.kind() == ShapeKind::Callable && shape.position_of(slot) == Position::PARAMETER {
@@ -342,10 +344,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The application the binder at `slot` of `body`, a shape on the chain of `level`, is
     /// exactly: a signature or an application of one pinning every head parameter. `None` for any
     /// other static type.
-    fn exact_root(&self, level: usize, body: Segment, slot: Slot) -> Option<Parametric> {
+    fn exact_root(&self, level: ChainLevel, body: Segment, slot: Slot) -> Option<Parametric> {
         let first = self.chain_root(level);
-        let home = (first..=level)
-            .rev()
+        let home = level
+            .down_to(first)
             .find(|at| self.chain[*at].shape.segment() == body)?;
         let Bound::Type(typed) = self.binder_fact(home, slot) else {
             return None;
@@ -354,13 +356,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             judge::node_unless_variable(self.types, typed.upper),
             Some(TypeNode::Signature { .. } | TypeNode::SignatureApply { .. })
         );
-        (typed.lower == typed.upper && application && !leaves_unpinned(self.types, typed.upper))
-            .then_some(typed.upper)
+        // Not spelled as one type, it is no application's point (widens).
+        judge::spelled_point(typed)
+            .filter(|point| application && !leaves_unpinned(self.types, *point))
     }
 
     /// Resolve the path `shape`'s spelling at `index` of [`BodyShape::spelled`] names, the shape at
     /// `level`, and record where the shape reads it for the run: step one of a unit.
-    pub(super) fn resolve_spelled(&mut self, level: usize, index: usize) -> Read<'o, ()> {
+    pub(super) fn resolve_spelled(&mut self, level: ChainLevel, index: usize) -> Read<'o, ()> {
         let shape = self.chain[level].shape;
         let spelled = shape.spelled()[index];
         let Some(entry) = self.spelled_entry(level, index) else {
@@ -504,8 +507,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let (segment, index) = match asked {
             Unresolved::Spelled { segment, index } => (segment, index as usize),
             Unresolved::Class { segment, class } => {
-                let level = (self.chain.iter())
-                    .rposition(|at| at.shape.segment() == segment)
+                let level = (self.chain)
+                    .position_from_innermost(|at| at.shape.segment() == segment)
                     .expect("a walk's reader reads a shape on the walk's chain");
                 // The path the read takes: the retry finds it, or reaches none and is inexact.
                 if let Some(witness) = self.reachable(level, class) {
@@ -514,8 +517,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 return Ok(());
             }
         };
-        let level = (self.chain.iter())
-            .rposition(|at| at.shape.segment() == segment)
+        let level = (self.chain)
+            .position_from_innermost(|at| at.shape.segment() == segment)
             .expect("a walk's reader reads a shape on the walk's chain");
         self.resolve_spelled(level, index)?;
         let shape = self.chain[level].shape;
@@ -538,7 +541,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// now where the walk has not: a path's root written in place is typed in that shape.
     pub(super) fn resolve_path(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         entry: PathEntry<'o>,
     ) -> Read<'o, Resolved> {
         let table = self.table(level);
@@ -570,7 +573,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Note that `entry`, a path of the chain `level` sits on, resolved to `resolution`, as the
     /// unit running resolved it.
-    fn settle(&mut self, level: usize, entry: PathEntry<'o>, resolution: Resolution<'o>) {
+    fn settle(&mut self, level: ChainLevel, entry: PathEntry<'o>, resolution: Resolution<'o>) {
         let table = self.table(level);
         let root = self.paths[table].root.segment();
         let tag = self.innermost();
@@ -580,7 +583,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         table.resolved(entry, resolution);
         if !self.unfilled {
-            self.units[tag.0 as usize]
+            self.units[tag]
                 .paths
                 .push(((root, entry.name), (entry, resolution)));
         }
@@ -589,7 +592,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// What `entry`, a path rooted at the view written in place whose tree is `tree`, resolves
     /// to: its class over that tree, settled now where the walk has not. Resolving it as any other
     /// root would type the view again.
-    fn resolve_in_place(&mut self, level: usize, entry: PathEntry<'o>, tree: Tree<'o>) -> Resolved {
+    fn resolve_in_place(
+        &mut self,
+        level: ChainLevel,
+        entry: PathEntry<'o>,
+        tree: Tree<'o>,
+    ) -> Resolved {
         let table = self.table(level);
         if let Some((_, Some((resolution, tag)))) = self.paths[table].at(entry.name) {
             self.gather(tag);
@@ -605,7 +613,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// written in place, and the signature its root lacks the member in ([`Entry::lacks`]).
     fn resolve_entry(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         entry: PathEntry<'o>,
     ) -> Read<
         'o,
@@ -660,7 +668,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                             (source_of(shape, node, site)).expect("the part lies in its statement");
                         // An exact root over names resolves its paths by class, which a
                         // binding substitutes, so reading it closed judges nothing.
-                        let held = judge::exact(self, types, self.scratch, typed)
+                        let held = judge::judged_point(self, types, self.scratch, typed)
                             .then(|| judge::static_of(types, typed.upper))
                             .flatten();
                         (tree, held, None, site, Some(at))
@@ -724,10 +732,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// What a path reads of the binder `binder` its root names, read from `level`. `None` where
     /// the binder's shape is not on the chain.
-    fn binder_root(&mut self, level: usize, binder: Binder) -> Read<'o, Option<BinderRoot<'o>>> {
+    fn binder_root(
+        &mut self,
+        level: ChainLevel,
+        binder: Binder,
+    ) -> Read<'o, Option<BinderRoot<'o>>> {
         let first = self.chain_root(level);
-        let Some(home) = (first..=level)
-            .rev()
+        let Some(home) = level
+            .down_to(first)
             .find(|at| self.chain[*at].shape.segment() == binder.body)
         else {
             return Ok(None);
@@ -782,10 +794,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             // An exact root over names resolves its paths by class, which a binding substitutes,
             // so reading it closed judges nothing.
             Bound::Type(typed) => (
-                (judge::exact(self, self.types, self.scratch, typed))
+                (judge::judged_point(self, self.types, self.scratch, typed))
                     .then(|| judge::static_of(self.types, typed.upper))
                     .flatten(),
-                (typed.lower == typed.upper).then_some(typed.upper),
+                // Not spelled as one, no class resolves its paths (widens).
+                judge::spelled_point(typed),
             ),
             Bound::Scheme(..) => (None, None),
         };
@@ -830,7 +843,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
             }
             match shape.kind() {
-                ShapeKind::Block if at > first => at -= 1,
+                ShapeKind::Block if at > first => {
+                    at = at
+                        .outer()
+                        .expect("a level past the chain's first has an outer")
+                }
                 _ => return,
             }
         }
@@ -902,7 +919,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `entry`'s class: the paths read at its label, through its application, off a tree of
     /// `tree`'s identity. A tree holding a leaf no binder names is like no other, so its path is
     /// alone in its class.
-    fn class_of(&self, level: usize, entry: PathEntry<'o>, tree: Tree<'o>) -> PathClass {
+    fn class_of(&self, level: ChainLevel, entry: PathEntry<'o>, tree: Tree<'o>) -> PathClass {
         Resolved::class_of(entry.label, entry.through, tree.identity())
             .unwrap_or_else(|| Resolved::own_class(self.chain_root_segment(level), entry.name))
     }
@@ -1074,7 +1091,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Whether the shape at `level` reaches a path of the class each path among `variables` — a
     /// cell's — resolved to.
-    pub(super) fn reaches(&self, level: usize, variables: &[Located]) -> bool {
+    pub(super) fn reaches(&self, level: ChainLevel, variables: &[Located]) -> bool {
         variables.iter().all(|variable| match *variable {
             Located::Type { .. } => true,
             Located::Path { root, entry, .. } => match self.resolved_at(root, entry) {
@@ -1091,13 +1108,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Whether the shape at `level` reaches what a part held in place in `body` holds: `body` is on
     /// its chain with only blocks between, since a held slot is its own activation's, which a
     /// block reads through its encloser and nothing captures.
-    fn reaches_held(&self, level: usize, body: Segment) -> bool {
+    fn reaches_held(&self, level: ChainLevel, body: Segment) -> bool {
         let first = self.chain_root(level);
-        let home = (first..=level)
-            .rev()
+        let home = level
+            .down_to(first)
             .find(|at| self.chain[*at].shape.segment() == body);
         home.is_some_and(|home| {
-            (home + 1..=level).all(|inner| self.chain[inner].shape.kind() == ShapeKind::Block)
+            home.inner()
+                .up_to(level)
+                .all(|inner| self.chain[inner].shape.kind() == ShapeKind::Block)
         })
     }
 
@@ -1105,16 +1124,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// every shape between — a hop per block, and the builder capture reading it per callable or
     /// module. `None` where a shape between captures no such thing, a quote's code lies between,
     /// or a part held in place holds the binder, which no coordinate names.
-    fn binder_coordinate(&self, level: usize, binder: Binder) -> Option<Coordinate> {
+    fn binder_coordinate(&self, level: ChainLevel, binder: Binder) -> Option<Coordinate> {
         let first = self.chain_root(level);
-        let home = (first..=level)
-            .rev()
+        let home = level
+            .down_to(first)
             .find(|at| self.chain[*at].shape.segment() == binder.body)?;
         let mut coordinate = Coordinate::Activation {
             hops: 0,
             target: Target::Local(binder.slot()?),
         };
-        for inner in home + 1..=level {
+        for inner in home.inner().up_to(level) {
             let shape = self.chain[inner].shape;
             coordinate = match shape.kind() {
                 ShapeKind::Block => coordinate.through_block(),
@@ -1141,7 +1160,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Order-free: whether a class is reachable is what the shape reaches, never which of the
     /// class's paths the walk resolved first. The search is kept per shape and class until
     /// the walk fixes another content tree; a kept answer gathers again what the search gathered.
-    pub(super) fn reachable(&self, level: usize, class: PathClass) -> Option<Witness<'o>> {
+    pub(super) fn reachable(&self, level: ChainLevel, class: PathClass) -> Option<Witness<'o>> {
         let table = &self.paths[self.table(level)];
         let of = match table.classes.get(&class) {
             Some(of) => *of,
@@ -1159,7 +1178,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 kept
             }
         };
-        gathered.iter().for_each(|tag| self.gather(*tag));
+        gathered.iter().for_each(|tag| self.gather_tag(*tag));
         found
     }
 
@@ -1167,7 +1186,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// it read pushed onto `gathered`.
     fn reach(
         &self,
-        level: usize,
+        level: ChainLevel,
         of: ClassOf<'o>,
         gathered: &mut BumpVec<'p, Tag>,
     ) -> Option<Witness<'o>> {
@@ -1215,7 +1234,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let mut read = BumpVec::new_in(self.scratch);
             let chain = self.member_chain(tree, identity, headers, &mut read)?;
             let found = witness(root, chain)?;
-            gathered.push(tag);
+            gathered.push(tag.into());
             gathered.extend(read);
             Some(found)
         })
@@ -1231,9 +1250,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// reaches costs its own text's holders, however large the program around it.
     fn first_reached<R>(
         &self,
-        level: usize,
+        level: ChainLevel,
         identity: Identity,
-        found: &mut dyn FnMut(Root, Tree<'o>, Tag) -> Option<R>,
+        found: &mut dyn FnMut(Root, Tree<'o>, RanUnit) -> Option<R>,
     ) -> Option<R> {
         let first = self.chain_root(level);
         let mut at = level;
@@ -1271,7 +1290,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
             }
             match shape.kind() {
-                ShapeKind::Block if at > first => at -= 1,
+                ShapeKind::Block if at > first => {
+                    at = at
+                        .outer()
+                        .expect("a level past the chain's first has an outer")
+                }
                 ShapeKind::Callable | ShapeKind::Module => break,
                 _ => return None,
             }
@@ -1384,7 +1407,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// [`located`]: Pass::located
     pub(super) fn class_variable(
         &self,
-        level: usize,
+        level: ChainLevel,
         class: PathClass,
     ) -> Result<Option<crate::scope::Variable>, Unresolved> {
         let Some(witness) = self.reachable(level, class) else {
@@ -1410,7 +1433,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The path `witness` reads its class through, held in the table of the chain `level` sits
     /// on: minted where the walk holds none, resolved as the class's paths are by the unit
     /// running.
-    pub(super) fn witnessed(&mut self, level: usize, witness: Witness<'o>) -> PathEntry<'o> {
+    pub(super) fn witnessed(&mut self, level: ChainLevel, witness: Witness<'o>) -> PathEntry<'o> {
         let label = witness.of.entry.label;
         let through = witness.of.entry.through;
         let entry = self.path(level, witness.root, witness.chain, label, through);
@@ -1428,7 +1451,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             held.resolution = Some((resolution, tag));
         }
         self.paths[table].resolved(entry, resolution);
-        self.units[tag.0 as usize]
+        self.units[tag]
             .paths
             .push(((root, entry.name), (entry, resolution)));
         entry
@@ -1455,7 +1478,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// `resolution`, the frontier of the unit that made it gathered.
-    fn noted(&self, (resolution, tag): (Resolution<'o>, Tag)) -> Resolution<'o> {
+    fn noted(&self, (resolution, tag): (Resolution<'o>, RanUnit)) -> Resolution<'o> {
         self.gather(tag);
         resolution
     }
@@ -1463,7 +1486,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `typed`, a static type read in the shape at `level`, with each path variable no path of
     /// whose class that shape reaches read through its bounds: an end at a time, from the side it
     /// bounds.
-    pub(super) fn sourced(&self, level: usize, typed: Interval) -> Interval {
+    pub(super) fn sourced(&self, level: ChainLevel, typed: Interval) -> Interval {
         let (types, scratch) = (self.types, self.scratch);
         let mut unreached = |variable: Variable| {
             let Variable::Path { class, .. } = variable else {
@@ -1482,7 +1505,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// [`sourced`](Self::sourced) over a binder's static type: a scheme as it is.
-    pub(super) fn sourced_bound(&self, level: usize, bound: Bound<'o>) -> Bound<'o> {
+    pub(super) fn sourced_bound(&self, level: ChainLevel, bound: Bound<'o>) -> Bound<'o> {
         match bound {
             Bound::Type(typed) => Bound::Type(self.sourced(level, typed)),
             scheme => scheme,
@@ -1502,7 +1525,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// ([`reachable`](Self::reachable)).
     pub(super) fn pinned(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         root: Root,
         chain: &[ValueSymbol],
         upper: Parametric,
@@ -1582,7 +1605,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// path is out of reach.
     pub(super) fn at_its_paths(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         root: Root,
         chain: &[ValueSymbol],
         declared: Parametric,
@@ -1625,7 +1648,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// and `m.succ` read one path for `m`'s `Carrier`.
     pub(super) fn member_read(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         operand: &'graph ExpressionPart<'graph>,
         upper: Parametric,
         name: BinderSymbol,
@@ -1674,7 +1697,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// in place stays as it is.
     pub(super) fn read_through_paths(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         operand: &'graph ExpressionPart<'graph>,
         label: BinderSymbol,
         typed: Interval,
@@ -1699,7 +1722,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// binder a binding binds.
     pub(super) fn held_chain(
         &self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<(Binder, BumpVec<'p, ValueSymbol>)> {
         if let super::Form::Ascribe(node, crate::knot::module::view::Ascription::Transparent) =
@@ -1716,7 +1739,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// path through module members alone, never through a record's field.
     fn module_chain(
         &self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<(Binder, BumpVec<'p, ValueSymbol>)> {
         match super::of_part(self.chain[level].shape, part) {
@@ -1740,7 +1763,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// of a module: the operand's static upper end is a signature declaring it.
     fn reads_a_module(
         &self,
-        level: usize,
+        level: ChainLevel,
         operand: &'graph ExpressionPart<'graph>,
         label: BinderSymbol,
     ) -> bool {
@@ -1754,7 +1777,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// operand's own paths.
     fn read_off_paths(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         operand: &'graph ExpressionPart<'graph>,
         label: BinderSymbol,
         typed: Interval,
@@ -1792,7 +1815,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `None` for any other part.
     pub(super) fn name_chain(
         &self,
-        level: usize,
+        level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<(Binder, BumpVec<'p, ValueSymbol>)> {
         let shape = self.chain[level].shape;

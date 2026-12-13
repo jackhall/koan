@@ -17,14 +17,13 @@ so a refusal under one is the load's and
 its instance is made before anything runs.
 
 Each tracing item adds a way for a module binder to be known, and writes
-that giver rather than one more test in each reader. Four items turn what the
+that giver rather than one more test in each reader. Three items turn what the
 walk keeps by convention into what its types hold, so a tracing item is held
 to the walk's rules as it is written:
-[its indices, phases and sentinels](walk-vocabulary.md),
 [one layout per site rule](site-question-layouts.md),
 [reads that gather](gathering-read-doors.md) and
 [an unfilled typing that writes nothing](unfilled-typing-writes.md). Over
-those four, [one owner per group of the walk's tables](walk-state-owners.md)
+those three, [one owner per group of the walk's tables](walk-state-owners.md)
 splits the walk's state. What a `PassesName` edge carries is
 [the binding graph](../../design/binding-graph.md#edges)'s, the walk and the
 folds [the build](../../src/build/README.md)'s, and where the load's pass
@@ -32,38 +31,35 @@ runs [one build](../one-build/README.md)'s.
 
 ## Suggested order
 
-The `Requires:` edges fix only that the fifth item below follows the four
+The `Requires:` edges fix only that the fourth item below follows the three
 before it. The rest is a preference, chosen so no item rewrites what an
 earlier one wrote and so what another project waits on comes before a leaf.
 
-1. [The walk's indices, phases and sentinels as types](walk-vocabulary.md) —
-   wide and mechanical, so the types the next three introduce are keyed by its
-   indices from the start.
-2. [One layout per site rule](site-question-layouts.md) — the site tables
+1. [One layout per site rule](site-question-layouts.md) — the site tables
    alone, so it can trade places with either of the next two.
-3. [Reads that gather](gathering-read-doors.md) — makes a level's tables
+2. [Reads that gather](gathering-read-doors.md) — makes a level's tables
    private, which leaves them few write doors.
-4. [An unfilled typing that writes nothing](unfilled-typing-writes.md) — its
+3. [An unfilled typing that writes nothing](unfilled-typing-writes.md) — its
    write handle guards those doors.
-5. [One owner per group of the walk's tables](walk-state-owners.md) — ahead of
+4. [One owner per group of the walk's tables](walk-state-owners.md) — ahead of
    the tracing items, so each adds its tables to an owner and not to the one
    struct.
-6. [An opaque value a module holds](opaque-module-members.md) — the one item
+5. [An opaque value a module holds](opaque-module-members.md) — the one item
    with a program that panics today, where the others' refuse late. It rests
-   on none of the five before it, so it can come first.
-7. [A module passed through a view](views-traced.md) — the view tree node the
+   on none of the four before it, so it can come first.
+6. [A module passed through a view](views-traced.md) — the view tree node the
    next item reads members through.
-8. [A module passed through a member of a view or of a body that captures](view-members-traced.md)
+7. [A module passed through a member of a view or of a body that captures](view-members-traced.md)
    — the member chain past a capturing body that the next item's functor
    result is read by.
-9. [A callee read by a member path or a call's result](callees-read-by-path.md)
+8. [A callee read by a member path or a call's result](callees-read-by-path.md)
    — every direction decided.
-10. [A module read out of a nominal parameter](nominal-parameters-traced.md) —
-    the largest, with what a parameter binds still open. The last of the four
-    [a view hiding by type alone](../types/views-hide-by-type.md) requires.
-11. [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
+9. [A module read out of a nominal parameter](nominal-parameters-traced.md) —
+   the largest, with what a parameter binds still open. The last of the four
+   [a view hiding by type alone](../types/views-hide-by-type.md) requires.
+10. [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
     — a leaf that starts from an attribution, and shares its nested-view door
-    with the eighth.
+    with the seventh.
 
 ## Next items
 
@@ -80,12 +76,18 @@ hand.
 - [An unfilled typing that writes nothing](unfilled-typing-writes.md)
 - [A module passed through a member of a view or of a body that captures](view-members-traced.md)
 - [A module passed through a view](views-traced.md)
-- [The walk's indices, phases and sentinels as types](walk-vocabulary.md)
 
 ## Unplanned work
 
 Known gaps with no item behind them yet — recorded so they are not rediscovered
 as surprises, not scheduled.
+
+- **A statement and a use are bare indices.** Each is a `usize` into a
+  level's dense tables in [`walk.rs`](../../src/dispatch/walk.rs), so one
+  passed for the other compiles, where the walk's chain levels, shape
+  addresses and units are types of their own
+  ([`indices.rs`](../../src/dispatch/walk/indices.rs)). No item needs them
+  apart yet.
 
 - **Faults the walk's census suspects.** Read off the code and reproduced by
   no program yet, in [`walk.rs`](../../src/dispatch/walk.rs): `instance`

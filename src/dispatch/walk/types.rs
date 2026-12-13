@@ -13,16 +13,16 @@ use crate::elaborate::{self, Signatures, Stop, Tools, TypeContext};
 use crate::elaborate::{SignatureMember, signature_member};
 use crate::memory::{BumpVec, Lays, resident};
 use crate::scope::{
-    BodyShape, Born, Component, Coordinate, Located, NeverSatisfied, PathName, Payload, Position,
-    Question, Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes, Site, SiteRule, Slot,
-    StaticCallable, StaticRegistered, StaticType, Store, TypeExpression, Unknown, Unresolved,
-    Variable,
+    BodyShape, Born, Component, Coordinate, LexicalLevel, Located, NeverSatisfied, PathName,
+    Payload, Position, Question, Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes,
+    Site, SiteRule, Slot, StaticCallable, StaticRegistered, StaticType, Store, TypeExpression,
+    Unknown, Unresolved, Variable,
 };
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, PathClass};
 
 use super::super::check::overlap;
-use super::{Bound, Pass, Tag};
+use super::{Bound, ChainLevel, Pass, RanUnit};
 
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, 'o>
     for Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
@@ -64,7 +64,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, '
         // A read one point is that type: closed, the name a binder or a quote's code's capture is
         // typed at, or written over the paths of the names behind the binder, which their binding
         // closes.
-        if typed.lower == typed.upper {
+        if judge::spelled_point(typed).is_some() {
             return Some(held);
         }
         // A module binder whose static type is not one point carries a name beside it, which
@@ -109,7 +109,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// the module its `USING` reads declares the member exactly at its static type: a manifest
     /// member, or a head parameter the type pins, closed. A member the type leaves abstract, or
     /// declares over a name a run binds, is the run's to bind.
-    pub(super) fn surfaced_type(&self, level: usize, slot: Slot) -> Option<KType> {
+    pub(super) fn surfaced_type(&self, level: ChainLevel, slot: Slot) -> Option<KType> {
         let shape = self.chain[level].shape;
         let name @ BinderSymbol::Type(_) = shape.slot_name(slot) else {
             return None;
@@ -117,8 +117,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         if shape.position_of(slot) != Position::PARAMETER {
             return None;
         }
-        let super::Entering::Surfaced(surfacing, tag, _) =
-            self.entering_of(level.checked_sub(1)?, shape)
+        let super::Entering::Surfaced(surfacing, tag, _) = self.entering_of(level.outer()?, shape)
         else {
             return None;
         };
@@ -168,7 +167,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// Step two: declare `component`, a component of type binders of the shape at `level`.
     pub(super) fn declare(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         component: &Component<'graph>,
     ) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
@@ -196,7 +195,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// ([`SiteRule::RepeatedGuard`]), and each `MATCH … UNDER`'s arms against its union.
     pub(super) fn type_expressions(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         expressions: &[u32],
     ) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
@@ -223,7 +222,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             self.lay_refusals(level, first.site, SiteRule::RepeatedGuard, &asks, &refusals);
         }
         let bound = |clause| {
-            let level = judge::lexical_level(self.types, clause)?;
+            let level = LexicalLevel::of_node(judge::lexical_level(self.types, clause)?);
             self.shapes.written_bound(shape.segment(), level)
         };
         elaborate::arms_under(
@@ -239,7 +238,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// Type `expression`, one of the shape at `level`'s.
     pub(super) fn type_expression(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         expression: &TypeExpression<'graph>,
     ) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
@@ -255,7 +254,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// its overlap check.
     pub(super) fn register(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         registration: &Registration<'graph>,
     ) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
@@ -282,7 +281,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         );
         // A quote's code keeps an overlap at every binding for the `EVAL` running it to report
         // (its closing record's); one a binding makes is the instance's at the `EVAL`'s entry.
-        let in_code = (self.chain[..=level].iter()).any(|at| at.shape.kind() == ShapeKind::Code);
+        let in_code = (self.chain.up_to(level).iter()).any(|at| at.shape.kind() == ShapeKind::Code);
         let asked = match asked {
             Err(_) if in_code => None,
             asked => asked?,
@@ -305,7 +304,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// at a constant cost. An untraced body's part is typed first, read where the callable is born.
     pub(super) fn birth(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         body: &'graph BodyShape<'graph>,
     ) -> Result<(), ShapeError<'o>> {
         if body.deferred() {
@@ -347,7 +346,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// refusal where it can never be code, laid as a binding's ([`SiteRule::NeverCode`]).
     fn deferred(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         body: &'graph BodyShape<'graph>,
     ) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
@@ -383,7 +382,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// What the path at `level` of the chain `root` roots resolves to, where the walk resolved it,
     /// the resolving unit's frontier gathered.
     pub(super) fn resolution_at(&self, root: Segment, level: usize) -> Option<Resolved> {
-        let (resolution, tag): (_, Tag) = self.resolved_at(root, PathName::Spelled(level))?;
+        let (resolution, tag): (_, RanUnit) = self.resolved_at(root, PathName::Spelled(level))?;
         self.gather(tag);
         Some(resolution.resolved)
     }

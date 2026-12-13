@@ -37,7 +37,7 @@ use super::facts::Unknown;
 use super::nominal::{Handed, Nominals, sealed_nominals};
 use super::question::{Question, free_variables, rebound};
 use super::record_types::Closed;
-use super::rigid::rigid_answer;
+use super::rigid::{rigid_answer, spelled_point};
 use super::rule::Rule;
 use super::signed::{Signed, sealed_signature};
 use super::typed::Resolved;
@@ -690,9 +690,14 @@ pub fn handed<E>(
                 sealed_signature(types, scratch, signed, operands).into(),
             ))
         }
-        // A module binder closed to one point is that point.
+        // A module binder closed to one point is that point; spelled otherwise, it falls to the
+        // binding (widens).
         DerivedTerm::Carried(carried)
-            if carried.lower == carried.bound && types.concrete(carried.bound).is_some() =>
+            if spelled_point(Interval {
+                lower: carried.lower,
+                upper: carried.bound,
+            })
+            .is_some_and(|point| types.concrete(point).is_some()) =>
         {
             Ok(Some(carried.bound))
         }

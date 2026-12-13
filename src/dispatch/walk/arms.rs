@@ -58,7 +58,7 @@ use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Verdict};
 use crate::values::{Restamping, payload_of, under, unknown};
 
 use super::super::evaluate::{Form, of_node};
-use super::{Entering, Pass};
+use super::{ChainLevel, Entering, Pass};
 
 /// One arm as the walk reads it: what admits a value to it, and the interval its `it` lies in.
 #[derive(Clone, Copy)]
@@ -76,7 +76,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// its scrutinee under a union: in the statement holding `block`, at any depth.
     pub(super) fn match_of(
         &self,
-        level: usize,
+        level: ChainLevel,
         block: &BodyShape<'graph>,
     ) -> Option<(&'graph KExpression<'graph>, bool)> {
         let shape = self.chain[level].shape;
@@ -107,7 +107,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// does not read.
     pub(super) fn arm_guards_read(
         &self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         under: bool,
     ) -> Option<(ArmClause, BumpVec<'p, ArmGuard>)> {
@@ -136,7 +136,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// <arms>`: each arm typed with its `it`, the arms narrowed, and the kept arms' types spanned.
     pub(super) fn matched(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         under_union: bool,
     ) -> Result<Interval, ShapeError<'o>> {
@@ -158,7 +158,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// narrowed, and the kept arms' types spanned.
     pub(super) fn armed(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         scrutinee: Interval,
         clause: Option<Parametric>,
@@ -208,7 +208,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let tag = self.innermost();
         let mut typed = BumpVec::with_capacity_in(arms.len(), scratch);
         for (arm, read) in arms.iter().zip(reads.iter()) {
-            let last = |pass: &mut Self, at: usize| Ok(pass.last_statement(at));
+            let last = |pass: &mut Self, at: ChainLevel| Ok(pass.last_statement(at));
             let (last, popped) = self.inline(level, arm, Entering::Arm(read.it, tag), last)?;
             self.fold(level, &popped);
             typed.push(last.unwrap_or_else(unknown));
@@ -415,7 +415,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// ranked alike.
     fn lay_arms(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         node: &'graph KExpression<'graph>,
         (choice, scrutinee): (ArmChoice<'p>, Parametric),
         refused: ShapeError<'o>,
@@ -532,7 +532,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// re-stamps its `it`.
     fn read_arm(
         &self,
-        level: usize,
+        level: ChainLevel,
         guard: Guard<'graph>,
         scrutinee: Interval,
         under_union: bool,
@@ -774,7 +774,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The site of the arm `arm` in the shape at `level`.
-    fn arm_site(&self, level: usize, arm: &BodyShape<'graph>) -> crate::scope::Site {
+    fn arm_site(&self, level: ChainLevel, arm: &BodyShape<'graph>) -> crate::scope::Site {
         let shape = self.chain[level].shape;
         (shape.nested_shapes().iter())
             .find_map(|(site, nested)| (nested.segment() == arm.segment()).then_some(*site))

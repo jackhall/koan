@@ -20,7 +20,9 @@ use bindgraph::Site as GraphSite;
 
 use super::{Fold, GraphTerm, NameId, NameKind, TermId};
 use crate::memory::{BumpVec, Lays};
-use crate::scope::{Address, DerivedTerm, Giver, Holding, Position, Segment, Unknown};
+use crate::scope::{
+    Address, DerivedTerm, Giver, Holding, Position, Segment, Unknown, spelled_point,
+};
 use crate::type_lattice::{Interval, TypeNode};
 
 impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
@@ -90,7 +92,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         let Some(carried) = self.giver(unknown).and_then(|giver| giver.carried()) else {
             return typed;
         };
-        if typed != Interval::point(carried.ty()) {
+        // Spelled as other than the carried name, its ends are its own (widens).
+        if spelled_point(typed) != Some(carried.ty()) {
             return typed;
         }
         let TypeNode::Derived { term, .. } = self.types.node(carried.ty()) else {

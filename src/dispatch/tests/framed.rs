@@ -67,7 +67,7 @@ fn run_drift(case: &Resumable, call: &str) -> Option<(Vec<String>, usize)> {
                     let NameAddress::Site(unknown) = laid.facts.name(*name).address else {
                         return None;
                     };
-                    Some((shapes.level(unknown.segment, unknown.at)?, *ty))
+                    Some((shapes.level(unknown.segment, unknown.at)?.node_level(), *ty))
                 })
                 .collect();
             for question in laid.graph.node(node).owns() {

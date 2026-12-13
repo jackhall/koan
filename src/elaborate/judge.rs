@@ -23,6 +23,10 @@
 //! written over names, or a derived name typed on the question's answers or by the rule — and
 //! ([derived names](crate::scope::DerivedTerm)).
 //!
+//! Whether an interval is one type is asked three ways, kept together here, each for its own
+//! purpose and owing its caller something: [`spelled_point`], [`closed_point`] and
+//! [`judged_point`]. No code outside them and the lattice compares an interval's two ends.
+//!
 //! Substitution and the constructors commute with a binding, so they are not doors; nor is any
 //! judgement whose operands are [`KType`] alone, which holds no variable by its type.
 
@@ -254,7 +258,8 @@ fn mark_interval(
     judged: Interval,
 ) {
     mark(marks, types, kind, slot, DeclaredType::Type(judged.upper));
-    if judged.lower != judged.upper {
+    // Not spelled as one, both ends are asked.
+    if spelled_point(judged).is_none() {
         mark(marks, types, kind, slot, DeclaredType::Type(judged.lower));
     }
 }
@@ -1821,16 +1826,25 @@ pub fn same_decided(
     }
 }
 
-/// `typed`'s type where it is exact and closed: a fold's reading, which is the load's alone, so it
-/// never marks.
-pub fn exactly(types: &Chain<'_, '_, '_, '_>, typed: Interval) -> Option<KType> {
-    (typed.lower == typed.upper)
-        .then(|| static_of(types, typed.upper))
-        .flatten()
+// Whether an interval is one type is asked three ways, one per purpose, kept here together so
+// they stay in step. Binding a name can make an interval one type, never the reverse.
+// - `spelled_point`: its ends are one handle. Lays no question; its caller owes that its `None`
+//   arm claims no more than its `Some` arm (see its doc).
+// - `closed_point`: that, and the type is closed. A fold's or a record's reading.
+// - `judged_point`: whether its ends are the same type, marked where a binding decides it. For a
+//   rule whose instances must take the sharper arm.
+pub use crate::scope::spelled_point;
+
+/// `interval`'s one type where [`spelled_point`] finds one and it is closed: a fold's or a
+/// record's reading, the load's alone, so it never marks. Its caller owes what `spelled_point`'s
+/// does.
+pub fn closed_point(types: &Chain<'_, '_, '_, '_>, interval: Interval) -> Option<KType> {
+    spelled_point(interval).and_then(|point| static_of(types, point))
 }
 
-/// Whether `interval` is one type: [`same`] over its ends.
-pub fn exact(
+/// Whether `interval` is one type: [`same`] over its ends, marked where a binding decides it. The
+/// test for a rule whose instances must take the sharper arm.
+pub fn judged_point(
     marks: &dyn Marks,
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,

@@ -54,7 +54,6 @@ of them, so tables that must agree agree by how their writers are written:
 
 **Requires:**
 
-- [The walk's indices, phases and sentinels as types](walk-vocabulary.md) — the index types the owners are keyed by.
 - [One layout per site rule](site-question-layouts.md) — the site tables as one type.
 - [Reads that gather](gathering-read-doors.md) — a level's tables behind their doors.
 - [An unfilled typing that writes nothing](unfilled-typing-writes.md) — which tables a typing may write.

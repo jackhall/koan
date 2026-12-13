@@ -41,6 +41,7 @@
 
 use std::fmt;
 
+use super::rigid::spelled_point;
 use super::runs::GuardKind;
 use crate::memory::BumpAllocator;
 use crate::parse::BuiltinShapeId;
@@ -2826,7 +2827,8 @@ impl Shown {
     /// nor the upper end, else the upper end.
     pub fn at_least(types: &Chain<'_, '_, '_, '_>, typed: Interval) -> Shown {
         match types.concrete(typed.lower) {
-            Some(lower) if lower != KType::NEVER && typed.lower != typed.upper => {
+            // Not spelled as one, the refusal names the lower end.
+            Some(lower) if lower != KType::NEVER && spelled_point(typed).is_none() => {
                 Shown::AtLeast(lower)
             }
             _ => Shown::Is(typed.upper.into()),

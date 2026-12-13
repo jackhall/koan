@@ -47,7 +47,6 @@ subdirectory's README carries its own slice.
 - [An unfilled typing that writes nothing](module-tracing/unfilled-typing-writes.md)
 - [A module passed through a member of a view or of a body that captures](module-tracing/view-members-traced.md)
 - [A module passed through a view](module-tracing/views-traced.md)
-- [The walk's indices, phases and sentinels as types](module-tracing/walk-vocabulary.md)
 - [A program owns its source](one-build/a-program-owns-its-source.md)
 - [What the agent tier keeps](one-build/agent-tier-keeps.md)
 - [An `EVAL` types its code before it runs](one-build/eval-typed-at-entry.md)

@@ -895,7 +895,7 @@ pub(super) mod laws {
             if let (Some(Bind::Type(typed)), BinderSymbol::Type(_)) =
                 (binding.bound(unknown), body.slot_name(*slot))
             {
-                levels.push((*level, typed));
+                levels.push((level.node_level(), typed));
             }
         }
         levels

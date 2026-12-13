@@ -20,19 +20,22 @@ use crate::elaborate::judge::{self, Derives, Marks, free_variables};
 use crate::memory::BumpVec;
 use crate::memory::Lays;
 use crate::scope::KeyedEntry;
+use crate::scope::Summary;
 use crate::scope::{
     Address, Answer, Arms, BinderAt, BodyShape, Born, Contribution, Cut, DerivedId, DerivedTerm,
-    Frontier, Giver, Identity, InstanceRead, Mark, Narrowing, Noted, OpenKind, OpenMark, Pick,
-    Points, Posed, Question, Restamp, Route, Segment, ShapeKind, Site, SiteQuestion, Slot, Static,
-    StaticCallable, StaticInstance, StaticRegistered, StaticType, Store, Traced, Tree, Typed,
-    UnitFacts, UnitId, Unknown, UseStatics, in_body_of,
+    Frontier, Giver, Identity, InstanceRead, LexicalLevel, Mark, Narrowing, Noted, OpenKind,
+    OpenMark, Pick, Points, Posed, Question, Restamp, Route, Segment, ShapeKind, Site,
+    SiteQuestion, Slot, Static, StaticCallable, StaticInstance, StaticRegistered, StaticType,
+    Store, Traced, Tree, Typed, UnitFacts, UnitId, Unknown, UseStatics, in_body_of,
 };
 use crate::symbols::{BinderSymbol, Symbol};
 use crate::type_lattice::{
     DeclaredType, Interval, KType, Parametric, Record, Side, TypeNode, Variable,
 };
 
-use super::{Bound, Pass, READ, Tag, Wrote};
+use super::indices::ChainLevel;
+use super::indices::Tag;
+use super::{Bound, Pass, Phase, RanUnit, Wrote};
 
 /// Which part of a callable's function type a read takes: what the read gathers is the names
 /// that part names.
@@ -45,19 +48,29 @@ pub(super) enum Part {
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
 {
-    /// Gather what a fact the unit `tag` fixed waits on: nothing where `tag` is the unit running,
-    /// a running unit's gathering so far, a read of an ended one's frontier.
-    pub(super) fn gather(&self, tag: Tag) {
-        if tag.0 & READ != 0 {
-            let (unit, frontier) = self.read.borrow().units[(tag.0 & !READ) as usize];
-            return self.note_frontier(frontier, unit.segment);
+    /// Gather what a fact a search gathered, `tag`, waits on: a unit the walk ran as
+    /// [`gather`](Self::gather) does, and a read unit's frontier.
+    pub(super) fn gather_tag(&self, tag: Tag) {
+        match tag {
+            Tag::Ran(unit) => self.gather(unit),
+            Tag::Read(read) => {
+                let (unit, frontier) = self.read.borrow().units[read];
+                self.note_frontier(frontier, unit.segment);
+            }
         }
+    }
+
+    /// Gather what a fact the unit `tag` fixed waits on: nothing where `tag` is the unit running
+    /// or one a refusal unwound, a running unit's gathering so far, an ended one's frontier.
+    pub(super) fn gather(&self, tag: RanUnit) {
         if self.open.last() == Some(&tag) {
             return;
         }
-        let state = &self.units[tag.0 as usize];
-        if let Some(frontier) = state.frontier {
-            return self.note_frontier(frontier, state.id.segment);
+        let state = &self.units[tag];
+        match state.phase {
+            Phase::Ended(frontier) => return self.note_frontier(frontier, state.id.segment),
+            Phase::Unwound => return,
+            Phase::Running => {}
         }
         let Some(at) = self.open.iter().position(|held| *held == tag) else {
             return;
@@ -91,7 +104,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The innermost body on the chain that is `segment` or encloses it, so a cut there lies on the
-    /// chain of `segment`'s record. The chain is a root path: level 0 is the program, which
+    /// chain of `segment`'s record. The chain is a root path: the root level is the program, which
     /// encloses every body, and each level the body enclosing the next, the levels above a callee's
     /// parent set aside while it is walked on demand.
     pub(super) fn meet(&self, mut segment: Segment) -> Segment {
@@ -134,6 +147,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) {
         match variable {
             Variable::Lexical { level, .. } => {
+                let level = LexicalLevel::of_node(level);
                 if let Some(unknown) = self.shapes.unknown_of_level(segment, level) {
                     each(unknown);
                 }
@@ -270,7 +284,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The unknown the slot `slot` of the shape at `level` is.
-    pub(super) fn unknown_at(&self, level: usize, slot: Slot) -> Unknown {
+    pub(super) fn unknown_at(&self, level: ChainLevel, slot: Slot) -> Unknown {
         Unknown {
             segment: self.chain[level].shape.segment(),
             at: Address::Slot(slot),
@@ -290,8 +304,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The chain level `segment` sits at, where it is on the chain.
-    pub(super) fn level_of(&self, segment: Segment) -> Option<usize> {
-        (self.chain.iter()).rposition(|level| level.shape.segment() == segment)
+    pub(super) fn level_of(&self, segment: Segment) -> Option<ChainLevel> {
+        (self.chain).position_from_innermost(|level| level.shape.segment() == segment)
     }
 
     /// The record of `unit` as the walk has it, its frontier gathered: `None` where it is not
@@ -306,28 +320,27 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// one per unit, made at its first read. For a unit the walk does not run.
     pub(super) fn read_unit(&self, unit: UnitId) -> Option<(Tag, &'o UnitFacts<'o>)> {
         let (facts, frontier) = self.store.fact(unit)?;
-        Some((self.read_tag(unit, None, frontier), facts))
+        Some((self.read_tag(unit, frontier), facts))
     }
 
-    /// The tag a read of `frontier` gathers — the record of `unit`, or its seed of the binder
-    /// `seed` — made at its first read.
-    fn read_tag(&self, unit: UnitId, seed: Option<Slot>, frontier: Frontier<'o>) -> Tag {
+    /// The tag a read of `frontier`, the record of `unit`, gathers: made at its first read.
+    fn read_tag(&self, unit: UnitId, frontier: Frontier<'o>) -> Tag {
         let mut read = self.read.borrow_mut();
-        match read.tags.get(&(unit, seed)) {
-            Some(tag) => *tag,
+        let read_unit = match read.tags.get(&unit) {
+            Some(read_unit) => *read_unit,
             None => {
-                let tag = Tag(READ | read.units.len() as u32);
-                read.units.push((unit, frontier));
-                read.tags.insert((unit, seed), tag);
-                tag
+                let read_unit = read.units.push(unit, frontier);
+                read.tags.insert(unit, read_unit);
+                read_unit
             }
-        }
+        };
+        Tag::Read(read_unit)
     }
 
     /// The state of `unit` in this walk, where it ran it.
-    fn state_of(&self, unit: UnitId) -> Option<(Tag, &super::UnitState<'p, 'o>)> {
+    fn state_of(&self, unit: UnitId) -> Option<(RanUnit, &super::UnitState<'p, 'o>)> {
         let tag = *self.started.get(&unit)?;
-        Some((tag, &self.units[tag.0 as usize]))
+        Some((tag, &self.units[tag]))
     }
 
     /// The birth facts of `body`, a callable or a quote's code, its unit's frontier gathered.
@@ -385,7 +398,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The static type of the binder at `slot` of the shape at `level`, as the walk has it now,
     /// gathered as its giver says where it is a module binder.
-    pub(super) fn binder_at(&self, level: usize, slot: Slot) -> Bound<'o> {
+    pub(super) fn binder_at(&self, level: ChainLevel, slot: Slot) -> Bound<'o> {
         let (bound, tag) = self.binder_held(level, slot);
         if let Some(tag) = tag {
             self.gather(tag);
@@ -399,7 +412,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The static type of the part held in place at `site` of the shape at `level`, its content
     /// gathered as [`binder_at`](Self::binder_at) gathers a binder's: `[Never, Any]` where the
     /// walk holds no part there.
-    pub(super) fn held_holding(&self, level: usize, site: Site) -> Bound<'o> {
+    pub(super) fn held_holding(&self, level: ChainLevel, site: Site) -> Bound<'o> {
         let at = &self.chain[level];
         let held = (at
             .givers
@@ -444,7 +457,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         typed: Interval,
         tree: Tree<'o>,
     ) -> bool {
-        if typed.lower != typed.upper {
+        // Not spelled as one type: no (widens).
+        if judge::spelled_point(typed).is_none() {
             return false;
         }
         let mut read = BumpVec::new_in(self.scratch);
@@ -469,7 +483,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Gather `binder`, of the shape at `level`, named where a content tree holds a leaf on it: a
     /// module binder whose content a binding gives the tree by tree substitution.
-    pub(super) fn note_leaf(&self, level: usize, binder: crate::scope::Binder) {
+    pub(super) fn note_leaf(&self, level: ChainLevel, binder: crate::scope::Binder) {
         if let Some(unknown) = self.chain_module_at(level, binder) {
             self.note_named_unknown(unknown);
         }
@@ -514,7 +528,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The unknown of `binder`, of the shape at `level`, where it is a module binder.
-    fn chain_module_at(&self, level: usize, binder: crate::scope::Binder) -> Option<Unknown> {
+    fn chain_module_at(&self, level: ChainLevel, binder: crate::scope::Binder) -> Option<Unknown> {
         match binder.at {
             BinderAt::Slot(slot) => {
                 let (bound, _) = self.binder_held(level, slot);
@@ -620,28 +634,28 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Log that the unit `tag` wrote at `wrote` in the shape at `level`, where that shape is the
     /// unit's own body: its record lays what it wrote.
-    fn wrote(&mut self, level: usize, tag: Tag, wrote: Wrote) {
+    fn wrote(&mut self, level: ChainLevel, tag: RanUnit, wrote: Wrote) {
         let segment = self.chain[level].shape.segment();
         let owner = self.owner_of(tag);
-        let state = &mut self.units[owner.0 as usize];
+        let state = &mut self.units[owner];
         if state.id.segment == segment {
             state.wrote.push(wrote);
         }
     }
 
     /// The static type of the binder at `slot` of the shape at `level`, read without gathering it.
-    pub(super) fn binder_fact(&self, level: usize, slot: Slot) -> Bound<'o> {
+    pub(super) fn binder_fact(&self, level: ChainLevel, slot: Slot) -> Bound<'o> {
         self.binder_held(level, slot).0
     }
 
     /// The static type of the binder at `slot` of the shape at `level`, beside the unit that fixed
     /// it: `[Never, Any]` where none has.
-    fn binder_held(&self, level: usize, slot: Slot) -> (Bound<'o>, Option<Tag>) {
+    fn binder_held(&self, level: ChainLevel, slot: Slot) -> (Bound<'o>, Option<RanUnit>) {
         self.chain[level].binders[slot.index()]
     }
 
     /// Fix the static type of the binder at `slot` of the shape at `level`.
-    pub(super) fn set_binder(&mut self, level: usize, slot: Slot, bound: Bound<'o>) {
+    pub(super) fn set_binder(&mut self, level: ChainLevel, slot: Slot, bound: Bound<'o>) {
         let tag = self.open.last().copied();
         self.chain[level].binders[slot.index()] = (bound, tag);
         if let Some(tag) = tag {
@@ -650,7 +664,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The static type of statement `index` of the shape at `level`, as the walk has it now.
-    pub(super) fn statement_at(&self, level: usize, index: usize) -> Interval {
+    pub(super) fn statement_at(&self, level: ChainLevel, index: usize) -> Interval {
         match self.chain[level].statements[index] {
             Some((typed, tag)) => {
                 self.gather(tag);
@@ -661,13 +675,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The static type of the last statement of the shape at `level`, where it has one.
-    pub(super) fn last_statement(&self, level: usize) -> Option<Interval> {
+    pub(super) fn last_statement(&self, level: ChainLevel) -> Option<Interval> {
         let last = self.chain[level].shape.body().len().checked_sub(1)?;
         Some(self.statement_at(level, last))
     }
 
     /// Fix the static type of statement `index` of the shape at `level`.
-    pub(super) fn set_statement(&mut self, level: usize, index: usize, typed: Interval) {
+    pub(super) fn set_statement(&mut self, level: ChainLevel, index: usize, typed: Interval) {
         let tag = self.innermost();
         self.chain[level].statements[index] = Some((typed, tag));
         self.wrote(level, tag, Wrote::Statement(index));
@@ -675,7 +689,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The static type the walk recorded for the part at `site` of the shape at `level`, its
     /// latest where it recorded more than one.
-    pub(super) fn part_type(&self, level: usize, site: Site) -> Option<Interval> {
+    pub(super) fn part_type(&self, level: ChainLevel, site: Site) -> Option<Interval> {
         let (typed, tag) = self.part_held(level, site)?;
         self.gather(tag);
         Some(typed)
@@ -683,19 +697,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The static type the walk recorded for the part at `site` of the shape at `level`, beside the
     /// unit that recorded it, read without gathering it.
-    pub(super) fn part_held(&self, level: usize, site: Site) -> Option<(Interval, Tag)> {
+    pub(super) fn part_held(&self, level: ChainLevel, site: Site) -> Option<(Interval, RanUnit)> {
         self.chain[level].parts.get(&site).copied()
     }
 
     /// Record the static type of the part at `site` of the shape at `level`.
-    pub(super) fn record_part(&mut self, level: usize, site: Site, typed: Interval) {
+    pub(super) fn record_part(&mut self, level: ChainLevel, site: Site, typed: Interval) {
         let tag = self.innermost();
         self.chain[level].parts.insert(site, (typed, tag));
         self.wrote(level, tag, Wrote::Part(site));
     }
 
     /// What the walk fixed about the keyworded use at `index` of the shape at `level`.
-    pub(super) fn use_at(&self, level: usize, index: usize) -> UseStatics<'o> {
+    pub(super) fn use_at(&self, level: ChainLevel, index: usize) -> UseStatics<'o> {
         let (fixed, tag) = self.chain[level].uses[index];
         if let Some(tag) = tag {
             self.gather(tag);
@@ -704,7 +718,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Fix the narrowing of the keyworded use at `index` of the shape at `level`.
-    pub(super) fn set_narrowing(&mut self, level: usize, index: usize, narrowing: Narrowing<'o>) {
+    pub(super) fn set_narrowing(
+        &mut self,
+        level: ChainLevel,
+        index: usize,
+        narrowing: Narrowing<'o>,
+    ) {
         let tag = self.innermost();
         let at = &mut self.chain[level].uses[index];
         at.0.narrowing = narrowing;
@@ -716,7 +735,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `level`.
     pub(super) fn set_undecided(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         index: usize,
         undecided: &'o crate::scope::Selection<'o>,
     ) {
@@ -730,7 +749,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Fix the contributions of the keyworded use at `index` of the shape at `level`.
     pub(super) fn set_contributions(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         index: usize,
         contributions: &'o [Contribution<'o>],
     ) {
@@ -743,7 +762,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The point each variable of the candidate selected at the use at `site` of the shape at
     /// `level` solves to, where the walk selected one there.
-    pub(super) fn selection_at(&self, level: usize, site: Site) -> Option<Points<'o>> {
+    pub(super) fn selection_at(&self, level: ChainLevel, site: Site) -> Option<Points<'o>> {
         let at = &self.chain[level];
         if let Some(index) = at.shape.candidate_lists().position(site)
             && let (_, Some(tag)) = at.uses[index]
@@ -754,21 +773,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record the points the candidate selected at the use at `site` solves to.
-    pub(super) fn record_selection(&mut self, level: usize, site: Site, points: Points<'o>) {
+    pub(super) fn record_selection(&mut self, level: ChainLevel, site: Site, points: Points<'o>) {
         let tag = self.innermost();
         self.chain[level].selections.insert(site, (points, tag));
         self.wrote(level, tag, Wrote::Selection(site));
     }
 
     /// Record what the selected use at `site` fixes of its callee's names.
-    pub(super) fn record_traced(&mut self, level: usize, site: Site, traced: Traced<'o>) {
+    pub(super) fn record_traced(&mut self, level: ChainLevel, site: Site, traced: Traced<'o>) {
         let tag = self.innermost();
         self.chain[level].traced.insert(site, (traced, tag));
         self.wrote(level, tag, Wrote::Traced(site));
     }
 
     /// Record the content tree of the view the `:|` at `site` builds.
-    pub(super) fn record_view_tree(&mut self, level: usize, site: Site, tree: &'o Tree<'o>) {
+    pub(super) fn record_view_tree(&mut self, level: ChainLevel, site: Site, tree: &'o Tree<'o>) {
         let tag = self.innermost();
         let index = self.chain[level].trees.len();
         self.chain[level].trees.push((site, tree, tag));
@@ -777,7 +796,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record the picks of the view the `:|` at `site` builds.
-    pub(super) fn record_picks(&mut self, level: usize, site: Site, picks: &'o [Pick<'o>]) {
+    pub(super) fn record_picks(&mut self, level: ChainLevel, site: Site, picks: &'o [Pick<'o>]) {
         let tag = self.innermost();
         let index = self.chain[level].picks.len();
         self.chain[level].picks.push((site, picks, tag));
@@ -788,10 +807,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// it.
     pub(super) fn write_giver(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         address: Address,
         giver: Giver<'o>,
-        tag: Tag,
+        tag: RanUnit,
     ) {
         let index = self.chain[level].givers.len();
         self.chain[level].givers.push((address, giver, tag));
@@ -799,7 +818,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record that the ascription or annotated binder's type part at `site` is settled.
-    pub(super) fn record_settled(&mut self, level: usize, site: Site) {
+    pub(super) fn record_settled(&mut self, level: ChainLevel, site: Site) {
         let tag = self.innermost();
         let index = self.chain[level].settled.len();
         self.chain[level].settled.push((site, tag));
@@ -807,7 +826,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record a minting site of the shape at `level`.
-    pub(super) fn record_minting(&mut self, level: usize, site: Site) {
+    pub(super) fn record_minting(&mut self, level: ChainLevel, site: Site) {
         let tag = self.innermost();
         let index = self.chain[level].minting.len();
         self.chain[level].minting.push((site, tag));
@@ -817,7 +836,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Record what the walk fixed where a quantified function is read at `site`.
     pub(super) fn record_instance_read(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         site: Site,
         read: InstanceRead<'o>,
     ) {
@@ -831,7 +850,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// site and rule, the last laid standing.
     pub(super) fn lay_question(&mut self, question: SiteQuestion<'o>) {
         let owner = self.owner_of(self.innermost());
-        let questions = &mut self.units[owner.0 as usize].questions;
+        let questions = &mut self.units[owner].questions;
         questions.retain(|held| held.key() != question.key());
         questions.push(question);
     }
@@ -839,7 +858,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Record a call by name's contributions by its argument part's site.
     pub(super) fn record_named(
         &mut self,
-        level: usize,
+        level: ChainLevel,
         site: Site,
         contributions: &'o [Contribution<'o>],
     ) {
@@ -850,7 +869,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record what the retype at `site` re-stamps at.
-    pub(super) fn record_retype(&mut self, level: usize, site: Site, retype: Restamp) {
+    pub(super) fn record_retype(&mut self, level: ChainLevel, site: Site, retype: Restamp) {
         let tag = self.innermost();
         let index = self.chain[level].retypes.len();
         self.chain[level].retypes.push((site, retype, tag));
@@ -858,7 +877,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record what the load fixed about the arms of the `MATCH` whose node sits at `site`.
-    pub(super) fn record_arms(&mut self, level: usize, site: Site, arms: Arms<'o>) {
+    pub(super) fn record_arms(&mut self, level: ChainLevel, site: Site, arms: Arms<'o>) {
         let tag = self.innermost();
         let index = self.chain[level].arms.len();
         self.chain[level].arms.push((site, arms, tag));
@@ -866,7 +885,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record the route of the tail call whose node sits at `site`.
-    pub(super) fn record_route(&mut self, level: usize, site: Site, route: Route<'o>) {
+    pub(super) fn record_route(&mut self, level: ChainLevel, site: Site, route: Route<'o>) {
         let tag = self.innermost();
         let index = self.chain[level].routes.len();
         self.chain[level].routes.push((site, route, tag));
@@ -898,7 +917,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Fix the type of the type expression at `site` of the shape at `level`.
-    pub(super) fn set_expression(&mut self, level: usize, site: Site, typed: StaticType<'o>) {
+    pub(super) fn set_expression(&mut self, level: ChainLevel, site: Site, typed: StaticType<'o>) {
         let tag = self.innermost();
         self.chain[level].expressions.insert(site, (typed, tag));
         self.wrote(level, tag, Wrote::Expression(site));
@@ -933,7 +952,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Fix the declaration of the type binder at `slot` of the shape at `level`.
-    pub(super) fn set_declared(&mut self, level: usize, slot: Slot, typed: StaticType<'o>) {
+    pub(super) fn set_declared(&mut self, level: ChainLevel, slot: Slot, typed: StaticType<'o>) {
         let tag = self.innermost();
         self.chain[level].declared[slot.index()] = Some((typed, tag));
         self.wrote(level, tag, Wrote::Declared(slot));
@@ -963,7 +982,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Fix the entry of the registration at `slot` of the shape at `level`.
-    pub(super) fn set_registered(&mut self, level: usize, slot: Slot, typed: StaticRegistered<'o>) {
+    pub(super) fn set_registered(
+        &mut self,
+        level: ChainLevel,
+        slot: Slot,
+        typed: StaticRegistered<'o>,
+    ) {
         let tag = self.innermost();
         self.chain[level].registered[slot.index()] = Some((typed, tag));
         self.wrote(level, tag, Wrote::Registered(slot));
@@ -978,7 +1002,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Record the birth facts of `body`, a callable the unit running births.
     pub(super) fn set_born(&mut self, body: Segment, born: Born<'o>) {
         let tag = self.innermost();
-        let state = &mut self.units[tag.0 as usize];
+        let state = &mut self.units[tag];
         match (state.born.iter_mut()).find(|(held, _)| *held == body) {
             Some((_, held)) => *held = born,
             None => state.born.push((body, born)),
@@ -1022,7 +1046,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // Which of its own levels the part names: a scan, which reads no end.
         judge::read_points(types, scratch, read, Side::Above, &mut |variable| {
             if let Variable::Lexical { level, .. } = variable {
-                named.push(level);
+                named.push(LexicalLevel::of_node(level));
             }
             None
         });
@@ -1032,7 +1056,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let Some(TypeNode::Lexical { level, .. }) = level else {
                 continue;
             };
-            if named.contains(&level)
+            if named.contains(&LexicalLevel::of_node(level))
                 && let Some((slot, _)) = body.slot(BinderSymbol::Type(name))
             {
                 let unknown = Unknown {
@@ -1048,7 +1072,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The `part` of the function type of the callable body at `level` as its body reads it: its
     /// own group instantiated at its group levels, its paths read through their resolutions.
     /// `None` where the walk did not type the callable, or a path it reads is not resolved.
-    pub(super) fn in_body(&self, level: usize, part: Part) -> Option<Parametric> {
+    pub(super) fn in_body(&self, level: ChainLevel, part: Part) -> Option<Parametric> {
         let shape = self.chain[level].shape;
         let read = self.body_type(shape, part)?;
         match self.callable_cell(shape) {
@@ -1085,21 +1109,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         );
     }
 
-    /// The summary of the callable body `body`, where the walk closed it: `Some(None)` where it has
-    /// none.
-    pub(super) fn summary_of(&self, body: &BodyShape<'graph>) -> Option<Option<Tree<'o>>> {
-        self.closed(body.segment())?.summary
+    /// The summary of the callable body `body`, where the walk closed it.
+    pub(super) fn summary_of(&self, body: &BodyShape<'graph>) -> Option<Summary<'o>> {
+        Some(self.closed(body.segment())?.summary)
     }
 
     /// The signature every run of the `MODULE` or `GROUP` body `body` ties, where the walk typed it
-    /// exactly: its laid signature closed, and no `Never`, which a member no run knows exactly
-    /// gives.
+    /// exactly: its laid signature closed.
     pub(super) fn signature_of(&self, body: &BodyShape<'graph>) -> Option<KType> {
         let kept = match self.level_of(body.segment()) {
             Some(level) => self.chain[level].signature,
             None => self.inline_facts(body.segment(), |facts| facts.signature)?,
         };
-        judge::static_of(self.types, kept?).filter(|signature| *signature != KType::NEVER)
+        kept?.closed()
     }
 
     /// The last statement's static type of the quote's code `code` as it runs unfilled.
@@ -1124,7 +1146,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// a binding binds it to a closed content tree, so every fact reading its content waits on it.
     pub(super) fn module_unknown(
         &self,
-        level: usize,
+        level: ChainLevel,
         slot: Slot,
         bound: Bound<'o>,
     ) -> Option<Unknown> {
@@ -1211,6 +1233,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> Marks
     }
 
     fn declares_type(&self, level: usize) -> bool {
+        let level = LexicalLevel::of_node(level);
         (self.chain.last()).is_some_and(|at| self.shapes.declares_type(at.shape.segment(), level))
     }
 }

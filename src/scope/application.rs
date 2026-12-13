@@ -21,6 +21,7 @@ use crate::type_lattice::{
 use crate::values::{Chain, record_type, retyped_to, under};
 
 use super::heads::{applied_union, member_declared};
+use super::rigid::spelled_point;
 
 /// What one closed end of a read's head is.
 #[derive(Clone, Copy)]
@@ -232,7 +233,8 @@ pub fn call_closed(
     if payload.upper == KType::NEVER {
         return Some(Some(never));
     }
-    let exact = head.lower == head.upper;
+    // A head not spelled as one type gives at most the return (widens).
+    let exact = spelled_point(head).is_some();
     let at_most = |ret: KType| {
         let at_most = under(ret.into());
         Interval {

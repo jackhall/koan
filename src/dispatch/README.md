@@ -2274,8 +2274,6 @@ tutorial snippet is checked against its shown output by
 
 ## Open work
 
-- [The walk's indices, phases and sentinels as types](../../roadmap/module-tracing/walk-vocabulary.md)
-  — a level, an address, a unit's tag and phase, and one door for an interval's ends.
 - [An unfilled typing that writes nothing](../../roadmap/module-tracing/unfilled-typing-writes.md)
   — a write handle only a filled typing holds.
 - [One owner per group of the walk's tables](../../roadmap/module-tracing/walk-state-owners.md)

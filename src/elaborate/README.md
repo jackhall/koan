@@ -749,6 +749,19 @@ type crossing into it, a `$` name's or a candidate's a use in the code reaches,
 or leaving it, is written over the encloser's names. Code composed at run
 roots a chain of its own.
 
+**Whether an interval is one type.** A rule asks it one of three ways, kept
+side by side in [`judge.rs`](judge.rs): its two ends are spelled as one handle
+(`spelled_point`); that, and the type is closed (`closed_point`); or its ends
+are judged the same type, marked where a binding decides it (`judged_point`).
+Binding a name can make an interval one type, never the reverse. The first two
+lay no question, so an instance keeps the arm the load took, and a rule
+calling either owes that its arm for an interval not spelled as one claims no
+more than its other arm: it widens, gives the value another name for the same
+type, asks the question itself, or refuses the text by a language rule, as
+`TYPE OF` refuses an inexact operand. A rule whose instances must take the
+sharper arm asks the judged test. No code outside the three and the lattice
+compares an interval's two ends.
+
 A callable's function type binds its own group by position. Its body reads
 each of those names as its lexical variable at the level the shape gives it,
 so a parameter's type and the declared return are, in the body, the function

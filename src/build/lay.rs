@@ -62,11 +62,12 @@ use bindgraph::{
 };
 
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect};
+use crate::scope::Summary;
 use crate::scope::{
-    Address, Answer, Asks, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf, LoadFacts,
-    NameAddress, NodeCapture, Passes, Passing, PathEntry, Payload, PointAsk, Question, Resolution,
-    Rule, Run, Segment, Selectable, ShapeKind, Shapes, Site, SiteAnswer, SiteQuestion, SiteRule,
-    Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
+    Address, Answer, Asks, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf, LexicalLevel,
+    LoadFacts, NameAddress, NodeCapture, Passes, Passing, PathEntry, Payload, PointAsk, Question,
+    Resolution, Rule, Run, Segment, Selectable, ShapeKind, Shapes, Site, SiteAnswer, SiteQuestion,
+    SiteRule, Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
 };
 use crate::source::SourceRef;
 use crate::type_lattice::{
@@ -1384,11 +1385,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         for variable in free_variables(self.types, self.scratch, ty).iter() {
             match *variable {
                 Variable::Lexical { level, bound, .. } => {
+                    let level = LexicalLevel::of_node(level);
                     let Some(unknown) = self.shapes.unknown_of_level(segment, level) else {
                         return false;
                     };
                     let name = self.site_name(unknown, NameKind::Type, bound);
-                    push(into, (name, NameVariable::Level(level)));
+                    push(into, (name, NameVariable::Level(level.node_level())));
                 }
                 Variable::Derived { term, bound, .. } => {
                     let Some(name) = self.load.derived_name(term) else {
@@ -1488,7 +1490,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 .all(|(_, capture)| self.tree_reads(segment, *capture, true, into, through)),
             Tree::Knot { members, .. } => members.iter().all(|member| {
                 member
-                    .instance
+                    .born
+                    .digested()
                     .iter()
                     .all(|point| ty(self, *point, into, through))
                     && member.captures.iter().all(|(_, capture)| match capture {
@@ -1587,10 +1590,9 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             candidate.builtin
                 || selection.rigid_runs(self.types, self.scratch, at) == Some(Run::Never)
                 || !callee.quantified
-                    && callee.body.is_some_and(|body| {
+                    && callee.body.body().is_some_and(|body| {
                         self.load.closing(body).is_some_and(|(closing, _)| {
-                            !closing.recursive
-                                && matches!(closing.summary, Some(Some(summary)) if !holds_call(summary))
+                            matches!(closing.summary, Summary::Last(summary) if !holds_call(summary))
                         })
                     })
         })

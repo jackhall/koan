@@ -111,15 +111,16 @@ pub use question::{
 pub(crate) use record_types::tree_types;
 pub use record_types::{CloseLaying, Closed, Closer, Laying, Named, rebuilt_closed};
 pub use records::{
-    AtRun, BodyAt, BodyRef, Born, CaptureRead, Closing, CodeSyntax, ComposedRoot, Facts, FactsOver,
-    Fixed, Folds, Held, Holder, Layers, LoadFacts, LoadRecords, NamedVariable, Restamp, Retypes,
-    Traced, Typed, UnitFacts, UnitRecord, UseRead, Written, reads_module_binders,
+    AtRun, BodyAt, BodyRef, BodySignature, Born, CaptureRead, Closing, CodeSyntax, ComposedRoot,
+    Facts, FactsOver, Fixed, Folds, Held, Holder, Layers, LoadFacts, LoadRecords, NamedVariable,
+    Restamp, Retypes, Summary, Traced, Typed, UnitFacts, UnitRecord, UseRead, Written,
+    reads_module_binders,
 };
 #[cfg(test)]
 pub(crate) use records::{REBOUND, RIGID_AT_RUN, RecordSource, TERM_PROBES, rigid_at_run};
 pub use rigid::{
     apart, bare_variable, is_variable, kind_varies, lower_end_outside_signed, may_be_never,
-    rigid_answer, rigid_verdict, rigid_within, signature_name, variable_outside,
+    rigid_answer, rigid_verdict, rigid_within, signature_name, spelled_point, variable_outside,
 };
 pub use rule::Rule;
 #[cfg(test)]
@@ -135,7 +136,7 @@ pub use shape::{
     part_of, refused_lines, role_source, selection_refused, shown_against, source_of, spelled,
     view_refused,
 };
-pub use shapes::{BindSite, CallSite, Code, Origin, Shapes};
+pub use shapes::{BindSite, CallSite, Code, LexicalLevel, Origin, Shapes};
 pub use signed::{Signed, Signing, sealed_signature};
 pub use site::{
     ArmChoice, ArmsLayout, AskedBy, Asks, EncloserWords, GuardAsks, Handles, InstanceCheck,
@@ -143,9 +144,9 @@ pub use site::{
     Selecting, Selection, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule, decide,
 };
 pub use tree::{
-    ArmClause, ArmGuard, ArmNode, Bare, Binder, BinderAt, Built, Called, Callee, Identity,
-    KnotNode, Leaf, NodeCapture, Part, Revealed, Sealing, ShownParts, Tree, Unfolded, ViewRecord,
-    Within, hides,
+    ArmClause, ArmGuard, ArmNode, Bare, Binder, BinderAt, BornAt, Built, Called, Callee,
+    CalleeBody, Identity, KnotNode, Leaf, NodeCapture, Part, Revealed, Sealing, ShownParts, Tree,
+    Unfolded, ViewRecord, Within, hides,
 };
 pub use typed::{
     Arms, AsWritten, BodyClass, Caching, Callable, CandidateRoute, Contribution, Elaboration,

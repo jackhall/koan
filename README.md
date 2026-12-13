@@ -330,6 +330,7 @@ src/
     ├── walk/paths.rs     each path resolved at load, closed or to its class; the crossing rule; member reads under transient pins
     ├── walk/lookups.rs   the load's side of a read: typed from both ends of the head's static type, and refused where its argument never reads it
     ├── walk/views.rs     the load's half of a view: what each nested module carries, read off the operand's tree, and the types the run's view would intern laid in the root
+    ├── walk/indices.rs   the walk's index spaces as types: a chain level, a shape's address, a unit it ran or only read, and the chain and units indexed by them alone
     ├── rules.rs          each native's type rule: from what a call's slots hold, the type each argument needs and the call's return interval
     ├── graph.rs          koan's fact domain over the binding graph (GraphDomain): Content, what a binding gives a name; ask, a question asked of names bound to content; apply, a term with a binding written in; the run's instance door and the load's refusals through the graph
     ├── graph/classes.rs  module substitution: what a binding makes a path class's variable, and what a path reads off a module's content tree
