@@ -319,7 +319,10 @@ static type is not one type over the names its content reads through — itself,
 its tree's names and the other holders of its tree — is typed, as a `:Module`
 parameter is, by the derived name of the type its module carries, under its
 static type's upper end, so every judgement over it is a question a binding
-answers. A `MODULE` binder whose signature the load cannot compute is typed
+answers. A binder has one such name, minted once over its static ends where
+the load settles the binder, and every read of the type it carries takes it,
+`TYPE OF` included: the binder's static type where that is one point at the
+name, else a name beside a static type that is not one point. A `MODULE` binder whose signature the load cannot compute is typed
 by one decided name: its signature where every member is exact, and the
 type its module carries where one is not
 ([static types](../dispatch/README.md#static-types)). Its content tree stays
@@ -394,10 +397,14 @@ type:
 - **Entry and seams.** The parameters a callable's, a block's or a quote's
   code's entry binds are those some unit beneath it holds in its frontier, its
   entry aside, whose seam is that entry; the slots any body binds at a
-  statement that any frontier holds are its statement seams. A statement seam
-  is **rooting**, bound at its statement whatever content tree the load built
-  for it, where a class reads an open tree through it or where it is typed as
-  the type it carries.
+  statement that any frontier holds and the run binds are its statement seams,
+  each of one kind: a binder whose giver is its statement
+  ([which binders are names](../../design/binding-graph.md#which-bind-site-owns-a-question)),
+  one a class reads an open tree through, or a type name whose declaration the
+  load did not close. A slot a frontier holds that is none of those, such as a
+  binder other names give, is no seam. A captured module is bound at entry
+  where the load names it: a module binder the body's frontiers read, or a
+  capture whose read crosses a quote's code's capture the load names.
 - **Contract.** Each lexical variable a contribution or a solution names is
   composed by every callable, `MODULE` body or quote's code between the body
   reading it and its home, marked in that body's

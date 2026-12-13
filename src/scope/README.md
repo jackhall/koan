@@ -746,7 +746,10 @@ holds, each table sorted by its key:
   callee in symbol order; the **content tree** of the view each `:|`
   ascription at a closed signature builds, by its site, beside the overloads
   each keyworded member's covering picks where the module's content is closed,
-  and each module binder's content tree, by slot; each **traced call**, a
+  and each module binder's **giver**, by address — a slot, a part held in
+  place or a quote's code's capture: who gives its content, the text, other
+  names, its body's entry or its statement, beside its content tree and the
+  name of the type it carries where it has one; each **traced call**, a
   call the load resolves to one callable body, which the binding graph's
   fold maps — a keyworded use with one
   candidate selected, by its node's site, or a call by name whose head is a

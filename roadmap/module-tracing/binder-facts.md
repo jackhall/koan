@@ -27,16 +27,18 @@ testing those two:
   `[Never, Module]`. So under
 
   ```koan
-  SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
-  EXPR #(REPORT code :Expression) -> Str = #(
-    LET built = (EVAL code -> Boxed)
-    LET kept :(built.Sample) = built.sample
+  SIG Counter = #[(VAL zero :Number)]
+  SIG Tagged = #[(VAL tag :Str)]
+  EXPR #(SHOW m :(Counter | Tagged)) -> Str = #(
+    LET r = m
+    LET kept :(TYPE OF r) = r
     "done"
   )
-  PRINT (REPORT #(MODULE made = (LET sample = "hi")))
+  MODULE ints = (LET zero = 0)
+  PRINT (SHOW ints)
   ```
 
-  `built` is typed by one name and `:(built.Sample)` reads it by another.
+  `r` is typed by one name and `:(TYPE OF r)` reads it by another.
   Four readers then test a static type for the name, each its own way:
   [`fold`](../../src/build/folds.rs), `born` in
   [`trees.rs`](../../src/dispatch/walk/trees.rs), `exact_over_own` in
@@ -53,25 +55,52 @@ testing those two:
 - **Whether it is a holder.** `members` and `held_in_place` in `walk.rs`
   decide it under different guards, and a part held in place is one only
   where two of a level's tables both hold its site.
+- **Whether a frame binds a captured module.** The frame's bind code binds a
+  capture wherever the value it holds at run is a module
+  ([`body.rs`](../../src/program/body.rs)), whatever the load decided of the
+  binder it captures, and a quote's code's capture is decided again at each
+  read that crosses it (`crossing`).
 
 **Acceptance criteria.**
 
-- A value binder's fact in its unit record states who gives it its content —
-  the text, other names, its body's entry or its statement — and, where the
-  binder is a name, whether it holds a module, its carried name and its
-  content tree. One function of the walk writes it, and the carried name has
-  no other constructor.
+- A module binder's fact in its unit record — a slot, a part held in place,
+  or a quote's code's capture — states who gives it its content: the text,
+  other names, its body's entry or its statement. Beside that it holds its
+  content tree, and the name of the type it carries where it has one. A value
+  binder that holds no module has no fact beyond its static type, save a
+  record value or variant a `MODULE` body builds closed. One function of the
+  walk writes the fact, and the carried name has one constructor, which no
+  other site can call without a compile error.
 - `fold` takes no type lattice.
 - A statement seam is a binder the run binds: the frame's bind code tests no
   content tree's shape and no declaration's closedness to keep one. A law
   under the debug net holds a frame to binding a slot at its statement
-  exactly where its fact says its statement or a path is rooted at it.
+  exactly where a frontier reads it and its fact says its statement, a path
+  through an open tree is rooted at it, or it is a type name whose
+  declaration the load left open.
+- A frame binds a captured module where the load names it, never by testing
+  the value it holds, and a law under the debug net holds it to that. Under
+
+  ```koan
+  SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+  EXPR #(USE p :Module) -> Number = #(
+    LET r = (p :! Shaped)
+    EVAL #(
+      (PRINT "inside")
+      ($r.s + 1)
+    ) -> Number
+  )
+  MODULE mb = (LET s = "one")
+  PRINT (USE mb)
+  ```
+
+  the `EVAL` is refused at its entry, before anything prints.
 - A binder has one carried name: in the program above, the static type of
-  `built` and the type `:(built.Sample)` reads its root at are one type at
-  load.
+  `r` and the type `:(TYPE OF r)` reads are one type at load.
 - One test says a binder holds a module: a signature, an application of one,
-  a meet or a union of those, or a name bounded by one. A call, an `EVAL` or
-  a `:|` typed at a union of signatures is a holder written in place as under
+  a meet of those, a union of any of these, or a name bounded by any of
+  these. A call, an `EVAL` or a `:|` typed at a union of signatures, or at a
+  union of names each bounded by one, is a holder written in place as under
   a `LET`: a test counts the bind sites of both spellings and they agree.
 - Tree application answers which binder births a `MODULE` body alike at load
   and under a binding: the tree a binding builds over a module the load could
@@ -85,23 +114,24 @@ testing those two:
   the binder's static ends.
 - *Which test says a binder holds a module — decided.* The structural one,
   the rule [the binding graph](../../design/binding-graph.md#which-bind-site-owns-a-question)
-  states for a union of signatures.
-- *Where the fact is decided — open.* Where the binder's unit settles it, or
-  at each read as now: whether a binder's type is one type over the names its
-  read reads through depends on which other holders hold its tree
-  (`exact_over_read`), and a later read sees more of them. The smallest
-  program is two `LET` binders holding one call no text selects, read before
-  and after the second. Recommended: where the unit settles it.
-- *The fact's shape — open.* One enum of the four givers, each case holding
-  only what it can — a tree for a module the text or other names give, a
-  carried name and a tree for a name — or flat fields beside the static type.
-  Recommended: the enum, so no reader meets a case that cannot occur.
-- *A path rooted at a binder through an open tree — open.* It makes the run
-  bind a binder other names would give. It is a read of the binder, not a
-  decision about it, so it can stay a fold over the path records, a seam
-  saying which kind it is. Recommended: that.
-- *A binder its unit has not typed — open.* Absent, so a read must handle it,
-  or `[Never, Any]` as now. Recommended: absent.
+  states for a union of signatures, at every site that decides whether a
+  binder or a part is a holder. A site that asks a value's kind at each
+  binding keeps the kind test, since its kind mark is what makes an instance
+  ask again.
+- *Where the fact is decided — decided.* Where the binder's unit settles it,
+  and a quote's code's capture at the code's entry. No binder's case changes
+  after its settle once a `MODULE` binder is settled after its tree is known.
+- *The fact's shape — decided.* One enum of the four givers, each case
+  holding only what it can, beside the static type, which stays where the
+  unit writes it as it types the binder.
+- *A path rooted at a binder through an open tree — decided.* It stays a read
+  of the binder: a fold over the path records, a seam saying which kind it
+  is.
+- *A binder its unit has not typed — decided.* Absent, so a read must handle
+  it.
+- *The carried name's one constructor — decided.* A token only the walk's
+  binder door can make, which names a `dispatch` type from `scope` until
+  [one build](../one-build/README.md) merges the two.
 
 ## Dependencies
 

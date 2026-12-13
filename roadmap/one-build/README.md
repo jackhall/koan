@@ -79,6 +79,13 @@ that runs nothing writes the cold layer, false once partial evaluation lands.
 Known gaps with no item behind them yet — recorded so they are not rediscovered
 as surprises, not scheduled.
 
+- **`scope` and `dispatch` as one module.** The load's facts (`scope`) and
+  the walk and evaluation that write and read them (`dispatch`) are to merge
+  into one module. Until then, a `scope` type whose one constructor only the
+  walk may call names a `dispatch` token for it, as
+  [what the load decided of a binder](../module-tracing/binder-facts.md) does
+  for a carried name.
+
 - **Question compression.** An admission lists each `NameQuestion` apart
   ([how an instance is found](../../design/binding-graph.md#instances)): two order
   questions on one name are two conditions, and a question on a name nested

@@ -96,3 +96,19 @@ as surprises, not scheduled.
   differ for a binder with no statement and for a statement that is neither a
   `LET` nor a registration. Each wants a program that reaches it, then a fix
   or a note of why none does.
+- **A `:!` of a captured parameter typed at a `FOR ALL` name panics the
+  load.** Under
+
+  ```koan
+  SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+  EXPR FOR ALL #[Elt] #(USE p :Elt) -> Number = #(
+    EVAL #(($p :! Shaped).s + 1) -> Number
+  )
+  MODULE ma = (LET s = 1)
+  PRINT (USE ma)
+  ```
+
+  the fold leaves a stored question to the run, and the assertion in
+  [`substrate.rs`](../../src/program/substrate.rs) that it leaves none fails.
+  The same retype outside the quote's code loads. It wants the question the
+  fold leaves found, then a fix.
