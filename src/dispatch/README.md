@@ -264,8 +264,8 @@ the arguments' [static types](#static-types): *never*, *always* or *maybe*. A
 left with none refuses the load, as a statically typed language refuses it. A
 *maybe* candidate an *always* one strictly outranks at the first class, both
 closed, is dropped too: whenever it admits, elimination drops it at that class
-([`never_runs`](select.rs), which reads the lattice's `outranks`, the strict
-win `select_by_class` eliminates by).
+(the selection's decision, [`site.rs`](../scope/site.rs), asks the lattice's
+`outranks`, the strict win `select_by_class` eliminates by).
 A use left with no *maybe* candidate is ranked there when it holds one
 candidate or every one is closed. Its winner is selected, and the call runs it
 without admitting or ranking ([`chosen`](select.rs)), a quantified candidate
@@ -452,7 +452,9 @@ fixed:
   most the upper end's otherwise — `Any` where the upper end names no such
   field. A field the upper end declares at an erasing type is read exactly at
   that type, whatever the lower end names there, so `box.p` over
-  `box :{p :Any}` is opaque. Over a tagged value — a newtype, a variant's
+  `box :{p :Any}` is opaque. One declared at a `FOR ALL` name is read so
+  where a binding makes the name erasing: `r.f` over `r :{f :Elt}` is opaque
+  under `Elt = Any`, as `r :{f :Any}` reads it. Over a tagged value — a newtype, a variant's
   payload, a family's application — the field is read off the record its
   layers peel to, as the run reads it: after `NEWTYPE Point = :{x :Number,
   y :Number}` and `NEWTYPE Boxed = Point`, `b.x` over `b = (Boxed p)` is
@@ -795,12 +797,17 @@ names the group's variables in group order:
 
 ```text
 nothing fixes `Elt` here: a quantified function is read only at the head of a call, held by a `LET` whose value its body does not return, or where the type it is wanted at solves its group
-:(FN :{x :Number} -> Number) does not fix `Elt`
+Number does not fix `Elt`
 :(FN FOR ALL #[Elt] :{x :Elt} -> Elt) has no instance under :(FN :{x :Number} -> Str)
 ```
 
-— `ShapeError::Unfixed` with no wanted type or one that reaches a variable with
-nothing, and `NoInstance` where the scheme does not fit the wanted type. A
+— `ShapeError::Unfixed` with no wanted type or one that is no function type,
+and `NoInstance` where the scheme does not fit the wanted type or the wanted
+type reaches some variable with nothing, so
+`:(FN FOR ALL #[Elt] :{x :Number} -> Number)` has no instance under
+`:(FN :{x :Number} -> Number)`. Whether a type a binding writes is a function
+type is that binding's to decide: wanted at a bare `FOR ALL` name, the
+instance is stored whole and each binding solves it or refuses it. A
 quantified callee's slot is read through its group solved from its **other**
 arguments first, each read as the call's solve reads it: one at a slot that
 solves, whose argument contributes, exactly at its upper end. So under
@@ -868,7 +875,9 @@ reads it: at a keyworded use that
 candidate is dropped and left to the judge's own refusal, and a call by name is
 refused `CallNeverSatisfied`. A candidate whose
 slot gives no instance is *never*. The rest are judged with the instance as an
-exact argument, and must agree on it (`AmbiguousInstance`). A lone candidate
+exact argument, and must agree on it once the use's overloads are picked
+(`AmbiguousInstance`): at the load where its kept set is final, else at each
+binding, which refuses at the use beneath the call making it. A lone candidate
 dropped this way reports its own refusal, and several `NoInstanceAtCandidates`.
 
 **Generic calls.** A quantified callee's group is solved from the arguments'
@@ -1255,8 +1264,8 @@ not opaque. An expression is opaque where it is
 - a call through a function type returning an erasing type, or a call whose
   `-> Ty` return is given one;
 - a name bound to an opaque value; or,
-- in a callee's instance, a slot declared at a `FOR ALL` name the binding binds
-  to an erasing type.
+- in a callee's instance, a slot or a field declared at a `FOR ALL` name the
+  binding binds to an erasing type.
 
 The walk's static type for a part carries a mark naming the read that made it
 opaque, `box.p` here, and each refusal below names that read.
@@ -1275,19 +1284,22 @@ load would leave to the run is refused all the same where an opaque argument
 is involved. A module read out of an `Any` field is opaque as any value is, so
 narrowing it to a signature is refused.
 
-**How the load decides.** An opaque value asks no question of its own: it is
-exact at its erased type, so the doors the load already uses decide each use.
+**How the load decides.** An opaque value is exact at its erased type, so
+the doors the load already uses decide most uses.
 A slot at `Number` is *never* over it, since its lower end `Any` lies
 outside `Number`: a keyworded use left with no candidate refuses as
 `ShapeError::NoAdmittingCandidate`, a call by name as
-`ShapeError::CallNeverSatisfied`, and a return, an annotation and a `:!` as
-`ShapeError::ReturnNeverSatisfied`, `ShapeError::AnnotationNeverSatisfied` and
-`ShapeError::AscriptionNeverSatisfied`. A slot that is a bare `FOR ALL` name is
-*always* over it, its name solved to exactly the erased type, so a selection
-keeps a generic candidate that admits it. Three uses those doors let through
-are refused outright, as a read of an opaque value naming the read: an `==`,
-which admits `Any` as `PRINT` does, a `MATCH … WITH` guard, and a use the load
-leaves to the run.
+`ShapeError::CallNeverSatisfied`, and a return and an annotation as
+`ShapeError::ReturnNeverSatisfied` and `ShapeError::AnnotationNeverSatisfied`.
+A slot that is a bare `FOR ALL` name is *always* over it, its name solved to
+exactly the erased type, so a selection keeps a generic candidate that admits
+it. Five uses are refused outright, as a read of an opaque value naming the
+read: an application and a `:!`, whose opacity is asked before their other
+checks, an `==`, which admits `Any` as `PRINT` does, a `MATCH … WITH` guard,
+and a use the load leaves to the run, once some candidate admits its
+arguments. Where a binding may make a value opaque, its site's stored question
+asks whether it is, so an annotation, a return and a use no candidate admits
+name the read under that binding as a fresh load with it declared does.
 
 **An instance under an erasing binding.** A callee's instance under a binding
 that binds a `FOR ALL` name to an erasing type re-decides its stored site

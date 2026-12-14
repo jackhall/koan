@@ -731,10 +731,10 @@ where
     type_expression(part, &reader, tools.types, tools.scratch).ok()
 }
 
-/// Refuse the first `MATCH … WITH` guard among `shape`'s `expressions`, in program order, that
-/// `typed` gives the handle an earlier guard of its arm set has: each guard typed once. Else each
-/// pair a binding may make alike, in the order that refusal reads them: whether the two are one
-/// type, beside the refusal naming the later.
+/// Each pair of `MATCH … WITH` guards among `shape`'s `expressions` of one arm set that `typed`
+/// gives one handle or a binding may make alike, in the order their refusals are read, the
+/// repeat written first first: whether the two are one type, beside its rigid answer and the
+/// refusal naming the later. Each guard typed once.
 pub fn guards<'graph, 'o, 'x>(
     marks: &dyn Marks,
     types: &Chain<'_, '_, '_, '_>,
@@ -742,7 +742,7 @@ pub fn guards<'graph, 'o, 'x>(
     expressions: &[&TypeExpression<'graph>],
     scratch: BumpAllocator<'x>,
     typed: impl Fn(&TypeExpression<'graph>) -> StaticType<'o>,
-) -> Result<Repeats<'x, 'o>, ShapeError<'o>> {
+) -> Repeats<'x, 'o> {
     let handle = |typed: StaticType<'_>| match typed {
         Static::Closed(handle) => Some(Parametric::from(handle)),
         Static::Rigid { value: handle, .. } => Some(handle),
@@ -789,23 +789,20 @@ pub fn guards<'graph, 'o, 'x>(
                     b: (*other).into(),
                 };
                 let key = (expression.site, first_written);
-                repeats.push((same == Some(true), key, (asked, refusal)));
+                repeats.push((key, (asked, same, refusal)));
             }
         }
     }
-    repeats.sort_unstable_by_key(|(_, key, _)| *key);
-    if let Some((_, _, (_, refusal))) = repeats.iter().find(|(same, ..)| *same) {
-        return Err(*refusal);
-    }
+    repeats.sort_unstable_by_key(|(key, _)| *key);
     let mut asked = BumpVec::with_capacity_in(repeats.len(), scratch);
-    asked.extend(repeats.iter().map(|(_, _, asked)| *asked));
-    Ok(asked)
+    asked.extend(repeats.iter().map(|(_, asked)| *asked));
+    asked
 }
 
-/// What a binding may refuse among a unit's `MATCH … WITH` guards ([`guards`]): each pair's
-/// question whether the two are one type, beside the refusal naming the later, first refusing
+/// What may refuse among a unit's `MATCH … WITH` guards ([`guards`]): each pair's question whether
+/// the two are one type, beside its rigid answer and the refusal naming the later, first refusing
 /// first.
-pub type Repeats<'x, 'o> = BumpVec<'x, (Question<'x>, ShapeError<'o>)>;
+pub type Repeats<'x, 'o> = BumpVec<'x, (Question<'x>, Option<bool>, ShapeError<'o>)>;
 
 /// Each `SIG` a block's surfaced heads name, by its declaring segment and slot, beside its handle
 /// and its heads' shapes — `None` where it does not type — so a unit elaborates each once.

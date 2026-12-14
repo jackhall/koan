@@ -25,8 +25,8 @@ use crate::scope::{
     Address, Answer, Arms, BinderAt, BodyShape, Born, Contribution, Cut, DerivedId, DerivedTerm,
     Frontier, Giver, Identity, InstanceRead, LexicalLevel, Mark, Narrowing, Noted, OpenKind,
     OpenMark, Pick, Points, Posed, Question, Restamp, Route, Segment, ShapeKind, Site,
-    SiteQuestion, Slot, Static, StaticCallable, StaticInstance, StaticRegistered, StaticType,
-    Store, Traced, Tree, Typed, UnitFacts, UnitId, Unknown, UseStatics, in_body_of,
+    SiteQuestion, Slot, Static, StaticCallable, StaticRegistered, StaticType, Store, Traced, Tree,
+    Typed, UnitFacts, UnitId, Unknown, UseStatics, in_body_of,
 };
 use crate::symbols::{BinderSymbol, Symbol};
 use crate::type_lattice::{
@@ -1084,15 +1084,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The solution the callable body `body` is born instantiated at, where the walk fixed one.
-    pub(super) fn born_instance(&self, body: &BodyShape<'graph>) -> Option<StaticInstance<'o>> {
+    pub(super) fn born_instance(&self, body: &BodyShape<'graph>) -> Option<InstanceRead<'o>> {
         self.born(body.segment())?.instance
     }
 
-    /// Fix the solution the callable body `body` is born instantiated at, in the unit birthing it.
+    /// Fix the solution the callable body `body` is born instantiated at, in the unit birthing it:
+    /// one, or the one its encloser's use's answer takes ([`InstanceRead::OfUse`]).
     pub(super) fn fix_born_instance(
         &mut self,
         body: &'graph BodyShape<'graph>,
-        solution: StaticInstance<'o>,
+        solution: InstanceRead<'o>,
     ) {
         let segment = body.segment();
         let born = self.born(segment).unwrap_or(Born {

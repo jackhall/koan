@@ -40,7 +40,8 @@ use super::shape::{
 };
 use super::shapes::{LexicalLevel, Shapes};
 use super::site::{
-    AskedBy, Passing, Payload, Selectable, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule,
+    Asked, AskedBy, Passing, Payload, Selectable, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule,
+    WantedAt,
 };
 use super::tree::Tree;
 use super::typed::{
@@ -267,8 +268,10 @@ pub struct Born<'a> {
     pub callable: StaticCallable<'a>,
     /// Its own `FOR ALL` group as its body reads it, by group order.
     pub levels: &'a [Parametric],
-    /// The solution its `FOR ALL` is born instantiated at, where the walk solved one.
-    pub instance: Option<StaticInstance<'a>>,
+    /// The solution its `FOR ALL` is born instantiated at, where the walk solved one: an
+    /// [`InstanceRead::Solved`], or the instance a use's answer takes ([`InstanceRead::OfUse`]),
+    /// the use being in its encloser.
+    pub instance: Option<InstanceRead<'a>>,
 }
 
 /// The signature each run of a `MODULE` or `GROUP` body ties, as the load knows it.
@@ -1463,6 +1466,25 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         }
     }
 
+    /// What the contribution `contribution`, read at `site` of `shape`, is where the cell runs, as
+    /// [`at_run`](Self::at_run) reads a fact: one that contributes nothing leaves the call to read
+    /// the carried type.
+    pub fn contributed_at_run(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        shape: &BodyShape<'_>,
+        site: Site,
+        contribution: Contribution<'a>,
+    ) -> AtRun<KType> {
+        match contribution {
+            Contribution::Closed(value) => AtRun::Closed(value),
+            Contribution::Unsolving | Contribution::Unread | Contribution::Carried => AtRun::Open,
+            Contribution::Rigid { variables, .. } => {
+                AtRun::Refused(self.unbound(types, shape, site, variables))
+            }
+        }
+    }
+
     /// The type the type expression at `site` of `shape` denotes where the cell runs, or why every
     /// run refuses it. The load, or a layer the cell reads, fixed it: one left open is a bug.
     pub fn denoted(
@@ -1752,8 +1774,19 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     where
         'a: 'l,
     {
-        let instance: Option<StaticInstance<'l>> = self.born(shape.segment())?.instance;
-        self.resolved_laying(types, scratch, shape.segment(), instance)
+        let instance: InstanceRead<'l> = self.born(shape.segment())?.instance?;
+        let instance = match instance {
+            InstanceRead::OfUse { .. } => {
+                let shapes = self.0.shapes();
+                let (encloser, _) = shapes.parent(shape.segment())?;
+                self.read_of_use(types, scratch, shapes.shape_at(encloser), instance)?
+            }
+            instance => instance,
+        };
+        match self.resolved_laying(types, scratch, shape.segment(), instance) {
+            InstanceRead::Solved(instance) => Some(instance),
+            _ => None,
+        }
     }
 
     /// Each lexical variable `shape` declares, by level, beside where its activation holds it.
@@ -1993,7 +2026,7 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         // leaves one with no point. An opaque one, held at exactly `Any`, contributes `Any`.
         let unknown =
             (record.contributions.iter().zip(statics.contributions)).any(|(laid, closed)| {
-                matches!((laid, closed), (Static::Rigid { .. }, Static::Unknown))
+                matches!(laid, Contribution::Rigid { .. }) && !closed.contributes()
             });
         UseStatics {
             narrowing: match unknown {
@@ -2022,14 +2055,14 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     {
         let (answer, picked) = read.answered?;
         let listed = shape.candidates(site)?.candidates;
-        let listed_at = |picked: &Picked<'_, '_>| listed[usize::from(picked.selectable.position)];
+        let listed_at = |picked: &Picked<'_, '_>| listed[usize::from(picked.selectable.position.0)];
         let SiteAnswer::Kept { ranked, always, .. } = answer else {
             return match listed_at(&picked[0]) {
                 Candidate::One(coordinate) => Some(Narrowing::Selected(coordinate)),
                 Candidate::Spread(_) => None,
             };
         };
-        if picked.len() == listed.len() && !ranked && always == 0 {
+        if picked.len() == listed.len() && !ranked && always.is_empty() {
             return Some(Narrowing::Full);
         }
         let entries = scratch.fill(picked.len(), |at| {
@@ -2093,14 +2126,16 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         picked: &[Picked<'a, 'l>],
     ) -> Option<super::typed::Table<'l>> {
         let question = picked.first()?.question;
-        let [Payload::Selection(layout), ..] = question.arms else {
+        let super::SiteLayout::Selection(layout) = question.layout else {
             return None;
         };
         let mut open = false;
         let mut outranks = |class: u16, a: usize, b: usize| {
             let asked = (picked[a].selectable.rank).zip(picked[b].selectable.rank);
             let answer = asked.and_then(|(a, b)| {
-                let ask = question.asks[usize::from(layout.outranks(class, a, b))].question;
+                let ask = question.asks[usize::from(layout.outranks(class, a, b))]
+                    .posed
+                    .question;
                 let Question::Outranks { a, b, class } = ask else {
                     return None;
                 };
@@ -2263,9 +2298,9 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
             });
             let kept = match routing.keeps {
                 Some((_, true)) if !solved => None,
-                Some(_) => {
-                    routing.kept(&mut AskedBy(|at: u16| question.asks[usize::from(at)].rigid))
-                }
+                Some(_) => routing.kept(&mut AskedBy(|at: u16| {
+                    question.asks[usize::from(at)].posed.rigid
+                })),
                 None => None,
             };
             CandidateRoute {
@@ -2307,15 +2342,19 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     {
         let answer = self.site_answer(shape, site, SiteRule::ArmsRun)?;
         let base = self.at_site(shape, site, |typed| typed.arms)?;
+        let question = self.stored(shape, site, SiteRule::ArmsRun)?;
+        let super::SiteLayout::ArmsRun(layout) = question.layout else {
+            unreachable!("an arms question's layout is its arms'");
+        };
         match answer {
             SiteAnswer::Arm(arm) => Some(Arms {
-                chosen: Some(arm - 1),
+                chosen: Some(layout.match_arm_of(arm)?),
                 ..base
             }),
-            SiteAnswer::Kept { kept, always, .. } => {
-                let mut arms = BumpVec::with_capacity_in(kept.count_ones() as usize, scratch);
-                arms.extend((0..64u16).filter(|at| kept & 1 << at != 0).map(|at| {
-                    let verdict = match always & 1 << at != 0 {
+            SiteAnswer::ArmsKept { kept, always, .. } => {
+                let mut arms = BumpVec::with_capacity_in(kept.len(), scratch);
+                arms.extend(kept.iter().map(|at| {
+                    let verdict = match always.contains(at) {
                         true => Verdict::Always,
                         false => Verdict::Maybe,
                     };
@@ -2453,25 +2492,7 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
             self.resolved_laying(types, scratch, shape.segment(), read)
         };
         let read = self.at_site(shape, site, |typed| typed.instances)?;
-        let read = match read {
-            InstanceRead::Member {
-                name,
-                carried,
-                wanted:
-                    MemberWanted::OfUse {
-                        site: used,
-                        argument,
-                    },
-            } => {
-                let wanted = self.member_wanted(types, scratch, shape, used, argument)?;
-                InstanceRead::Member {
-                    name,
-                    carried,
-                    wanted: wanted.map_or(MemberWanted::Nothing, MemberWanted::At),
-                }
-            }
-            read => read,
-        };
+        let read = self.read_of_use(types, scratch, shape, read)?;
         match closed(Some(read))? {
             InstanceRead::Member {
                 name,
@@ -2510,27 +2531,69 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         }
     }
 
-    /// The type the member argument `argument` of the keyworded use at `used` of `shape` is wanted
-    /// at, written over names: the one the candidate the instance the reading frame holds runs
-    /// there wants it at, or the one every candidate it keeps agrees on; `Some(None)` where those
-    /// disagree, which reads a member declared at a type as it is. `None` where the instance does
-    /// not answer the selection.
-    fn member_wanted<'l>(
+    /// `read`, a read of `shape`, with an instance argument read [`OfUse`](InstanceRead::OfUse)
+    /// written as the use's answer takes it ([`wanted_of_use`](Self::wanted_of_use)): a member
+    /// wanted at that type, or at none where the candidates disagree, which reads one declared at a
+    /// type as it is; a quantified function solved at that instance. `None` where the instance
+    /// does not answer the selection, or a quantified function's candidates disagree.
+    fn read_of_use<'l>(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'l>,
+        shape: &BodyShape<'_>,
+        read: InstanceRead<'l>,
+    ) -> Option<InstanceRead<'l>>
+    where
+        'a: 'l,
+    {
+        let InstanceRead::OfUse {
+            site: used,
+            argument,
+            member,
+        } = read
+        else {
+            return Some(read);
+        };
+        let wanted = self.wanted_of_use(types, scratch, shape, used, argument)?;
+        Some(match (member, wanted) {
+            (Some((name, carried)), wanted) => InstanceRead::Member {
+                name,
+                carried,
+                wanted: wanted.map_or(MemberWanted::Nothing, |wanted| {
+                    MemberWanted::At(wanted.ty())
+                }),
+            },
+            (None, Some(WantedAt::Instance { ktype, solution })) => {
+                InstanceRead::Solved(StaticInstance::Rigid {
+                    solution,
+                    ktype,
+                    variables: &[],
+                })
+            }
+            (None, _) => return None,
+        })
+    }
+
+    /// What the instance argument `argument` of the keyworded use at `used` of `shape` is taken
+    /// at, written over names: as the candidate the instance the reading frame holds runs there
+    /// takes it, or as every candidate it keeps agrees on; `Some(None)` where those disagree.
+    /// `None` where the instance does not answer the selection.
+    fn wanted_of_use<'l>(
         &self,
         types: &Chain<'_, '_, '_, '_>,
         scratch: BumpAllocator<'l>,
         shape: &BodyShape<'_>,
         used: Site,
         argument: u16,
-    ) -> Option<Option<Parametric>>
+    ) -> Option<Option<WantedAt<'a>>>
     where
         'a: 'l,
     {
         let (_, picked) = self.use_read(types, scratch, shape, used).answered?;
-        let mut agreed: Option<(Parametric, KType)> = None;
+        let mut agreed: Option<(WantedAt<'a>, KType)> = None;
         for each in picked {
             let wanted = *each.selectable.wanted.get(usize::from(argument))?;
-            let closed = self.resolved_laying(types, scratch, shape.segment(), wanted);
+            let closed = self.resolved_laying(types, scratch, shape.segment(), wanted.ty());
             let closed = types.concrete(closed)?;
             match agreed {
                 Some((_, first)) if first != closed => return Some(None),
@@ -2879,33 +2942,35 @@ struct Picked<'a, 'l> {
 fn runs(
     question: &SiteQuestion<'_>,
     answer: SiteAnswer,
-) -> Option<smallvec::SmallVec<[(u16, Verdict); 4]>> {
+) -> Option<smallvec::SmallVec<[(Asked, Verdict); 4]>> {
+    let super::SiteLayout::Selection(layout) = question.layout else {
+        unreachable!("a selection question's layout is its selection's");
+    };
     match answer {
         SiteAnswer::Arm(arm) => Some(smallvec::SmallVec::from_slice(&[(
-            arm - 1,
+            layout.candidate_of(arm)?,
             Verdict::Always,
         )])),
-        SiteAnswer::Kept { kept, always, .. } => {
-            let count = (question.arms.len() as u16).min(64);
-            Some(
-                (0..count)
-                    .filter(|at| kept & 1 << at != 0)
-                    .map(|at| match always & 1 << at != 0 {
-                        true => (at, Verdict::Always),
-                        false => (at, Verdict::Maybe),
-                    })
-                    .collect(),
-            )
-        }
+        SiteAnswer::Kept { kept, always, .. } => Some(
+            kept.iter()
+                .map(|at| match always.contains(at) {
+                    true => (at, Verdict::Always),
+                    false => (at, Verdict::Maybe),
+                })
+                .collect(),
+        ),
         _ => None,
     }
 }
 
 /// The candidate at `at` of a selection `question`.
-fn selectable<'a>(question: &SiteQuestion<'a>, at: u16) -> &'a Selectable<'a> {
-    match question.arms[1 + usize::from(at)] {
+fn selectable<'a>(question: &SiteQuestion<'a>, at: Asked) -> &'a Selectable<'a> {
+    let super::SiteLayout::Selection(layout) = question.layout else {
+        unreachable!("a selection question's layout is its selection's");
+    };
+    match question.arms[usize::from(layout.arm_of(at))] {
         Payload::Candidate { candidate, .. } => candidate,
-        _ => unreachable!("a selection question's arms past its layout are its candidates"),
+        _ => unreachable!("a selection question's first arms are its candidates"),
     }
 }
 
@@ -2922,7 +2987,7 @@ fn answered_points<'l>(
     let asks = candidate.points?;
     let points = scratch.fill(asks.len(), |at| {
         let ask = asks[at];
-        let exact = question.asks[usize::from(ask.exact)].rigid;
+        let exact = question.asks[usize::from(ask.exact)].posed.rigid;
         match (exact, ask.carried) {
             (Some(Answer::Bool(true)), _) | (_, None) => match types.concrete(ask.upper) {
                 Some(point) => Point::Closed(point),

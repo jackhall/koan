@@ -1372,16 +1372,16 @@ pub enum ShapeError<'graph> {
     /// body's, and a keyworded form's function is read only at the head of a call.
     QuantifiedValue { at: SourceRef },
     /// A quantified function read or bound where nothing fixes `variables`, in group order: no type
-    /// is wanted there, the `wanted` type is no function type, or it reaches none of them. `wanted`
-    /// is written over names, and named through its bound.
+    /// is wanted there, or the `wanted` type is no function type. `wanted` is written over names,
+    /// and named through its bound.
     Unfixed {
         variables: &'graph [TypeSymbol],
         wanted: Option<Parametric>,
         at: SourceRef,
     },
-    /// A quantified function wanted at a type no instance of it lies under, named through its
-    /// bound. `rebounds` are the bounds its group writes over names, written into `scheme` once
-    /// they close.
+    /// A quantified function wanted at a type no instance of it lies under, or one that reaches
+    /// some variable of its group with nothing, named through its bound. `rebounds` are the bounds
+    /// its group writes over names, written into `scheme` once they close.
     NoInstance {
         scheme: Scheme,
         rebounds: Rebounds<'graph>,
@@ -1404,6 +1404,22 @@ pub enum ShapeError<'graph> {
         key: &'graph [KeyElement],
         at: SourceRef,
     },
+    /// A keyworded use keeping `kept` candidates, past [`MOST_KEPT`](super::MOST_KEPT): its
+    /// selection's kept set is a bit each of a word.
+    TooManyKept {
+        key: &'graph [KeyElement],
+        kept: usize,
+        at: SourceRef,
+    },
+    /// A keyworded use whose selection asks `asks` questions, past what an ask's index numbers.
+    TooManyAsks {
+        key: &'graph [KeyElement],
+        asks: usize,
+        at: SourceRef,
+    },
+    /// A `MATCH` of `arms` arms, past [`MOST_KEPT`](super::MOST_KEPT): which of its arms run is a
+    /// bit each of a word.
+    TooManyArms { arms: usize, at: SourceRef },
     /// A keyworded use of several candidates, each dropped where none takes a quantified function
     /// argument at a type that fixes its group.
     NoInstanceAtCandidates {
@@ -1802,6 +1818,9 @@ impl ShapeError<'_> {
             | ShapeError::NoInstance { at, .. }
             | ShapeError::MemberUninstanced { at, .. }
             | ShapeError::AmbiguousInstance { at, .. }
+            | ShapeError::TooManyKept { at, .. }
+            | ShapeError::TooManyAsks { at, .. }
+            | ShapeError::TooManyArms { at, .. }
             | ShapeError::NoInstanceAtCandidates { at, .. }
             | ShapeError::QuantifiedRead { at, .. }
             | ShapeError::QuantifiedPassed { at, .. }
@@ -2288,6 +2307,26 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 "the overloads of `{}` this call keeps want this function at different types; \
                  ascribe it",
                 self.key(key)
+            ),
+            ShapeError::TooManyKept { key, kept, .. } => write!(
+                f,
+                "this use of `{}` keeps {kept} overloads, but a use keeps at most {}, so its \
+                 selection can be stored",
+                self.key(key),
+                super::MOST_KEPT
+            ),
+            ShapeError::TooManyAsks { key, asks, .. } => write!(
+                f,
+                "this use of `{}` asks {asks} questions to select among its overloads, but a \
+                 selection stores at most {}",
+                self.key(key),
+                u16::MAX
+            ),
+            ShapeError::TooManyArms { arms, .. } => write!(
+                f,
+                "this `MATCH` has {arms} arms, but a `MATCH` has at most {}, so which arms run \
+                 can be stored",
+                super::MOST_KEPT
             ),
             ShapeError::NoInstanceAtCandidates { key, .. } => write!(
                 f,

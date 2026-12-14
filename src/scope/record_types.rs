@@ -300,7 +300,7 @@ fn born_types(born: &Born<'_>, each: &mut Each<'_>) {
     }
     levels.iter().for_each(|level| each((*level).into()));
     if let Some(instance) = instance {
-        instance_types(instance, each);
+        instance.each_named(each);
     }
 }
 
@@ -634,6 +634,17 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
         }
         | ShapeError::QuantifiedValue { at: _ }
         | ShapeError::AmbiguousInstance { key: _, at: _ }
+        | ShapeError::TooManyKept {
+            key: _,
+            kept: _,
+            at: _,
+        }
+        | ShapeError::TooManyAsks {
+            key: _,
+            asks: _,
+            at: _,
+        }
+        | ShapeError::TooManyArms { arms: _, at: _ }
         | ShapeError::NoInstanceAtCandidates { key: _, at: _ }
         | ShapeError::QuantifiedRead {
             name: _,
@@ -803,6 +814,19 @@ impl<C: Named, R: Named> Named for Static<'_, C, R> {
     }
 }
 
+impl Named for Contribution<'_> {
+    fn each_named(&self, each: &mut Each<'_>) {
+        match self {
+            Contribution::Unsolving | Contribution::Unread | Contribution::Carried => {}
+            Contribution::Closed(closed) => closed.each_named(each),
+            Contribution::Rigid {
+                value,
+                variables: _,
+            } => value.each_named(each),
+        }
+    }
+}
+
 impl Named for UseStatics<'_> {
     fn each_named(&self, each: &mut Each<'_>) {
         let UseStatics {
@@ -941,6 +965,9 @@ impl Named for InstanceRead<'_> {
             } => {
                 each((*carried).into());
                 (wanted.at().iter()).for_each(|wanted| each((*wanted).into()));
+            }
+            InstanceRead::OfUse { member, .. } => {
+                (member.iter()).for_each(|(_, carried)| each((*carried).into()));
             }
         }
     }
@@ -1412,26 +1439,26 @@ impl<C, R: CloseInto<Into = C>> Close for Static<'_, C, R> {
     }
 }
 
-/// A contribution over names closes once both its ends do: to its upper end, or to `Unknown`
-/// where that is `Any` and the ends are not one type, which the call reads as the carried type.
+/// A contribution over names closes once both its ends do: to its upper end, or to
+/// [`Carried`](Contribution::Carried) where that is `Any` and the ends are not one type.
 impl Close for Contribution<'_> {
     fn closed(self, closer: &mut impl Closer) -> Self {
-        let Static::Rigid { value, variables } = self else {
+        let Contribution::Rigid { value, variables } = self else {
             return self;
         };
         let upper = close_parametric(closer, value.upper);
         let lower = close_parametric(closer, value.lower);
         match (lower, upper) {
-            (_, Ok(upper)) if upper != KType::ANY => Static::Closed(upper),
-            // Two closed ends not spelled as one read `Unknown` (widens).
+            (_, Ok(upper)) if upper != KType::ANY => Contribution::Closed(upper),
+            // Two closed ends not spelled as one read the carried type (widens).
             (Ok(lower), Ok(upper)) if spelled_point(Interval { lower, upper }).is_some() => {
-                Static::Closed(upper)
+                Contribution::Closed(upper)
             }
-            (Ok(_), Ok(_)) => Static::Unknown,
+            (Ok(_), Ok(_)) => Contribution::Carried,
             (lower, upper) => {
                 let either =
                     |end: Result<KType, Parametric>| end.map_or_else(|end| end, Into::into);
-                Static::Rigid {
+                Contribution::Rigid {
                     value: Interval {
                         lower: either(lower),
                         upper: either(upper),
@@ -1741,6 +1768,15 @@ impl<'l> CloseLaying<'l> for InstanceRead<'l> {
                     MemberWanted::At(wanted) => MemberWanted::At(wanted.closed(closer)),
                     wanted => wanted,
                 },
+            },
+            InstanceRead::OfUse {
+                site,
+                argument,
+                member,
+            } => InstanceRead::OfUse {
+                site,
+                argument,
+                member: member.map(|(name, carried)| (name, carried.closed(closer))),
             },
         }
     }

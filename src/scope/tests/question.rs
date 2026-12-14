@@ -70,6 +70,7 @@ fn the_closed_door_answers_each_kind_holding_no_type() {
     let verdict = Question::Verdict {
         shape: ty(number).into(),
         arguments: &[],
+        solved: 0,
     };
     assert_eq!(asked(verdict), Some(Answer::Verdict(Verdict::Maybe)));
 }
@@ -221,7 +222,7 @@ proptest::proptest! {
         let arguments = [interval];
         let defined = [ty(a)];
         let question = match kind {
-            0 => Question::Verdict { shape: ty(b).into(), arguments: &arguments },
+            0 => Question::Verdict { shape: ty(b).into(), arguments: &arguments, solved: 0 },
             1 => Question::NeverSatisfies { value: interval, wanted: b.into() },
             2 => Question::Fits { a: ty(a).into(), b: ty(b) },
             3 => Question::LowerEndOutside { value: interval, bound: ty(b) },
@@ -253,6 +254,7 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
         Question::Verdict {
             shape: number.into(),
             arguments: &[],
+            solved: 0,
         },
         Question::NeverSatisfies {
             value: point,
@@ -285,17 +287,23 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
                     ranked: 0,
                     classes: 0,
                     ranks: 0,
-                    refusals: 1,
+                    refusals: 0,
                     refused: None,
                     dropped: None,
                     members: 0,
+                    schemes: 0,
                     agrees: 0,
                     split: None,
+                    left: false,
                     opaque: None,
+                    no_admitting: 0,
+                    no_instance_at: 1,
+                    ambiguous: (2, 2),
+                    own: (2, 2),
                 },
                 candidates: &[],
             },
-            candidate: 0,
+            candidate: crate::scope::Asked::testing(0),
         },
         Question::Arms {
             choice: ArmChoice {
@@ -309,7 +317,7 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
                 },
                 guards: &[],
             },
-            arm: 0,
+            arm: crate::scope::MatchArm::testing(0),
         },
         Question::Overlaps {
             registered: one,

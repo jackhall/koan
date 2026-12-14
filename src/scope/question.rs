@@ -23,6 +23,7 @@ use super::record_types::Closed;
 use super::rigid::lower_end_outside_signed;
 use super::rule::Rule;
 use super::runs::Run;
+use super::runs::solve_read;
 use super::shape::Shown;
 use super::shapes::Shapes;
 use super::site::{ArmChoice, Selection};
@@ -31,11 +32,14 @@ use super::typed::{Resolved, Shaped};
 /// What a discrete door judged: enough to judge it again under another binding.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Question<'a> {
-    /// The verdict [`judge_signed`] gives `shape` over `arguments`; its intervals are the door's
+    /// The verdict [`judge_signed`] gives `shape` over `arguments`, each slot of `solved`, a bit
+    /// each, read as the call's solve reads it ([`solve_read`]): exactly its upper end, unless a
+    /// binding makes that `Any`. Built by [`Question::verdict`]. Its intervals are the door's
     /// ([`Rule::Judged`]), so no answer holds a type.
     Verdict {
         shape: Shaped<'a>,
         arguments: &'a [Interval],
+        solved: u64,
     },
     /// Whether no value of `value` can satisfy `wanted` ([`unsatisfiable`]).
     NeverSatisfies { value: Interval, wanted: Parametric },
@@ -68,11 +72,14 @@ pub enum Question<'a> {
     /// ([`Selection::runs`]).
     Runs {
         selection: Selection<'a>,
-        candidate: u16,
+        candidate: super::site::Asked,
     },
     /// What the arm at `arm` of a `MATCH` whose arms are chosen by `choice` does
     /// ([`ArmChoice::runs`]).
-    Arms { choice: ArmChoice<'a>, arm: u16 },
+    Arms {
+        choice: ArmChoice<'a>,
+        arm: super::site::MatchArm,
+    },
     /// Which of `against`, the closed builtin overloads at a registration's key, the registration
     /// of the unquantified shape `registered` overlaps first ([`overlapping`]).
     Overlaps {
@@ -143,6 +150,16 @@ const RESTAMPINGS: [Restamping; 4] = [
     Restamping::Fit,
 ];
 
+/// The arm a restamp rule re-stamps `how` in: its answer's index.
+pub fn restamp_arm(how: Restamping) -> u16 {
+    position(&RESTAMPINGS, how).expect("a restamp answer re-stamps by a class") as u16
+}
+
+/// How a restamp rule's arm `arm` re-stamps.
+pub fn restamping(arm: u16) -> Restamping {
+    RESTAMPINGS[usize::from(arm)]
+}
+
 /// Where `each` lies in `all`.
 fn position<T: PartialEq>(all: &[T], each: T) -> Option<usize> {
     all.iter().position(|held| *held == each)
@@ -202,6 +219,27 @@ impl Posed<'_> {
 }
 
 impl<'a> Question<'a> {
+    /// The verdict question of `shape` over `arguments`, the slots of `solved` read as the call's
+    /// solve reads them ([`solve_read`]), laid in `scratch`: read so already at a slot whose upper
+    /// end is closed, which no binding changes, and left to the answer, its bit kept, where a
+    /// binding may make the upper end `Any`, which a fresh load reads whole.
+    pub fn verdict(
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'a>,
+        shape: Shaped<'a>,
+        arguments: &[Interval],
+        solved: u64,
+    ) -> Question<'a> {
+        let open = (arguments.iter().enumerate())
+            .filter(|(at, argument)| *at < 64 && types.concrete(argument.upper).is_none())
+            .fold(0u64, |open, (at, _)| open | 1 << at);
+        Question::Verdict {
+            shape,
+            arguments: solve_read(types, scratch, arguments, solved & !open),
+            solved: solved & open,
+        }
+    }
+
     /// The kind of open mark this question leaves where no rigid answer holds.
     pub fn kind(&self) -> OpenKind {
         match self {
@@ -324,7 +362,9 @@ impl<'a> Question<'a> {
             each(interval.upper.into());
         };
         match self {
-            Question::Verdict { shape, arguments } => {
+            Question::Verdict {
+                shape, arguments, ..
+            } => {
                 shape.each_type(each);
                 for argument in arguments.iter() {
                     ends(argument, each);
@@ -389,9 +429,14 @@ impl<'a> Question<'a> {
     /// This question with its slices laid again through `lay`.
     pub fn laid<'to>(&self, lay: impl Lays<'to>) -> Question<'to> {
         match *self {
-            Question::Verdict { shape, arguments } => Question::Verdict {
+            Question::Verdict {
+                shape,
+                arguments,
+                solved,
+            } => Question::Verdict {
                 shape: shape.laid(lay),
                 arguments: collect(lay, arguments.iter().copied()),
+                solved,
             },
             Question::NeverSatisfies { value, wanted } => {
                 Question::NeverSatisfies { value, wanted }
@@ -468,9 +513,14 @@ impl<'a> Question<'a> {
         'a: 'x,
     {
         match self {
-            Question::Verdict { shape, arguments } => Question::Verdict {
+            Question::Verdict {
+                shape,
+                arguments,
+                solved,
+            } => Question::Verdict {
                 shape: shape.rebuilt(types, scratch),
                 arguments,
+                solved,
             },
             Question::Fits { a, b } => Question::Fits {
                 a: a.rebuilt(types, scratch),
@@ -493,11 +543,19 @@ impl<'a> Question<'a> {
         mut declared: &mut Substitute<'_>,
     ) -> Question<'x> {
         match *self {
-            Question::Verdict { shape, arguments } => {
+            Question::Verdict {
+                shape,
+                arguments,
+                solved,
+            } => {
                 let shape = shape.mapped(lay, declared);
                 let arguments =
                     lay.fill(arguments.len(), |at| interval(&mut declared, arguments[at]));
-                Question::Verdict { shape, arguments }
+                Question::Verdict {
+                    shape,
+                    arguments,
+                    solved,
+                }
             }
             Question::NeverSatisfies { value, wanted } => Question::NeverSatisfies {
                 value: interval(&mut declared, value),
@@ -605,8 +663,10 @@ impl Question<'_> {
     /// lengths, then every type it names.
     pub fn fed(&self, hasher: &mut DigestHasher) {
         let variant = match *self {
-            Question::Verdict { arguments, .. } => {
-                hasher.count(0).count(arguments.len());
+            Question::Verdict {
+                arguments, solved, ..
+            } => {
+                hasher.count(0).count(arguments.len()).feed(solved);
                 None
             }
             Question::NeverSatisfies { .. } => Some(1),
@@ -621,12 +681,12 @@ impl Question<'_> {
                 selection,
                 candidate,
             } => {
-                hasher.count(10).count(usize::from(candidate));
+                hasher.count(10).count(usize::from(candidate.index()));
                 selection.fed(hasher);
                 return;
             }
             Question::Arms { choice, arm } => {
-                hasher.count(11).count(usize::from(arm));
+                hasher.count(11).count(usize::from(arm.index()));
                 choice.fed(hasher);
                 return;
             }
@@ -806,8 +866,18 @@ pub fn answer(
             None
         }
         Question::Outranks { b, .. } if !b.rebounds.is_empty() => None,
-        Question::Verdict { shape, arguments } => Some(Answer::Verdict(
-            judge_signed(types, scratch, shape, arguments).verdict,
+        Question::Verdict {
+            shape,
+            arguments,
+            solved,
+        } => Some(Answer::Verdict(
+            judge_signed(
+                types,
+                scratch,
+                shape,
+                solve_read(types, scratch, arguments, solved),
+            )
+            .verdict,
         )),
         Question::NeverSatisfies { value, wanted } => {
             Some(match unsatisfiable(types, scratch, value, wanted) {

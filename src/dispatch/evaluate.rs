@@ -1544,11 +1544,13 @@ fn contributed<'x>(
     let (facts, shape) = (at.view.facts(), at.view.shape());
     let mut contributed = BumpVec::with_capacity_in(recorded.len(), scratch);
     for each in recorded {
-        contributed.push(match facts.at_run(&at.types, shape, site, *each) {
-            AtRun::Closed(closed) => Some(closed),
-            AtRun::Open => None,
-            AtRun::Refused(refused) => return Err(refused),
-        });
+        contributed.push(
+            match facts.contributed_at_run(&at.types, shape, site, *each) {
+                AtRun::Closed(closed) => Some(closed),
+                AtRun::Open => None,
+                AtRun::Refused(refused) => return Err(refused),
+            },
+        );
     }
     Ok(contributed)
 }

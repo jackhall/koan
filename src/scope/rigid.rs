@@ -21,6 +21,7 @@ use super::derived::DerivedTerm;
 use super::heads::{judge_signed, signature_outside};
 use super::question::{Answer, Question, answer, never_overlaps, unsatisfiable};
 use super::rule::Rule;
+use super::runs::solve_read;
 
 /// `interval`'s one type, where its two ends are one handle: a test that lays no question, so an
 /// instance keeps the arm the load took. Its caller owes that its arm for `None` claims no more
@@ -46,8 +47,13 @@ pub fn rigid_answer<'term>(
         return answer(types, scratch, question);
     }
     match *question {
-        Question::Verdict { shape, arguments } => {
-            let judged = judge_signed(types, scratch, shape, arguments);
+        Question::Verdict {
+            shape,
+            arguments,
+            solved,
+        } => {
+            let read = solve_read(types, scratch, arguments, solved);
+            let judged = judge_signed(types, scratch, shape, read);
             rigid_verdict(types, question, judged.verdict)
         }
         // A rigid refusal holds at every binding ([`unsatisfiable`]); a fit at the upper end holds

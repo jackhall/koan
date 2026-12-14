@@ -319,10 +319,10 @@ pub enum MemberInstance<'x> {
     Undeclared,
     /// A quantified member's instance at `solution`, in group order.
     Instance { ktype: KType, solution: &'x [KType] },
-    /// A quantified member whose wanted type fixes none of `variables`: no type is wanted, the
-    /// wanted type is no function type, or it reaches none of them.
+    /// A quantified member whose group is `variables`, wanted at no function type.
     Unfixed { variables: &'x [TypeSymbol] },
-    /// A quantified member, `scheme`, with no instance under the wanted type.
+    /// A quantified member, `scheme`, with no instance under the wanted type, or wanted at one
+    /// that reaches some variable of its group with nothing.
     NoInstance(Scheme),
 }
 
@@ -351,20 +351,10 @@ pub fn member_instance_closed<'x>(
         };
     };
     let record = crate::type_lattice::instance_under(types, scratch, scheme, wanted);
-    let Some(solved) = record.solved else {
+    // A wanted type that reaches some variable with nothing has no instance under it.
+    let Some(solved) = record.solved.filter(|_| !record.reached.contains(&false)) else {
         return MemberInstance::NoInstance(scheme);
     };
-    if record.reached.contains(&false) {
-        let mut unfixed = BumpVec::new_in(scratch);
-        unfixed.extend(
-            (0..names.len())
-                .filter(|at| !record.reached[*at])
-                .map(|at| names[at]),
-        );
-        return MemberInstance::Unfixed {
-            variables: unfixed.leak(),
-        };
-    }
     let ktype = instantiate_quantified(types, scratch, scheme, solved.types);
     let ktype = types
         .concrete(ktype)

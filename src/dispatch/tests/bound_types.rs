@@ -680,25 +680,36 @@ fn an_ascription_a_binding_no_longer_proves_holds_no_proof_under_it() {
 
 /// A check the load leaves to the run is refused by a binding under which it never holds, and
 /// holds trivially under one where the value never arrives: `x :! Key` refuses under
-/// `Key := Never` with `Elt` at its bound `Any`, and is `Never` where `Elt := Never` too.
+/// `Key := Never` with `Elt := Number`, and is `Never` where `Elt := Never` too. With `Elt` at its
+/// bound `Any` the value is opaque, which a `:!` refuses first, as a fresh load does.
 #[test]
 fn a_binding_that_starves_a_refused_check_vacates_it() {
     let source = "EXPR FOR ALL #[Elt Key] #(WRAP x :Elt AND k :Key) -> Elt = #(\n  \
                   LET s0 = (x :! Key)\n  x\n)";
-    let (half, whole) = opened(source, |door| {
+    let (half, opaque, whole) = opened(source, |door| {
         let f = quantified(door);
         let (elt, key) = (
             unknown(door.symbols(), f, "Elt"),
             unknown(door.symbols(), f, "Key"),
         );
         let never = Bound::Type(KType::NEVER);
-        let half = door.under(f, &[(elt, Bound::Type(KType::ANY)), (key, never)]);
+        let half = door.under(f, &[(elt, Bound::Type(KType::NUMBER)), (key, never)]);
+        let opaque = door.under(f, &[(elt, Bound::Type(KType::ANY)), (key, never)]);
         let whole = (door.under(f, &[(elt, never), (key, never)])).expect("no refusal");
-        (half.map(|_| ()), upper(door, &whole, f, "s0"))
+        (
+            half.map(|_| ()),
+            opaque.map(|_| ()),
+            upper(door, &whole, f, "s0"),
+        )
     });
     let refused = half.expect_err("binding `Key` to `Never` refuses the check");
     assert!(
-        refused.contains("this value is Any, which can never satisfy its ascription Never"),
+        refused.contains("this value is Number, which can never satisfy its ascription Never"),
+        "{refused}"
+    );
+    let refused = opaque.expect_err("an opaque value is refused");
+    assert!(
+        refused.contains("an opaque value can't be retyped with `:!`"),
         "{refused}"
     );
     assert_eq!(whole, "Never");

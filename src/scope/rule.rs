@@ -265,6 +265,10 @@ impl Rule {
                     bounds @ ..,
                 ],
             ) => {
+                // A binding may make the wanted type no function type, which no instance lies under.
+                if !matches!(types.node(*wanted), TypeNode::KFunction { .. }) {
+                    return None;
+                }
                 let scheme = match bounded {
                     0 => *scheme,
                     _ => rebuilt_with(types, scratch, *scheme, bounded, bounds)?,

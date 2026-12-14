@@ -360,6 +360,9 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
         },
         E::AmbiguousInstance { key, .. } => E::AmbiguousInstance { key, at },
         E::NoInstanceAtCandidates { key, .. } => E::NoInstanceAtCandidates { key, at },
+        E::TooManyKept { key, kept, .. } => E::TooManyKept { key, kept, at },
+        E::TooManyAsks { key, asks, .. } => E::TooManyAsks { key, asks, at },
+        E::TooManyArms { arms, .. } => E::TooManyArms { arms, at },
         E::QuantifiedValue { .. } => E::QuantifiedValue { at },
         E::NotAGuard { .. } => E::NotAGuard { at },
         E::NoAdmittingArm {

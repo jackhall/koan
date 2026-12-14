@@ -546,6 +546,9 @@ pub(super) fn run<'graph, 'here>(
                     });
                 }
                 None | Some(InstanceRead::Member { .. }) => member,
+                Some(InstanceRead::OfUse { .. }) => {
+                    unreachable!("a read of a use's instance is resolved by its answer")
+                }
             }
         }
         Native::Field => {

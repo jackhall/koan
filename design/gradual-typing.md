@@ -218,8 +218,8 @@ spelling: no argument solves it.
 its static type is exactly an erasing type: a read of a field, an element or a
 `VAL` member declared at one, a call's result through a function type
 returning one, a call whose `-> Ty` return is given one, a name bound to one,
-and, in a callee's instance, a slot declared at a `FOR ALL` name bound to
-one. The load holds an opaque value at the point of its erased type —
+and, in a callee's instance, a slot or a field declared at a `FOR ALL` name
+bound to one. The load holds an opaque value at the point of its erased type —
 `[Any, Any]` at `Any`, never `[Never, Any]` — whatever it carries. Its static
 type is the type the program holds it at, not a bound on the type it carries.
 A value the load knows nothing of is another thing: it is unknown,
@@ -260,9 +260,8 @@ slot is *never*, and a slot that is a bare `FOR ALL` name is *always*, solved
 to exactly the erased type. A callee's instance under that binding holds the
 slot opaque and refuses what an opaque value is refused, in its body with the
 call beneath it, and a selection keeps a generic candidate that admits the
-value. A rule of its own refuses only where exactly `Any` is admitted: a
-comparison, a `MATCH … WITH` guard, a `:!`, and a use the load would leave to
-the run.
+value. A rule of its own refuses an application, a comparison, a
+`MATCH … WITH` guard, a `:!`, and a use the load would leave to the run.
 Under
 
 ```koan

@@ -82,6 +82,17 @@ impl<'to, L: Lays<'to>> Relay<L> {
                 key: self.copied(key),
                 at,
             },
+            ShapeError::TooManyKept { key, kept, at } => ShapeError::TooManyKept {
+                key: self.copied(key),
+                kept,
+                at,
+            },
+            ShapeError::TooManyAsks { key, asks, at } => ShapeError::TooManyAsks {
+                key: self.copied(key),
+                asks,
+                at,
+            },
+            ShapeError::TooManyArms { arms, at } => ShapeError::TooManyArms { arms, at },
             ShapeError::NoInstanceAtCandidates { key, at } => ShapeError::NoInstanceAtCandidates {
                 key: self.copied(key),
                 at,

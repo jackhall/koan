@@ -22,7 +22,8 @@ use crate::elaborate::judge::{self, Marks};
 use crate::knot::KBuiltins;
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::scope::{
-    BodyShape, Question, Registration, ShapeError, ShapeKind, Slot, Static, StaticRegistered,
+    Answer, BodyShape, Question, Registration, ShapeError, ShapeKind, Slot, Static,
+    StaticRegistered,
 };
 use crate::type_lattice::{DeclaredType, KType, Parametric, instantiate_quantified, shape_slots};
 use crate::values::Chain;
@@ -49,7 +50,7 @@ where
 {
     for registration in shape.registrations() {
         let registered = typed(shape, registration.slot);
-        overlap(
+        let asked = overlap(
             marks,
             shape,
             registration,
@@ -57,7 +58,15 @@ where
             builtins,
             types,
             scratch,
-        )?;
+        );
+        if let Some(Overlapping {
+            rigid: Some(Answer::Overlaps(Some(at))),
+            refusals,
+            ..
+        }) = asked
+        {
+            return Err(refusals[usize::from(at)]);
+        }
     }
     for (_, nested) in shape.nested_shapes() {
         if nested.kind() != ShapeKind::Code {
@@ -69,12 +78,18 @@ where
 
 /// What a registration's overlap check asks: the question, and the refusal of each builtin
 /// overload it may overlap, by the question's answer.
-pub(super) type Overlapping<'x, 'o> = (Question<'x>, &'x [ShapeError<'o>]);
+pub(super) struct Overlapping<'x, 'o> {
+    /// Which builtin overload it overlaps first ([`Question::Overlaps`]).
+    pub question: Question<'x>,
+    /// Its door's answer at the load.
+    pub rigid: Option<Answer>,
+    /// Each overload's refusal, by position.
+    pub refusals: &'x [ShapeError<'o>],
+}
 
-/// Refuse `registration`, one of `shape`'s typed `typed`, where it overlaps a builtin overload at
-/// its key: checked where it is closed or written over names and births a callable, a quantified
-/// one at its group's bounds.
-/// Beside it, what it asks, where it asks anything.
+/// Whether `registration`, one of `shape`'s typed `typed`, overlaps a builtin overload at its key,
+/// the walk refusing it in that overload's words: asked where it is closed or written over names
+/// and births a callable, a quantified one at its group's bounds.
 pub(super) fn overlap<'graph, 'o, 'x>(
     marks: &dyn Marks,
     shape: &'graph BodyShape<'graph>,
@@ -83,22 +98,18 @@ pub(super) fn overlap<'graph, 'o, 'x>(
     builtins: &KBuiltins<'_, '_>,
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
-) -> Result<Option<Overlapping<'x, 'o>>, ShapeError<'o>>
+) -> Option<Overlapping<'x, 'o>>
 where
     'graph: 'o,
 {
     #[cfg(test)]
     CHECKS.with(|checks| checks.set(checks.get() + 1));
-    if builtins.overloads(registration.key).next().is_none() {
-        return Ok(None);
-    }
-    let Some(form) = shape.births(registration.slot).and_then(BodyShape::form) else {
-        return Ok(None);
-    };
+    builtins.overloads(registration.key).next()?;
+    let form = shape.births(registration.slot).and_then(BodyShape::form)?;
     let registered = match typed {
         Static::Closed(registered) => registered.shape.into(),
         Static::Rigid { value, .. } => value.shape,
-        _ => return Ok(None),
+        _ => return None,
     };
     // A quantified registration is read at its group's bounds: each bound is concrete, so this is
     // a binding within them, and one that overlaps there refuses the registration.
@@ -128,14 +139,16 @@ where
         builtin,
         at: form.source,
     };
-    if let Some(at) = judge::overlapping(marks, types, scratch, registered, &against) {
-        return Err(refusal(against[at]));
-    }
+    let rigid = judge::overlapping(marks, types, scratch, registered, &against);
     let against = against.leak();
     let question = Question::Overlaps {
         registered,
         against,
     };
     let refusals = scratch.alloc_slice_fill_iter(against.iter().map(|builtin| refusal(*builtin)));
-    Ok(Some((question, refusals)))
+    Some(Overlapping {
+        question,
+        rigid,
+        refusals,
+    })
 }

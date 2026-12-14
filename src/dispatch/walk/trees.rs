@@ -66,7 +66,9 @@ use crate::elaborate::judge::{self, NoMarks};
 use crate::memory::{BumpVec, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::Built as Building;
-use crate::scope::{Address, ArmNode, BornAt, CalleeBody, IMPLICIT, LexicalLevel, Part, Summary};
+use crate::scope::{
+    Address, ArmNode, BornAt, CalleeBody, IMPLICIT, InstanceRead, LexicalLevel, Part, Summary,
+};
 use crate::scope::{
     Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource, Coordinate,
     Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding, Passing, Point,
@@ -949,11 +951,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// at none. `None` where the load cannot say.
     fn born_at(&self, body: &'graph BodyShape<'graph>, keeps_scheme: bool) -> Option<BornAt<'o>> {
         match self.born_instance(body) {
-            Some(StaticInstance::Closed { solution, .. }) => Some(BornAt::Solution(collect(
-                self.lay,
-                solution.iter().map(|solved| Parametric::from(*solved)),
-            ))),
-            Some(StaticInstance::Rigid { solution, .. }) => Some(BornAt::Solution(solution)),
+            Some(InstanceRead::Solved(StaticInstance::Closed { solution, .. })) => {
+                Some(BornAt::Solution(collect(
+                    self.lay,
+                    solution.iter().map(|solved| Parametric::from(*solved)),
+                )))
+            }
+            Some(InstanceRead::Solved(StaticInstance::Rigid { solution, .. })) => {
+                Some(BornAt::Solution(solution))
+            }
+            // The instance a use's answer takes: a binding says.
+            Some(_) => None,
             None => match self.callable_of(body) {
                 Static::Closed(callable) if callable.ktype.as_type().is_some() => {
                     Some(BornAt::Unquantified)

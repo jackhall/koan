@@ -6,16 +6,17 @@
 //! A registration closed and unquantified is checked against the builtin overloads at its key
 //! where it is typed ([`overlap`]), outside a quote's code, whose
 //! closing record keeps its first overlap for the `EVAL` running it to report. A binding that makes
-//! a deferred body's part no code refuses it in its words ([`SiteRule::NeverCode`]).
+//! a deferred body's part no code refuses it in its words
+//! ([`SiteRule::NeverCode`](crate::scope::SiteRule::NeverCode)).
 
 use crate::elaborate::judge;
 use crate::elaborate::{self, Signatures, Stop, Tools, TypeContext};
 use crate::elaborate::{SignatureMember, signature_member};
-use crate::memory::{BumpVec, Lays, resident};
+use crate::memory::BumpVec;
 use crate::scope::{
-    BodyShape, Born, Component, Coordinate, LexicalLevel, Located, NeverSatisfied, PathName,
-    Payload, Position, Question, Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes,
-    Site, SiteRule, Slot, StaticCallable, StaticRegistered, StaticType, Store, TypeExpression,
+    Answer, AskRole, BodyShape, Born, Component, Coordinate, LexicalLevel, Located, NeverSatisfied,
+    PathName, Position, Question, Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes,
+    Site, SiteLayout, Slot, StaticCallable, StaticRegistered, StaticType, Store, TypeExpression,
     Unknown, Unresolved, Variable,
 };
 use crate::symbols::BinderSymbol;
@@ -192,7 +193,8 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// Step three's types: the type expressions of the shape at `level` at `expressions`, indices
     /// into its own in program order, then each `MATCH … WITH` guard against the others of its arm
     /// set, what a binding may make alike laid at the first expression's site
-    /// ([`SiteRule::RepeatedGuard`]), and each `MATCH … UNDER`'s arms against its union.
+    /// ([`SiteRule::RepeatedGuard`](crate::scope::SiteRule::RepeatedGuard)), and each
+    /// `MATCH … UNDER`'s arms against its union.
     pub(super) fn type_expressions(
         &mut self,
         level: ChainLevel,
@@ -212,14 +214,15 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             &written,
             self.scratch,
             |expression| self.type_cell(shape, expression.site),
-        )?;
-        // A binding making two guards alike refuses the first repeat in its words.
+        );
+        // The first repeat refuses in its words, here or under a binding making two guards alike.
         if let Some(first) = written.first() {
-            let mut asks = BumpVec::with_capacity_in(repeats.len(), self.scratch);
-            asks.extend(repeats.iter().map(|(asked, _)| *asked));
-            let mut refusals = BumpVec::with_capacity_in(repeats.len(), self.scratch);
-            refusals.extend(repeats.iter().map(|(_, refusal)| *refusal));
-            self.lay_refusals(level, first.site, SiteRule::RepeatedGuard, &asks, &refusals);
+            let mut chain = self.refusals(level, first.site, SiteLayout::RepeatedGuard);
+            for (question, rigid, refusal) in repeats.iter() {
+                let role = |refusal| AskRole::Repeats { refusal };
+                chain.refuses(role, *question, rigid.map(Answer::Bool), *refusal)?;
+            }
+            self.lay_refusals(chain);
         }
         let bound = |clause| {
             let level = LexicalLevel::of_node(judge::lexical_level(self.types, clause)?);
@@ -282,21 +285,24 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         // A quote's code keeps an overlap at every binding for the `EVAL` running it to report
         // (its closing record's); one a binding makes is the instance's at the `EVAL`'s entry.
         let in_code = (self.chain.up_to(level).iter()).any(|at| at.shape.kind() == ShapeKind::Code);
-        let asked = match asked {
-            Err(_) if in_code => None,
-            asked => asked?,
+        // A builtin it overlaps refuses it in that overload's words, here or under a binding
+        // making it overlap.
+        let (Some(asked), Some(site)) = (asked, shape.birth_site(registration.slot)) else {
+            return Ok(());
         };
-        // A binding making it overlap refuses it in that overload's words.
-        if let (Some((question, refusals)), Some(site)) =
-            (asked, shape.birth_site(registration.slot))
-        {
-            self.lay_decided(level, site, SiteRule::Overlap, &[question], |pass| {
-                pass.lay.fill(refusals.len(), |at| {
-                    Payload::Refusal(resident(pass.lay, refusals[at]))
-                })
-            });
+        let mut chain = self.refusals(level, site, SiteLayout::Overlap);
+        for refusal in asked.refusals.iter() {
+            chain.arm(*refusal);
         }
-        Ok(())
+        let refused = chain.refuses_in(AskRole::Overlaps, asked.question, asked.rigid);
+        match refused {
+            Err(_) if in_code => Ok(()),
+            refused => {
+                refused?;
+                self.lay_refusals(chain);
+                Ok(())
+            }
+        }
     }
 
     /// Step three's birth: the callable `body`, born in the shape at `level`, typed through its
@@ -343,7 +349,8 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     }
 
     /// The part an untraced `body`, born in the shape at `level`, is written as, typed there: a load
-    /// refusal where it can never be code, laid as a binding's ([`SiteRule::NeverCode`]).
+    /// refusal where it can never be code, laid as a binding's
+    /// ([`SiteRule::NeverCode`](crate::scope::SiteRule::NeverCode)).
     fn deferred(
         &mut self,
         level: ChainLevel,
@@ -362,9 +369,6 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         let (types, scratch) = (self.types, self.scratch);
         let wanted = KType::ANY_CODE.into();
         let at = self.source(level, site);
-        if let Some(refused) = judge::never_satisfies(self, types, scratch, typed, wanted) {
-            return Err(ShapeError::BodyNotCode { refused, at });
-        }
         // A binding that puts the part outside all code refuses it in these words.
         let refused = NeverSatisfied {
             value: typed,
@@ -375,7 +379,11 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             wanted,
         };
         let refusal = ShapeError::BodyNotCode { refused, at };
-        self.lay_refusals(level, site, SiteRule::NeverCode, &[asked], &[refusal]);
+        let mut chain = self.refusals(level, site, SiteLayout::NeverCode);
+        let rigid = judge::never_satisfies_decided(self, types, scratch, typed, wanted);
+        let role = |refusal| AskRole::Unsatisfiable { refusal };
+        chain.refuses(role, asked, rigid, refusal)?;
+        self.lay_refusals(chain);
         Ok(())
     }
 

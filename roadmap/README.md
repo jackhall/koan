@@ -43,7 +43,6 @@ subdirectory's README carries its own slice.
 - [A module read out of a nominal parameter](module-tracing/nominal-parameters-traced.md)
 - [An opaque value a module holds](module-tracing/opaque-module-members.md)
 - [An opaque view nested in a module, laid at load](module-tracing/opaque-views-nested-at-load.md)
-- [One layout per site rule](module-tracing/site-question-layouts.md)
 - [An unfilled typing that writes nothing](module-tracing/unfilled-typing-writes.md)
 - [A module passed through a member of a view or of a body that captures](module-tracing/view-members-traced.md)
 - [A module passed through a view](module-tracing/views-traced.md)

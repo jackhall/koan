@@ -350,9 +350,8 @@ fn first_ranked<'x>(
     // elimination.
     match Table::ranked(scratch, types, scratch, &ranked, |_| false, &mut || {}) {
         Some(table) => {
-            let survivors = table.survivors(u64::MAX >> (64 - covers.len().max(1)));
-            let kept = (0..covers.len()).filter(|at| survivors & 1 << at != 0);
-            picked.extend(kept.map(|at| covers[at]));
+            let survivors = table.survivors(table.all());
+            picked.extend(survivors.iter().map(|at| covers[usize::from(at.index())]));
         }
         None => {
             picked.extend((select_by_class(types, scratch, &ranked).iter()).map(|at| covers[*at]))

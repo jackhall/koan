@@ -15,7 +15,9 @@ use proptest::prelude::*;
 use crate::build::lay::{GraphAnswers, GraphQuestion, NameKind, NameVariable};
 use crate::memory::Bump;
 use crate::program::CellSubstrate;
-use crate::scope::{Answer, Asks, DerivedName, NameAddress, Posed, SiteAnswer, Spellings, decide};
+use crate::scope::{
+    Answer, Asks, DerivedName, NameAddress, SiteAnswer, SiteAsk, Spellings, decide,
+};
 use crate::values::tests::reading;
 use crate::values::{BuildBudget, Chain};
 
@@ -33,13 +35,13 @@ struct Direct<'q, 'n, 'x, 'tier, 'pair, 'reg, 'door> {
     scratch: &'x Bump,
     naming: Naming<'n>,
     modules: Modules<'x, 'q>,
-    asks: &'q [Posed<'q>],
+    asks: &'q [SiteAsk<'q>],
     names: &'x [Named<'q>],
 }
 
 impl Asks for Direct<'_, '_, '_, '_, '_, '_, '_> {
     fn ask(&mut self, index: u16) -> Option<Answer> {
-        let question = &self.asks[usize::from(index)].question;
+        let question = &self.asks[usize::from(index)].posed.question;
         let (types, scratch) = (self.types, self.scratch);
         ask(
             types,
@@ -140,7 +142,7 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
                 if answer != expected {
                     drift.push(format!(
                         "{node:?} {:?} at {:?}: {answer:?}, the stored law {expected:?} under {binding:?}",
-                        stored.rule, stored.site
+                        stored.rule(), stored.site
                     ));
                 }
             }
@@ -219,11 +221,8 @@ EXPR #(BOX s :Str) -> (Boxed WITH {Sample = Str}) = #(MODULE made = (LET sample 
 EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> (Boxed WITH {Sample = Elem}) = #(
   MATCH n WITH #{0: (BOX x), Number: (SPIN x (n - 1))}
 )
-EXPR FOR ALL #[Pick] #(PICK x :Pick) -> (Boxed WITH {Sample = Pick}) = #(
-  BOX x
-)
 EXPR FOR ALL #[Mid] #(MID z :Mid) -> (Boxed WITH {Sample = Mid}) = #(
-  LET first = (PICK z)
+  LET first = (BOX z)
   BOX (first.sample)
 )
 EXPR #(USE) -> Str = #(

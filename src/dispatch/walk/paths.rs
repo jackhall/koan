@@ -46,14 +46,14 @@
 
 use crate::elaborate::judge;
 use crate::elaborate::{SignatureMember, applied_member, signature_member};
-use crate::memory::{BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
+use crate::memory::{BumpBackedMap, BumpVec, bump_table, collect};
 use crate::parse::ExpressionPart;
 use crate::scope::{
-    Address, Binder, BinderAt, BodyShape, Callable, CaptureSlot, CaptureSource, Closed, Coordinate,
-    Elaboration, Holder, Identity, Leaf, PathEntry, PathName, Position, Registered, Resolution,
-    Resolved, Root, Segment, ShapeError, ShapeKind, Site, Slot, SpelledRoot, Static,
-    StaticCallable, StaticRegistered, StaticType, Store, Target, Tree, Unknown, Unresolved,
-    Variable as Located, part_of, path_spelling, source_of,
+    Address, AskRole, Binder, BinderAt, BodyShape, Callable, CaptureSlot, CaptureSource, Closed,
+    Coordinate, Elaboration, Holder, Identity, Leaf, PathEntry, PathName, Position, Registered,
+    Resolution, Resolved, Root, Segment, ShapeError, ShapeKind, Site, SiteLayout, Slot,
+    SpelledRoot, Static, StaticCallable, StaticRegistered, StaticType, Store, Target, Tree,
+    Unknown, Unresolved, Variable as Located, part_of, path_spelling, source_of,
 };
 use crate::symbols::{BinderSymbol, HeadRead, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
@@ -468,17 +468,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 (None, Resolved::Class(class)) => {
                     let path = self.types.path_variable(class, entry.label, KType::ANY);
                     let declared = crate::scope::Question::Declared { path, owner };
-                    self.lay_decided(
-                        level,
-                        site,
-                        crate::scope::SiteRule::Application,
-                        &[declared],
-                        |pass| {
-                            pass.lay.fill(1, |_| {
-                                crate::scope::Payload::Refusal(resident(pass.lay, refusal))
-                            })
-                        },
-                    );
+                    let rigid = judge::rigid(&*self, self.types, self.scratch, &declared);
+                    let mut chain = self.refusals(level, site, SiteLayout::Application);
+                    let role = |refusal| AskRole::Declared { refusal };
+                    chain.refuses(role, declared, rigid, refusal)?;
+                    self.lay_refusals(chain);
                 }
                 (None, Resolved::Closed(_) | Resolved::Over(_)) => {}
             }

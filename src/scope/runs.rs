@@ -1,5 +1,5 @@
 //! **What a candidate or an arm does at a call** ([`Run`]), beside the pure steps of selection the
-//! run shares with the load ([`winner`], [`never_runs`], [`solve_read`]). Which of a keyworded
+//! run shares with the load ([`winner`], [`solve_read`]). Which of a keyworded
 //! use's candidates runs is its selection decision's ([`Selection::runs`](super::Selection::runs)).
 //!
 //! Which arms of a `MATCH` run is its arms question's
@@ -7,7 +7,7 @@
 //! ([`first_ranked`] over [`guard_outranks`]).
 
 use crate::memory::{BumpAllocator, BumpVec};
-use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, is_subtype_of, outranks};
+use crate::type_lattice::{Interval, KType, is_subtype_of};
 use crate::values::Chain;
 
 /// What a candidate or an arm does at a call.
@@ -54,22 +54,6 @@ pub fn winner(survivors: &[usize], is_builtin: impl Fn(usize) -> bool) -> Result
             .find(|survivor| is_builtin(*survivor))
             .ok_or(survivors.len()),
     }
-}
-
-/// Whether a candidate that may admit, registered at `maybe`, never runs beside candidates that
-/// always admit, registered at `always`: one outranks it at the first class, and wherever it admits
-/// that one admits too and eliminates it there. Only the first class is safe: past it, a survivor
-/// that would eliminate it may itself be gone. Shapes over names outrank nothing.
-pub fn never_runs(
-    types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
-    maybe: DeclaredType<Parametric>,
-    always: impl IntoIterator<Item = DeclaredType<Parametric>>,
-) -> bool {
-    let closed = |shape: DeclaredType<Parametric>| types.concrete_declared(shape).is_some();
-    closed(maybe)
-        && (always.into_iter())
-            .any(|always| closed(always) && outranks(types, scratch, always, maybe, 0))
 }
 
 /// What kind of guard admits a value to a `MATCH` arm.

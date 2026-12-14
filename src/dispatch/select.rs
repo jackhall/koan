@@ -87,7 +87,6 @@ pub(super) fn selected<'x, 'graph, 'here>(
 ) -> Selection<'x, 'graph, 'here> {
     let types = &at.types;
     let mut admitted: BumpVec<'_, Admitted<'x, 'graph, 'here>> = BumpVec::new_in(scratch);
-    let mut positions = 0u64;
     let mut consider = |callee: KValue<'graph, 'here>,
                         coordinate: Option<Coordinate>,
                         verdict: Verdict,
@@ -114,16 +113,13 @@ pub(super) fn selected<'x, 'graph, 'here>(
             }
         };
         match solution {
-            Some(solution) => {
-                positions |= 1 << position.min(63);
-                admitted.push(Admitted {
-                    callee,
-                    coordinate,
-                    shape,
-                    solution,
-                    position,
-                })
-            }
+            Some(solution) => admitted.push(Admitted {
+                callee,
+                coordinate,
+                shape,
+                solution,
+                position,
+            }),
             None => debug_assert!(verdict != Verdict::Always, "an always candidate admits"),
         }
     };
@@ -152,12 +148,14 @@ pub(super) fn selected<'x, 'graph, 'here>(
         return Selection::NoOverload;
     }
     let decided = match elimination {
-        Elimination::Table(table) => table.decide(positions).map(|position| {
-            (admitted
-                .iter()
-                .position(|admitted| admitted.position == position))
-            .expect("a table's winner admitted")
-        }),
+        Elimination::Table(table) => {
+            let entries = (admitted.iter()).map(|admitted| table.entry(admitted.position));
+            table.decide(entries.collect()).map(|entry| {
+                (admitted.iter())
+                    .position(|admitted| admitted.position == usize::from(entry.index()))
+                    .expect("a table's winner admitted")
+            })
+        }
         Elimination::Open => {
             let mut shapes: BumpVec<'_, DeclaredType<Parametric>> =
                 BumpVec::with_capacity_in(admitted.len(), scratch);
@@ -169,7 +167,7 @@ pub(super) fn selected<'x, 'graph, 'here>(
             };
             // More than a table ranks: the lattice's own elimination.
             match table(scratch, types, scratch, &shapes, builtin) {
-                Some(table) => table.decide(u64::MAX >> (64 - admitted.len())),
+                Some(table) => (table.decide(table.all())).map(|entry| usize::from(entry.index())),
                 None => winner(&select_by_class(types, scratch, &shapes), builtin),
             }
         }
@@ -251,7 +249,11 @@ pub(super) fn checked(
         picked.extend(subset.iter().map(|at| shapes[*at]));
         let survivors = select_by_class(types, scratch, &picked);
         let expected = winner(&survivors, |k| builtin(subset[k]).is_some()).map(|k| subset[k]);
-        assert_eq!(table.decide(mask), expected, "over the subset {subset:?}");
+        let entries = subset.iter().map(|at| table.entry(*at)).collect();
+        let decided = table
+            .decide(entries)
+            .map(|entry| usize::from(entry.index()));
+        assert_eq!(decided, expected, "over the subset {subset:?}");
     }
     SUBSETS.with(|subsets| subsets.set(Some(count + 1)));
 }
@@ -269,14 +271,15 @@ pub(super) fn arm(
     admits: impl Fn(usize) -> bool,
 ) -> Result<usize, Option<usize>> {
     if let Some(chosen) = arms.chosen {
-        debug_assert!(admits(chosen.into()), "the arm the load chose admits");
-        return Ok(chosen.into());
+        let chosen = usize::from(chosen.index());
+        debug_assert!(admits(chosen), "the arm the load chose admits");
+        return Ok(chosen);
     }
     let (mut admitted, mut default) = (BumpVec::new_in(scratch), None);
     for (at, verdict) in arms
         .kept
         .iter()
-        .map(|(at, verdict)| (usize::from(*at), *verdict))
+        .map(|(at, verdict)| (usize::from(at.index()), *verdict))
     {
         if verdict != Verdict::Always && !admits(at) {
             continue;
@@ -293,9 +296,8 @@ pub(super) fn arm(
     let outranks = |a: usize, b: usize| guard_outranks(types, scratch, ranked(a), ranked(b));
     let decided = match arms.ranking {
         Elimination::Table(table) => {
-            // A table lays at most `Table::MOST` arms, so each position is one bit.
-            let mask = (admitted.iter()).fold(0u64, |mask, at| mask | 1 << at);
-            let decided = table.decide(mask);
+            let entries = admitted.iter().map(|at| table.entry(*at));
+            let decided = (table.decide(entries.collect())).map(|entry| usize::from(entry.index()));
             debug_assert_eq!(
                 decided,
                 first_ranked(&admitted, outranks),

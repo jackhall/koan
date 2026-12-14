@@ -197,8 +197,10 @@ fn returns<U>(
             let value = given[0].typed;
             let upper = upper_field(marks, types, scratch, value.upper, *name);
             // A field declared at a type that erases what it holds is read at exactly that type:
-            // the value is opaque, whatever it carries.
-            if declared_erasing(types, scratch, value.upper, *name) {
+            // the value is opaque, whatever it carries. One declared over names is where a
+            // binding makes it erasing, as a load with the binding declared reads it.
+            let erasing = erasing_asks(types, scratch, value.upper, *name);
+            if erasing.as_ref().is_some_and(|asks| asks.is_empty()) {
                 return Interval::point(upper);
             }
             // A union field's value keeps its variant, so both ends must name the field alike.
@@ -217,6 +219,10 @@ fn returns<U>(
                 },
                 KType::NEVER.into(),
             );
+            let lower = match erasing {
+                Some(asks) => judge::when_all(marks, types, scratch, &asks, &mut || upper, lower),
+                None => lower,
+            };
             Interval { lower, upper }
         }
         // Building types code exactly, below the kind it was carried at.
@@ -497,26 +503,43 @@ fn upper_field<U>(
 }
 
 /// Whether every record type `upper` may be — itself, or each member of a union of them — declares
-/// its field `name` at a closed type that erases what it holds, so a read of it is opaque. A record
-/// lacking the field leaves the read unknown, not opaque. A tagged value's record is read through
-/// its layers ([`judge::field_owner`]).
-fn declared_erasing(
+/// its field `name` at a type that erases what it holds, so a read of it is opaque: `None` where
+/// one does not at any binding, else what a binding answers, whether `AnyValue` lies under each
+/// such field written over names — none where each is closed. A record lacking the field leaves
+/// the read unknown, not opaque. A tagged value's record is read through its layers
+/// ([`judge::field_owner`]).
+fn erasing_asks<'x>(
     types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
+    scratch: BumpAllocator<'x>,
     upper: Parametric,
     name: BinderSymbol,
-) -> bool {
+) -> Option<BumpVec<'x, Question<'x>>> {
     let peeled = |ty: Parametric| judge::field_owner(types, scratch, ty);
-    let erasing_field = |ty: Parametric| match judge::node_unless_variable(types, peeled(ty)) {
-        Some(TypeNode::Record { fields }) => (fields.get(name.symbol()))
-            .and_then(|field| judge::static_of(types, field))
-            .is_some_and(|field| crate::values::erasing(types, scratch, field)),
-        _ => false,
+    let mut asks = BumpVec::new_in(scratch);
+    let mut erasing_field = |ty: Parametric| {
+        let Some(TypeNode::Record { fields }) = judge::node_unless_variable(types, peeled(ty))
+        else {
+            return false;
+        };
+        let Some(field) = fields.get(name.symbol()) else {
+            return false;
+        };
+        match judge::static_of(types, field) {
+            Some(closed) => crate::values::erasing(types, scratch, closed),
+            None => {
+                asks.push(Question::Under {
+                    a: Parametric::from(KType::ANY_VALUE),
+                    b: field,
+                });
+                true
+            }
+        }
     };
-    match judge::node_unless_variable(types, peeled(upper)) {
-        Some(TypeNode::Union { members }) => members.iter().all(erasing_field),
+    let erasing = match judge::node_unless_variable(types, peeled(upper)) {
+        Some(TypeNode::Union { members }) => members.iter().all(&mut erasing_field),
         _ => erasing_field(upper),
-    }
+    };
+    erasing.then_some(asks)
 }
 
 /// A type under the field `name` of every value above the lower end `ktype`, through

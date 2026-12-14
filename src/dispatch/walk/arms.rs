@@ -28,12 +28,13 @@
 //! narrow scrutinee never reaches; one a guard that always admits outranks is dropped too, as is
 //! `_` beside such a guard. No arm left refuses the load, and so do arms that all always admit
 //! with none ranking first. Where every arm left always admits, the one they rank first is
-//! recorded as the arm the run takes. Where a binding decides a verdict or a rank, the asks this
-//! choice reads are laid with it, the choice a binding makes decided by them
-//! ([`SiteRule::ArmsRun`]).
+//! recorded as the arm the run takes. This choice is the arms question's own decision
+//! ([`SiteRule::ArmsRun`]), each ask answered by the door the walk calls for it; where a binding
+//! decides a verdict or a rank, the asks are laid with it, and a binding's choice decided by them.
 //! How guarded arms rank — a value outranks every type, and a type another it lies strictly under
-//! — is laid in a table where every guard is closed and the arms fit one, which the run reads
-//! instead of ranking; past a table's bound, both rank by brute force ([`first_ranked`]).
+//! — is laid in a table where every guard is closed, which the run reads instead of ranking. A
+//! `MATCH` has at most [`MOST_KEPT`] arms, a bit each of which arms run: the load refuses one with
+//! more.
 //!
 //! The `MATCH` is the static types of the arms that may run spanned, as every binding agrees which
 //! do ([`ArmChoice::runs`]): the chosen arm's, or else the plain union of their upper ends over the meet
@@ -49,11 +50,15 @@ use crate::elaborate::{
 use crate::memory::{BumpVec, Lays, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
-    ArmChoice, ArmClause, ArmGuard, Arms, ArmsLayout, AskedBy, BodyShape, Elimination, Guard,
-    GuardAsks, GuardKind, OpaqueUse, Payload, Question, Restamp, Rule, Run, Scalar, ShapeError,
-    SiteAnswer, SiteRule, Store, Table, first_ranked, guard_outranks,
+    Answer, ArmChoice, ArmClause, ArmGuard, Arms, ArmsLayout, ArmsRefusal, AskRole, AskedBy,
+    BodyShape, Elimination, Guard, GuardAsks, GuardKind, MOST_KEPT, MatchArm, OpaqueUse, Payload,
+    Posed, Question, Restamp, Rule, Run, Scalar, ScanSite, ShapeError, SiteAnswer, SiteAsk,
+    SiteLayout, SiteQuestion, Store, Table, guard_outranks,
 };
 use crate::symbols::Symbol;
+// The rules this file's docs name.
+#[cfg(doc)]
+use crate::scope::SiteRule;
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Verdict};
 use crate::values::{Restamping, payload_of, under, unknown};
 
@@ -171,6 +176,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             arms.extend(arm_shapes(shape, node));
             arms
         };
+        // Which arms run is a bit each of a word, so a `MATCH` has at most `MOST_KEPT` arms.
+        if arms.len() > MOST_KEPT {
+            return Err(ShapeError::TooManyArms {
+                arms: arms.len(),
+                at: node.source,
+            });
+        }
         // A clause that shows no variants was refused at load.
         let clause_read = match clause.filter(|_| under_union) {
             Some(union) => self.clause_of(union),
@@ -186,11 +198,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.record_part(level, site, read.it);
             match stamp {
                 Stamp::At(declared) => {
-                    if let Some(retype) = judge::restamp(self, types, scratch, declared) {
+                    let rigid = judge::restamp(self, types, scratch, declared)
+                        .map(|restamp| Answer::Restamps(restamp.how));
+                    let segment = self.chain[level].shape.segment();
+                    let scan = ScanSite::new(segment, site, SiteLayout::ArmRestamp, scratch);
+                    if let Some(retype) = self.restamped(scan, declared, rigid) {
                         self.record_retype(level, site, retype);
                     }
-                    let mut asks = BumpVec::with_capacity_in(1, scratch);
-                    self.lay_restamp(level, (site, SiteRule::ArmRestamp), &mut asks, declared);
                 }
                 Stamp::Represented => {
                     let how = Restamping::Represented;
@@ -217,10 +231,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if self.never_arrives(&[scrutinee.upper]) {
             return Ok(Interval::point(KType::NEVER.into()));
         }
-        let verdicts = self.verdicts(scrutinee, clause, &reads);
         let marks: &dyn Marks = &*self;
-        // How each pair of arms ranks, decided where a binding does not decide it: the load ranks
-        // only where every pair is decided, and leaves the rest to the run.
+        // How each pair of arms ranks, decided where a binding does not decide it: the ranking
+        // table the run reads where every pair is decided, else left to the run.
         let mut ranks = BumpVec::with_capacity_in(reads.len() * reads.len(), scratch);
         for a in 0..reads.len() {
             for b in 0..reads.len() {
@@ -232,106 +245,63 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let closed = ranks.iter().all(Option::is_some);
         let outranks = |a: usize, b: usize| ranks[a * reads.len() + b] == Some(true);
-        let mut kept = BumpVec::with_capacity_in(reads.len(), scratch);
-        for (at, verdict) in verdicts.iter().enumerate() {
-            let dropped = match verdict {
-                Verdict::Never => true,
-                // An arm an always one outranks never runs, nor `_` beside a guarded always one.
-                Verdict::Maybe | Verdict::Always => (0..reads.len()).any(|always| {
-                    verdicts[always] == Verdict::Always
-                        && !matches!(reads[always].guard, Guard::Default)
-                        && (matches!(reads[at].guard, Guard::Default)
-                            || (*verdict == Verdict::Maybe && closed && outranks(always, at)))
-                }),
-            };
-            if !dropped {
-                kept.push((at as u16, *verdict));
-            }
-        }
-        let refused = ShapeError::NoAdmittingArm {
-            scrutinee: scrutinee.upper,
-            union: clause_read.union(),
-            at: node.source,
-        };
-        if kept.is_empty() {
-            return Err(refused);
-        }
         let ranking = match closed {
-            true => Table::laid(scratch, reads.len(), 1, |_, a, b| outranks(a, b), |_| false)
-                .map_or(Elimination::Open, Elimination::Table),
+            true => Elimination::Table(
+                Table::laid(scratch, reads.len(), 1, |_, a, b| outranks(a, b), |_| false)
+                    .expect("a table ranks every arm of a `MATCH`"),
+            ),
             false => Elimination::Open,
         };
-        let chosen = match &kept[..] {
-            [(only, Verdict::Always)] => Some(*only),
-            [_] => None,
-            _ if (kept.iter()).all(|(_, verdict)| *verdict == Verdict::Always) => {
-                let mut all = BumpVec::with_capacity_in(kept.len(), scratch);
-                all.extend(kept.iter().map(|(at, _)| usize::from(*at)));
-                let decided = match ranking {
-                    // A table lays at most `Table::MOST` arms, so each position is one bit.
-                    Elimination::Table(table) => {
-                        Some(table.decide((all.iter()).fold(0u64, |mask, at| mask | 1 << at)))
-                    }
-                    Elimination::Open if closed => Some(first_ranked(&all, outranks)),
-                    // A rigid guard among them: ranked where its binding is known.
-                    Elimination::Open => None,
-                };
-                match decided {
-                    Some(Ok(winner)) => Some(winner as u16),
-                    Some(Err(count)) => {
-                        return Err(ShapeError::AmbiguousArms {
-                            count,
-                            scrutinee: scrutinee.upper,
-                            at: node.source,
-                        });
-                    }
-                    None => None,
-                }
+        // Which arms run is the question's decision, each ask answered by its door as it is
+        // read, the answers kept for the question.
+        let choice = self.arm_choice(scrutinee, clause, under_union, &reads);
+        let mut answered = BumpVec::with_capacity_in(choice.asks.len(), scratch);
+        answered.resize(choice.asks.len(), None);
+        let mut open = false;
+        let (taken, kept) = choice.kept(&mut AskedBy(|at: u16| {
+            let at = usize::from(at);
+            let answer = *answered[at].get_or_insert_with(|| self.arms_door(choice, at));
+            open |= answer.is_none();
+            answer
+        }));
+        let refusals = self.arms_refusals(level, node, choice, (scrutinee.upper, clause_read));
+        let kept = match (taken, kept) {
+            (_, Ok(kept)) => kept,
+            (SiteAnswer::Refused(at), Err(())) => {
+                return Err(
+                    refusals[usize::from(at)].expect("a `MATCH` refuses in a refusal's arm")
+                );
             }
-            _ => None,
+            (_, Err(())) => return Ok(Interval::point(KType::NEVER.into())),
         };
-        // Past 64 arms, a bit each, a binding's choice is the run's.
-        let choice =
-            (reads.len() <= 64).then(|| self.arm_choice(scrutinee, clause, under_union, &reads));
-        if let Some(choice) = choice {
-            let taken = match chosen {
-                Some(chosen) => SiteAnswer::Arm(chosen + 1),
-                None => SiteAnswer::Kept {
-                    kept: (kept.iter()).fold(0, |mask, (at, _)| mask | 1 << at),
-                    always: (kept.iter())
-                        .filter(|(_, verdict)| *verdict == Verdict::Always)
-                        .fold(0, |mask, (at, _)| mask | 1 << at),
-                    ranked: closed,
-                },
-            };
-            self.lay_arms(level, node, (choice, scrutinee.upper), refused, taken);
+        if open {
+            self.lay_arms(level, node, (choice, refusals), &answered);
         }
-        let runs = |at: usize| match chosen {
-            Some(chosen) if usize::from(chosen) == at => Run::Selected,
-            Some(_) => Run::Never,
-            None if kept.iter().any(|(kept, _)| usize::from(*kept) == at) => Run::May,
-            None => Run::Never,
-        };
-        let mut walked = BumpVec::with_capacity_in(reads.len(), scratch);
-        walked.extend((0..reads.len()).map(runs));
         if !self.unfilled {
+            let verdict = |at: MatchArm| match kept.always.contains(at) {
+                true => Verdict::Always,
+                false => Verdict::Maybe,
+            };
             let arms = Arms {
-                kept: collect(self.lay, kept.iter().copied()),
+                kept: self.lay.fill(kept.kept.len(), |at| {
+                    let at = kept.kept.iter().nth(at).expect("each kept arm is one");
+                    (at, verdict(at))
+                }),
                 ranking: match ranking {
                     Elimination::Table(table) => Elimination::Table(table.relaid(self.lay)),
                     Elimination::Open => Elimination::Open,
                 },
-                chosen,
+                chosen: kept.chosen,
             };
             self.record_arms(level, self.node_site(level, node), arms);
         }
-        let armed = self.arms_type(choice, &walked, &typed);
+        let armed = self.arms_type(choice, &typed);
         Ok(self.arriving(&[scrutinee.upper], armed))
     }
 
     /// Which of the arms read as `reads` run over a scrutinee of the static type `scrutinee`
     /// under the union `clause`, as a value: the asks the walk's verdicts and ranks read, in the
-    /// walk's order, each arm by where its asks sit ([`ArmChoice`]). At most 64 arms, a bit each.
+    /// walk's order, each arm by where its asks sit ([`ArmChoice`]).
     fn arm_choice(
         &self,
         scrutinee: Interval,
@@ -341,7 +311,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> ArmChoice<'p> {
         let (scratch, count) = (self.scratch, reads.len());
         let mut asks = BumpVec::new_in(scratch);
-        self.ask_arrives(&mut asks, &[scrutinee.upper]);
+        // Whether a scrutinee holding a variable is `Never`: one that never arrives takes no arm.
+        if judge::static_of(self.types, scrutinee.upper).is_none() {
+            asks.push(Question::Same {
+                a: scrutinee.upper.into(),
+                b: DeclaredType::Type(Parametric::from(KType::NEVER)),
+            });
+        }
         let arriving = asks.len() as u16;
         // Under `WITH`, whether a binding makes the scrutinee opaque, which no guard compares.
         let opaque = (!under_union).then(|| {
@@ -409,48 +385,107 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
     }
 
-    /// Lay `choice`, which arms of the `MATCH` `node` of the shape at `level` run over a
-    /// scrutinee whose upper end is `scrutinee` ([`SiteRule::ArmsRun`]), beside `taken`, the
-    /// walk's outcome, and the refusals of a binding that leaves it no arm, `refused`, or several
-    /// ranked alike.
+    /// The refusals of a binding that refuses the `MATCH` `node` laid out by `choice`, over a
+    /// scrutinee whose upper end is `scrutinee`, by arm as [`ArmsLayout::refusal`] names them, `None`
+    /// at a `MATCH` arm's: no arm left, several ranked alike at each count, and guards over an
+    /// opaque scrutinee.
+    fn arms_refusals(
+        &self,
+        level: ChainLevel,
+        node: &'graph KExpression<'graph>,
+        choice: ArmChoice<'p>,
+        (scrutinee, clause): (Parametric, Clause),
+    ) -> &'p [Option<ShapeError<'o>>] {
+        let layout = choice.layout;
+        self.scratch.fill(usize::from(layout.arms()), |arm| {
+            Some(match layout.refusal(arm as u16)? {
+                ArmsRefusal::NoAdmitting => ShapeError::NoAdmittingArm {
+                    scrutinee,
+                    union: clause.union(),
+                    at: node.source,
+                },
+                ArmsRefusal::Ambiguous(count) => ShapeError::AmbiguousArms {
+                    count,
+                    scrutinee,
+                    at: node.source,
+                },
+                ArmsRefusal::Opaque => {
+                    let part = &node.parts[1].value;
+                    self.opaque_use(level, part, OpaqueUse::Guarded, node.source)
+                }
+            })
+        })
+    }
+
+    /// The answer to the ask at `at` of `choice` by the door the walk calls for it, marked where
+    /// a binding decides it: each guard's verdict asks and each rank's order; any other ask's
+    /// rigid answer.
+    fn arms_door(&self, choice: ArmChoice<'p>, at: usize) -> Option<Answer> {
+        let (types, scratch) = (self.types, self.scratch);
+        match choice.asks[at] {
+            Question::NeverSatisfies { value, wanted } => {
+                judge::never_satisfies_decided(self, types, scratch, value, wanted)
+            }
+            Question::Fits { a, b } => {
+                judge::fit_decided(self, types, scratch, a.ty, b).map(Answer::Bool)
+            }
+            Question::Under { a, b } if at >= usize::from(choice.layout.ranks) => {
+                judge::under_decided(self, types, scratch, a, b).map(Answer::Bool)
+            }
+            question => judge::rigid(self, types, scratch, &question),
+        }
+    }
+
+    /// Lay `choice`, which arms of the `MATCH` `node` of the shape at `level` run
+    /// ([`SiteRule::ArmsRun`]), beside the refusals of a binding that refuses it, `refusals`
+    /// ([`arms_refusals`](Self::arms_refusals)), each ask beside the answer its door gave where
+    /// the decision read it (`answered`), else its rigid answer.
     fn lay_arms(
         &mut self,
         level: ChainLevel,
         node: &'graph KExpression<'graph>,
-        (choice, scrutinee): (ArmChoice<'p>, Parametric),
-        refused: ShapeError<'o>,
-        taken: SiteAnswer,
+        (choice, refusals): (ArmChoice<'p>, &[Option<ShapeError<'o>>]),
+        answered: &[Option<Option<Answer>>],
     ) {
-        let (count, guards) = (choice.guards.len(), choice.guards);
-        let site = self.node_site(level, node);
-        // A binding making the scrutinee opaque refuses its guards, naming the read.
-        let opaque = (choice.layout.opaque.is_some()).then(|| {
-            let part = &node.parts[1].value;
-            self.opaque_use(level, part, OpaqueUse::Guarded, node.source)
+        let (types, scratch, lay) = (self.types, self.scratch, self.lay);
+        let guards = choice.guards;
+        let asks = collect(
+            lay,
+            choice
+                .asks
+                .iter()
+                .zip(answered)
+                .map(|(question, answered)| {
+                    let rigid =
+                        answered.unwrap_or_else(|| judge::rigid(&*self, types, scratch, question));
+                    SiteAsk {
+                        posed: Posed {
+                            question: *question,
+                            rigid,
+                        }
+                        .laid(lay),
+                        role: AskRole::Placed,
+                    }
+                }),
+        );
+        let layout = choice.layout;
+        let arms = lay.fill(usize::from(layout.arms()), |at| {
+            match layout.match_arm_of(at as u16) {
+                Some(arm) => Payload::Guard(guards[usize::from(arm.index())]),
+                None => {
+                    let refusal = refusals[at].expect("an arm past the `MATCH`'s refuses");
+                    Payload::Refusal(resident(lay, refusal))
+                }
+            }
         });
-        let arms = |pass: &mut Self| {
-            let lay = pass.lay;
-            let laid = count + 2 + count + 1 + usize::from(opaque.is_some());
-            lay.fill(laid, |at| match at.checked_sub(1) {
-                None => Payload::Arms(choice.layout),
-                Some(at) if at < count => Payload::Guard(guards[at]),
-                Some(at) if at == count => Payload::Refusal(resident(lay, refused)),
-                Some(at) if at == 2 * count + 2 => Payload::Refusal(resident(
-                    lay,
-                    opaque.expect("only an opaque ask lays a refusal past the ambiguous ones"),
-                )),
-                Some(at) => Payload::Refusal(resident(
-                    lay,
-                    ShapeError::AmbiguousArms {
-                        count: at - count - 1,
-                        scrutinee,
-                        at: node.source,
-                    },
-                )),
-            })
+        let question = SiteQuestion {
+            segment: self.chain[level].shape.segment(),
+            site: self.node_site(level, node),
+            layout: SiteLayout::ArmsRun(choice.layout),
+            asks,
+            arms,
         };
-        let site_rule = (site, SiteRule::ArmsRun);
-        self.lay_taken(level, site_rule, choice.asks, arms, Some(taken));
+        self.lay_question(question);
     }
 
     /// The type of arms typed as `typed`: each arm's type on what it does as every binding agrees
@@ -458,43 +493,25 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// on [`Question::Arms`] — the plain union of the upper ends of those that may run, over the
     /// meet of their lower ends, so it is the same at load and under every binding. An arm that
     /// may run holding an opaque value makes the span opaque, exactly that union, where it runs.
-    /// Past 64 arms, with no choice, each does what the walk took, `walked`, which holds at every
-    /// binding.
-    fn arms_type(
-        &self,
-        choice: Option<ArmChoice<'p>>,
-        walked: &[Run],
-        typed: &[Interval],
-    ) -> Interval {
+    fn arms_type(&self, choice: ArmChoice<'p>, typed: &[Interval]) -> Interval {
         let (types, scratch) = (self.types, self.scratch);
         let (never, any) = (Parametric::from(KType::NEVER), Parametric::from(KType::ANY));
-        let rigid = choice.map(|choice| {
-            let mut rigid = BumpVec::with_capacity_in(choice.asks.len(), scratch);
-            rigid.extend((choice.asks.iter()).map(|ask| judge::rigid(self, types, scratch, ask)));
-            rigid
-        });
+        let mut rigid = BumpVec::with_capacity_in(choice.asks.len(), scratch);
+        rigid.extend((choice.asks.iter()).map(|ask| judge::rigid(self, types, scratch, ask)));
         let (mut lower, mut uppers) = (any, BumpVec::with_capacity_in(typed.len(), scratch));
         // Whether an opaque arm surely runs, and the questions deciding whether each other runs.
         let (mut opaque, mut opaque_where) = (false, BumpVec::new_in(scratch));
-        for (at, each) in typed.iter().enumerate() {
-            let run = match (choice, &rigid) {
-                (Some(choice), Some(rigid)) => {
-                    choice.runs(at as u16, &mut AskedBy(|ask: u16| rigid[usize::from(ask)]))
-                }
-                _ => Some(walked[at]),
-            };
+        for (arm, each) in choice.arms().zip(typed) {
+            let run = choice.runs(arm, &mut AskedBy(|ask: u16| rigid[usize::from(ask)]));
             let held_opaque = opaque_arm(types, scratch, *each);
-            let (low, up) = match (run, choice) {
-                (Some(Run::Never), _) => (any, never),
-                (Some(Run::May | Run::Selected), _) | (None, None) => {
+            let (low, up) = match run {
+                Some(Run::Never) => (any, never),
+                Some(Run::May | Run::Selected) => {
                     opaque |= held_opaque;
                     (each.lower, each.upper)
                 }
-                (None, Some(choice)) => {
-                    let question = Question::Arms {
-                        choice,
-                        arm: at as u16,
-                    };
+                None => {
+                    let question = Question::Arms { choice, arm };
                     let decided = |arms: &[Parametric], undecided| {
                         judge::decided(self, types, scratch, (question, arms), undecided)
                     };
@@ -737,40 +754,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             shown.push((Some(label), variant.unwrap_or(KType::ANY.into())));
         }
         Some(shown)
-    }
-
-    /// Each arm's verdict against a scrutinee of the static type `scrutinee`: *never* where its
-    /// guard can admit no value of it or the scrutinee's lower end lies outside the guard,
-    /// *always* where every value of it is admitted — a guard its upper end lies under, `_` under
-    /// `WITH`, and `_` under a union `clause` its upper end lies under — and *maybe* otherwise. A
-    /// value guard never always admits.
-    fn verdicts(
-        &self,
-        scrutinee: Interval,
-        clause: Option<Parametric>,
-        reads: &[Read<'graph>],
-    ) -> BumpVec<'p, Verdict> {
-        let (types, scratch) = (self.types, self.scratch);
-        let judge = |admits: Parametric, may_always: bool| {
-            if judge::never_satisfied(self, types, scratch, scrutinee, admits) {
-                Verdict::Never
-            } else if may_always && judge::fits(self, types, scratch, scrutinee.upper, admits) {
-                Verdict::Always
-            } else {
-                Verdict::Maybe
-            }
-        };
-        let mut verdicts = BumpVec::with_capacity_in(reads.len(), scratch);
-        verdicts.extend(reads.iter().map(|read| match (read.guard, read.admits) {
-            (Guard::Default, _) => match clause {
-                Some(clause) => judge(clause, true),
-                None => Verdict::Always,
-            },
-            (Guard::Value(_), Some(admits)) => judge(admits, false),
-            (_, Some(admits)) => judge(admits, true),
-            (_, None) => Verdict::Maybe,
-        }));
-        verdicts
     }
 
     /// The site of the arm `arm` in the shape at `level`.

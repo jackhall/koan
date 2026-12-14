@@ -84,6 +84,135 @@ fn a_module_member_is_instantiated_where_it_is_wanted() {
     );
 }
 
+/// An instance wanted at a type a binding may make a function type is each binding's to solve:
+/// one wanted at `Elt` is solved where `Elt` is a function type, and refused `Unfixed` where it is
+/// none, at the call.
+#[test]
+fn an_instance_wanted_at_a_bound_variable_is_solved_at_each_binding() {
+    let give = "EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(\n  \
+                (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))\n\
+                LET inc = (FN :{n :Number} -> Number = #(n + 1))\n\
+                LET got = (GIVE inc)\n\
+                PRINT (got {n = 3})";
+    assert_eq!(run(give), "3");
+    assert_eq!(
+        run(&format!("{give}\nPRINT (GIVE 5)")),
+        "load: <test>:2:3: Number does not fix `Que`\n  in (GIVE 5) at <test>:6:7"
+    );
+    assert_eq!(
+        run(
+            "EXPR #(CAST AS Ty :Type) -> Ty = #((FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))\n\
+             LET inc = (CAST AS :(FN :{n :Number} -> Number))\n\
+             PRINT (inc {n = 3})"
+        ),
+        "3"
+    );
+    // At a candidate's slot, likewise: the candidate is at most *maybe* at the load.
+    let same = "EXPR FOR ALL #[Ty] #(SAME x :Ty AS y :Ty) -> Str = #(\"same\")\n\
+                EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Str = #(\n  \
+                SAME x AS (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))\n\
+                LET inc = (FN :{n :Number} -> Number = #(n + 1))\n\
+                PRINT (GIVE inc)";
+    assert_eq!(run(same), "same");
+    assert_eq!(
+        run(&format!("{same}\nPRINT (GIVE 5)")),
+        "load: <test>:3:13: Number does not fix `Que`\n  in (GIVE 5) at <test>:6:7"
+    );
+}
+
+/// With two `SAME` overloads, `GIVE`'s use keeps both where `Elt` is open, each wanting the
+/// function at its own type: each binding picks the overload, and with it the instance.
+///
+/// ```text
+/// EXPR FOR ALL #[Ty] #(SAME x :Ty AS y :Ty) -> Str = #("same")
+/// EXPR #(SAME x :Number AS y :(FN :{n :Str} -> Str)) -> Str = #("number")
+/// EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Str = #(
+///   SAME x AS (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))
+/// )
+/// LET inc = (FN :{n :Number} -> Number = #(n + 1))
+/// PRINT (GIVE 5)
+/// PRINT (GIVE inc)
+/// ```
+#[test]
+fn an_instance_wanted_at_a_bound_variable_by_two_overloads_is_each_binding_s() {
+    let same = "EXPR FOR ALL #[Ty] #(SAME x :Ty AS y :Ty) -> Str = #(\"same\")\n\
+                EXPR #(SAME x :Number AS y :(FN :{n :Str} -> Str)) -> Str = #(\"number\")\n\
+                EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Str = #(\n  \
+                SAME x AS (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))\n\
+                LET inc = (FN :{n :Number} -> Number = #(n + 1))\n\
+                PRINT (GIVE 5)\n\
+                PRINT (GIVE inc)";
+    assert_eq!(run(same), "number\nsame");
+}
+
+/// `APPLY`'s overloads want `pick` at different types. Inside `BOTH` the binding of `Elt` picks
+/// the overload, so it picks the instance too, whether `pick` is named or written in place; a
+/// binding keeping both overloads is refused at the use, beneath the call making it; and the same
+/// body over `a :(Number | Str)`, whose overloads are kept at every run, is refused where it is
+/// declared.
+///
+/// ```text
+/// EXPR #(APPLY f :(FN :{n :Number} -> Number) TO x :Number) -> Str = #("number")
+/// EXPR #(APPLY f :(FN :{n :Str} -> Str) TO x :Str) -> Str = #("string")
+/// LET pick = (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))
+/// EXPR FOR ALL #[Elt] #(BOTH a :Elt) -> Str = #(APPLY pick TO a)
+/// PRINT (BOTH 1)
+/// PRINT (BOTH "s")
+/// ```
+#[test]
+fn candidates_wanting_an_instance_at_different_types_are_each_binding_s() {
+    let apply = "EXPR #(APPLY f :(FN :{n :Number} -> Number) TO x :Number) -> Str = #(\"number\")\n\
+                 EXPR #(APPLY f :(FN :{n :Str} -> Str) TO x :Str) -> Str = #(\"string\")\n\
+                 LET pick = (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))\n";
+    let both = format!(
+        "{apply}EXPR FOR ALL #[Elt] #(BOTH a :Elt) -> Str = #(APPLY pick TO a)\n\
+         PRINT (BOTH 1)\nPRINT (BOTH \"s\")"
+    );
+    assert_eq!(run(&both), "number\nstring");
+    let literal = format!(
+        "{apply}EXPR FOR ALL #[Elt] #(BOTH a :Elt) -> Str = \
+         #(APPLY (FN FOR ALL #[Que] :{{n :Que}} -> Que = #(n)) TO a)\n\
+         PRINT (BOTH 1)\nPRINT (BOTH \"s\")"
+    );
+    assert_eq!(run(&literal), "number\nstring");
+    let refusal = "the overloads of `APPLY _ TO _` this call keeps want this function at \
+                   different types; ascribe it";
+    assert_eq!(
+        run(&format!(
+            "{both}\nEXPR #(MIXED v :(Number | Str)) -> Str = #(BOTH v)"
+        )),
+        format!("load: <test>:4:46: {refusal}\n  in (BOTH v) at <test>:7:43")
+    );
+    assert_eq!(
+        run(&format!(
+            "{apply}EXPR #(BOTH a :(Number | Str)) -> Str = #(APPLY pick TO a)\nPRINT (BOTH 1)"
+        )),
+        format!("load: <test>:4:42: {refusal}")
+    );
+}
+
+/// A binding that makes the wanted type reach no variable of the group refuses the stored instance
+/// in the words a fresh load refuses it in.
+#[test]
+fn an_instance_a_binding_leaves_unreached_is_worded_as_a_fresh_load() {
+    let refused = ":(FN FOR ALL #[Que] :{} -> :{a :Number b :(LIST OF Que)}) has no instance under \
+                   :(FN :{} -> :{a :Number})";
+    assert_eq!(
+        run(
+            "EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> :(FN :{} -> Elt) = #(\n  \
+               (FN FOR ALL #[Que] :{} -> :{a :Number, b :(LIST OF Que)} = #({a = 1, b = []})))\n\
+             LET f = (GIVE {a = 1})\n\
+             PRINT ((f {}).a)"
+        ),
+        format!("load: <test>:2:3: {refused}\n  in (GIVE {{a = 1}}) at <test>:3:9")
+    );
+    assert_eq!(
+        run("LET f :(FN :{} -> :{a :Number}) = \
+             (FN FOR ALL #[Que] :{} -> :{a :Number, b :(LIST OF Que)} = #({a = 1, b = []}))"),
+        format!("load: <test>:1:1: {refused}")
+    );
+}
+
 #[test]
 fn a_member_nothing_fixes_is_refused_and_named() {
     assert_eq!(
@@ -94,7 +223,8 @@ fn a_member_nothing_fixes_is_refused_and_named() {
         run(
             "LET f :(FN :{x :Number} -> Number) = (FN FOR ALL #[Elt] :{x :Number} -> Number = #(x))"
         ),
-        "load: <test>:1:1: :(FN :{x :Number} -> Number) does not fix `Elt`"
+        "load: <test>:1:1: :(FN FOR ALL #[Elt] :{x :Number} -> Number) has no instance under \
+         :(FN :{x :Number} -> Number)"
     );
     for wanted in [":(FN :{} -> Null)", ":(FN :{x :Number} -> Str)"] {
         let source = module(&format!("(LET f {wanted} = pick)"));
@@ -646,25 +776,31 @@ fn an_earlier_argument_read_through_a_lexical_bound_fixes_the_instance_at_its_so
     assert_eq!(run(&source), "1");
 }
 
-/// A piece of a solve stored whole is opaque, its own derived name read through its bound, so an
-/// instance argument at the piece is refused at load: the bound fixes nothing a binding could not
-/// narrow.
+/// A piece of a solve stored whole is opaque, so whether an instance argument wanted at it is wanted
+/// at a function type is each binding's: an instance lies under every binding's piece of
+/// `{v :Number}` here, and the call runs; none of `pick`'s, over `{x :Elt}`, does, and the load
+/// refuses the call.
 #[test]
-fn an_instance_argument_at_a_piece_of_a_stored_solve_is_refused_at_load() {
+fn an_instance_argument_at_a_piece_of_a_stored_solve_is_solved_at_each_binding() {
     let apply = "EXPR FOR ALL #{Holder: :{size :(FN :{v :Number} -> Number)}, Res: Any} \
                  #(APPLY x :Holder AND h :(FN :{v :Number} -> Res) WITH f :(Holder.size)) -> \
                  :(Holder.size) = #(f)\n";
-    let source = format!(
-        "{apply}{}",
-        module(
-            "(EXPR FOR ALL #{Outer: :(FN :{v :Number} -> Number)} #(GO g :Outer) -> Number = \
-             #((LET k = (APPLY {size = (FN :{v :Number} -> Number = #(v + 1))} AND g WITH pick)) \
-             (k {v = 1}))) (PRINT (GO (FN :{v :Number} -> Number = #(v))))"
+    let go = |read: &str| {
+        format!(
+            "(EXPR FOR ALL #{{Outer: :(FN :{{v :Number}} -> Number)}} #(GO g :Outer) -> Number = \
+             #((LET k = (APPLY {{size = (FN :{{v :Number}} -> Number = #(v + 1))}} AND g WITH \
+             {read})) (k {{v = 1}}))) (PRINT (GO (FN :{{v :Number}} -> Number = #(v))))"
         )
+    };
+    let solved = format!(
+        "{apply}MODULE lib = ({})",
+        go("(FN FOR ALL #[Elt] :{v :Elt} -> Elt = #(v))")
     );
-    let refused = run(&source);
+    assert_eq!(run(&solved), "1");
+    let refused = run(&format!("{apply}{}", module(&go("pick"))));
     assert!(
-        refused.starts_with("load: ") && refused.contains("does not fix `Elt`"),
+        refused.starts_with("load: ")
+            && refused.contains("no overload of `APPLY _ AND _ WITH _` admits these arguments"),
         "{refused}"
     );
 }

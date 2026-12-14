@@ -43,7 +43,7 @@ use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     Collector, Condition, DeclaredType, Interval, Judged, KType, MeetOver, Parametric, PathClass,
     PieceStep, Report, Scheme, Side, Solution, SolveRecord, Step, TypeNode, Variable, Variance,
-    Verdict, admits_with, instance_under, read_through, select_by_class,
+    Verdict, admits_with, instance_under, read_through,
 };
 use crate::values::Chain;
 
@@ -264,19 +264,39 @@ fn mark_interval(
     }
 }
 
-/// [`judge_signed`](crate::scope::judge_signed): the verdict named where it is *always* or *never*, which holds at every
-/// binding within the arguments' ends; else each argument, and the shape, marked
+/// [`judge_signed`](crate::scope::judge_signed) of the verdict question `asked`
+/// ([`Question::verdict`]): the verdict named where it is *always* or *never*, which holds at
+/// every binding within the arguments' ends; else each argument, and the shape, marked
 /// [`Verdict`](OpenKind::Verdict). The intervals are [`judged_intervals`]'s, the same at load and
 /// under every binding. A *never* hands back none.
 pub fn verdict<'x, 'tier: 'x, U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'tier, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
-    shape: Shaped<'_>,
-    arguments: &[Interval],
+    asked: Question<'_>,
 ) -> Judged<'x> {
-    let judged = crate::scope::judge_signed(types, scratch, shape, arguments);
-    judged_verdict(marks, types, scratch, (shape, arguments), judged)
+    let (shape, read) = verdict_read(types, scratch, &asked);
+    let judged = crate::scope::judge_signed(types, scratch, shape, read);
+    judged_verdict(marks, types, scratch, asked, judged)
+}
+
+/// The shape a verdict question `asked` judges, beside its arguments as it reads them
+/// ([`solve_read`](crate::scope::solve_read)).
+pub fn verdict_read<'q, 'x>(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    asked: &Question<'q>,
+) -> (Shaped<'q>, &'x [Interval]) {
+    let Question::Verdict {
+        shape,
+        arguments,
+        solved,
+    } = *asked
+    else {
+        unreachable!("a verdict door asks a verdict question");
+    };
+    let read = crate::scope::solve_read(types, scratch, arguments, solved);
+    (shape, read)
 }
 
 /// [`judge_signed`](crate::scope::judge_signed) alone: nothing marked. *Always* and *never* hold at every
@@ -291,19 +311,19 @@ pub fn judged<'x, 'tier: 'x>(
     crate::scope::judge_signed(types, scratch, shape, arguments)
 }
 
-/// [`verdict`] past its lattice judgement `judged` of `shape` over `arguments`: for a caller that
-/// reads the lattice's own judgement too, which every binding gives alike. Over bounds a binding
-/// writes into the shape, the judgement is at their upper ends, so only its *never* holds at every
-/// binding.
+/// [`verdict`] past its lattice judgement `judged` of the verdict question `question`: for a
+/// caller that reads the lattice's own judgement too, which every binding gives alike. Over bounds
+/// a binding writes into the shape, the judgement is at their upper ends, so only its *never*
+/// holds at every binding.
 pub fn judged_verdict<'x, U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
-    (shape, arguments): (Shaped<'_>, &[Interval]),
+    question: Question<'_>,
     judged: Judged<'x>,
 ) -> Judged<'x> {
     let mut verdict = judged.verdict;
-    let question = Question::Verdict { shape, arguments };
+    let (shape, arguments) = verdict_read(types, scratch, &question);
     let rigid = rigid_verdict(types, &question, verdict);
     if rigid.is_none() {
         verdict = Verdict::Maybe;
@@ -469,8 +489,31 @@ pub fn kind_above(
 ) -> crate::type_lattice::KKind {
     match kind_decided(marks, types, scratch, ty) {
         Some(kind) => kind,
-        None => crate::type_lattice::bound_above(types, scratch, ty).kind_of(types),
+        None => kind_bound(types, scratch, ty),
     }
+}
+
+/// Whether some binding may make `lower`, a value's lower end, an erasing type, so that the value
+/// is opaque ([`held_opaque`](crate::values::held_opaque)): the concrete type above every instance
+/// of it is one. An erasing type lies at the top, so no binding under a bound that is none makes
+/// one. It reads bounds alone, so it never marks.
+pub fn may_erase(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    lower: Parametric,
+) -> bool {
+    let above = crate::type_lattice::bound_above(types, scratch, lower);
+    crate::values::erasing(types, scratch, above)
+}
+
+/// The kind of `ty`'s bound: what [`kind_above`] reads where a binding decides the kind. It reads
+/// bounds alone, so it never marks.
+pub fn kind_bound(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> crate::type_lattice::KKind {
+    crate::type_lattice::bound_above(types, scratch, ty).kind_of(types)
 }
 
 /// The kind of the concrete type above every instance of `ty`, where a rule acts on it exactly:
@@ -567,17 +610,28 @@ pub fn never_satisfies(
     value: Interval,
     wanted: Parametric,
 ) -> Option<NeverSatisfied> {
-    let refused = Some(NeverSatisfied { value, wanted });
-    let question = Question::NeverSatisfies { value, wanted };
-    match ask(marks, types, scratch, question) {
-        Some(Answer::Satisfiable) => None,
-        Some(Answer::Never) => refused,
-        _ => {
-            let slot = Some(DeclaredType::Type(wanted));
-            mark_interval(marks, types, OpenKind::NeverSatisfies, slot, value);
-            None
-        }
+    match never_satisfies_decided(marks, types, scratch, value, wanted) {
+        Some(Answer::Never) => Some(NeverSatisfied { value, wanted }),
+        _ => None,
     }
+}
+
+/// [`never_satisfies`]'s answer where a rule acts on either: [`Answer::Never`] or
+/// [`Answer::Satisfiable`] where every binding agrees, else `None`, marked alike.
+pub fn never_satisfies_decided(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    value: Interval,
+    wanted: Parametric,
+) -> Option<Answer> {
+    let question = Question::NeverSatisfies { value, wanted };
+    let answer = ask(marks, types, scratch, question);
+    if answer.is_none() {
+        let slot = Some(DeclaredType::Type(wanted));
+        mark_interval(marks, types, OpenKind::NeverSatisfies, slot, value);
+    }
+    answer
 }
 
 /// Whether no value of the static type `value` can ever satisfy `wanted`: [`never_satisfies`] for
@@ -592,9 +646,9 @@ pub fn never_satisfied(
     never_satisfies(marks, types, scratch, value, wanted).is_some()
 }
 
-/// The first of `against`, the closed builtin overloads at a registration's key, that the
-/// unquantified `registered` overlaps, by position: named where every binding agrees, closed or
-/// overlapping none at its bounds; else marked with
+/// Which of `against`, the closed builtin overloads at a registration's key, the unquantified
+/// `registered` overlaps first, by position ([`Answer::Overlaps`]): named where every binding
+/// agrees, closed or overlapping none at its bounds; else `None`, marked with
 /// [`Question::Overlaps`]'s kind, since a binding may make it overlap.
 pub fn overlapping(
     marks: &dyn Marks,
@@ -602,18 +656,16 @@ pub fn overlapping(
     scratch: BumpAllocator<'_>,
     registered: Parametric,
     against: &[KType],
-) -> Option<usize> {
+) -> Option<Answer> {
     let question = Question::Overlaps {
         registered,
         against,
     };
-    match ask(marks, types, scratch, question) {
-        Some(Answer::Overlaps(at)) => at.map(usize::from),
-        _ => {
-            mark(marks, types, question.kind(), None, registered.into());
-            None
-        }
+    let answer = ask(marks, types, scratch, question);
+    if answer.is_none() {
+        mark(marks, types, question.kind(), None, registered.into());
     }
+    answer
 }
 
 /// *Fits*: named where it holds, which it does at every binding within the ends; else marked
@@ -693,13 +745,25 @@ pub fn lower_end_outside(
     value: Interval,
     bound: impl Into<DeclaredType<Parametric>>,
 ) -> bool {
+    lower_end_outside_decided(marks, types, scratch, value, bound) == Some(true)
+}
+
+/// [`lower_end_outside`] where a rule acts on either answer: `None` where a binding decides,
+/// marked alike.
+pub fn lower_end_outside_decided(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    value: Interval,
+    bound: impl Into<DeclaredType<Parametric>>,
+) -> Option<bool> {
     let bound = bound.into();
     let question = Question::LowerEndOutside { value, bound };
     if let Some(Answer::Bool(outside)) = ask(marks, types, scratch, question) {
-        return outside;
+        return Some(outside);
     }
     mark_interval(marks, types, OpenKind::LowerEndOutside, Some(bound), value);
-    false
+    None
 }
 
 /// [`class_step`](crate::type_lattice::class_step): a solve record, whose
@@ -1066,6 +1130,23 @@ pub fn instance<'l, 'run: 'l, U>(
     (record, questions)
 }
 
+/// [`instance`] wanted at a type a binding may make a function type ([`is_function`] undecided):
+/// no solve runs at the load, and the instance is stored whole.
+pub fn instance_stored<'l, 'run: 'l, U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'run, '_, '_, '_>,
+    scratch: BumpAllocator<'l>,
+    (scheme, rebounds): (Scheme, Rebounds<'_>),
+    wanted: Parametric,
+) -> (SolveRecord<'l>, &'l [Question<'l>]) {
+    let unsolved = SolveRecord {
+        solved: None,
+        reached: &[],
+        report: None,
+    };
+    instance_at_stored(marks, types, scratch, (scheme, rebounds), wanted, unsolved)
+}
+
 /// [`instance`] stored whole: each variable at its output of [`Rule::InstanceAt`], beside the
 /// question whether the rule is defined.
 fn instance_at_stored<'l, 'run: 'l, U>(
@@ -1123,31 +1204,22 @@ fn instance_at_stored<'l, 'run: 'l, U>(
 }
 
 /// Whether `ty` is a function type, as an instance is wanted at one: named where its head says,
-/// at every binding alike; else marked with [`Question::IsFunction`]'s
-/// kind and taken as none.
+/// at every binding alike; else `None`, marked with [`Question::IsFunction`]'s kind, for each
+/// binding to decide.
 pub fn is_function(
     marks: &dyn Marks,
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     ty: Parametric,
-) -> bool {
+) -> Option<bool> {
     let question = Question::IsFunction { ty };
     match ask(marks, types, scratch, question) {
-        Some(Answer::Bool(function)) => function,
+        Some(Answer::Bool(function)) => Some(function),
         _ => {
             mark(marks, types, question.kind(), None, ty.into());
-            false
+            None
         }
     }
-}
-
-/// [`select_by_class`] over `shapes`, each closed, which no binding changes, so it never marks.
-pub fn select<'l>(
-    types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'l>,
-    shapes: &[DeclaredType<Parametric>],
-) -> BumpVec<'l, usize> {
-    select_by_class(types, scratch, shapes)
 }
 
 /// A piece of a lexical variable, or of a projection of one, that the variable's bound guarantees.

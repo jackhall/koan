@@ -3,8 +3,7 @@
 //! binding declared does under it; and its asks are **monotone**, each only narrowing as more of
 //! the binding is written in.
 //!
-//! A rule the walk does not yet lay is listed in [`UNCONVERTED`]; the laws skip it. Each rule the
-//! walk comes to lay leaves the list, and its comparison with the fresh load joins
+//! Every rule the walk lays is compared with the fresh load in
 //! [`a_stored_question_decides_as_a_fresh_load_with_its_binding_declared`]: the load's question
 //! decided with the binding's content written into each ask ([`ask`]), its taken arm's payload
 //! applied ([`apply`]), and rendered by `SUBJECT`'s structure, which the restart shares, beside
@@ -25,10 +24,11 @@ use crate::memory::Bump;
 use crate::parse::ExpressionPart;
 use crate::program::{CellSubstrate, LoadError};
 use crate::scope::{
-    Answer, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer, Contribution,
-    DerivedId, DerivedTerm, Fixed, InstanceRead, Laying, NameAddress, Passing, Payload, Point,
-    Posed, Question, Run, Segment, Selectable, Selection, ShapeError, SiteAnswer, SiteQuestion,
-    SiteRule, Slot, Spellings, Static, StaticInstance, decide, each_part, free_variables, part_of,
+    Answer, Asked, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer,
+    Contribution, DerivedId, DerivedTerm, Fixed, InstanceRead, Laying, MatchArm, Members,
+    NameAddress, Passing, Payload, Point, Question, Run, Segment, Selectable, Selection,
+    ShapeError, SiteAnswer, SiteAsk, SiteQuestion, SiteRule, Slot, Spellings, StaticInstance,
+    decide, each_part, free_variables, part_of, rigid_answer,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -83,26 +83,12 @@ const TEMPLATED: &[&str] = &[
     "ambiguous `MATCH`: ",
 ];
 
-/// The rules whose stored question no law compares yet. `SignatureValue` and `SignatureMeet` ask
-/// only through a module the run builds (a carried type, a view, a path), which waits on module
-/// substitution with `ViewTree`, `PartTree`, `Picks`, `IsRead`, `RootExact` and `ModuleBinder`.
-const UNCONVERTED: &[SiteRule] = &[
-    SiteRule::ViewTree,
-    SiteRule::PartTree,
-    SiteRule::Picks,
-    SiteRule::IsRead,
-    SiteRule::RootExact,
-    SiteRule::ModuleBinder,
-    SiteRule::SignatureValue,
-    SiteRule::SignatureMeet,
-];
-
 /// Each ask answered by its door's rigid answer at the load.
-struct Rigid<'q>(&'q [Posed<'q>]);
+struct Rigid<'q>(&'q [SiteAsk<'q>]);
 
 impl Asks for Rigid<'_> {
     fn ask(&mut self, index: u16) -> Option<Answer> {
-        self.0[usize::from(index)].rigid
+        self.0[usize::from(index)].posed.rigid
     }
 }
 
@@ -111,13 +97,13 @@ struct Written<'q, 'n, 'x, 'tier, 'pair, 'reg, 'door> {
     types: &'x Chain<'tier, 'pair, 'reg, 'door>,
     scratch: &'x Bump,
     naming: Naming<'n>,
-    asks: &'q [Posed<'q>],
+    asks: &'q [SiteAsk<'q>],
     names: &'q [Named<'q>],
 }
 
 impl Asks for Written<'_, '_, '_, '_, '_, '_, '_> {
     fn ask(&mut self, index: u16) -> Option<Answer> {
-        let question = &self.asks[usize::from(index)].question;
+        let question = &self.asks[usize::from(index)].posed.question;
         ask(
             self.types,
             self.scratch,
@@ -202,6 +188,40 @@ fn stored(source: &str, each: &mut EachStored<'_>) {
     });
 }
 
+/// Each ask of each stored question of `source`'s load whose laid rigid answer is not its
+/// question's rigid answer, beside how many asks the law compared: a site passes its door's answer
+/// in place of asking again, and a door's answer is its question's rigid answer.
+fn rigid_drift(source: &str) -> (Vec<String>, usize) {
+    let Ok(mut substrate) =
+        CellSubstrate::load::<Koan>(source, "<test>", 8, BuildBudget::default(), output())
+    else {
+        return (Vec::new(), 0);
+    };
+    substrate.with(|running| {
+        let load = running.program().facts();
+        let bump = Bump::new();
+        let types = reading(running.program().tiers(), &bump);
+        let terms = |id| load.derived_name(id).map(|name| name.term);
+        let (mut drift, mut compared) = (Vec::new(), 0);
+        for question in load.own_questions() {
+            for (index, ask) in question.asks.iter().enumerate() {
+                let scratch = Bump::new();
+                let rigid = rigid_answer(&types, &scratch, &terms, &ask.posed.question);
+                compared += 1;
+                if rigid != ask.posed.rigid {
+                    drift.push(format!(
+                        "{:?} at {:?} ask {index}: laid {:?}, rigid {rigid:?}",
+                        question.rule(),
+                        question.site,
+                        ask.posed.rigid
+                    ));
+                }
+            }
+        }
+        (drift, compared)
+    })
+}
+
 /// Each site of `SUBJECT`'s body and the bodies nested in it that the restart under `bound`
 /// shares, keyed as the laws' renderers key a use: by the path of nested bodies, the
 /// statement's index among those the restart keeps, and the use's index in the statement.
@@ -257,12 +277,11 @@ fn site_keys(
 
 /// The arms an arms question keeps, a bit each, beside those that always admit: as the walk
 /// records them, each by its order beside its verdict.
-fn kept_arms(kept: u64, always: u64) -> Vec<(u16, Verdict)> {
-    (0..64u16)
-        .filter(|at| kept & 1 << at != 0)
-        .map(|at| match always & 1 << at != 0 {
-            true => (at, Verdict::Always),
-            false => (at, Verdict::Maybe),
+fn kept_arms(kept: Members<MatchArm>, always: Members<MatchArm>) -> Vec<(u16, Verdict)> {
+    (kept.iter())
+        .map(|at| match always.contains(at) {
+            true => (at.index(), Verdict::Always),
+            false => (at.index(), Verdict::Maybe),
         })
         .collect()
 }
@@ -286,9 +305,9 @@ fn contribution(
 ) -> Option<String> {
     let named = |ty: DeclaredType<Parametric>| display_name(ty, types, symbols).to_string();
     match typed {
-        Static::Unknown => None,
-        Static::Closed(closed) => Some(named(Parametric::from(closed).into())),
-        Static::Rigid { value, .. } => Some(named(value.upper.into())),
+        Contribution::Unsolving | Contribution::Unread | Contribution::Carried => None,
+        Contribution::Closed(closed) => Some(named(Parametric::from(closed).into())),
+        Contribution::Rigid { value, .. } => Some(named(value.upper.into())),
     }
 }
 
@@ -315,8 +334,8 @@ fn reads_a_module(
 ) -> bool {
     let mut seen = Vec::new();
     let mut pending = Vec::new();
-    for posed in question.asks {
-        posed.question.each_type(&mut |ty| pending.push(ty));
+    for ask in question.asks {
+        ask.posed.question.each_type(&mut |ty| pending.push(ty));
     }
     while let Some(ty) = pending.pop() {
         for variable in free_variables(types, scratch, ty).iter() {
@@ -357,7 +376,7 @@ fn named_at(levels: &[(usize, KType)]) -> Vec<Named<'static>> {
 }
 
 /// What the stored-question law answers `question` with `levels`' types written in: `None` for a
-/// question no law compares, of a rule [`UNCONVERTED`] lists or reading a module's content.
+/// question no law compares: one reading a module's content.
 pub(super) fn decided_at(
     door: &Door<'_, '_>,
     levels: &[(usize, KType)],
@@ -365,7 +384,7 @@ pub(super) fn decided_at(
 ) -> Option<SiteAnswer> {
     let (types, load) = (door.types, door.load());
     let scratch = Bump::new();
-    if UNCONVERTED.contains(&question.rule) || reads_a_module(types, &scratch, load, question) {
+    if reads_a_module(types, &scratch, load, question) {
         return None;
     }
     let named = named_at(levels);
@@ -387,7 +406,7 @@ pub(super) fn decided_at(
 
 /// What the stored-question law answers each of the load's own questions under `bound`, in their
 /// order: decided with the binding's content written into each ask. `None` for a question no law
-/// compares: of a rule [`UNCONVERTED`] lists, or reading a module's content.
+/// compares: one reading a module's content.
 pub(super) fn written(door: &Door<'_, '_>, bound: &Bound) -> Vec<Option<SiteAnswer>> {
     let (types, load) = (door.types, door.load());
     let scratch = Bump::new();
@@ -400,8 +419,7 @@ pub(super) fn written(door: &Door<'_, '_>, bound: &Bound) -> Vec<Option<SiteAnsw
     };
     (load.own_questions())
         .map(|question| {
-            let unread = UNCONVERTED.contains(&question.rule)
-                || reads_a_module(types, &scratch, load, question);
+            let unread = reads_a_module(types, &scratch, load, question);
             (!unread).then(|| {
                 let mut asks = Written {
                     types,
@@ -434,7 +452,6 @@ fn asked(door: &Door<'_, '_>, bound: &Bound) -> Vec<Vec<Option<Answer>>> {
     (load.own_questions())
         .map(|question| {
             if !keys.contains_key(&(question.segment, question.site))
-                || UNCONVERTED.contains(&question.rule)
                 || reads_a_module(types, &scratch, load, question)
             {
                 return Vec::new();
@@ -552,7 +569,7 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
     };
     // A use the binding refuses contributes nothing: in a quote's code, the refusal is no load's.
     let refused: Vec<_> = (load.own_questions())
-        .filter(|question| question.rule == SiteRule::Selection)
+        .filter(|question| question.rule() == SiteRule::Selection)
         .filter(|question| matches!(written(question), SiteAnswer::Refused(_)))
         .map(|question| (question.segment, question.site))
         .collect();
@@ -561,9 +578,6 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
         let Some(key) = keys.get(&(question.segment, question.site)) else {
             continue;
         };
-        if UNCONVERTED.contains(&question.rule) {
-            continue;
-        }
         // A question over a module's content is not compared, so it may refuse unseen.
         if reads_a_module(types, &scratch, load, question) {
             lines.push(UNSEEN.to_string());
@@ -593,7 +607,7 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
             let worded = worded.display(symbols, types).to_string();
             lines.push(format!("{REFUSES}{}", unlocated(&worded)));
         }
-        match (question.rule, decided.arm()) {
+        match (question.rule(), decided.arm()) {
             (SiteRule::Contribution | SiteRule::ByName, Some(arm)) => {
                 // A call that never runs contributes nothing.
                 let Payload::Contributions(laid) = question.arms[usize::from(arm)] else {
@@ -606,7 +620,7 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                     // A contribution over names reads as a fresh load's under the binding: its
                     // upper end, or the carried type where that is `Any` and the ends differ.
                     let applied = match *typed {
-                        Static::Rigid { value, variables } => {
+                        Contribution::Rigid { value, variables } => {
                             let end = |end: Parametric| match apply(
                                 types,
                                 &scratch,
@@ -622,12 +636,14 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                                 continue;
                             };
                             match (types.concrete(lower), types.concrete(upper)) {
-                                (_, Some(upper)) if upper != KType::ANY => Static::Closed(upper),
-                                (Some(lower), Some(upper)) if lower == upper => {
-                                    Static::Closed(upper)
+                                (_, Some(upper)) if upper != KType::ANY => {
+                                    Contribution::Closed(upper)
                                 }
-                                (Some(_), Some(_)) => Static::Unknown,
-                                _ => Static::Rigid {
+                                (Some(lower), Some(upper)) if lower == upper => {
+                                    Contribution::Closed(upper)
+                                }
+                                (Some(_), Some(_)) => Contribution::Carried,
+                                _ => Contribution::Rigid {
                                     value: crate::type_lattice::Interval { lower, upper },
                                     variables,
                                 },
@@ -662,8 +678,8 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
             // No instance lies under the wanted type: the binding refuses.
             (SiteRule::InstanceAtFunction, None) => {}
             (SiteRule::TailRoute, _) => {
-                let [Payload::Routing(routing)] = question.arms else {
-                    panic!("a tail route's one arm is its routing");
+                let crate::scope::SiteLayout::TailRoute(routing) = question.layout else {
+                    panic!("a tail route's layout is its routing");
                 };
                 let kept = match decided {
                     SiteAnswer::Bool(kept) => Some(kept),
@@ -696,7 +712,7 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
             // member read is read at its value, recording no retype; an undecided hold never
             // arrives, is refused, or holds an exact module, re-stamped at its own type.
             (SiteRule::MemberRetype | SiteRule::HoldRetype | SiteRule::ArmRestamp, arm) => {
-                if question.rule != SiteRule::HoldRetype || arm.is_some() {
+                if question.rule() != SiteRule::HoldRetype || arm.is_some() {
                     lines.push(format!("{WHOLE}{key} retypes"));
                 }
                 let Some(arm) = arm else {
@@ -730,8 +746,16 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
             (SiteRule::ArmsRun, _) => {
                 lines.push(format!("{WHOLE}{key} arms"));
                 match decided {
-                    SiteAnswer::Arm(arm) => lines.push(format!("{key} arms chosen {}", arm - 1)),
-                    SiteAnswer::Kept { kept, always, .. } => {
+                    SiteAnswer::Arm(arm) => {
+                        let crate::scope::SiteLayout::ArmsRun(layout) = question.layout else {
+                            panic!("an arms question's layout is its arms'");
+                        };
+                        let chosen = layout
+                            .match_arm_of(arm)
+                            .expect("an arm chosen is a guard's");
+                        lines.push(format!("{key} arms chosen {}", chosen.index()));
+                    }
+                    SiteAnswer::ArmsKept { kept, always, .. } => {
                         let kept = kept_arms(kept, always);
                         lines.push(format!("{key} arms kept {kept:?}"));
                     }
@@ -746,13 +770,13 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                     lines.push(format!("{key} routes {per:?}"));
                 }
                 // The selected candidate's points: each exact one its upper end applied.
-                let (SiteAnswer::Arm(arm), [_, arms @ ..]) = (decided, question.arms) else {
+                let SiteAnswer::Arm(arm) = decided else {
                     continue;
                 };
                 let Payload::Candidate {
                     candidate: chosen,
                     passes,
-                } = arms[usize::from(arm) - 1]
+                } = question.arms[usize::from(arm)]
                 else {
                     continue;
                 };
@@ -824,34 +848,32 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
 /// The narrowing a use's selection question gives on `decided`, as [`narrowed`] renders the
 /// restart's: by each candidate's position on the use's list. `None` where the call decides.
 fn selected(question: &SiteQuestion<'_>, decided: SiteAnswer) -> Option<String> {
-    let [Payload::Selection(layout), arms @ ..] = question.arms else {
-        panic!("a selection question's first arm is its layout");
+    let crate::scope::SiteLayout::Selection(layout) = question.layout else {
+        panic!("a selection question's layout is its selection's");
     };
-    let position = |at: usize| match arms[at] {
-        Payload::Candidate { candidate, .. } if candidate.one => usize::from(candidate.position),
+    let position = |at: Asked| match question.arms[usize::from(at.index())] {
+        Payload::Candidate { candidate, .. } if candidate.one => usize::from(candidate.position.0),
         _ => usize::MAX,
     };
     Some(match decided {
         SiteAnswer::Verdict(Verdict::Never) if layout.single => "selected 0".to_string(),
         SiteAnswer::Verdict(Verdict::Never) => "full".to_string(),
-        SiteAnswer::Arm(arm) => format!("selected {}", position(usize::from(arm) - 1)),
+        SiteAnswer::Arm(arm) => format!("selected {}", position(layout.candidate_of(arm)?)),
         SiteAnswer::Kept {
             kept,
             always,
             ranked,
         } => {
-            if kept.count_ones() == u32::from(layout.listed) && always == 0 && !ranked {
+            if kept.len() == usize::from(layout.listed) && always.is_empty() && !ranked {
                 return Some("full".to_string());
             }
-            (0..usize::from(layout.refusals) - 1)
-                .filter(|at| kept & 1 << at != 0)
-                .fold("kept".to_string(), |text, at| {
-                    let verdict = match always & 1 << at != 0 {
-                        true => Verdict::Always,
-                        false => Verdict::Maybe,
-                    };
-                    format!("{text} {}:{verdict:?}", position(at))
-                })
+            (kept.iter()).fold("kept".to_string(), |text, at| {
+                let verdict = match always.contains(at) {
+                    true => Verdict::Always,
+                    false => Verdict::Maybe,
+                };
+                format!("{text} {}:{verdict:?}", position(at))
+            })
         }
         _ => return None,
     })
@@ -862,11 +884,11 @@ fn selected(question: &SiteQuestion<'_>, decided: SiteAnswer) -> Option<String> 
 /// one it drops never does, one it keeps may run or is selected, and one left to the call may
 /// run.
 fn runs_drift(question: &SiteQuestion<'_>, decided: SiteAnswer) -> Vec<String> {
-    let [Payload::Selection(layout), arms @ ..] = question.arms else {
+    let crate::scope::SiteLayout::Selection(layout) = question.layout else {
         return Vec::new();
     };
-    let asks: Vec<Question<'_>> = question.asks.iter().map(|posed| posed.question).collect();
-    let candidates: Vec<Selectable<'_>> = (arms.iter())
+    let asks: Vec<Question<'_>> = question.asks.iter().map(|ask| ask.posed.question).collect();
+    let candidates: Vec<Selectable<'_>> = (question.arms.iter())
         .filter_map(|arm| match arm {
             Payload::Candidate { candidate, .. } => Some(**candidate),
             _ => None,
@@ -874,23 +896,24 @@ fn runs_drift(question: &SiteQuestion<'_>, decided: SiteAnswer) -> Vec<String> {
         .collect();
     let selection = Selection {
         asks: &asks,
-        layout: *layout,
+        layout,
         candidates: &candidates,
     };
     let mut drifted = Vec::new();
-    for at in 0..candidates.len() as u16 {
+    for (at, _) in selection.asked() {
         let Some(run) = selection.runs(at, &mut Rigid(question.asks)) else {
             continue;
         };
         let agrees = match decided {
-            SiteAnswer::Arm(arm) if arm == at + 1 => run == Run::Selected,
+            SiteAnswer::Arm(arm) if arm == layout.arm_of(at) => run == Run::Selected,
             SiteAnswer::Arm(_) => run == Run::Never,
-            SiteAnswer::Kept { kept, .. } if kept & 1 << at == 0 => run == Run::Never,
+            SiteAnswer::Kept { kept, .. } if !kept.contains(at) => run == Run::Never,
             SiteAnswer::Kept { .. } => run != Run::Never,
             SiteAnswer::Undecided => run == Run::May,
             _ => true,
         };
         if !agrees {
+            let at = at.index();
             drifted.push(format!("candidate {at} runs {run:?}, the walk {decided:?}"));
         }
     }
@@ -905,18 +928,20 @@ fn routes(
     decided: SiteAnswer,
     asks: &mut dyn Asks,
 ) -> Option<Vec<CandidateRoute>> {
-    let [Payload::Selection(layout), arms @ ..] = question.arms else {
-        panic!("a selection question's first arm is its layout");
+    let crate::scope::SiteLayout::Selection(layout) = question.layout else {
+        panic!("a selection question's layout is its selection's");
     };
-    let candidate = |at: usize| match arms[at] {
+    let candidate = |at: Asked| match question.arms[usize::from(at.index())] {
         Payload::Candidate { candidate, .. } => candidate,
-        _ => panic!("a selection question's arms past its layout are its candidates"),
+        _ => panic!("a selection question's first arms are its candidates"),
     };
     match decided {
-        SiteAnswer::Arm(arm) => Some(vec![candidate(usize::from(arm) - 1).routed(true, asks)?]),
-        SiteAnswer::Kept { kept, always, .. } => (0..usize::from(layout.refusals) - 1)
-            .filter(|at| kept & 1 << at != 0)
-            .map(|at| candidate(at).routed(always & 1 << at != 0, asks))
+        SiteAnswer::Arm(arm) => {
+            let chosen = candidate(layout.candidate_of(arm)?);
+            Some(vec![chosen.routed(true, asks)?])
+        }
+        SiteAnswer::Kept { kept, always, .. } => (kept.iter())
+            .map(|at| candidate(at).routed(always.contains(at), asks))
             .collect(),
         _ => None,
     }
@@ -1031,8 +1056,13 @@ fn restarted_lines(source: &str, bound: &Bound) -> Result<Vec<String>, String> {
             }
             if let Some(arms) = facts.arms(&Bump::new(), shape, *site) {
                 lines.push(match arms.chosen {
-                    Some(chosen) => format!("{key} arms chosen {chosen}"),
-                    None => format!("{key} arms kept {:?}", arms.kept),
+                    Some(chosen) => format!("{key} arms chosen {}", chosen.index()),
+                    None => {
+                        let kept: Vec<_> = (arms.kept.iter())
+                            .map(|(at, verdict)| (at.index(), *verdict))
+                            .collect();
+                        format!("{key} arms kept {kept:?}")
+                    }
                 });
             }
             if let Some(retype) = facts.retype(&types, shape, *site) {
@@ -1091,14 +1121,6 @@ fn restarted_lines(source: &str, bound: &Bound) -> Result<Vec<String>, String> {
     })
 }
 
-#[test]
-fn every_rule_is_converted_or_listed_once() {
-    for rule in SiteRule::ALL {
-        let listed = UNCONVERTED.iter().filter(|held| **held == rule).count();
-        assert!(listed <= 1, "{rule:?} is listed twice");
-    }
-}
-
 /// A use whose argument's type is a run-bound name lays its contribution question: the argument
 /// `x :Elt` contributes `Elt`, never `Never`, and a binding making `Elt` `Any` leaves it to the call
 /// only where its ends are then not one type — three asks.
@@ -1113,8 +1135,11 @@ fn a_use_over_a_run_bound_argument_lays_its_contribution_question() {
                   EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::Contribution {
-            laid.push((question.asks.len(), question.taken));
+        if question.rule() == SiteRule::Contribution {
+            laid.push((
+                question.asks.len(),
+                decide(question, &mut Rigid(question.asks)),
+            ));
         }
     });
     assert_eq!(laid, [(3, SiteAnswer::Arm(0))]);
@@ -1133,11 +1158,11 @@ fn a_use_over_a_run_bound_argument_lays_its_selection_question() {
                   EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::Selection {
-            laid.push(question.taken);
+        if question.rule() == SiteRule::Selection {
+            laid.push(decide(question, &mut Rigid(question.asks)));
         }
     });
-    assert_eq!(laid, [SiteAnswer::Arm(1)]);
+    assert_eq!(laid, [SiteAnswer::Arm(0)]);
 }
 
 /// A use's selection question lays what each candidate's call passes its callee: `PICK`'s `x`
@@ -1154,7 +1179,7 @@ fn a_use_over_a_run_bound_argument_lays_what_its_candidate_passes() {
                   EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(PICK x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::Selection {
+        if question.rule() == SiteRule::Selection {
             for arm in question.arms {
                 if let Payload::Candidate { passes, .. } = arm {
                     let passes = passes.expect("PICK is a callable body");
@@ -1176,11 +1201,11 @@ fn a_use_over_a_run_bound_argument_lays_what_its_candidate_passes() {
 
 /// Each ask answered rigidly where its door answers, and every `Same` left open answered yes where
 /// it asks of the constant `of`, as a binding making a name that constant would.
-struct Making<'q>(&'q [Posed<'q>], KType);
+struct Making<'q>(&'q [SiteAsk<'q>], KType);
 
 impl Asks for Making<'_> {
     fn ask(&mut self, index: u16) -> Option<Answer> {
-        let posed = &self.0[usize::from(index)];
+        let posed = &self.0[usize::from(index)].posed;
         match posed.question {
             Question::Same { b, .. } if posed.rigid.is_none() => Some(Answer::Bool(
                 b == DeclaredType::Type(Parametric::from(self.1)),
@@ -1206,9 +1231,13 @@ fn a_call_by_name_over_a_run_bound_argument_lays_its_question() {
                   c)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::ByName {
+        if question.rule() == SiteRule::ByName {
             let at = |made| decide(question, &mut Making(question.asks, made));
-            laid.push((question.taken, at(KType::NEVER), at(KType::ANY)));
+            laid.push((
+                decide(question, &mut Rigid(question.asks)),
+                at(KType::NEVER),
+                at(KType::ANY),
+            ));
         }
     });
     assert_eq!(
@@ -1236,7 +1265,7 @@ fn a_call_by_name_leaving_its_instance_slot_unfixed_refuses_in_its_words() {
                   {y = x, f = (FN FOR ALL #[Que] :{z :Que} -> Que = #(z))}))";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::ByName {
+        if question.rule() == SiteRule::ByName {
             let SiteAnswer::Refused(at) = decide(question, &mut Making(question.asks, KType::ANY))
             else {
                 panic!("a binding making `Elt` `Any` refuses the call");
@@ -1245,7 +1274,7 @@ fn a_call_by_name_leaving_its_instance_slot_unfixed_refuses_in_its_words() {
                 panic!("a refusal's arm is its template");
             };
             laid.push((
-                question.taken,
+                decide(question, &mut Rigid(question.asks)),
                 matches!(refusal, ShapeError::Unfixed { .. }),
             ));
         }
@@ -1270,13 +1299,13 @@ fn a_view_over_a_run_bound_name_lays_its_question() {
                   x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::View {
+        if question.rule() == SiteRule::View {
             // Each open ask answered as a binding to a module, or to no module, would.
             let at = |module: bool| {
                 decide(
                     question,
                     &mut AskedBy(|index| {
-                        let posed = question.asks[usize::from(index)];
+                        let posed = question.asks[usize::from(index)].posed;
                         posed.rigid.or(Some(match posed.question {
                             Question::NeverSatisfies { .. } if module => Answer::Satisfiable,
                             Question::NeverSatisfies { .. } => Answer::Never,
@@ -1297,7 +1326,11 @@ fn a_view_over_a_run_bound_name_lays_its_question() {
                 ),
                 _ => false,
             };
-            laid.push((question.taken, refused, at(true)));
+            laid.push((
+                decide(question, &mut Rigid(question.asks)),
+                refused,
+                at(true),
+            ));
         }
     });
     assert_eq!(
@@ -1321,7 +1354,7 @@ fn a_spread_over_a_run_bound_name_lays_its_refusal() {
                   x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::Splice {
+        if question.rule() == SiteRule::Splice {
             let outside = decide(question, &mut AskedBy(|_| Some(Answer::Bool(true))));
             let within = decide(question, &mut AskedBy(|_| Some(Answer::Bool(false))));
             let worded = match outside {
@@ -1331,7 +1364,7 @@ fn a_spread_over_a_run_bound_name_lays_its_refusal() {
                 ),
                 _ => false,
             };
-            laid.push((question.taken, worded, within));
+            laid.push((decide(question, &mut Rigid(question.asks)), worded, within));
         }
     });
     assert_eq!(laid, [(SiteAnswer::Undecided, true, SiteAnswer::Undecided)]);
@@ -1352,7 +1385,7 @@ fn guards_a_binding_may_make_alike_lay_their_refusal() {
                   x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::RepeatedGuard {
+        if question.rule() == SiteRule::RepeatedGuard {
             let alike = decide(question, &mut AskedBy(|_| Some(Answer::Bool(true))));
             let apart = decide(question, &mut AskedBy(|_| Some(Answer::Bool(false))));
             let worded = match alike {
@@ -1362,7 +1395,7 @@ fn guards_a_binding_may_make_alike_lay_their_refusal() {
                 ),
                 _ => false,
             };
-            laid.push((question.taken, worded, apart));
+            laid.push((decide(question, &mut Rigid(question.asks)), worded, apart));
         }
     });
     assert_eq!(laid, [(SiteAnswer::Undecided, true, SiteAnswer::Undecided)]);
@@ -1383,7 +1416,7 @@ fn a_return_over_a_run_bound_name_lays_its_check_in_the_closing() {
                   \"s\")";
     let mut laid = Vec::new();
     stored(source, &mut |record, question, _| {
-        if question.rule == SiteRule::ReturnCheck {
+        if question.rule() == SiteRule::ReturnCheck {
             let never = decide(question, &mut AskedBy(|_| Some(Answer::Never)));
             let worded = match never {
                 SiteAnswer::Refused(at) => matches!(
@@ -1392,7 +1425,11 @@ fn a_return_over_a_run_bound_name_lays_its_check_in_the_closing() {
                 ),
                 _ => false,
             };
-            laid.push((record.starts_with("closing"), question.taken, worded));
+            laid.push((
+                record.starts_with("closing"),
+                decide(question, &mut Rigid(question.asks)),
+                worded,
+            ));
         }
     });
     assert_eq!(laid, [(true, SiteAnswer::Undecided, true)]);
@@ -1415,29 +1452,33 @@ fn a_match_over_a_run_bound_guard_lays_which_arms_run() {
     let number = DeclaredType::Type(Parametric::from(KType::NUMBER));
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::ArmsRun {
+        if question.rule() == SiteRule::ArmsRun {
             let outside = decide(
                 question,
-                &mut AskedBy(|at: u16| match question.asks[usize::from(at)].question {
-                    Question::NeverSatisfies { wanted, .. }
-                        if DeclaredType::Type(wanted) == number =>
-                    {
-                        Some(Answer::Never)
-                    }
-                    Question::NeverSatisfies { .. } => Some(Answer::Satisfiable),
-                    Question::Fits { .. } => Some(Answer::Bool(true)),
-                    _ => Some(Answer::Bool(false)),
-                }),
+                &mut AskedBy(
+                    |at: u16| match question.asks[usize::from(at)].posed.question {
+                        Question::NeverSatisfies { wanted, .. }
+                            if DeclaredType::Type(wanted) == number =>
+                        {
+                            Some(Answer::Never)
+                        }
+                        Question::NeverSatisfies { .. } => Some(Answer::Satisfiable),
+                        Question::Fits { .. } => Some(Answer::Bool(true)),
+                        _ => Some(Answer::Bool(false)),
+                    },
+                ),
             );
-            laid.push((question.taken, outside));
+            laid.push((decide(question, &mut Rigid(question.asks)), outside));
         }
     });
-    let kept = SiteAnswer::Kept {
-        kept: 0b11,
-        always: 0b01,
+    let kept = SiteAnswer::ArmsKept {
+        kept: [MatchArm::testing(0), MatchArm::testing(1)]
+            .into_iter()
+            .collect(),
+        always: Members::only(MatchArm::testing(0)),
         ranked: false,
     };
-    assert_eq!(laid, [(kept, SiteAnswer::Arm(1))]);
+    assert_eq!(laid, [(kept, SiteAnswer::Arm(0))]);
 }
 
 /// An instance wanted at a type over a run-bound name lays its question: whether an instance of
@@ -1456,9 +1497,13 @@ fn an_instance_wanted_over_a_run_bound_name_lays_its_question() {
                   w)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::InstanceAtFunction {
+        if question.rule() == SiteRule::InstanceAtFunction {
             let at = |holds| decide(question, &mut AskedBy(|_| Some(Answer::Bool(holds))));
-            laid.push((question.taken, at(true), at(false)));
+            laid.push((
+                decide(question, &mut Rigid(question.asks)),
+                at(true),
+                at(false),
+            ));
         }
     });
     assert_eq!(
@@ -1466,18 +1511,54 @@ fn an_instance_wanted_over_a_run_bound_name_lays_its_question() {
         [(
             SiteAnswer::Arm(0),
             SiteAnswer::Arm(0),
-            SiteAnswer::Refused(1)
+            SiteAnswer::Refused(2)
+        )]
+    );
+}
+
+/// An instance wanted at a bound variable asks first whether a binding makes it a function type,
+/// refusing `Unfixed` (arm 1) where none does, then whether the stored instance is defined,
+/// refusing `NoInstance` (arm 2) where it is not.
+///
+/// ```text
+/// EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(
+///   (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))
+/// ```
+#[test]
+fn an_instance_wanted_at_a_bound_variable_asks_whether_it_is_a_function() {
+    let source = "EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(\n  \
+                  (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))";
+    let mut laid = Vec::new();
+    stored(source, &mut |_, question, _| {
+        if question.rule() == SiteRule::InstanceAtFunction {
+            let first = question.asks[0].posed.question;
+            assert!(matches!(first, Question::IsFunction { .. }), "{first:?}");
+            let at = |function, defined| {
+                decide(
+                    question,
+                    &mut AskedBy(|index| Some(Answer::Bool([function, defined][index as usize]))),
+                )
+            };
+            laid.push((at(true, true), at(false, true), at(true, false)));
+        }
+    });
+    assert_eq!(
+        laid,
+        [(
+            SiteAnswer::Arm(0),
+            SiteAnswer::Refused(1),
+            SiteAnswer::Refused(2)
         )]
     );
 }
 
 /// Each ask answered rigidly where its door answers, and every fit left open answered `holds`, as
 /// a binding that decides it would.
-struct Fitting<'q>(&'q [Posed<'q>], bool);
+struct Fitting<'q>(&'q [SiteAsk<'q>], bool);
 
 impl Asks for Fitting<'_> {
     fn ask(&mut self, index: u16) -> Option<Answer> {
-        let posed = &self.0[usize::from(index)];
+        let posed = &self.0[usize::from(index)].posed;
         match posed.question {
             Question::Fits { .. } if posed.rigid.is_none() => Some(Answer::Bool(self.1)),
             _ => posed.rigid,
@@ -1499,7 +1580,7 @@ fn a_tail_call_over_a_run_bound_name_routes_as_its_binding_decides() {
                   EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(PICK x)";
     let mut routed = Vec::new();
     stored(source, &mut |_, question, recorded| {
-        if question.rule == SiteRule::Selection {
+        if question.rule() == SiteRule::Selection {
             let at = |holds| {
                 let asks = &mut Fitting(question.asks, holds);
                 routes(question, decide(question, asks), asks)
@@ -1528,9 +1609,13 @@ fn a_call_by_name_in_a_tail_over_a_run_bound_name_routes_as_its_binding_decides(
                   (FN :{y :Elt} -> Elt = #(y)) {y = x})";
     let mut routed = Vec::new();
     stored(source, &mut |_, question, _| {
-        if question.rule == SiteRule::TailRoute {
+        if question.rule() == SiteRule::TailRoute {
             let at = |holds| decide(question, &mut Fitting(question.asks, holds));
-            routed.push((question.taken, at(true), at(false)));
+            routed.push((
+                decide(question, &mut Rigid(question.asks)),
+                at(true),
+                at(false),
+            ));
         }
     });
     assert_eq!(
@@ -1546,25 +1631,26 @@ fn a_call_by_name_in_a_tail_over_a_run_bound_name_routes_as_its_binding_decides(
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(crate::tests::case_share(1, 4)))]
 
-    /// The walk's outcome at a site is the decision function's under each ask's rigid answer:
-    /// the load and a binding decide by one function. A use's route is the one its selection
-    /// question gives there.
+    /// Which candidates a selection runs, and how surely, is what its decision keeps under each
+    /// ask's rigid answer: [`Selection::runs`] and [`decide`] agree.
     #[test]
-    fn a_stored_question_decides_as_the_walk_did(case in resumable()) {
+    fn a_selection_runs_as_it_decides(case in resumable()) {
         let mut drifted = Vec::new();
-        stored(&case.render(), &mut |unit, question, recorded| {
-            let decided = decide(question, &mut Rigid(question.asks));
-            if decided != question.taken {
-                drifted.push(format!("{unit} {:?}: {decided:?}, the walk {:?}", question.rule, question.taken));
-            } else if question.rule == SiteRule::Selection {
-                let routed = routes(question, decided, &mut Rigid(question.asks));
-                if routed.as_deref() != recorded {
-                    drifted.push(format!("{unit} routes {routed:?}, the walk {recorded:?}"));
-                }
+        stored(&case.render(), &mut |unit, question, _| {
+            if question.rule() == SiteRule::Selection {
+                let decided = decide(question, &mut Rigid(question.asks));
                 drifted.extend(runs_drift(question, decided).into_iter().map(|line| format!("{unit} {line}")));
             }
         });
         prop_assert!(drifted.is_empty(), "{:#?} in\n{}", drifted, case.render());
+    }
+
+    /// Each laid ask's rigid answer is its question's rigid answer, whichever door the walk read
+    /// it from.
+    #[test]
+    fn each_laid_ask_s_rigid_answer_is_its_question_s(case in resumable()) {
+        let (drift, _) = rigid_drift(&case.render());
+        prop_assert!(drift.is_empty(), "{:#?} in\n{}", drift, case.render());
     }
 
     /// Under the case's binding, a converted stored question decides as the fresh load with the
@@ -1634,11 +1720,11 @@ proptest! {
                         let vacuous = matches!(
                             (wide, narrow),
                             (Some(Answer::Verdict(_)), Some(Answer::Verdict(Verdict::Never)))
-                        ) && reads_levels(door, &scratch, &question.asks[index].question, &empty);
+                        ) && reads_levels(door, &scratch, &question.asks[index].posed.question, &empty);
                         if !(answer_narrows(*wide, *narrow) || vacuous) {
                             reverted.push(format!(
                                 "step {step}: ask {index} of {:?} at {:?} of {:?}: {wide:?}, then {narrow:?}",
-                                question.rule, question.site, question.segment
+                                question.rule(), question.site, question.segment
                             ));
                         }
                     }

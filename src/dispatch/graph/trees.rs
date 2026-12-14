@@ -896,7 +896,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         // Every arm kept as *maybe*: `select::arm` asks each, as the run does of the arms the load
         // kept, and ranks the admitting ones.
         let mut kept = BumpVec::with_capacity_in(count, scratch);
-        kept.extend((0..count as u16).map(|at| (at, Verdict::Maybe)));
+        let arms = crate::scope::Members::<crate::scope::MatchArm>::below(count);
+        kept.extend(arms.iter().map(|at| (at, Verdict::Maybe)));
         let arms = Arms {
             kept: &kept,
             ranking: Elimination::Open,
@@ -1463,8 +1464,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         let Some(at) = selection.selected(self.types, self.scratch) else {
             return Ok(leaf);
         };
-        let position = selection.candidates[usize::from(at)].position;
-        let callee = called.callees[usize::from(position)];
+        let position = selection.candidates[usize::from(at.index())].position;
+        let callee = called.callees[usize::from(position.0)];
         let Some(body) = callee.body.body() else {
             return Ok(leaf);
         };

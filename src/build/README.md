@@ -214,11 +214,14 @@ names — a candidate's type and what its call passes, an arm's, a refusal's
 template. Each rule has one **layout**, which places its arms and its asks;
 each ask is laid beside what it is asked for (an arrival, either half of an
 open end, a check, a rank) and the arm it refuses in, so no decision function
-reads a question's shape to learn it. The walk takes its outcome at a site from
-the decision function, each ask answered rigidly, as it lays the question, and
-an instance runs it with each ask answered under its binding, so the load and
-an instance cannot drift. A refusal keeps the types it was judged over the same way, and is
-worded by reading them, the binding written in. No statement is typed again
+reads a question's shape to learn it. An ask whether a value is opaque, where
+opacity alone refuses nothing, names instead the arm whose words a later
+refusal takes: the same refusal, naming the read that made the value opaque. The walk takes its outcome at a site from
+the decision function, each ask answered rigidly by the door it calls there,
+as it lays the question, and an instance runs it with each ask answered under
+its binding, so the load and an instance cannot drift. A refusal keeps the
+types it was judged over the same way, and is worded by reading them, the
+binding written in. No statement is typed again
 under a binding: a question is the grain of work after the load.
 
 A stored kept set is a bit per candidate or arm, and a site answer holding one
@@ -585,9 +588,10 @@ and bindings; a fresh load of the program with the binding declared is the
 oracle.
 
 - **The walk takes the stored question's decision.** Each laid ask's answer
-  at the load is its question's rigid answer, and what the walk takes at the
-  site, its route included, is the decision function's answer over them
-  ([stored](../dispatch/tests/stored.rs)).
+  at the load is its question's rigid answer
+  ([stored](../dispatch/tests/stored.rs)), and what the walk takes at the
+  site, its route included, is the decision function's answer over them, by
+  construction: the walk reads its outcome from the decision.
 - **A stored question decides as a fresh load.** Under a binding, a stored
   question decides as the fresh load with the binding declared does at its
   site, and its taken arm's payload, applied, is what that load fixes there.
@@ -675,8 +679,6 @@ its door and no more.
   — where a type a frame closes stays warm across hops.
 - [An exhaustive check](../../roadmap/one-build/exhaustive-check.md) — an
   opt-in load that also starts from every entry, keeping only refusals.
-- [One layout per site rule](../../roadmap/module-tracing/site-question-layouts.md)
-  — a stored site question's arms and asks placed by one type.
 - [Reads that gather](../../roadmap/module-tracing/gathering-read-doors.md) — a
   fact read through a door that gathers its unit.
 - [A module passed through a view](../../roadmap/module-tracing/views-traced.md)

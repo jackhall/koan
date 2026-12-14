@@ -196,9 +196,9 @@ a member is unhandled from the run that meets it.
   checks `y :(Number | Str)` against `Ty`: at `Ty = Number` it holds on one
   member alone, so that binding is refused, at load where the load makes its
   instance and as a fault where a run computes the type.
-- *An instance wanted at a `FOR ALL` name — open.* Under
-  [one layout per site rule](../module-tracing/site-question-layouts.md),
-  this loads, and each binding decides whether an instance lies under `Elt`:
+- *An instance wanted at a `FOR ALL` name — open.* This loads, and each
+  binding decides whether an instance lies under `Elt`
+  ([instance sites](../../src/dispatch/README.md#static-types)):
 
   ```koan
   EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(

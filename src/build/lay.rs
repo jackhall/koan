@@ -66,8 +66,8 @@ use crate::scope::Summary;
 use crate::scope::{
     Address, Answer, Asks, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf, LexicalLevel,
     LoadFacts, NameAddress, NodeCapture, Passes, Passing, PathEntry, Payload, PointAsk, Question,
-    Resolution, Rule, Run, Segment, Selectable, ShapeKind, Shapes, Site, SiteAnswer, SiteQuestion,
-    SiteRule, Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
+    Resolution, Rule, Run, Segment, Selectable, Selecting, ShapeKind, Shapes, Site, SiteAnswer,
+    SiteQuestion, SiteRule, Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
 };
 use crate::source::SourceRef;
 use crate::type_lattice::{
@@ -493,7 +493,7 @@ impl Asks for Through<'_, '_, '_> {
     fn ask(&mut self, index: u16) -> Option<Answer> {
         let at = usize::from(index);
         match self.asks[at] {
-            None => self.question.asks[at].rigid,
+            None => self.question.asks[at].posed.rigid,
             Some(ask) => self.doors.ask(self.facts.ask(ask).names, ask),
         }
     }
@@ -508,7 +508,7 @@ struct Rigid<'q> {
 
 impl Asks for Rigid<'_> {
     fn ask(&mut self, index: u16) -> Option<Answer> {
-        let rigid = self.question.asks[usize::from(index)].rigid;
+        let rigid = self.question.asks[usize::from(index)].posed.rigid;
         self.open |= rigid.is_none();
         rigid
     }
@@ -936,8 +936,8 @@ pub fn folded<'g>(
     let stored = fold.stored();
     // Every name a question reads first, so a call's mapping finds a callee's name with its bound.
     for (_, question) in stored.iter() {
-        for posed in question.asks {
-            posed.question.each_type(&mut |ty| {
+        for ask in question.asks {
+            ask.posed.question.each_type(&mut |ty| {
                 let (mut read, mut through) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
                 fold.reads(question.segment, ty, &mut read, Some(&mut through));
             });
@@ -945,7 +945,7 @@ pub fn folded<'g>(
     }
     let mut selections = BumpVec::new_in(scratch);
     for (site, question) in stored.iter() {
-        if question.rule == SiteRule::Selection {
+        if question.rule() == SiteRule::Selection {
             selections.push((question.segment, question.site));
         }
         fold.question(*site, question);
@@ -1584,9 +1584,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     /// and a summary holding no call only an answer selects, which may be the callee's own.
     fn unfolds(&self, call: &Called<'_>) -> bool {
         let selection = call.selection;
-        (0..selection.candidates.len() as u16).all(|at| {
-            let candidate = selection.candidates[usize::from(at)];
-            let callee = call.callees[usize::from(candidate.position)];
+        selection.asked().all(|(at, candidate)| {
+            let callee = call.callees[usize::from(candidate.position.0)];
             candidate.builtin
                 || selection.rigid_runs(self.types, self.scratch, at) == Some(Run::Never)
                 || !callee.quantified
@@ -1900,15 +1899,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             open: false,
         };
         let taken = decide(question, &mut rigid);
-        let candidates = match question.arms {
-            [Payload::Selection(_), candidates @ ..] if question.rule == SiteRule::Selection => {
-                candidates
-            }
-            _ => &[],
+        let candidate_at = |arm: u16| match question.layout {
+            crate::scope::SiteLayout::Selection(layout) => arms_candidate(question, layout, arm),
+            _ => None,
         };
         if !rigid.open {
-            if let Some((candidate, Some(passes))) =
-                taken.arm().and_then(|arm| arms_candidate(candidates, arm))
+            if let Some((candidate, Some(passes))) = taken.arm().and_then(candidate_at)
                 && let Some((callee, mapping, _)) =
                     self.mapping(question.segment, question.site, candidate, passes)
             {
@@ -1922,7 +1918,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         }
         let mut reads = BumpVec::new_in(self.scratch);
         let mut asks = BumpVec::with_capacity_in(question.asks.len(), self.scratch);
-        for posed in question.asks {
+        for posed in question.asks.iter().map(|ask| ask.posed) {
             if posed.rigid.is_some() {
                 asks.push(None);
                 continue;
@@ -1936,23 +1932,19 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             }
         }
         let mut calls = BumpVec::new_in(self.scratch);
-        for (at, candidate) in candidates.iter().enumerate() {
-            let Payload::Candidate {
-                candidate,
-                passes: Some(passes),
-            } = candidate
-            else {
+        for arm in 0..question.arms.len() as u16 {
+            let Some((candidate, Some(passes))) = candidate_at(arm) else {
                 continue;
             };
             if let Some((callee, mapping, read)) =
-                self.mapping(question.segment, question.site, candidate, *passes)
+                self.mapping(question.segment, question.site, candidate, passes)
             {
                 for name in read.iter() {
                     if !reads.contains(name) {
                         reads.push(*name);
                     }
                 }
-                calls.push((at as u32 + 1, callee, mapping));
+                calls.push((u32::from(arm), callee, mapping));
             }
         }
         // Reading no name its chain binds, the question decides at every binding as at the load,
@@ -1977,7 +1969,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             question,
             asks: collect(self.lay, asks.iter().copied()),
         });
-        let key = (question.segment, question.site, question.rule);
+        let key = (question.segment, question.site, question.rule());
         self.sites.push((key, id));
     }
 
@@ -2128,14 +2120,16 @@ fn push_name(names: &mut BumpVec<'_, NameId>, name: NameId) {
     }
 }
 
-/// The candidate a selection question's arm `arm` holds, beside what its call passes: its arms
-/// past the layout are its candidates', then its refusals.
+/// The candidate the arm `arm` of the selection question `question`, laid out by `layout`, holds,
+/// where it holds one, beside what its call passes.
 fn arms_candidate<'a>(
-    candidates: &[Payload<'a>],
+    question: &SiteQuestion<'a>,
+    layout: Selecting,
     arm: u16,
 ) -> Option<(&'a Selectable<'a>, Option<Passes<'a>>)> {
-    match candidates.get(usize::from(arm).checked_sub(1)?) {
-        Some(Payload::Candidate { candidate, passes }) => Some((candidate, *passes)),
+    layout.candidate_of(arm)?;
+    match question.arms[usize::from(arm)] {
+        Payload::Candidate { candidate, passes } => Some((candidate, passes)),
         _ => None,
     }
 }

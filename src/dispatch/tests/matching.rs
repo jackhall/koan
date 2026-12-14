@@ -116,14 +116,14 @@ fn the_load_keeps_the_arms_a_run_may_take() {
             let kept: Vec<_> = arms
                 .kept
                 .iter()
-                .map(|(at, verdict)| (*at, *verdict))
+                .map(|(at, verdict)| (at.index(), *verdict))
                 .collect();
             assert_eq!(
                 kept,
                 [(2, Verdict::Always)],
                 "only `Any` admits a read's `Result`"
             );
-            assert_eq!(arms.chosen, Some(2));
+            assert_eq!(arms.chosen.map(|chosen| chosen.index()), Some(2));
         },
     );
     arms_of(
@@ -133,7 +133,7 @@ fn the_load_keeps_the_arms_a_run_may_take() {
             let kept: Vec<_> = arms
                 .kept
                 .iter()
-                .map(|(at, verdict)| (*at, *verdict))
+                .map(|(at, verdict)| (at.index(), *verdict))
                 .collect();
             assert_eq!(
                 kept,
@@ -333,42 +333,28 @@ fn a_binding_types_a_match_over_a_for_all_name_exactly() {
     );
 }
 
-/// Past the 64 arms a table ranks, arms rank by brute force: at run, over value guards, and at
-/// load, over always-admitting type guards.
+/// Past the 64 arms which-arms-run holds, a `MATCH` is refused at load, over a scrutinee a
+/// binding decides and over a closed one.
 #[test]
-fn a_match_of_more_arms_than_a_table_holds_ranks_them() {
+fn a_match_of_more_arms_than_a_table_holds_is_refused() {
     let values: Vec<String> = (0..70).map(|at| format!("{at}: (\"v{at}\")")).collect();
     let pick = format!(
         "EXPR FOR ALL #[Elt] #(PICKS x :Elt) -> Str = \
          #(MATCH x WITH #{{{}, Number: (\"number\")}})\n",
         values.join(", ")
     );
-    assert_eq!(run(&format!("{pick}PRINT (PICKS 69)")), "v69");
-    assert_eq!(run(&format!("{pick}PRINT (PICKS 100)")), "number");
-    let names: Vec<String> = (0..70u8)
-        .map(|at| {
-            format!(
-                "Nt{}{}",
-                char::from(b'a' + at / 26),
-                char::from(b'a' + at % 26)
-            )
-        })
-        .collect();
-    let newtypes: String = (names.iter())
-        .map(|name| format!("NEWTYPE {name} = Null\n"))
-        .collect();
-    let wide =
-        |guards: &[String]| format!("{newtypes}PRINT (MATCH 1 WITH #{{{}}})", guards.join(", "));
-    let mut guards: Vec<String> = (names.iter())
-        .map(|name| format!(":(Number | {name}): (\"{name}\")"))
-        .collect();
-    let ambiguous = run(&wide(&guards));
-    assert!(
-        ambiguous.contains("70 arms admit"),
-        "none ranks first, refused at load: {ambiguous}"
+    assert_eq!(
+        run(&format!("{pick}PRINT (PICKS 69)")),
+        "load: <test>:1:47: this `MATCH` has 71 arms, but a `MATCH` has at most 64, so which arms \
+         run can be stored"
     );
-    guards.push("Number: (\"number\")".to_string());
-    assert_eq!(run(&wide(&guards)), "number");
+    let guards: Vec<String> = (0..70).map(|at| format!("{at}: (\"v{at}\")")).collect();
+    let closed = format!("PRINT (MATCH 1 WITH #{{{}}})", guards.join(", "));
+    assert!(
+        run(&closed).contains("this `MATCH` has 70 arms, but a `MATCH` has at most 64"),
+        "refused at load: {}",
+        run(&closed)
+    );
 }
 
 const OPTION: &str = "UNION (Elem -> Option) = #{Some: Elem, None: Null}";

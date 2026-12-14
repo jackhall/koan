@@ -276,3 +276,40 @@ fn a_head_over_a_piece_outranks_one_over_free_variables() {
                   PRINT (SIZE [1] OF {size = [1]})";
     assert_eq!(run(source), "1\n1");
 }
+
+/// `count` nominal types and an overload of `PICK` at each, beside a `FOR ALL` use of `PICK` that
+/// keeps every one, called at the sixth.
+fn overloads(count: usize) -> String {
+    let mut source = String::new();
+    for at in 0..count {
+        source.push_str(&format!("NEWTYPE Ty{at} = Number\n"));
+    }
+    for at in 0..count {
+        source.push_str(&format!("EXPR #(PICK x :Ty{at}) -> Number = #({at})\n"));
+    }
+    source.push_str("EXPR FOR ALL #[Elt] #(TRY x :Elt) -> Number = #(PICK x)\n");
+    source.push_str("PRINT (TRY (Ty5 3))");
+    source
+}
+
+#[test]
+fn a_use_keeping_sixty_four_candidates_loads() {
+    assert_eq!(run(&overloads(64)), "5");
+}
+
+/// A `MATCH` of 64 arms, `0:` to `62:` and `_:`, over `scrutinee`, printing the arm it takes.
+fn sixty_four_arms(scrutinee: &str) -> String {
+    let arms: Vec<String> = (0..63).map(|at| format!("{at}: ({at})")).collect();
+    format!("MATCH {scrutinee} WITH #{{{}, _: (0)}}", arms.join(", "))
+}
+
+#[test]
+fn a_match_of_sixty_four_arms_loads() {
+    let quantified = format!(
+        "EXPR FOR ALL #[Elt] #(TRY x :Elt) -> Number = #(\n  {}\n)\nPRINT (TRY 5)",
+        sixty_four_arms("x")
+    );
+    assert_eq!(run(&quantified), "5");
+    let closed = format!("LET x = 5\nPRINT ({})", sixty_four_arms("x"));
+    assert_eq!(run(&closed), "5");
+}

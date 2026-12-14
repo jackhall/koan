@@ -34,13 +34,15 @@
 //! through one module share a type; a path variable a use records is read off a root the reading
 //! shape reaches. A module-valued call, ascription or member read whose tree is a view is at most
 //! the view's application, and exactly its signature over a closed tree.
-//! A use left with none refuses the load. A *maybe* an *always* one outranks at class 0, both
-//! closed, drops too. Where no *maybe* is left, a lone candidate, or the one closed candidates rank
-//! first, is **selected** and runs without admitting; where they rank none first, the load refuses
-//! the certain ambiguity. Where every candidate kept is one closed function, the load records how
-//! they rank, a table of each pair's answer at each class, so a call ranks nothing; a rigid one is
-//! ranked where the call closes it. A builtin candidate is judged through its native's [type rule](super::rules)
-//! too: an argument whose lower end lies outside the type the rule needs drops it, and a use whose
+//! Which candidates the use keeps is its selection question's decision
+//! ([`Selection::decide`](crate::scope::Selection::decide)), each ask answered rigidly, as a
+//! binding answers it from the stored question: a use left with none refuses the load, a *maybe*
+//! an *always* one outranks at class 0 drops, and where no *maybe* is left, a lone candidate, or
+//! the one they rank first, is **selected** and runs without admitting; where they rank none
+//! first, the load refuses the certain ambiguity. Where every candidate kept is one closed
+//! function, the load records how they rank, a table of each pair's answer at each class, so a
+//! call ranks nothing; a rigid one is ranked where the call closes it. A builtin candidate is
+//! judged through its native's [type rule](super::rules) too: an argument whose lower end lies outside the type the rule needs drops it, and a use whose
 //! last candidate a need dropped is refused in the native's words. A builtin's call is the return
 //! its rule gives — `FROM`'s the projection of its record and `ATTR`'s the named field's type. An
 //! `EVAL` is its declared type, as a registration's call is, and code the load traces to a written
@@ -54,7 +56,8 @@
 //! solve the load knows exactly — a selected registration, or a call by name of an exact callee —
 //! is exactly the return its frame retypes to; a call in tail position never finishes, and is
 //! typed as any other. A callable body's tail call is recorded with its **route**: per candidate,
-//! whether its return keeps the frame's contract where both are closed, and whether it is a self
+//! as its selection question routes it, whether its return keeps the frame's contract where both
+//! are closed, and whether it is a self
 //! tail edge of a body whose name does not escape. A callable body whose static type meets its declared return at `Never`
 //! refuses the load too, as does an ascription whose operand's static type meets its type at
 //! `Never`; one whose operand's static upper end lies under its type is **settled**, and the run
@@ -235,9 +238,13 @@ use crate::scope::{
     UseStatics, Variable as Located, Within, follow, part_of, source_of, traced_quote,
 };
 use crate::scope::{
-    Answer, AskedBy, Holder, LexicalLevel, Payload, Posed, Question, Rule, Run, Selection,
-    SiteAnswer, SiteQuestion, SiteRule, answer, solve_read,
+    Answer, AskRole, Asked, AskedBy, AskedCounter, Contributing, Holder, LexicalLevel,
+    ListPosition, MOST_KEPT, Payload, Posed, Question, Rule, Run, ScanSite, Selection,
+    SelectionRefusal, SiteAnswer, SiteAsk, SiteLayout, SiteQuestion, WantedAt, answer, solve_read,
 };
+// The rules the walk's docs name, each decided at the site it lays.
+#[cfg(doc)]
+use crate::scope::SiteRule;
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
@@ -248,6 +255,7 @@ use crate::type_lattice::{
 use crate::values::{
     Chain, Restamping, Value, list_type, pinned_at_fit, record_type, retype_target, under, unknown,
 };
+use refusals::Refusals;
 
 mod arms;
 pub(super) mod binders;
@@ -256,6 +264,7 @@ mod indices;
 mod lookups;
 mod paths;
 mod reads;
+mod refusals;
 use reads::Part;
 mod trees;
 mod types;
@@ -447,6 +456,28 @@ enum PinnedAt<'c> {
     Nowhere,
     Binder(Binder),
     Operand(Binder, &'c [ValueSymbol]),
+}
+
+/// What a hold's value is read through, which names its refusals where the value is opaque.
+#[derive(Clone, Copy)]
+enum HeldFrom<'graph> {
+    /// A `:!`'s operand, the `:!` at the source: refused where a binding makes it opaque, which a
+    /// `:!` retypes nowhere, whatever the type.
+    Ascribed(&'graph ExpressionPart<'graph>, SourceRef),
+    /// An annotated `LET`'s value, where it has one: a refusal names the read that made it opaque
+    /// where it is, as a binding decides ([`AskRole::Noted`]).
+    Annotated(Option<&'graph ExpressionPart<'graph>>),
+}
+
+/// What a hold's retype re-stamps at as the load reads it, beside the question a binding decides.
+#[derive(Clone, Copy)]
+enum Restamped {
+    /// An exact closed module, re-stamped at what the run retypes it to: a text fact.
+    Exact(Restamp),
+    /// How the restamp door answered, where the walk asked it.
+    Asked(Option<Answer>),
+    /// The door unasked.
+    Unasked,
 }
 
 /// One running unit's gathering: each unknown it read itself beside why, and each ended frontier
@@ -798,13 +829,9 @@ impl<'x> Known<'x> {
 #[derive(Clone, Copy)]
 struct Judgement<'x> {
     candidate: Candidate,
+    /// Its position among the candidates the use's selection asks of.
+    asked: Asked,
     known: Known<'x>,
-    /// Whether the candidate is a `USING … SCOPE` block's surfaced head whose return is at most:
-    /// any but a closed signature head at a type.
-    surfaced: bool,
-    /// Whether the candidate is a surfaced key's closed signature head, whose frame retypes its
-    /// value to the head's return.
-    retyped: bool,
     verdict: Verdict,
     intervals: Option<&'x [Interval]>,
     /// The instance each of the use's instance arguments takes at this candidate, in argument
@@ -817,7 +844,7 @@ struct Judgement<'x> {
 #[derive(Clone, Copy)]
 struct Asking<'x, 'o> {
     candidate: Candidate,
-    position: u16,
+    position: ListPosition,
     builtin: bool,
     /// The shape a table ranks it by, where it has one, beside its bounds over names.
     shape: Option<Shaped<'x>>,
@@ -825,9 +852,9 @@ struct Asking<'x, 'o> {
     verdict: Option<Question<'x>>,
     /// What each instance argument's slot asks of it, in the order the walk asks.
     checks: &'x [Check<'x, 'o>],
-    /// The type it wants each instance argument that is a member of a module the load cannot see
-    /// at, in argument order.
-    wanted: &'x [Parametric],
+    /// What it takes each instance argument at ([`Selectable::wanted`](crate::scope::Selectable)):
+    /// each member of a module the load cannot see, then each quantified function.
+    wanted: &'x [WantedAt<'x>],
     /// Its builtin's needs, each beside its argument and what the argument may lack, where the
     /// rule narrowed the need by a name: each name's question whether the argument names no
     /// field by it, `None` where it lacks it at every binding, beside the refusal naming it.
@@ -848,31 +875,44 @@ struct Asking<'x, 'o> {
 /// refusal naming what its argument lacks.
 struct Refusing<'w, 'o> {
     key: &'o [KeyElement],
-    no_admitting: &'w dyn Fn() -> ShapeError<'o>,
+    /// `NoAdmittingCandidate`, worded through the read of the opaque argument at an index of
+    /// `opaque`, where given.
+    no_admitting: &'w dyn Fn(Option<usize>) -> ShapeError<'o>,
     uppers: &'w dyn Fn() -> &'o [DeclaredType<Parametric>],
     members: &'w dyn Fn() -> &'o [crate::scope::ListedMember],
     refused: Option<ShapeError<'o>>,
-    dropped: Option<(u16, Option<ShapeError<'o>>)>,
-    /// The refusal of a use an answer leaves to the call over an argument that is opaque, or that
-    /// an answer may make so, beside whether one is opaque already.
-    opaque: Option<(ShapeError<'o>, bool)>,
+    dropped: Option<(ListPosition, Option<ShapeError<'o>>)>,
+    /// Whether the text leaves the use to the call ([`Selecting::left`](crate::scope::Selecting)).
+    left: bool,
+    /// Each evaluated argument some binding may find opaque, in argument order: its lower end,
+    /// beside the refusal of a use left to the call over it.
+    opaque: Option<&'w [(Parametric, ShapeError<'o>)]>,
 }
 
 /// One name an argument a need drops may lack ([`Asking::needs`]): the question whether it lacks
 /// it, `None` where it does at every binding, beside the refusal naming it.
 type Lacking<'x, 'o> = (Option<Question<'x>>, ShapeError<'o>);
 
-/// The type each of `sites` that is a member of a module the load cannot see is wanted at, at a
-/// candidate where they take `instances`: a member's solution is the type it is wanted at.
-fn member_wanted<'x>(
+/// What a candidate where `sites` take `instances` takes each at ([`Asking::wanted`]): each member
+/// of a module the load cannot see at its solution, the type it is wanted at, in argument order;
+/// then each quantified function at its instance.
+fn wanted_at<'x>(
     sites: &[InstanceArgument<'_, '_>],
-    instances: &[Made<'_>],
+    instances: &[Made<'x>],
     scratch: BumpAllocator<'x>,
-) -> &'x [Parametric] {
+) -> &'x [WantedAt<'x>] {
     let mut wanted = BumpVec::new_in(scratch);
     for (site, (_, solution)) in sites.iter().zip(instances) {
         if let (Instancing::Member { .. }, [at]) = (site.instancing, solution) {
-            wanted.push(*at);
+            wanted.push(WantedAt::Member(*at));
+        }
+    }
+    for (site, (typed, solution)) in sites.iter().zip(instances) {
+        if let Instancing::Scheme(..) = site.instancing {
+            wanted.push(WantedAt::Instance {
+                ktype: typed.upper,
+                solution,
+            });
         }
     }
     wanted.leak()
@@ -902,14 +942,12 @@ fn lacking<'e>(lower: Parametric, lacks: Lacks, at: SourceRef) -> ShapeError<'e>
 struct Built<'p, 'o> {
     selection: Selection<'p>,
     rigid: Option<&'p [Option<Answer>]>,
-    /// The refusals of a binding that refuses the use, in the order of their arms past the
-    /// candidates' ([`Selecting`](crate::scope::Selecting)); worded only where the question is
-    /// laid.
-    refusals: &'p [ShapeError<'o>],
+    /// Each candidate's own refusals, in the order of their arms, the last of the question's.
+    own: &'p [ShapeError<'o>],
     laid: Cell<Option<Selection<'o>>>,
 }
 
-impl<'o> Built<'_, 'o> {
+impl<'p, 'o> Built<'p, 'o> {
     /// The selection laid through `lay`, once.
     fn laid(&self, lay: impl Lays<'o>) -> Selection<'o> {
         if let Some(laid) = self.laid.get() {
@@ -920,20 +958,89 @@ impl<'o> Built<'_, 'o> {
         laid
     }
 
+    /// The load's answer to the ask at `index`: its rigid answer, or its closed answer where every
+    /// ask is over closed types.
+    fn answer(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        index: u16,
+    ) -> Option<Answer> {
+        match self.rigid {
+            Some(rigid) => rigid[usize::from(index)],
+            None => answer(types, scratch, &self.selection.asks[usize::from(index)]),
+        }
+    }
+
+    /// Whether a binding decides the selection: then its question is laid.
+    fn varies(&self) -> bool {
+        self.rigid.is_some_and(|rigid| rigid.contains(&None))
+    }
+
+    /// The selection's decision as the load takes it, each ask answered as
+    /// [`answer`](Self::answer) answers it.
+    fn decide(&self, types: &Chain<'_, '_, '_, '_>, scratch: BumpAllocator<'_>) -> SiteAnswer {
+        let mut asks = AskedBy(|index: u16| self.answer(types, scratch, index));
+        self.selection.decide(&mut asks)
+    }
+
     /// What the candidate at `at` does at its call as the load decides it: `None` where a binding
     /// decides it.
     fn runs(
         &self,
         types: &Chain<'_, '_, '_, '_>,
         scratch: BumpAllocator<'_>,
-        at: u16,
+        at: Asked,
     ) -> Option<Run> {
-        let asks = self.selection.asks;
-        let mut asks = AskedBy(|index: u16| match self.rigid {
-            Some(rigid) => rigid[usize::from(index)],
-            None => answer(types, scratch, &asks[usize::from(index)]),
-        });
+        let mut asks = AskedBy(|index: u16| self.answer(types, scratch, index));
         self.selection.runs(at, &mut asks)
+    }
+
+    /// The refusal at the arm `arm` of a binding that refuses the use, worded by `refusing` at
+    /// `at` as [`Selecting::refusal`](crate::scope::Selecting::refusal) names it: only where the
+    /// question is laid or the load refuses the use.
+    fn word(&self, refusing: &Refusing<'_, 'o>, at: SourceRef, arm: u16) -> ShapeError<'o> {
+        let key = refusing.key;
+        let refusal = (self.selection.layout.refusal(arm))
+            .expect("a selection's refusal arm is one its layout records");
+        match refusal {
+            SelectionRefusal::NoAdmitting => (refusing.no_admitting)(None),
+            SelectionRefusal::NoAdmittingThrough(index) => {
+                (refusing.no_admitting)(Some(usize::from(index)))
+            }
+            SelectionRefusal::NoInstanceAt => ShapeError::NoInstanceAtCandidates { key, at },
+            SelectionRefusal::Ambiguous(count) => ShapeError::Ambiguous {
+                key,
+                arguments: (refusing.uppers)(),
+                members: (refusing.members)(),
+                count,
+                at,
+            },
+            SelectionRefusal::Refused => refusing.refused.expect("the load dropped one"),
+            SelectionRefusal::Lacks => (refusing.dropped)
+                .and_then(|(_, lacks)| lacks)
+                .expect("the load dropped one over a need narrowed by a name"),
+            SelectionRefusal::Split => ShapeError::AmbiguousInstance { key, at },
+            SelectionRefusal::Opaque(index) => {
+                let opaque = refusing.opaque.expect("an argument may be opaque");
+                opaque[usize::from(index)].1
+            }
+            SelectionRefusal::Own(index) => self.own[usize::from(index)],
+        }
+    }
+
+    /// Each arm's refusal ([`word`](Self::word)), by arm, `None` at a candidate's.
+    fn worded(
+        &self,
+        refusing: &Refusing<'_, 'o>,
+        at: SourceRef,
+        scratch: BumpAllocator<'p>,
+    ) -> &'p [Option<ShapeError<'o>>] {
+        let layout = self.selection.layout;
+        scratch.fill(usize::from(layout.arms()), |arm| {
+            let arm = arm as u16;
+            layout.refusal(arm).map(|_| self.word(refusing, at, arm))
+        })
     }
 }
 
@@ -961,9 +1068,16 @@ struct CandidateRead<'p, 'graph> {
 /// site is recorded.
 type Made<'x> = (Interval, &'x [Parametric]);
 
-/// The questions whether an instance lies under the type it is wanted at, beside the refusal
-/// (`NoInstance`) of a binding that answers any of them no.
-type AskedAt<'x, 'o> = (&'x [Question<'x>], ShapeError<'o>);
+/// The questions whether an instance lies under the type it is wanted at, where a binding decides
+/// them: first whether that type is a function type, a no refused `unfixed`; then the instance's
+/// own, any no refused `none` (`NoInstance`).
+#[derive(Clone, Copy)]
+struct AskedAt<'x, 'o> {
+    function: Option<Question<'x>>,
+    questions: &'x [Question<'x>],
+    unfixed: ShapeError<'o>,
+    none: ShapeError<'o>,
+}
 
 /// An instance made, beside the questions whether one lies under the type it is wanted at, where a
 /// binding decides them ([`SiteRule::InstanceAtFunction`]).
@@ -1057,19 +1171,6 @@ fn pieced(group: crate::type_lattice::Group<'_>) -> bool {
 /// A call by name's argument laid onto its callee's slots: the argument's static type, each slot's
 /// static type, and each slot's contribution.
 type Laid<'p, 'o> = (Interval, &'p [Interval], &'o [Contribution<'o>]);
-
-/// What a call by name lays its question over ([`Pass::lay_by_name`]): its asks, the slots whose
-/// contribution a binding decides, and the refusals of a binding that refuses, each instance
-/// slot's beside its check.
-type ByNameAsks<'x, 'p, 'o> = (
-    &'x [Question<'p>],
-    &'x [(usize, Interval)],
-    (ShapeError<'o>, &'x [ByNameCheck<'o>]),
-);
-
-/// A call by name's check of an instance slot, its refusal's arm laid past its question's fourth,
-/// beside the refusal.
-type ByNameCheck<'o> = (crate::scope::InstanceCheck, ShapeError<'o>);
 
 /// A call by name over a record literal: its callee, the argument, the argument's fields, and the
 /// call's node.
@@ -2949,11 +3050,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
 {
     /// What an argument of static type `typed`, in the shape at `level`, contributes to a solve
-    /// where its call runs, read off its upper end `upper`: `Unknown` — the carried type — where
-    /// the type is unknown, `upper` `Any` and the ends not one type; `upper` where it is closed,
-    /// an opaque value's `Any` among them; and `upper` beside where each lexical variable it names
-    /// is read. `None` where the load reads nothing of `upper`, at every binding alike: the call
-    /// reads the carried type there too.
+    /// where its call runs, read off its upper end `upper`: the carried type where the type is
+    /// unknown, `upper` `Any` and the ends not one type; `upper` where it is closed, an opaque
+    /// value's `Any` among them; and `upper` beside where each lexical variable it names is read.
+    /// `None` where the load reads nothing of `upper`, at every binding alike, which its callers
+    /// record as [`Unread`](Contribution::Unread): the call reads the carried type there too.
     fn contribution(
         &mut self,
         level: ChainLevel,
@@ -2964,73 +3065,85 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if judge::is(self, self.types, self.scratch, upper, KType::ANY)
             && !judge::judged_point(self, self.types, self.scratch, typed)
         {
-            return Some(Static::Unknown);
+            return Some(Contribution::Carried);
         }
         let variables = self.located(level, &[typed.lower, upper], at);
         if let Some(closed) = judge::static_of(self.types, upper) {
-            return Some(Static::Closed(closed));
+            return Some(Contribution::Closed(closed));
         }
         if variables.is_empty() {
             return None;
         }
-        Some(Static::Rigid {
+        Some(Contribution::Rigid {
             value: typed,
             variables,
         })
     }
 
-    /// Lay the contribution question of the keyworded use at `node` of the shape at `level`
-    /// ([`SiteRule::Contribution`]), whose arguments' upper ends are `uppers`: whether one of
-    /// those holding a variable is `Never`, so the use never runs and contributes nothing; else
-    /// whether one of `open`, the arguments whose upper end holds a variable a solve reads beside
-    /// their positions, is unknown — its upper end `Any`, asked, then its ends one type, asked —
-    /// which leaves the use's selection to the call; else `contributions`, each argument's as
-    /// laid.
-    fn lay_contributions(
+    /// Each slot's contribution to its solve, the argument there of the static type in
+    /// `arguments`: a slot `solves` reads holds its argument's upper end, read as
+    /// [`contribution`](Self::contribution) reads it, and every other
+    /// [`Unsolving`](Contribution::Unsolving). Into `site` it pushes the arrival asks of `uppers`
+    /// not closed, then the open-end pair of each argument a solve reads whose upper end is not
+    /// closed ([`open_ask`]): an argument whose upper end is `Any` and whose ends are not one type
+    /// leaves the selection or the solve to the call. Each such argument joins `open`, beside its
+    /// position. `Err` the decision where an arrival takes it: the call never runs.
+    fn contributing(
         &mut self,
         level: ChainLevel,
-        node: &'graph KExpression<'graph>,
-        (uppers, open): (&[Parametric], &[(usize, Interval)]),
-        contributions: &[Contribution<'o>],
-    ) {
-        let types = self.types;
-        let mut arriving = BumpVec::new_in(self.scratch);
-        arriving.extend(
-            (uppers.iter().copied()).filter(|upper| judge::static_of(types, *upper).is_none()),
-        );
-        if arriving.is_empty() {
+        (arguments, uppers): (&[Interval], &[Parametric]),
+        solves: impl Fn(usize) -> bool,
+        at: SourceRef,
+        (site, open): (&mut ScanSite<'_, 'p>, &mut BumpVec<'_, (usize, Interval)>),
+    ) -> Result<&'o [Contribution<'o>], SiteAnswer> {
+        let (types, scratch) = (self.types, self.scratch);
+        self.scan_arrives(site, uppers);
+        if let Some(decided) = site.decision() {
+            return Err(decided);
+        }
+        let mut contributions = BumpVec::with_capacity_in(arguments.len(), scratch);
+        let first = open.len();
+        for (slot, argument) in arguments.iter().enumerate() {
+            contributions.push(match solves(slot) {
+                true => {
+                    let contribution = self.contribution(level, *argument, at);
+                    if contribution.is_some() && judge::static_of(types, argument.upper).is_none() {
+                        open.push((slot, *argument));
+                    }
+                    contribution.unwrap_or(Contribution::Unread)
+                }
+                false => Contribution::Unsolving,
+            });
+        }
+        for (_, argument) in open[first..].iter() {
+            for (second, role) in [(false, AskRole::OpenAny), (true, AskRole::OpenPoint)] {
+                let (a, b) = open_ask(*argument, second);
+                let question = Question::Same { a, b };
+                let rigid = judge::rigid(&*self, types, scratch, &question);
+                site.ask(role, question, rigid);
+            }
+        }
+        Ok(collect(self.lay, contributions.iter().copied()))
+    }
+
+    /// Lay the contribution question of the keyworded use at `node` of the shape at `level`
+    /// ([`SiteRule::Contribution`]), its asks pushed onto `scan` by
+    /// [`contributing`](Self::contributing): whether an argument never arrives, so the use never
+    /// runs and contributes nothing; else whether one a solve reads is unknown, which leaves the
+    /// use's selection to the call; else `contributions`, each argument's as laid. Laid only where
+    /// it asks something.
+    fn lay_contributions(&mut self, scan: ScanSite<'_, 'p>, contributions: &'o [Contribution<'o>]) {
+        if scan.is_empty() {
             return;
         }
-        let (scratch, lay) = (self.scratch, self.lay);
         let never = DeclaredType::Type(Parametric::from(KType::NEVER));
-        let asked = |at: usize| match at.checked_sub(arriving.len()) {
-            None => (arriving[at].into(), never),
-            Some(at) => open_ask(open[at / 2].1, at % 2 == 1),
-        };
-        let asks = lay.fill(arriving.len() + 2 * open.len(), |at| {
-            let (a, b) = asked(at);
-            let question = Question::Same { a, b };
-            let rigid = judge::rigid(&*self, types, scratch, &question);
-            Posed { question, rigid }
+        let (_, laid) = scan.finish(self.lay, |arm| match arm {
+            Contributing::CONTRIBUTIONS => Payload::Contributions(contributions),
+            _ => Payload::Type(never),
         });
-        // A rigid answer over an upper end `Any` left the selection to the call.
-        let taken = match (open.iter()).any(|(at, _)| matches!(contributions[*at], Static::Unknown))
-        {
-            true => SiteAnswer::Undecided,
-            false => SiteAnswer::Arm(0),
-        };
-        let laid = collect(lay, contributions.iter().copied());
-        let outcomes = [Payload::Contributions(laid), Payload::Type(never)];
-        let arms = lay.fill(outcomes.len(), |at| outcomes[at]);
-        let question = SiteQuestion {
-            segment: self.chain[level].shape.segment(),
-            site: self.node_site(level, node),
-            rule: SiteRule::Contribution,
-            asks,
-            arms,
-            taken,
-        };
-        self.lay_question(question);
+        if let Some(question) = laid {
+            self.lay_question(question);
+        }
     }
 
     /// The selection of the keyworded use at `node` of the shape at `level`
@@ -3038,8 +3151,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// upper ends are `uppers`, `open` those holding a variable a solve reads, beside their
     /// positions; `askings` are what it asks of each candidate the load judged, in list order,
     /// beside the question whether each instance argument that is a member of a module the load
-    /// cannot see is declared at a type ([`members_plain`](Self::members_plain)). `None` over
-    /// more candidates than a table ranks.
+    /// cannot see is declared at a type ([`members_plain`](Self::members_plain)). Refused where it
+    /// asks more questions than an ask's index numbers.
     fn selection_of(
         &self,
         level: ChainLevel,
@@ -3047,11 +3160,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         listed: &[Candidate],
         (uppers, open): (&[Parametric], &[(usize, Interval)]),
         (askings, plain): (&[Asking<'p, 'o>], &[Question<'p>]),
-        refusing: Refusing<'_, 'o>,
-    ) -> Option<Built<'p, 'o>> {
-        if askings.len() > crate::scope::Table::MOST {
-            return None;
-        }
+        refusing: &Refusing<'_, 'o>,
+    ) -> Result<Built<'p, 'o>, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
         let lay = scratch;
         let never = DeclaredType::Type(Parametric::from(KType::NEVER));
@@ -3070,22 +3180,51 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut ranked = BumpVec::new_in(scratch);
         let mut candidates = BumpVec::with_capacity_in(askings.len(), scratch);
         let (shape, returns) = (self.chain[level].shape, self.tail_returns(level, node));
-        // The refusals' arms past the candidates': `NoAdmittingCandidate`, then
-        // `NoInstanceAtCandidates`, then `Ambiguous` at each count from two, then the load's own,
-        // then `AmbiguousInstance` over a member argument, then each candidate's, in that order.
+        // The candidates' arms from 0, then each refusal's, in the arm `arm` reserves and the
+        // layout records: `Selecting::refusal` names what each words.
         let count = askings.len() as u16;
-        let refusals = 1 + count;
-        let mut next = refusals + count.max(1) + 1;
-        let mut arm = || {
-            next += 1;
-            next - 1
+        let refusals = count;
+        let next = Cell::new(refusals);
+        let arm = || {
+            next.set(next.get() + 1);
+            next.get() - 1
         };
+        let no_admitting = arm();
+        let no_instance_at = arm();
+        let ambiguous_from = next.get();
+        (2..=count).for_each(|_| {
+            arm();
+        });
+        let ambiguous = (ambiguous_from, next.get());
         let refused = refusing.refused.map(|_| arm());
         let dropped = (refusing.dropped).map(|(position, lacks)| (position, lacks.map(|_| arm())));
-        // Candidates that may want a member argument at different types.
-        let split = (!plain.is_empty() && count > 1).then(&mut arm);
-        let opaque = (refusing.opaque.as_ref()).map(|(_, closed)| (arm(), *closed));
+        // Candidates that may take an instance argument at different types: a member, or a
+        // quantified function, each candidate taking each at its `Asking::wanted`.
+        let schemes = askings
+            .first()
+            .map_or(0, |asking| asking.wanted.len() - plain.len());
+        let split = ((!plain.is_empty() || schemes > 0) && count > 1).then(arm);
+        // Whether each argument some binding may find opaque is: each refusing a use left to the
+        // call in an arm, and naming its read in a use none admits in another.
+        let opaque = refusing.opaque.map(|opaque| {
+            let ask = questions.len() as u16;
+            questions.extend(opaque.iter().map(|(lower, _)| Question::Under {
+                a: Parametric::from(KType::ANY_VALUE),
+                b: *lower,
+            }));
+            let first = next.get();
+            next.set(first + opaque.len() as u16);
+            let noted = next.get();
+            next.set(noted + opaque.len() as u16);
+            crate::scope::Opaques {
+                ask,
+                arm: first,
+                noted,
+                count: opaque.len() as u16,
+            }
+        });
         let mut own = BumpVec::new_in(scratch);
+        let own_from = next.get();
         for asking in askings {
             let mut ask = |question| {
                 questions.push(question);
@@ -3138,7 +3277,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     }
                 })
             });
-            // As `route_use` routes it: a scheme's return at its group's exact points.
+            // How it routes its frame (`Selectable::routed`): a scheme's return at its group's
+            // points.
             let route = returns.map(|returns| {
                 let Candidate::One(coordinate) = asking.candidate else {
                     return crate::scope::Routing {
@@ -3198,15 +3338,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             });
         }
         // Per member argument, whether it is declared at a type, then whether each pair of
-        // candidates wants it at one type, as `Selecting::plain` and `Selecting::agree` place them.
+        // candidates wants it at one type; then per quantified function, whether each pair takes
+        // it at one instance, as `Selecting::plain` and `Selecting::agree` place them.
         let agrees = questions.len() as u16;
         if split.is_some() {
-            for (member, plain) in plain.iter().enumerate() {
-                questions.push(*plain);
+            for argument in 0..plain.len() + schemes {
+                questions.extend(plain.get(argument).copied());
                 for a in 0..askings.len() {
                     for b in a + 1..askings.len() {
-                        let (a, b) = (askings[a].wanted[member], askings[b].wanted[member]);
-                        questions.push(same(a, b.into()));
+                        let (a, b) = (askings[a].wanted[argument], askings[b].wanted[argument]);
+                        questions.push(same(a.ty(), b.ty().into()));
                     }
                 }
             }
@@ -3225,6 +3366,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     });
                 }
             }
+        }
+        // An ask's index is a `u16`: a selection asking more is refused before any is read.
+        if questions.len() > usize::from(u16::MAX) {
+            return Err(ShapeError::TooManyAsks {
+                key: refusing.key,
+                asks: questions.len(),
+                at: node.source,
+            });
         }
         // A question over closed types alone is answered alike at every binding.
         let mut varies = false;
@@ -3252,58 +3401,43 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Some(_) => plain.len() as u16,
                 None => 0,
             },
+            schemes: match split {
+                Some(_) => schemes as u16,
+                None => 0,
+            },
             agrees,
             split,
+            left: refusing.left,
             opaque,
+            no_admitting,
+            no_instance_at,
+            ambiguous,
+            own: (own_from, next.get()),
         };
-        // Worded only where a binding decides the question, which is then laid.
-        let mut worded = BumpVec::new_in(scratch);
-        if rigid.is_some_and(|rigid| rigid.contains(&None)) {
-            let (key, at) = (refusing.key, node.source);
-            worded.push((refusing.no_admitting)());
-            worded.push(ShapeError::NoInstanceAtCandidates { key, at });
-            let arguments = (refusing.uppers)();
-            let members = (refusing.members)();
-            worded.extend((2..=usize::from(count)).map(|count| ShapeError::Ambiguous {
-                key,
-                arguments,
-                members,
-                count,
-                at,
-            }));
-            worded.extend(refusing.refused);
-            worded.extend(refusing.dropped.and_then(|(_, lacks)| lacks));
-            worded.extend(split.map(|_| ShapeError::AmbiguousInstance { key, at }));
-            worded.extend(refusing.opaque.map(|(refusal, _)| refusal));
-            worded.extend(own.iter().copied());
-        }
-        Some(Built {
+        Ok(Built {
             selection: Selection {
                 asks: collect(scratch, questions.iter().copied()),
                 layout,
                 candidates: collect(scratch, candidates.iter().copied()),
             },
             rigid,
-            refusals: worded.leak(),
+            own: own.leak(),
             laid: Cell::new(None),
         })
     }
 
     /// Lay the selection question of the keyworded use at `node` of the shape at `level`,
-    /// `built`, beside `taken`, the walk's outcome: laid only where some ask is left to a binding.
+    /// `built`, its refusals `worded` by arm ([`Built::worded`]): laid only where some ask is left
+    /// to a binding.
     fn lay_selection(
         &mut self,
         level: ChainLevel,
         node: &'graph KExpression<'graph>,
-        built: Option<&Built<'p, 'o>>,
-        taken: SiteAnswer,
+        (built, worded): (&Built<'p, 'o>, &[Option<ShapeError<'o>>]),
     ) {
-        let Some((built, rigid)) = built.and_then(|built| Some((built, built.rigid?))) else {
+        let (Some(rigid), true) = (built.rigid, built.varies()) else {
             return;
         };
-        if rigid.iter().all(Option::is_some) {
-            return;
-        }
         let lay = self.lay;
         let site = self.node_site(level, node);
         let selection = built.laid(lay);
@@ -3313,7 +3447,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             .expect("a keyworded use's candidate list is recorded at its node");
         let mut passes = BumpVec::with_capacity_in(selection.candidates.len(), self.scratch);
         for candidate in selection.candidates {
-            let passed = match listed.get(usize::from(candidate.position)) {
+            let passed = match listed.get(usize::from(candidate.position.0)) {
                 Some(Candidate::One(coordinate)) if candidate.one => {
                     let types = self.types;
                     let solved =
@@ -3332,27 +3466,33 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 slots: collect(lay, slots.iter().copied()),
             }));
         }
-        let candidates = selection.candidates.len();
-        let arms = lay.fill(1 + candidates + built.refusals.len(), |at| {
-            match at.checked_sub(1) {
-                None => Payload::Selection(selection.layout),
-                Some(at) if at < candidates => Payload::Candidate {
-                    candidate: &selection.candidates[at],
-                    passes: passes[at],
+        let layout = selection.layout;
+        let arms = lay.fill(usize::from(layout.arms()), |at| {
+            let at = at as u16;
+            match layout.candidate_of(at) {
+                Some(candidate) => Payload::Candidate {
+                    candidate: &selection.candidates[usize::from(candidate.index())],
+                    passes: passes[usize::from(candidate.index())],
                 },
-                Some(at) => Payload::Refusal(resident(lay, built.refusals[at - candidates])),
+                None => {
+                    let refusal =
+                        worded[usize::from(at)].expect("an arm past the candidates refuses");
+                    Payload::Refusal(resident(lay, refusal))
+                }
             }
         });
         let question = SiteQuestion {
             segment: self.chain[level].shape.segment(),
             site,
-            rule: SiteRule::Selection,
-            asks: lay.fill(rigid.len(), |at| Posed {
-                question: selection.asks[at],
-                rigid: rigid[at],
+            layout: SiteLayout::Selection(selection.layout),
+            asks: lay.fill(rigid.len(), |at| SiteAsk {
+                posed: Posed {
+                    question: selection.asks[at],
+                    rigid: rigid[at],
+                },
+                role: AskRole::Placed,
             }),
             arms,
-            taken,
         };
         self.lay_question(question);
     }
@@ -3447,7 +3587,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 (Some(slot), None)
                     if alone(slot)
                         && (contributions.get(slot))
-                            .is_none_or(|contributed| matches!(contributed, Static::Unknown)) =>
+                            .is_none_or(|contributed| !contributed.contributes()) =>
                 {
                     u16::try_from(slot).ok()
                 }
@@ -3921,7 +4061,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.instantiate((scheme, rebounds), wanted, statement.source)?;
         if !self.unfilled {
             let solution = self.instance(level, solution, typed.upper, statement.source);
-            self.fix_born_instance(body, solution);
+            self.fix_born_instance(body, InstanceRead::Solved(solution));
             let mut nested = shape.nested_shapes().iter();
             if let Some((site, _)) = nested.find(|(_, nested)| std::ptr::eq(*nested, body)) {
                 self.lay_instance(level, *site, question, solution);
@@ -3932,9 +4072,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The instance of the quantified function typed by `scheme` at an instance site `at` wanted at
     /// `wanted`: its exact static type beside the solution it is made at, and the question whether
-    /// an instance lies under `wanted` where a binding decides it ([`MadeAsked`]). Refused where no
-    /// function type is wanted, where the wanted type reaches some variable of the group with
-    /// nothing, and where no instance lies under it.
+    /// an instance lies under `wanted` where a binding decides it ([`MadeAsked`]). Refused
+    /// `Unfixed` where no function type is wanted, and `NoInstance` where no instance lies under
+    /// it, or the wanted type reaches some variable of the group with nothing.
     fn instantiate(
         &self,
         (scheme, rebounds): (Scheme, crate::scope::Rebounds<'_>),
@@ -3942,37 +4082,34 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         at: SourceRef,
     ) -> Result<MadeAsked<'p, 'o>, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
-        let quantifiers = scheme.group(types).names;
         // A wanted type cannot fix the type a slot's argument names, nor pin a piece from its
         // base: such a callable is read only at the head of a call.
         if scheme.group(types).binds_otherwise() {
             let piece = pieced(scheme.group(types));
             return Err(ShapeError::BindingRead { at, piece });
         }
-        let Some(wanted) =
-            wanted.filter(|wanted| judge::is_function(self, types, scratch, *wanted))
-        else {
-            return Err(self.unfixed(scheme, wanted, at));
+        let Some(wanted) = wanted else {
+            return Err(self.unfixed(scheme, None, at));
         };
-        let (record, questions) = judge::instance(self, types, scratch, (scheme, rebounds), wanted);
+        // A wanted type a binding may make a function type is a function type at a binding that
+        // does: the instance is stored whole, for that binding to solve.
+        let function = judge::is_function(self, types, scratch, wanted);
+        let (record, questions) = match function {
+            Some(false) => return Err(self.unfixed(scheme, Some(wanted), at)),
+            Some(true) => judge::instance(self, types, scratch, (scheme, rebounds), wanted),
+            None => judge::instance_stored(self, types, scratch, (scheme, rebounds), wanted),
+        };
         let refusal = || ShapeError::NoInstance {
             scheme,
             rebounds: rebounds.laid(self.lay),
             wanted,
             at,
         };
-        let Some(solved) = record.solved else {
+        // A wanted type that reaches some variable with nothing has no instance under it, as
+        // `Rule::InstanceAt` reads it under a binding.
+        let Some(solved) = record.solved.filter(|_| !record.reached.contains(&false)) else {
             return Err(refusal());
         };
-        if record.reached.contains(&false) {
-            let mut unfixed = BumpVec::new_in(scratch);
-            unfixed.extend((0..quantifiers.len()).filter(|index| !record.reached[*index]));
-            return Err(ShapeError::Unfixed {
-                variables: collect(self.lay, unfixed.iter().map(|index| quantifiers[*index])),
-                wanted: Some(wanted),
-                at,
-            });
-        }
         let solution = solved.types;
         let instance = instantiate_quantified(types, scratch, scheme, solution);
         // A solve the judge cannot reproduce rests on questions a binding may answer no: each
@@ -3983,16 +4120,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 .filter(|question| judge::rigid(self, types, scratch, question).is_none()),
         );
         let questions = open.leak();
-        Ok((
-            (Interval::point(instance), solution),
-            (!questions.is_empty()).then(|| (&*questions, refusal())),
-        ))
+        let function = function
+            .is_none()
+            .then_some(Question::IsFunction { ty: wanted });
+        let asked = (function.is_some() || !questions.is_empty()).then(|| AskedAt {
+            function,
+            questions,
+            unfixed: self.unfixed(scheme, Some(wanted), at),
+            none: refusal(),
+        });
+        Ok(((Interval::point(instance), solution), asked))
     }
 
     /// Lay the questions whether an instance lies under the type the quantified function read at
     /// `site` of the shape at `level` is wanted at ([`SiteRule::InstanceAtFunction`]), where a
-    /// binding decides them: `asked`, beside `instance`, the one the load makes, and the refusal
-    /// of a binding that answers one no.
+    /// binding decides them: `asked`, beside `instance`, the one the load makes. Its arms are the
+    /// instance, `Unfixed` and `NoInstance`, in that order.
     fn lay_instance(
         &mut self,
         level: ChainLevel,
@@ -4000,24 +4143,29 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         asked: Option<AskedAt<'p, 'o>>,
         instance: StaticInstance<'o>,
     ) {
-        let Some((questions, refusal)) = asked else {
+        let Some(asked) = asked else {
             return;
         };
+        let segment = self.chain[level].shape.segment();
+        let layout = SiteLayout::InstanceAtFunction;
+        let mut scan = ScanSite::new(segment, site, layout, self.scratch);
+        let instanced = scan.arm();
+        let (unfixed, none) = (scan.arm(), scan.arm());
+        let roles = (asked.function.iter().map(|question| (question, unfixed)))
+            .chain(asked.questions.iter().map(|question| (question, none)));
+        for (question, refusal) in roles {
+            let rigid = judge::rigid(&*self, self.types, self.scratch, question);
+            scan.ask(AskRole::Rests { refusal }, *question, rigid);
+        }
         let lay = self.lay;
-        let refusal = resident(lay, refusal);
-        let outcomes = [Payload::Instance(instance), Payload::Refusal(refusal)];
-        let question = SiteQuestion {
-            segment: self.chain[level].shape.segment(),
-            site,
-            rule: SiteRule::InstanceAtFunction,
-            asks: lay.fill(questions.len(), |at| Posed {
-                question: questions[at].laid(lay),
-                rigid: None,
-            }),
-            arms: lay.fill(outcomes.len(), |at| outcomes[at]),
-            taken: SiteAnswer::Arm(0),
-        };
-        self.lay_question(question);
+        let (_, laid) = scan.finish(lay, |arm| match arm {
+            _ if arm == instanced => Payload::Instance(instance),
+            _ if arm == unfixed => Payload::Refusal(resident(lay, asked.unfixed)),
+            _ => Payload::Refusal(resident(lay, asked.none)),
+        });
+        if let Some(question) = laid {
+            self.lay_question(question);
+        }
     }
 
     /// The refusal of the opaque value `operand`, a part of the shape at `level`, used at `at` as
@@ -4754,8 +4902,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     continue;
                 }
                 let contribution = match contributions[slot] {
-                    Static::Closed(contribution) => contribution.into(),
-                    Static::Rigid { value, .. } => {
+                    Contribution::Closed(contribution) => contribution.into(),
+                    Contribution::Rigid { value, .. } => {
                         // A binding making its upper end `Any` leaves it no contribution unless
                         // its ends are one type, opaque; the load asks of the upper end alone, so
                         // such a call is at most *maybe*.
@@ -4775,7 +4923,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         }
                         value.upper
                     }
-                    Static::Unknown => {
+                    // Any slot that contributes nothing stops the solve here.
+                    Contribution::Unsolving | Contribution::Unread | Contribution::Carried => {
                         unknown = Some(slot);
                         break;
                     }
@@ -4821,7 +4970,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// What a shape's solve reads at each slot, where `solving` is the slots it solves from
     /// ([`solving`](Self::solving)): a slot that solves, whose argument contributes, exactly that
     /// argument's upper end — the call solves from that type — and every other slot its argument's
-    /// static type. `contributions` past its end are `Unknown`.
+    /// static type. `contributions` past its end contribute nothing.
     fn solved_from(
         &self,
         solving: &[bool],
@@ -4835,7 +4984,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let contributed = solves
                 && contributions
                     .get(position)
-                    .is_some_and(|each| !matches!(each, Static::Unknown));
+                    .is_some_and(|each| each.contributes());
             let argument = *argument;
             match contributed {
                 true => Interval::point(argument.upper),
@@ -4885,7 +5034,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         for (position, slot) in slots.iter().enumerate() {
             if !sites.iter().any(|site| site.position == position) {
                 let unknown = solving.get(position) == Some(&true)
-                    && matches!(contributions.get(position), None | Some(Static::Unknown));
+                    && !(contributions.get(position)).is_some_and(|each| each.contributes());
                 // A binding may make an upper end a solve reads `Any`, which no static one is.
                 let upper = arguments[position].upper;
                 let any = (solving.get(position) == Some(&true) && !unknown)
@@ -4945,12 +5094,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     let (instance, asked) =
                         self.instantiate((scheme, rebounds), Some(wanted), site.at)?;
                     made.push(instance);
-                    if let Some((questions, refusal)) = asked {
-                        checks.extend(questions.iter().map(|question| Check {
+                    // Undecided whether the slot is a function type, the candidate is at most
+                    // *maybe*: no instance is made at the load.
+                    if let Some(asked) = asked {
+                        checks.extend(asked.function.map(|question| Check {
+                            question,
+                            when: false,
+                            exact: true,
+                            refusal: asked.unfixed,
+                        }));
+                        checks.extend(asked.questions.iter().map(|question| Check {
                             question: *question,
                             when: false,
                             exact: false,
-                            refusal,
+                            refusal: asked.none,
                         }));
                     }
                 }
@@ -4997,10 +5154,25 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// answers no, where a binding decides it. Refused where no binding gives it one.
     fn member_made(
         &self,
-        (name, carried, typed): (ValueSymbol, Parametric, Interval),
+        member: (ValueSymbol, Parametric, Interval),
         wanted: Option<Parametric>,
         at: SourceRef,
     ) -> Result<(Interval, Option<(Question<'p>, ShapeError<'o>)>), ShapeError<'o>> {
+        let (typed, (question, rigid, refusal)) = self.member_asked(member, wanted, at);
+        if rigid == Some(Answer::Bool(false)) {
+            return Err(refusal);
+        }
+        Ok((typed, rigid.is_none().then_some((question, refusal))))
+    }
+
+    /// [`member_made`](Self::member_made)'s instance, beside the question whether there is one,
+    /// its door's answer and the refusal where it is no: an instance unknown where it is no.
+    fn member_asked(
+        &self,
+        (name, carried, typed): (ValueSymbol, Parametric, Interval),
+        wanted: Option<Parametric>,
+        at: SourceRef,
+    ) -> (Interval, (Question<'p>, Option<Answer>, ShapeError<'o>)) {
         let (types, scratch) = (self.types, self.scratch);
         let refusal = ShapeError::MemberUninstanced {
             name,
@@ -5010,14 +5182,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let (question, rigid, instance) =
             judge::member_instance(self, types, scratch, (name, carried), wanted);
-        if rigid == Some(Answer::Bool(false)) {
-            return Err(refusal);
-        }
         let typed = instance.map_or_else(unknown, |upper| Interval {
             lower: typed.lower,
             upper,
         });
-        Ok((typed, rigid.is_none().then_some((question, refusal))))
+        (typed, (question, rigid, refusal))
     }
 
     /// For each of `sites` that is a member of a module the load cannot see, in argument order,
@@ -5049,7 +5218,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         wanted: Option<Parametric>,
         at: SourceRef,
     ) -> Result<Interval, ShapeError<'o>> {
-        let (instance, asked) = self.member_made((name, carried, typed), wanted, at)?;
+        let (instance, (question, rigid, refusal)) =
+            self.member_asked((name, carried, typed), wanted, at);
+        let mut chain = self.refusals(level, site, SiteLayout::MemberInstance);
+        let role = |refusal| AskRole::Defined { refusal };
+        chain.refuses(role, question, rigid, refusal)?;
         if !self.unfilled {
             let read = InstanceRead::Member {
                 name,
@@ -5057,15 +5230,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 wanted: wanted.map_or(MemberWanted::Nothing, MemberWanted::At),
             };
             self.record_instance_read(level, site, read);
-            if let Some((question, refusal)) = asked {
-                self.lay_refusals(
-                    level,
-                    site,
-                    SiteRule::MemberInstance,
-                    &[question],
-                    &[refusal],
-                );
-            }
+            self.lay_refusals(chain);
         }
         Ok(instance)
     }
@@ -5122,27 +5287,36 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if judge::is(self, types, scratch, body.upper, KType::NEVER) {
             return Ok(());
         }
-        let at = shape.body()[last].source;
-        if let Some(refused) = judge::never_satisfies(self, types, scratch, body, ret) {
-            let refusal = ShapeError::ReturnNeverSatisfied { refused, at };
-            return Err(match crate::values::held_opaque(types, scratch, body) {
-                true => self.opaque_statement(level, &shape.body()[last], refusal),
-                false => refusal,
-            });
-        }
-        let mut asks = BumpVec::with_capacity_in(2, scratch);
-        self.ask_arrives(&mut asks, &[body.upper]);
-        asks.push(Question::NeverSatisfies {
-            value: body,
-            wanted: ret,
-        });
+        let statement = &shape.body()[last];
+        let site = self.node_site(level, statement);
+        let mut chain = self.refusals(level, site, SiteLayout::ReturnCheck);
+        self.scan_arrives(chain.scan(), &[body.upper]);
         let refused = NeverSatisfied {
             value: body,
             wanted: ret,
         };
-        let refusal = ShapeError::ReturnNeverSatisfied { refused, at };
-        let site = self.node_site(level, &shape.body()[last]);
-        self.lay_refusals(level, site, SiteRule::ReturnCheck, &asks, &[refusal]);
+        let refusal = ShapeError::ReturnNeverSatisfied {
+            refused,
+            at: statement.source,
+        };
+        let rigid = judge::never_satisfies_decided(self, types, scratch, body, ret);
+        // Worded through the opaque read where the body is opaque, where a binding may refuse it.
+        if rigid != Some(Answer::Satisfiable) {
+            let noted = chain.arm(self.opaque_statement(level, statement, refusal));
+            let opaque = Question::Under {
+                a: Parametric::from(KType::ANY_VALUE),
+                b: body.lower,
+            };
+            let opaque_now = judge::rigid(self, types, scratch, &opaque);
+            chain.ask(AskRole::Noted { noted }, opaque, opaque_now);
+        }
+        let question = Question::NeverSatisfies {
+            value: body,
+            wanted: ret,
+        };
+        let role = |refusal| AskRole::Unsatisfiable { refusal };
+        chain.refuses(role, question, rigid, refusal)?;
+        self.lay_refusals(chain);
         Ok(())
     }
 
@@ -5472,7 +5646,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                             if !self.unfilled {
                                 let solution =
                                     self.instance(level, solution, typed.upper, node.source);
-                                self.fix_born_instance(body, solution);
+                                self.fix_born_instance(body, InstanceRead::Solved(solution));
                                 self.lay_instance(level, site, question, solution);
                             }
                             typed
@@ -5722,13 +5896,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
             return self.viewed(level, node, typed, declared);
         }
-        // `:!` retypes no opaque value, whatever the type: where a binding makes the value
-        // opaque, the hold asks it and refuses so.
-        let operand = &operand_part.value;
-        let opaque = self.opaque_use(level, operand, OpaqueUse::Ascribed, node.source);
-        if crate::values::held_opaque(self.types, self.scratch, typed) {
-            return Err(opaque);
-        }
+        // `:!` retypes no opaque value, whatever the type: the hold asks whether the value is
+        // opaque, and refuses so.
+        let from = HeldFrom::Ascribed(&operand_part.value, node.source);
         // A hold is see-through: a module a name chain reaches, held in place, is pinned at the
         // paths through that chain. One a `LET` binds whole is pinned at its binder's.
         let paths = match self.binds_whole(level, node) {
@@ -5745,13 +5915,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             refused,
             at: source,
         };
-        self.held(
-            level,
-            (typed, &ascribed.value),
-            site,
-            at,
-            (refused, Some(opaque)),
-        )
+        self.held(level, (typed, &ascribed.value), site, at, (refused, from))
     }
 
     /// Whether a `LET` of the shape at `level` binds the ascription `node` whole.
@@ -5847,8 +6011,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Ok(self.arriving(&[typed.upper], viewed))
     }
 
-    /// [`viewed`](Self::viewed) where the operand arrives. What it asks, and whether it settles,
-    /// a binding decides again ([`SiteRule::View`]).
+    /// [`viewed`](Self::viewed) where the operand arrives. What it asks, whether it refuses and
+    /// whether it settles, the question decides ([`SiteRule::View`]), and a binding again.
     fn viewed_arriving(
         &mut self,
         level: ChainLevel,
@@ -5857,96 +6021,98 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         declared: Option<Parametric>,
     ) -> Result<Interval, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
-        let mut asks = BumpVec::with_capacity_in(8, scratch);
-        self.ask_arrives(&mut asks, &[typed.upper]);
+        let site = self.node_site(level, node);
+        let mut chain = self.refusals(level, site, SiteLayout::View);
+        self.scan_arrives(chain.scan(), &[typed.upper]);
         let module = KType::EMPTY_SIGNATURE.into();
-        asks.push(Question::NeverSatisfies {
+        let refused = NeverSatisfied {
             value: typed,
             wanted: module,
-        });
-        let not_a_module = |refused| ShapeError::NotAModule {
+        };
+        let never = Question::NeverSatisfies {
+            value: typed,
+            wanted: module,
+        };
+        let rigid = judge::never_satisfies_decided(self, types, scratch, typed, module);
+        let refusal = ShapeError::NotAModule {
             refused,
             at: node.source,
         };
-        let template = NeverSatisfied {
-            value: typed,
-            wanted: module,
-        };
-        let mut refusals = [
-            not_a_module(template),
-            not_a_module(template),
-            not_a_module(template),
-        ];
-        let site = self.node_site(level, node);
-        let lay = |pass: &mut Self, asks: &[Question<'p>], refusals: &[ShapeError<'o>], taken| {
-            pass.lay_taken(
-                level,
-                (site, SiteRule::View),
-                asks,
-                |pass| {
-                    let lay = pass.lay;
-                    lay.fill(refusals.len(), |at| {
-                        Payload::Refusal(resident(lay, refusals[at]))
-                    })
-                },
-                Some(SiteAnswer::Bool(taken)),
-            );
-        };
-        if let Some(refused) = judge::never_satisfies(self, types, scratch, typed, module) {
-            return Err(not_a_module(refused));
-        }
+        chain.refuses(
+            |refusal| AskRole::Unsatisfiable { refusal },
+            never,
+            rigid,
+            refusal,
+        )?;
         let Some(declared) = declared else {
-            lay(self, &asks, &refusals[..1], false);
+            self.lay_scanned(chain)?;
             return Ok(unknown());
         };
-        refusals[1] = ShapeError::NotASignature {
+        let not_a_signature = ShapeError::NotASignature {
             ascribed: declared,
             at: node.source,
         };
-        refusals[2] = ShapeError::AscriptionNeverSatisfied {
+        let rigid = judge::module_decided(self, types, scratch, declared).map(Answer::Bool);
+        let module = Question::Module { ty: declared };
+        let role = |refusal| AskRole::DeclaredModule { refusal };
+        chain.refuses(role, module, rigid, not_a_signature)?;
+        // Where either kind is no signature's the view settles nothing; undecided, the load reads
+        // the kind of its bound, and a binding the kind it decides.
+        for (ty, declares) in [(typed.upper, false), (declared, true)] {
+            let question = Question::Kind { ty };
+            let rigid = match chain.decided() {
+                false => judge::kind_decided(self, types, scratch, ty).map(Answer::Kind),
+                true => judge::rigid(&*self, types, scratch, &question),
+            };
+            let bound = judge::kind_bound(types, scratch, ty);
+            let role = match declares {
+                false => AskRole::Kind { bound },
+                true => AskRole::DeclaredKind { bound },
+            };
+            chain.ask(role, question, rigid);
+        }
+        let fits = Question::Fits {
+            a: typed.upper.into(),
+            b: declared.into(),
+        };
+        let settles = !chain.decided();
+        let rigid = match settles {
+            true => {
+                judge::fit_decided(self, types, scratch, typed.upper, declared).map(Answer::Bool)
+            }
+            false => judge::rigid(&*self, types, scratch, &fits),
+        };
+        chain.ask(AskRole::Fits, fits, rigid);
+        // An exact operand that does not fit its view is refused; one over names is decided by
+        // the binding that closes it.
+        let refusal = chain.arm(ShapeError::AscriptionNeverSatisfied {
             refused: NeverSatisfied {
                 value: Interval::point(typed.upper),
                 wanted: declared,
             },
             at: node.source,
+        });
+        let (exact, exactly) = match settles {
+            true => judge::exact_decided(self, types, scratch, typed),
+            false => {
+                let exact = Question::Same {
+                    a: typed.lower.into(),
+                    b: typed.upper.into(),
+                };
+                (exact, None)
+            }
         };
-        // Every ask, though the walk acts on a kind's bound where its kind is undecided: a binding
-        // deciding the kind a signature reads on.
-        asks.extend([
-            Question::Module { ty: declared },
-            Question::Kind { ty: typed.upper },
-            Question::Kind { ty: declared },
-            Question::Fits {
-                a: typed.upper.into(),
-                b: declared.into(),
-            },
-            Question::Same {
-                a: typed.lower.into(),
-                b: typed.upper.into(),
-            },
-        ]);
-        if judge::module_decided(self, types, scratch, declared) == Some(false) {
-            return Err(refusals[1]);
-        }
-        // The kind asks whether the retype rule's fit is at a signature.
-        if judge::kind_above(self, types, scratch, typed.upper) != KKind::Signature
-            || judge::kind_above(self, types, scratch, declared) != KKind::Signature
-        {
-            lay(self, &asks, &refusals, false);
-            return Ok(under(declared));
-        }
-        let settled = judge::fits(self, types, scratch, typed.upper, declared);
-        if settled {
+        let rigid = match settles {
+            true => exactly.map(Answer::Bool),
+            false => judge::rigid(&*self, types, scratch, &exact),
+        };
+        let role = AskRole::Exact {
+            refusal: Some(refusal),
+        };
+        chain.refuses_in(role, exact, rigid)?;
+        if self.lay_scanned(chain)? == SiteAnswer::Bool(true) {
             self.record_settled(level, site);
         }
-        // An exact operand that does not fit its view is refused; one over names is decided by
-        // the binding that closes it.
-        if judge::judged_point(self, types, scratch, typed)
-            && judge::fit_decided(self, types, scratch, typed.upper, declared) == Some(false)
-        {
-            return Err(refusals[2]);
-        }
-        lay(self, &asks, &refusals, settled);
         Ok(under(declared))
     }
 
@@ -5985,16 +6151,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 at: shape.body()[statement.expect("an annotated binder is a statement's")].source,
             }
         };
-        let held = self.held(level, (typed, annotation), site, at, (refused, None));
-        // An opaque value annotated at any type names the read that made it so.
-        match (held, shape.rhs(member)) {
-            (Err(refusal), Some(value))
-                if crate::values::held_opaque(self.types, self.scratch, typed) =>
-            {
-                Err(self.opaque(level, value, refusal))
-            }
-            (held, _) => held,
-        }
+        let from = HeldFrom::Annotated(shape.rhs(member));
+        self.held(level, (typed, annotation), site, at, (refused, from))
     }
 
     /// A value of the static type `typed` held to the type part `part`: that type, exactly where
@@ -6002,52 +6160,47 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// names ([`at_its_paths`](Self::at_its_paths)), and settled at `site` where `typed`'s upper
     /// end lies under it. What the retype re-stamps at is recorded at `site`. A module exact at a
     /// closed type is exactly what the run retypes it to, pinned by the run's own
-    /// [`pinned_at_fit`]. A refusal is worded by `refused`, and where a binding may make the value
-    /// opaque, which a `:!` retypes nowhere, by `opaque`. A binding decides the refusal and the
-    /// settlement as [`SiteRule::Hold`] does, the re-stamp as [`SiteRule::HoldRetype`] does.
+    /// [`pinned_at_fit`]. A refusal is worded by `refused`, and named as `from` names it. Whether
+    /// it refuses and whether it settles the question decides ([`SiteRule::Hold`]), and the
+    /// re-stamp likewise ([`SiteRule::HoldRetype`]), save a pinned point and an exact closed
+    /// module's: text facts no binding changes.
     fn held(
         &mut self,
         level: ChainLevel,
         (typed, part): (Interval, &'graph ExpressionPart<'graph>),
         site: Site,
         at: PinnedAt<'_>,
-        (refused, opaque): (
-            impl Fn(NeverSatisfied) -> ShapeError<'o>,
-            Option<ShapeError<'o>>,
-        ),
+        (refused, from): (impl Fn(NeverSatisfied) -> ShapeError<'o>, HeldFrom<'graph>),
     ) -> Result<Interval, ShapeError<'o>> {
         // A value that never arrives has nothing to check.
         if self.never_arrives(&[typed.upper]) {
             return Ok(Interval::point(KType::NEVER.into()));
         }
         let declared = self.declared(level, part);
-        let refusals = (&refused, opaque);
-        let (held, restamp) = self.held_arriving(level, typed, declared, site, refusals)?;
+        let (held, restamped) =
+            self.held_arriving(level, (typed, declared), site, (&refused, from))?;
         let (paths, in_place) = match at {
             PinnedAt::Nowhere => (None, false),
             PinnedAt::Binder(binder) => (Some((binder, &[][..])), false),
             PinnedAt::Operand(binder, chain) => (Some((binder, chain)), true),
         };
         let pinned = match (paths, declared) {
-            (Some((binder, chain)), Some(declared)) => {
-                self.at_its_paths(level, Root::Binder(binder), chain, declared, held)?
-            }
+            (Some((binder, chain)), Some(declared)) => self
+                .at_its_paths(level, Root::Binder(binder), chain, declared, held)
+                .map_err(|refusal| self.held_refusal(level, typed, from, refusal))?,
             _ => held,
         };
         // A hold pinned in place is re-stamped at its pinned point, as an exact closed module is;
         // a pinned point reads the module's paths, which no question asks yet.
-        let restamp = match in_place && pinned != held {
-            true => Some(Restamp {
+        let restamp = match (in_place && pinned != held, declared) {
+            (true, _) => Some(Restamp {
                 how: Restamping::Point,
                 at: pinned.upper,
             }),
-            false => {
-                if let Some(declared) = declared {
-                    let mut asks = self.hold_asks(typed, declared, opaque.is_some());
-                    self.lay_restamp(level, (site, SiteRule::HoldRetype), &mut asks, declared);
-                }
-                restamp
+            (false, Some(declared)) => {
+                self.hold_retype(level, site, (typed, declared), from, restamped)
             }
+            (false, None) => None,
         };
         if let Some(restamp) = restamp {
             self.record_retype(level, site, restamp);
@@ -6055,73 +6208,151 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Ok(self.arriving(&[typed.upper], pinned))
     }
 
-    /// What a hold of a value of the static type `typed` at `declared` asks before its last ask:
-    /// whether the value arrives, whether it can satisfy `declared`, where `opaque`, whether it is
-    /// opaque, and whether it is an exact module, which is held at what the run retypes it to.
-    fn hold_asks(
+    /// `refusal` of a hold whose value is read through `from`, named through the read that made
+    /// the value opaque where an annotated `LET`'s value of the static type `typed` is at the load:
+    /// a refusal no binding changes.
+    fn held_refusal(
         &self,
+        level: ChainLevel,
         typed: Interval,
-        declared: Parametric,
-        opaque: bool,
-    ) -> BumpVec<'p, Question<'p>> {
-        let (types, scratch) = (self.types, self.scratch);
-        let mut asks = BumpVec::with_capacity_in(6, scratch);
-        self.ask_arrives(&mut asks, &[typed.upper]);
-        asks.push(Question::NeverSatisfies {
-            value: typed,
-            wanted: declared,
-        });
-        if opaque {
-            asks.push(Question::Under {
+        from: HeldFrom<'graph>,
+        refusal: ShapeError<'o>,
+    ) -> ShapeError<'o> {
+        match from {
+            HeldFrom::Annotated(Some(value))
+                if crate::values::held_opaque(self.types, self.scratch, typed) =>
+            {
+                self.opaque(level, value, refusal)
+            }
+            _ => refusal,
+        }
+    }
+
+    /// What a hold of a value of the static type `typed` asks first, pushed onto `scan`: whether
+    /// the value arrives, and, where `opaque` gives its role, whether it is opaque: a `:!`'s
+    /// [`Opaque`](AskRole::Opaque), since a `:!` retypes no opaque value, whatever the type; an
+    /// annotated `LET`'s [`Noted`](AskRole::Noted), naming the read in its refusal.
+    fn hold_opens(&self, scan: &mut ScanSite<'_, 'p>, typed: Interval, opaque: Option<AskRole>) {
+        self.scan_arrives(scan, &[typed.upper]);
+        if let Some(role) = opaque {
+            let question = Question::Under {
                 a: Parametric::from(KType::ANY_VALUE),
                 b: typed.lower,
-            });
+            };
+            let rigid = judge::rigid(self, self.types, self.scratch, &question);
+            scan.ask(role, question, rigid);
         }
-        asks.extend([
-            Question::Kind { ty: typed.upper },
-            judge::exact_decided(self, types, scratch, typed).0,
-        ]);
-        asks
+    }
+
+    /// What a hold of a value of the static type `typed` at `declared` asks before its last ask,
+    /// pushed onto `scan`: [`hold_opens`](Self::hold_opens)' asks, `opaque` their arm; whether it
+    /// can satisfy `declared`, `never` the walk's answer, refusing in `refusal`; and whether it is
+    /// an exact module, which is held at what the run retypes it to.
+    fn hold_asks(
+        &self,
+        scan: &mut ScanSite<'_, 'p>,
+        (typed, declared): (Interval, Parametric),
+        never: Option<Answer>,
+        (refusal, opaque): (u16, Option<AskRole>),
+    ) {
+        let (types, scratch) = (self.types, self.scratch);
+        self.hold_opens(scan, typed, opaque);
+        let satisfies = Question::NeverSatisfies {
+            value: typed,
+            wanted: declared,
+        };
+        scan.ask(AskRole::Unsatisfiable { refusal }, satisfies, never);
+        let kind = Question::Kind { ty: typed.upper };
+        let bound = judge::kind_bound(types, scratch, typed.upper);
+        let rigid = judge::rigid(self, types, scratch, &kind);
+        scan.ask(AskRole::Kind { bound }, kind, rigid);
+        let (exact, rigid) = match scan.decided() {
+            false => {
+                let (exact, exactly) = judge::exact_decided(self, types, scratch, typed);
+                (exact, exactly.map(Answer::Bool))
+            }
+            true => {
+                let exact = Question::Same {
+                    a: typed.lower.into(),
+                    b: typed.upper.into(),
+                };
+                (exact, judge::rigid(self, types, scratch, &exact))
+            }
+        };
+        scan.ask(AskRole::Exact { refusal: None }, exact, rigid);
     }
 
     /// [`held`](Self::held) where the value arrives, held at `declared` where the load knows it,
-    /// beside what the retype re-stamps at.
+    /// beside what the retype re-stamps at as the load reads it.
     fn held_arriving(
         &mut self,
         level: ChainLevel,
-        typed: Interval,
-        declared: Option<Parametric>,
+        (typed, declared): (Interval, Option<Parametric>),
         site: Site,
-        (refused, opaque): (
-            &impl Fn(NeverSatisfied) -> ShapeError<'o>,
-            Option<ShapeError<'o>>,
-        ),
-    ) -> Result<(Interval, Option<Restamp>), ShapeError<'o>> {
-        let Some(declared) = declared else {
-            return Ok((unknown(), None));
-        };
+        (refused, from): (&impl Fn(NeverSatisfied) -> ShapeError<'o>, HeldFrom<'graph>),
+    ) -> Result<(Interval, Restamped), ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
-        if let Some(never) = judge::never_satisfies(self, types, scratch, typed, declared) {
-            return Err(refused(never));
-        }
-        let settled = judge::fits(self, types, scratch, typed.upper, declared);
-        if settled {
-            self.record_settled(level, site);
-        }
-        let mut asks = self.hold_asks(typed, declared, opaque.is_some());
-        asks.push(Question::Fits {
-            a: typed.upper.into(),
-            b: declared.into(),
-        });
-        let refusal = refused(NeverSatisfied {
+        let mut chain = self.refusals(level, site, SiteLayout::Hold);
+        let opaque = match from {
+            HeldFrom::Ascribed(operand, at) => {
+                let refusal = chain.arm(self.opaque_use(level, operand, OpaqueUse::Ascribed, at));
+                Some(AskRole::Opaque { refusal })
+            }
+            HeldFrom::Annotated(_) => None,
+        };
+        // Of a type the load cannot read, a `:!` asks only whether the value is opaque.
+        let Some(declared) = declared else {
+            if opaque.is_some() {
+                self.hold_opens(chain.scan(), typed, opaque);
+                self.lay_scanned(chain)?;
+            }
+            return Ok((unknown(), Restamped::Unasked));
+        };
+        let wanted = NeverSatisfied {
             value: typed,
             wanted: declared,
-        });
-        let refusals: &[ShapeError<'o>] = match opaque {
-            Some(opaque) => &[refusal, opaque],
-            None => &[refusal],
         };
-        self.lay_refusals(level, site, SiteRule::Hold, &asks, refusals);
+        let never = Question::NeverSatisfies {
+            value: typed,
+            wanted: declared,
+        };
+        let fits = Question::Fits {
+            a: typed.upper.into(),
+            b: declared.into(),
+        };
+        let opaque_now = Question::Under {
+            a: Parametric::from(KType::ANY_VALUE),
+            b: typed.lower,
+        };
+        let opaque_now = opaque.is_some()
+            && judge::rigid(self, types, scratch, &opaque_now) == Some(Answer::Bool(true));
+        // The walk asks whether the value can satisfy the type, then the fit, before the rest,
+        // where the hold does not refuse.
+        let never = match opaque_now {
+            false => judge::never_satisfies_decided(self, types, scratch, typed, declared),
+            true => judge::rigid(self, types, scratch, &never),
+        };
+        let fit = match opaque_now || never == Some(Answer::Never) {
+            false => {
+                judge::fit_decided(self, types, scratch, typed.upper, declared).map(Answer::Bool)
+            }
+            true => judge::rigid(self, types, scratch, &fits),
+        };
+        let refusal = chain.arm(refused(wanted));
+        // An annotated `LET`'s refusal names the read that made its value opaque, where a binding
+        // may refuse it.
+        let opaque = match from {
+            HeldFrom::Annotated(Some(value)) if never != Some(Answer::Satisfiable) => {
+                let noted = chain.arm(self.opaque(level, value, refused(wanted)));
+                Some(AskRole::Noted { noted })
+            }
+            _ => opaque,
+        };
+        self.hold_asks(chain.scan(), (typed, declared), never, (refusal, opaque));
+        chain.ask(AskRole::Fits, fits, fit);
+        if self.lay_scanned(chain)? == SiteAnswer::Bool(true) {
+            self.record_settled(level, site);
+        }
         // Only a module may be exact at a signature, so a value no binding makes one asks nothing:
         // the kind asks exactness at a signature.
         let module = judge::kind_above(self, types, scratch, typed.upper) == KKind::Signature;
@@ -6141,10 +6372,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     | TypeNode::SignatureMeet { .. }
             );
             if signature && pinned_at_fit(types, scratch, exact, closed).is_none() {
-                return Err(refused(NeverSatisfied {
+                let wanted = NeverSatisfied {
                     value: Interval::point(exact.into()),
                     wanted: closed.into(),
-                }));
+                };
+                return Err(self.held_refusal(level, typed, from, refused(wanted)));
             }
             let carried = retype_target(types, scratch, exact.into(), closed)
                 .as_type()
@@ -6152,7 +6384,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.lay_carried(carried);
             let at = carried.into();
             let how = Restamping::Point;
-            return Ok((Interval::point(carried.into()), Some(Restamp { how, at })));
+            return Ok((
+                Interval::point(carried.into()),
+                Restamped::Exact(Restamp { how, at }),
+            ));
         }
         // A module exact over names held at `Module` keeps its own point, since the restamp target
         // of any module at `Module` is that module.
@@ -6160,10 +6395,47 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             && judge::judged_point(self, types, scratch, typed)
             && judge::static_of(types, declared) == Some(KType::EMPTY_SIGNATURE)
         {
-            return Ok((typed, None));
+            return Ok((typed, Restamped::Unasked));
         }
         let restamp = judge::restamp(self, types, scratch, declared);
-        Ok((judge::retyped(self, types, scratch, declared), restamp))
+        let restamped = Restamped::Asked(restamp.map(|restamp| Answer::Restamps(restamp.how)));
+        Ok((judge::retyped(self, types, scratch, declared), restamped))
+    }
+
+    /// How the retype of a hold of a value of the static type `typed` at `declared` re-stamps,
+    /// as the question at `site` decides ([`SiteRule::HoldRetype`]), the load's reading
+    /// `restamped`: an exact closed module's text fact where it has one.
+    fn hold_retype(
+        &mut self,
+        level: ChainLevel,
+        site: Site,
+        (typed, declared): (Interval, Parametric),
+        from: HeldFrom<'graph>,
+        restamped: Restamped,
+    ) -> Option<Restamp> {
+        let (types, scratch) = (self.types, self.scratch);
+        let segment = self.chain[level].shape.segment();
+        let mut scan = ScanSite::new(segment, site, SiteLayout::HoldRetype, scratch);
+        let never = Question::NeverSatisfies {
+            value: typed,
+            wanted: declared,
+        };
+        let never = judge::rigid(self, types, scratch, &never);
+        // A retype refuses nothing, so its refusing asks name no arm of its own.
+        let opaque =
+            matches!(from, HeldFrom::Ascribed(..)).then_some(AskRole::Opaque { refusal: 0 });
+        self.hold_asks(&mut scan, (typed, declared), never, (0, opaque));
+        let rigid = match restamped {
+            Restamped::Asked(rigid) => rigid,
+            Restamped::Exact(_) | Restamped::Unasked => {
+                judge::rigid(self, types, scratch, &Question::Restamp { declared })
+            }
+        };
+        let decided = self.restamped(scan, declared, rigid);
+        match restamped {
+            Restamped::Exact(restamp) => Some(restamp),
+            Restamped::Asked(_) | Restamped::Unasked => decided,
+        }
     }
 
     /// `USING <module> SCOPE <body>`: its body's last statement's type, the body typed with each
@@ -6228,14 +6500,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if self.never_arrives(&[typed.upper]) {
             return Ok(Interval::point(KType::NEVER.into()));
         }
-        let mut asks = BumpVec::with_capacity_in(3, self.scratch);
-        self.ask_arrives(&mut asks, &[typed.upper]);
-        let mut refusals = BumpVec::with_capacity_in(2, self.scratch);
-        let asked = (&mut asks, &mut refusals);
-        let evaluated =
-            self.evaluated(level, node, typed, (&operand.value, &declared.value), asked)?;
         let site = self.node_site(level, node);
-        self.lay_refusals(level, site, SiteRule::Eval, &asks, &refusals);
+        let mut chain = self.refusals(level, site, SiteLayout::Eval);
+        self.scan_arrives(chain.scan(), &[typed.upper]);
+        let parts = (&operand.value, &declared.value);
+        let evaluated = self.evaluated(level, node, typed, parts, &mut chain)?;
+        self.lay_refusals(chain);
         Ok(self.arriving(&[typed.upper], evaluated))
     }
 
@@ -6273,32 +6543,36 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             &'graph ExpressionPart<'graph>,
             &'graph ExpressionPart<'graph>,
         ),
-        (asks, refusals): (
-            &mut BumpVec<'_, Question<'p>>,
-            &mut BumpVec<'_, ShapeError<'o>>,
-        ),
+        chain: &mut Refusals<'_, 'p, 'o>,
     ) -> Result<Interval, ShapeError<'o>> {
         // Every `EVAL` enters a frame whose code the load may not see.
         self.exit(level);
         let (types, scratch) = (self.types, self.scratch);
         let at = node.source;
-        // Each check, asked and laid beside its refusal, which its door's refusal is, after
-        // whether the value it checks arrives where `arriving`: the walk skips it otherwise.
-        let mut check =
-            |pass: &Self, (value, arriving): (Interval, bool), wanted, refusal: fn(_, _) -> _| {
-                let refusal = refusal(NeverSatisfied { value, wanted }, at);
-                if arriving {
-                    pass.ask_arrives(asks, &[value.upper]);
-                }
-                asks.push(Question::NeverSatisfies { value, wanted });
-                refusals.push(refusal);
-                match judge::never_satisfies(pass, types, scratch, value, wanted) {
-                    Some(_) => Err(refusal),
-                    None => Ok(()),
-                }
-            };
+        // Each check, asked beside its refusal after whether the value it checks arrives where
+        // `arriving`: the walk skips it otherwise.
+        let check = |pass: &Self,
+                     chain: &mut Refusals<'_, 'p, 'o>,
+                     (value, arriving): (Interval, bool),
+                     wanted,
+                     refusal: fn(_, _) -> _| {
+            let refusal = refusal(NeverSatisfied { value, wanted }, at);
+            if arriving {
+                pass.scan_arrives(chain.scan(), &[value.upper]);
+            }
+            let rigid = judge::never_satisfies_decided(pass, types, scratch, value, wanted);
+            let question = Question::NeverSatisfies { value, wanted };
+            let role = |refusal| AskRole::Unsatisfiable { refusal };
+            chain.refuses(role, question, rigid, refusal)
+        };
         let not_code = |refused, at| ShapeError::NotCode { refused, at };
-        check(self, (typed, false), KType::ANY_CODE.into(), not_code)?;
+        check(
+            self,
+            chain,
+            (typed, false),
+            KType::ANY_CODE.into(),
+            not_code,
+        )?;
         let written = declared;
         let Some(declared) = self.declared(level, declared) else {
             return Ok(unknown());
@@ -6332,7 +6606,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 upper: code,
             };
             let unsatisfied = |refused, at| ShapeError::EvalNeverSatisfied { refused, at };
-            check(self, (ran, true), declared, unsatisfied)?;
+            check(self, chain, (ran, true), declared, unsatisfied)?;
         }
         Ok(judge::retyped(self, types, scratch, declared))
     }
@@ -6579,7 +6853,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut refused = Ok(());
         let site = self.node_site(level, node);
         // Each splice's question, beside its refusal: a binding refuses at the first it holds.
-        let (mut asks, mut refusals) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
+        let mut chain = self.refusals(level, site, SiteLayout::Splice);
         each_splice(node, &mut |name, at| {
             let found = code.captures().iter().find(|capture| {
                 capture.name == BinderSymbol::Value(name)
@@ -6604,36 +6878,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 value: typed.upper,
                 at,
             };
-            if refused.is_ok() && judge::lower_end_outside(self, types, scratch, typed, codes) {
-                refused = Err(refusal);
+            if refused.is_err() {
+                return;
             }
-            asks.push(Question::LowerEndOutside {
+            let outside = Question::LowerEndOutside {
                 value: typed,
                 bound: codes.into(),
-            });
-            refusals.push(refusal);
+            };
+            let rigid = judge::lower_end_outside_decided(self, types, scratch, typed, codes);
+            let role = |refusal| AskRole::Outside { refusal };
+            refused = chain.refuses(role, outside, rigid.map(Answer::Bool), refusal);
         });
         refused?;
-        self.lay_refusals(level, site, SiteRule::Splice, &asks, &refusals);
+        self.lay_refusals(chain);
         Ok(())
-    }
-
-    /// Lay the question `rule` decides at `site` of the shape at `level` where each of `asks`
-    /// that holds refuses in its refusal's words, the first that holds deciding
-    /// ([`lay_decided`](Self::lay_decided)).
-    fn lay_refusals(
-        &mut self,
-        level: ChainLevel,
-        site: Site,
-        rule: SiteRule,
-        asks: &[Question<'p>],
-        refusals: &[ShapeError<'o>],
-    ) {
-        self.lay_decided(level, site, rule, asks, |pass| {
-            (pass.lay).fill(refusals.len(), |at| {
-                Payload::Refusal(resident(pass.lay, refusals[at]))
-            })
-        });
     }
 
     /// The static type of the elements a spread of `source`, typed `list`, lays into a list
@@ -6651,14 +6909,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             value: list.upper,
             at: self.source(level, site),
         };
-        if judge::lower_end_outside(self, types, scratch, list, KType::LIST_OF_ANY) {
-            return Err(refusal);
-        }
+        let mut chain = self.refusals(level, site, SiteLayout::Splice);
         let outside = Question::LowerEndOutside {
             value: list,
             bound: KType::LIST_OF_ANY.into(),
         };
-        self.lay_refusals(level, site, SiteRule::Splice, &[outside], &[refusal]);
+        let rigid =
+            judge::lower_end_outside_decided(self, types, scratch, list, KType::LIST_OF_ANY);
+        let role = |refusal| AskRole::Outside { refusal };
+        chain.refuses(role, outside, rigid.map(Answer::Bool), refusal)?;
+        self.lay_refusals(chain);
         let element = |end: Parametric, missing: KType| {
             judge::piece(self, types, scratch, end, Step::Element).unwrap_or(missing.into())
         };
@@ -6972,12 +7232,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         &self,
         callee: Callee<'_>,
         payload: Interval,
-        asks: &mut BumpVec<'_, Question<'p>>,
+        scan: &mut ScanSite<'_, 'p>,
     ) -> Option<&'p [Interval]> {
         let types = self.types;
         let variable = |end: Parametric| judge::node_unless_variable(types, end).is_none();
         if variable(payload.lower) || variable(payload.upper) {
-            return self.laid_over_names(callee, payload, asks);
+            return self.laid_over_names(callee, payload, scan);
         }
         let fields = |end: Parametric| match judge::node_unless_variable(types, end)? {
             TypeNode::Record { fields } => Some(fields),
@@ -7007,12 +7267,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// [`laid_out`](Self::laid_out) where an end of `payload` is a variable, whose binding decides
     /// whether it is a record: each slot's ends the outputs of [`Rule::LaidOut`], whose closed rule
     /// is the closed layout, so they are the same at load and under every binding. `None` where
-    /// every binding can never name the parameters. Whether one can joins `asks`.
+    /// every binding can never name the parameters, as the ask whether one can, pushed onto
+    /// `scan`, decides.
     fn laid_over_names(
         &self,
         callee: Callee<'_>,
         payload: Interval,
-        asks: &mut BumpVec<'_, Question<'p>>,
+        scan: &mut ScanSite<'_, 'p>,
     ) -> Option<&'p [Interval]> {
         let (types, scratch) = (self.types, self.scratch);
         let any = Parametric::from(KType::ANY);
@@ -7023,11 +7284,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let rule = Rule::LaidOut {
             slots: callee.names.len() as u8,
         };
-        asks.push(Question::Defined {
+        let question = Question::Defined {
             rule,
             operands: collect(scratch, operands.iter().copied()),
-        });
-        if judge::defined(self, types, scratch, rule, &operands).0 == Some(false) {
+        };
+        let rigid = judge::defined(self, types, scratch, rule, &operands).0;
+        let decided = scan.ask(AskRole::LaysOut, question, rigid.map(Answer::Bool));
+        if let Some(SiteAnswer::Refused(_)) = decided {
             return None;
         }
         let mut undecided = BumpVec::with_capacity_in(callee.names.len() * 2, scratch);
@@ -7096,18 +7359,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         // The argument's whole static type, where it was typed whole.
         let mut whole = None;
-        // What the call asks, in the order it is read, and the slots whose contribution a binding
-        // decides ([`SiteRule::ByName`]).
-        let (mut asks, mut open) = (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
-        // Each instance slot's check, beside the refusal of a binding it refuses.
-        let mut refusals = BumpVec::new_in(self.scratch);
-        let (payload, arguments, contributions) = match (callee.function, argument) {
+        // What the call asks, in the order it is read ([`SiteRule::ByName`]): its fixed arms
+        // first, then each instance slot check's refusal, in its own arm.
+        let segment = self.chain[level].shape.segment();
+        let site = self.site(level, argument);
+        let mut scan = ScanSite::new(segment, site, SiteLayout::ByName, self.scratch);
+        for _ in 0..=Contributing::NEVER_CALLED {
+            scan.arm();
+        }
+        let mut checks = BumpVec::new_in(self.scratch);
+        let (arguments, contributions, never_called) = match (callee.function, argument) {
             (DeclaredType::Scheme(_), ExpressionPart::RecordLiteral(fields)) => {
-                let asked = (&mut asks, &mut open, &mut refusals);
+                let asked = (&mut scan, &mut checks);
                 match self.literal(level, (callee, argument, fields, node), asked)? {
-                    Some(laid) => {
-                        uppers.extend(laid.1.iter().map(|each| each.upper));
-                        laid
+                    Some(((_, arguments, contributions), misfit)) => {
+                        uppers.extend(arguments.iter().map(|each| each.upper));
+                        (arguments, contributions, misfit)
                     }
                     None => return Ok(never),
                 }
@@ -7115,7 +7382,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             _ => {
                 let payload = self.part_at(level, argument, callee.wanted)?;
                 uppers.push(payload.upper);
-                self.ask_arrives(&mut asks, &[payload.upper]);
+                self.scan_arrives(&mut scan, &[payload.upper]);
                 if self.never_arrives(&[payload.upper]) {
                     return Ok(never);
                 }
@@ -7123,7 +7390,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 let inexact = !callee.exact
                     && porous_site(self.types, payload)
                     && !self.holds_nothing_minted_part(level, argument, payload)?;
-                let Some(arguments) = self.laid_out(callee, payload, &mut asks) else {
+                let Some(arguments) = self.laid_out(callee, payload, &mut scan) else {
                     return match callee.exact {
                         true => Err(self.never(callee, payload, node)),
                         false => {
@@ -7135,7 +7402,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     };
                 };
                 uppers.extend(arguments.iter().map(|each| each.upper));
-                self.ask_arrives(&mut asks, &uppers[1..]);
                 if self.never_arrives(&uppers[1..]) {
                     return Ok(never);
                 }
@@ -7145,14 +7411,25 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     }
                     return at_most(self, &|pass| pass.exactly_called(callee, arguments));
                 }
-                let at = (node.source, &mut open);
-                let contributions = self.contributions(level, callee, arguments, at, |_| true);
-                self.ask_open(&mut asks, &open);
+                let solving = callee.solving;
+                let solves = |slot: usize| solving.get(slot) == Some(&true);
+                let mut open = BumpVec::new_in(self.scratch);
+                let asked = (&mut scan, &mut open);
+                let contributions = match self.contributing(
+                    level,
+                    (arguments, &uppers[1..]),
+                    solves,
+                    node.source,
+                    asked,
+                ) {
+                    Ok(contributions) => contributions,
+                    Err(_) => return Ok(never),
+                };
                 whole = Some(payload);
-                (payload, arguments, contributions)
+                (arguments, contributions, self.never(callee, payload, node))
             }
         };
-        if !self.unfilled && (contributions.iter()).any(|each| !matches!(each, Static::Unknown)) {
+        if !self.unfilled && (contributions.iter()).any(|each| each.contributes()) {
             let recorded = collect(self.lay, contributions.iter().copied());
             self.record_named(level, self.site(level, argument), recorded);
         }
@@ -7166,22 +7443,32 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if self.slot_exits(callee.shape.ty, arguments, minted_free) {
             self.exit(level);
         }
-        // As a keyworded call's selection, the solve reads its slots where some slot contributes.
-        let read = match (contributions.iter()).any(|each| !matches!(each, Static::Unknown)) {
-            true => self.solved_from(callee.solving, arguments, contributions),
-            false => arguments,
-        };
-        let judged = judge::verdict(self, types, scratch, callee.shape, read);
-        if judged.verdict == Verdict::Never {
-            return Err(self.never(callee, payload, node));
+        // As a keyworded call's selection, the solve reads each slot that solves where its argument
+        // contributes.
+        let solved = (callee.solving.iter().zip(contributions).enumerate())
+            .filter(|(_, (solves, each))| **solves && each.contributes())
+            .fold(0u64, |mask, (position, _)| mask | 1 << position);
+        let verdict = Question::verdict(types, scratch, callee.shape, arguments, solved);
+        let judged = judge::verdict(self, types, scratch, verdict);
+        let rigid = judge::rigid(&*self, types, scratch, &verdict);
+        if let Some(SiteAnswer::Refused(_)) = scan.ask(AskRole::Verdict, verdict, rigid) {
+            return Err(never_called);
         }
-        asks.push(Question::Verdict {
-            shape: callee.shape,
-            arguments: read,
+        let (lay, never) = (self.lay, DeclaredType::Type(Parametric::from(KType::NEVER)));
+        let (_, laid) = scan.finish(lay, |arm| match arm {
+            Contributing::CONTRIBUTIONS => Payload::Contributions(contributions),
+            Contributing::NEVER => Payload::Type(never),
+            Contributing::NEVER_CALLED => Payload::Refusal(resident(lay, never_called)),
+            at => {
+                let (_, check) = (checks.iter())
+                    .find(|(arm, _)| *arm == at)
+                    .expect("every arm past the fixed ones is a check's");
+                Payload::Refusal(resident(lay, *check))
+            }
         });
-        let refused = self.never(callee, payload, node);
-        let laid = (&asks[..], &open[..], (refused, &refusals[..]));
-        self.lay_by_name(level, argument, laid, contributions);
+        if let Some(question) = laid {
+            self.lay_question(question);
+        }
         if !self.unfilled {
             self.trace_by_name(level, node, judged.solve.intervals());
         }
@@ -7233,86 +7520,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// unquantified callee's slots solve nothing, so none contributes.
     fn exactly_called(&self, callee: Callee<'_>, arguments: &[Interval]) -> Interval {
         let (types, scratch) = (self.types, self.scratch);
-        let read = self.solved_from(callee.solving, arguments, &[]);
-        let judged = judge::verdict(self, types, scratch, callee.shape, read);
+        let verdict = Question::verdict(types, scratch, callee.shape, arguments, 0);
+        let judged = judge::verdict(self, types, scratch, verdict);
         match judged.verdict {
             Verdict::Never => Interval::point(KType::NEVER.into()),
             _ => self.registered_return(callee.shape.ty, judged.solve.intervals(), false),
         }
-    }
-
-    /// Ask of each of `uppers` holding a variable whether it is `Never`, joining `asks`: the asks
-    /// of a call by name whose argument [never arrives](Self::never_arrives) there.
-    fn ask_arrives(&self, asks: &mut BumpVec<'_, Question<'p>>, uppers: &[Parametric]) {
-        let never = DeclaredType::Type(Parametric::from(KType::NEVER));
-        asks.extend(
-            (uppers.iter())
-                .filter(|upper| judge::static_of(self.types, **upper).is_none())
-                .map(|upper| Question::Same {
-                    a: (*upper).into(),
-                    b: never,
-                }),
-        );
-    }
-
-    /// Ask of each of `open`'s arguments, each whose upper end holds a variable a solve reads,
-    /// whether it is unknown ([`open_ask`]'s pair), joining `asks`: the asks of a call by name
-    /// whose solve that leaves to the call.
-    fn ask_open(&self, asks: &mut BumpVec<'_, Question<'p>>, open: &[(usize, Interval)]) {
-        asks.extend((0..2 * open.len()).map(|at| {
-            let (a, b) = open_ask(open[at / 2].1, at % 2 == 1);
-            Question::Same { a, b }
-        }));
-    }
-
-    /// Lay the question of the call by name over `argument` in the shape at `level`
-    /// ([`SiteRule::ByName`]) at the argument's site, where the load records what it contributes:
-    /// `asks` in the order the walk read them, whether each of `open`'s upper ends, those holding a
-    /// variable a solve reads, is `Any` among them, and `contributions` each slot's, as laid.
-    /// Beside them, the refusals of a binding that refuses: `CallNeverSatisfied`, where it can
-    /// never name the parameters or the verdict is *never*, then each instance slot check's, laid
-    /// past the checks themselves. Laid only where some ask is left to a binding.
-    fn lay_by_name(
-        &mut self,
-        level: ChainLevel,
-        argument: &'graph ExpressionPart<'graph>,
-        (asks, open, (never_called, refusals)): ByNameAsks<'_, 'p, 'o>,
-        contributions: &'o [Contribution<'o>],
-    ) {
-        let (types, scratch, lay) = (self.types, self.scratch, self.lay);
-        let mut posed = BumpVec::with_capacity_in(asks.len(), scratch);
-        posed.extend(asks.iter().map(|question| Posed {
-            question: *question,
-            rigid: judge::rigid(&*self, types, scratch, question),
-        }));
-        if posed.iter().all(|posed| posed.rigid.is_some()) {
-            return;
-        }
-        // A rigid answer over an upper end `Any` left the solve to the call.
-        let taken = match (open.iter()).any(|(at, _)| matches!(contributions[*at], Static::Unknown))
-        {
-            true => SiteAnswer::Undecided,
-            false => SiteAnswer::Arm(0),
-        };
-        let never = DeclaredType::Type(Parametric::from(KType::NEVER));
-        let outcomes = [Payload::Contributions(contributions), Payload::Type(never)];
-        let refused = |error| Payload::Refusal(resident(lay, error));
-        let checks = collect(lay, refusals.iter().map(|(check, _)| *check));
-        let arms = lay.fill(outcomes.len() + 2 + refusals.len(), |at| match at {
-            0 | 1 => outcomes[at],
-            2 => refused(never_called),
-            3 => Payload::Checks(checks),
-            _ => refused(refusals[at - 4].1),
-        });
-        let question = SiteQuestion {
-            segment: self.chain[level].shape.segment(),
-            site: self.site(level, argument),
-            rule: SiteRule::ByName,
-            asks: collect(lay, posed.iter().map(|posed| posed.laid(lay))),
-            arms,
-            taken,
-        };
-        self.lay_question(question);
     }
 
     /// The type on whether a call by name's callee is exact, `question`: each end the decided name
@@ -7326,54 +7539,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
     }
 
-    /// What each of `callee`'s slots contributes to its solve, the argument there of the static
-    /// type in `arguments`: a solving slot `typed` holds its argument's upper end, read as
-    /// [`contribution`](Self::contribution) reads it, and every other `Unknown`. Each slot read
-    /// whose upper end holds a variable joins `open`, beside that end.
-    fn contributions(
-        &mut self,
-        level: ChainLevel,
-        callee: Callee<'_>,
-        arguments: &[Interval],
-        (at, open): (SourceRef, &mut BumpVec<'_, (usize, Interval)>),
-        typed: impl Fn(usize) -> bool,
-    ) -> &'o [Contribution<'o>] {
-        let solving = callee.solving;
-        let mut contributions = BumpVec::with_capacity_in(arguments.len(), self.scratch);
-        for (slot, argument) in arguments.iter().enumerate() {
-            contributions.push(match solving.get(slot) == Some(&true) && typed(slot) {
-                true => {
-                    let contribution = self.contribution(level, *argument, at);
-                    if contribution.is_some()
-                        && judge::static_of(self.types, argument.upper).is_none()
-                    {
-                        open.push((slot, *argument));
-                    }
-                    contribution.unwrap_or(Static::Unknown)
-                }
-                false => Static::Unknown,
-            });
-        }
-        collect(self.lay, contributions.iter().copied())
-    }
-
     /// A quantified callee's record literal `fields`, the argument of the call by name `node`:
     /// each field that is no instance site typed, then each that is at its slot, wanted at the
     /// slot read through the group the others solve ([`instances`](Self::instances)), and the
     /// record recorded by the argument's site. `None` where a field never arrives. Refused where
     /// the fields do not name the parameters exactly, or where the other fields can never fit their
-    /// slots. What it asks joins `asks`, and each slot whose contribution a binding decides `open`
-    /// ([`called_arriving`](Self::called_arriving)).
+    /// slots. What it asks is pushed onto the call's question, each instance slot check's refusal
+    /// joining `checks` in an arm of its own ([`called_arriving`](Self::called_arriving)). Beside
+    /// what it lays, the call's refusal as worded over the fields' upper ends.
     fn literal(
         &mut self,
         level: ChainLevel,
         (callee, argument, fields, node): ByNameLiteral<'p, 'graph>,
-        (asks, open, refusals): (
-            &mut BumpVec<'_, Question<'p>>,
-            &mut BumpVec<'_, (usize, Interval)>,
-            &mut BumpVec<'_, ByNameCheck<'o>>,
+        (scan, checks): (
+            &mut ScanSite<'_, 'p>,
+            &mut BumpVec<'_, (u16, ShapeError<'o>)>,
         ),
-    ) -> Result<Option<Laid<'p, 'o>>, ShapeError<'o>> {
+    ) -> Result<Option<(Laid<'p, 'o>, ShapeError<'o>)>, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
         let slot_of = |name: BinderSymbol| {
             (callee.names.iter()).position(|each| each.symbol() == name.symbol())
@@ -7415,7 +7597,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let mut arriving = BumpVec::new_in(scratch);
         arriving.extend((typed.iter().flatten()).map(|typed| typed.upper));
-        self.ask_arrives(asks, &arriving);
         if self.never_arrives(&arriving) {
             let never = Interval::point(KType::NEVER.into());
             self.record_part(level, self.site(level, argument), never);
@@ -7428,12 +7609,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 arguments[slot] = *typed;
             }
         }
-        let instanced = |slot: usize| sites.iter().any(|site| site.position == slot);
-        let at = (node.source, &mut *open);
-        let contributions =
-            self.contributions(level, callee, &arguments, at, |slot| !instanced(slot));
+        let solving = callee.solving;
+        let solves = |slot: usize| {
+            solving.get(slot) == Some(&true) && !sites.iter().any(|site| site.position == slot)
+        };
+        let mut open = BumpVec::new_in(scratch);
+        let contributions = match self.contributing(
+            level,
+            (&arguments, &arriving),
+            solves,
+            node.source,
+            (&mut *scan, &mut open),
+        ) {
+            Ok(contributions) => contributions,
+            Err(_) => return Ok(None),
+        };
+        let misfit = self.never(callee, under(uppers(&typed)), node);
         // A slot's instance is wanted through what the others contribute: asked after them.
-        self.ask_open(asks, open);
         if !sites.is_empty() {
             let made = match self.instances(
                 Some(callee.shape.ty),
@@ -7444,20 +7636,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             ) {
                 // One callee: a binding leaving its slot unfixed refuses the call there, as one
                 // leaving no instance under it does.
-                Ok((made, checks)) => {
-                    for check in checks.iter() {
-                        let asked = crate::scope::InstanceCheck {
-                            ask: asks.len() as u16,
+                Ok((made, made_checks)) => {
+                    for check in made_checks.iter() {
+                        let refusal = scan.arm();
+                        checks.push((refusal, check.refusal));
+                        let role = AskRole::Check {
                             when: check.when,
-                            exact: check.exact,
-                            refusal: 4 + refusals.len() as u16,
+                            refusal,
                         };
-                        asks.push(check.question);
-                        refusals.push((asked, check.refusal));
+                        let rigid = judge::rigid(&*self, types, scratch, &check.question);
+                        scan.ask(role, check.question, rigid);
                     }
                     made
                 }
-                Err(None) => return Err(self.never(callee, under(uppers(&typed)), node)),
+                Err(None) => return Err(misfit),
                 Err(Some(error)) => return Err(error),
             };
             for (site, made) in sites.iter().zip(made.iter()) {
@@ -7485,7 +7677,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let fields = collect(scratch, arguments.iter().map(|each| each.upper));
         let recorded = self.arriving(fields, payload);
         self.record_part(level, self.site(level, argument), recorded);
-        Ok(Some((payload, arguments.leak(), contributions)))
+        Ok(Some(((payload, arguments.leak(), contributions), misfit)))
     }
 
     /// `CallNeverSatisfied` for the call by name `node` of `callee`, read through its bounds, over
@@ -7636,20 +7828,26 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             member,
             at: node.source,
         };
-        if judge::defined(self, types, scratch, rule, &operands).0 == Some(false) {
-            return Err(refusal);
-        }
-        // A binding under which the rule is undefined refuses the application as the closed walk
-        // words it.
+        // Refused where a binding makes the head opaque, which no application reads, then where
+        // the rule is undefined, here or under a binding, as the closed walk words it.
+        let site = self.node_site(level, node);
+        let mut chain = self.refusals(level, site, SiteLayout::Application);
+        let opaque = Question::Under {
+            a: Parametric::from(KType::ANY_VALUE),
+            b: typed.lower,
+        };
+        let opaque_now = judge::rigid(self, types, scratch, &opaque);
+        let applied = self.opaque_use(level, &node.parts[0].value, OpaqueUse::Applied, node.source);
+        let role = |refusal| AskRole::Opaque { refusal };
+        chain.refuses(role, opaque, opaque_now, applied)?;
+        let rigid = judge::defined(self, types, scratch, rule, &operands).0;
         let defined = Question::Defined {
             rule,
             operands: collect(scratch, operands.iter().copied()),
         };
-        let site = self.node_site(level, node);
-        self.lay_decided(level, site, SiteRule::Application, &[defined], |pass| {
-            pass.lay
-                .fill(1, |_| Payload::Refusal(resident(pass.lay, refusal)))
-        });
+        let role = |refusal| AskRole::Defined { refusal };
+        chain.refuses(role, defined, rigid.map(Answer::Bool), refusal)?;
+        self.lay_refusals(chain);
         let undecided = [KType::NEVER.into(), KType::ANY.into()];
         let ruled = judge::ruled(self, types, scratch, (rule, &operands), &undecided);
         let applied = match ruled {
@@ -7875,52 +8073,47 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 *each |= *solves;
             }
         }
-        let mut contributions = BumpVec::with_capacity_in(wanted.len(), scratch);
+        let segment = self.chain[level].shape.segment();
+        let site = self.node_site(level, node);
+        let mut scan = ScanSite::new(segment, site, SiteLayout::Contribution, scratch);
+        scan.arm();
+        scan.arm();
+        let solves = |position: usize| {
+            matches!(wanted[position], Wanted::Evaluated(_))
+                && solved[position]
+                && !sites.iter().any(|site| site.position == position)
+        };
         // The upper ends holding a variable whose contribution a binding decides.
         let mut open = BumpVec::new_in(scratch);
-        // The positions whose upper end a solve reads, at every binding alike: a bit each.
+        let contributions = match self.contributing(
+            level,
+            (arguments, uppers),
+            solves,
+            node.source,
+            (&mut scan, &mut open),
+        ) {
+            Ok(contributions) => contributions,
+            Err(_) => return Ok(Interval::point(KType::NEVER.into())),
+        };
+        // The positions whose upper end a solve reads, at every binding alike: a bit each. Only a
+        // quantified shape solves, and the load refuses one too wide for a bit each.
         let mut pinned = 0u64;
         // Whether an argument a solve reads is unknown, or a candidate the load cannot read — a
         // hole a `USING` fills — either of which leaves the use to the call.
         let mut left_to_call = reads
             .iter()
             .any(|read| matches!(read.known, Known::Unknown));
-        for (position, wanted) in wanted.iter().enumerate() {
-            let instance = sites.iter().any(|site| site.position == position);
-            let contribution = match wanted {
-                Wanted::Evaluated(_) if solved[position] && !instance => {
-                    let upper = arguments[position].upper;
-                    let contribution = self.contribution(level, arguments[position], node.source);
-                    left_to_call |= matches!(contribution, Some(Static::Unknown));
-                    if contribution.is_some() && judge::static_of(types, upper).is_none() {
-                        open.push((position, arguments[position]));
-                    }
-                    contribution
-                }
-                _ => None,
-            };
-            // Only a quantified shape solves, and the load refuses one too wide for a bit each.
-            if contribution.is_some() {
+        for (position, contribution) in contributions.iter().enumerate() {
+            left_to_call |= matches!(contribution, Contribution::Carried);
+            if !matches!(contribution, Contribution::Unsolving | Contribution::Unread) {
                 pinned |= 1 << position;
             }
-            contributions.push(contribution.unwrap_or(Static::Unknown));
         }
         let contributes = contributions
             .iter()
-            .any(|contribution| !matches!(contribution, Static::Unknown));
-        // A use the load leaves to the call would judge an opaque argument by what it carries.
-        if left_to_call
-            && let Some(part) = (0..wanted.len())
-                .filter(|at| crate::values::held_opaque(types, scratch, arguments[*at]))
-                .find_map(|at| match wanted[at] {
-                    Wanted::Evaluated(part) => Some(part),
-                    Wanted::Label(_) => None,
-                })
-        {
-            return Err(self.opaque_use(level, part, OpaqueUse::LeftToCall, node.source));
-        }
+            .any(|contribution| contribution.contributes());
         if contributes {
-            self.lay_contributions(level, node, (&uppers[..], &open), &contributions);
+            self.lay_contributions(scan, contributions);
         }
         let ends: &[Parametric] = uppers;
 
@@ -7970,6 +8163,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut dropped = None;
         // The last refusal of an instance argument a candidate was dropped over.
         let mut refused = None;
+        // Each judged candidate's position among those asked, and how many judged past the most
+        // a use keeps.
+        let (mut counter, mut excess) = (AskedCounter::default(), 0);
         for (position, (candidate, read)) in list.candidates.iter().zip(reads.iter()).enumerate() {
             // Unfilled code holds no function at an unmarked key's hole.
             if self.unfilled && self.hole(level, *candidate) {
@@ -7987,7 +8183,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     read.solving,
                     &sites,
                     arguments,
-                    &contributions,
+                    contributions,
                 ) {
                     Ok((made, asked)) => (instances, checks) = (made, asked),
                     Err(error) => {
@@ -8035,17 +8231,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         .fold(0u64, |mask, (position, _)| mask | 1 << position);
                     let alike = solve_read(types, scratch, here, pinned & solves);
                     let rigid = judge::judged(types, scratch, shaped, alike);
+                    // The verdict over the arguments as the solve reads them, which a binding
+                    // making an upper end `Any` reads whole, as a fresh load does.
+                    let question = Question::verdict(types, scratch, shaped, here, pinned & solves);
                     if contributes {
-                        here = self.solved_from(read.solving, here, &contributions);
+                        here = self.solved_from(read.solving, here, contributions);
                     }
-                    asked = Some(Question::Verdict {
-                        shape: shaped,
-                        arguments: here,
-                    });
-                    let judged = match here == alike {
-                        true => judge::judged_verdict(self, types, scratch, (shaped, here), rigid),
-                        false => judge::verdict(self, types, scratch, shaped, here),
-                    };
+                    debug_assert!(here == alike, "the solve reads the arguments alike");
+                    asked = Some(question);
+                    let judged = judge::judged_verdict(self, types, scratch, question, rigid);
                     (
                         judged.verdict,
                         judged.solve.intervals(),
@@ -8105,7 +8299,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
                 if let Some((slot, lacks)) = typed.dropped.filter(|_| verdict != Verdict::Never) {
                     verdict = Verdict::Never;
-                    dropped = dropped.or(Some((position as u16, lacked(slot, lacks))));
+                    dropped =
+                        dropped.or(Some((ListPosition(position as u16), lacked(slot, lacks))));
                 }
                 ruled = Some(typed.read);
             }
@@ -8123,7 +8318,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             // a scheme's under the selection's own solution.
             let retyped = matches!(surfaced, Some([SurfacedHead::Signature { .. }]))
                 && matches!(known, Known::Closed(_));
-            if verdict != Verdict::Never {
+            let asked_at = match verdict {
+                Verdict::Never => None,
+                _ => {
+                    let next = counter.mint();
+                    excess += usize::from(next.is_none());
+                    next
+                }
+            };
+            if let Some(asked_at) = asked_at {
                 // What it returns where it runs.
                 arms.push(match (ruled, running) {
                     (Some(ruled), _) => ruled,
@@ -8135,15 +8338,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     }
                     (None, None) => unknown(),
                 });
-                let points = self.pointing(known.shape(), intervals, &contributions);
+                let points = self.pointing(known.shape(), intervals, contributions);
                 askings.push(Asking {
                     candidate: *candidate,
-                    position: position as u16,
+                    position: ListPosition(position as u16),
                     builtin: builtin.is_some(),
                     shape: known.shaped(),
                     verdict: asked,
                     checks,
-                    wanted: member_wanted(&sites, instances, scratch),
+                    wanted: wanted_at(&sites, instances, scratch),
                     needs,
                     surfaced: surfaced.is_some().then_some(exact),
                     points: points.map(|points| &*points.leak()),
@@ -8153,14 +8356,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 });
                 judged.push(Judgement {
                     candidate: *candidate,
+                    asked: asked_at,
                     known,
-                    surfaced: surfaced.is_some() && !retyped,
-                    retyped,
                     verdict,
                     intervals,
                     instances,
                 });
             }
+        }
+        // A use keeps at most `MOST_KEPT` candidates, a bit each of its selection's kept set.
+        if excess > 0 {
+            return Err(ShapeError::TooManyKept {
+                key: list.elements,
+                kept: MOST_KEPT + excess,
+                at: node.source,
+            });
         }
         if contributes && !self.unfilled {
             let contributions = collect(self.lay, contributions.iter().copied());
@@ -8171,10 +8381,26 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.use_exits(level, arguments, minted_free, &sites, &judged);
             return Ok(unknown());
         }
+        // Each evaluated argument some binding may find opaque: one opaque at the load, or whose
+        // lower end a binding may make an erasing type.
+        let mut opaque = BumpVec::new_in(scratch);
+        let mut opaque_parts = BumpVec::new_in(scratch);
+        for (at, wanted) in wanted.iter().enumerate() {
+            let Wanted::Evaluated(part) = wanted else {
+                continue;
+            };
+            let lower = arguments[at].lower;
+            if judge::may_erase(types, scratch, lower) {
+                let refusal = self.opaque_use(level, part, OpaqueUse::LeftToCall, node.source);
+                opaque.push((lower, refusal));
+                opaque_parts.push(*part);
+            }
+        }
         // The refusal of a use no candidate admits where none was dropped over an instance
         // argument or a need narrowed by a name: each candidate with a shape names its refusal on
-        // a line of its own, worded where it renders.
-        let no_admitting = || {
+        // a line of its own, worded where it renders, and through the read of the opaque argument
+        // `through`, where one is.
+        let no_admitting = |through: Option<usize>| {
             let mut shapes = BumpVec::new_in(scratch);
             for (candidate, read) in list.candidates.iter().zip(reads.iter()) {
                 let Some(shape) = read.known.shape() else {
@@ -8196,15 +8422,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 shapes: collect(lay, shapes.into_iter()),
                 at: node.source,
             };
-            // An opaque argument names the read that made it so.
-            let opaque = (0..wanted.len())
-                .filter(|at| crate::values::held_opaque(types, scratch, arguments[*at]))
-                .find_map(|at| match wanted[at] {
-                    Wanted::Evaluated(part) => Some(part),
-                    Wanted::Label(_) => None,
-                });
-            match opaque {
-                Some(part) => self.opaque(level, part, refusal),
+            match through {
+                Some(at) => self.opaque(level, opaque_parts[at], refusal),
                 None => refusal,
             }
         };
@@ -8218,23 +8437,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         });
         // The selection question, laid at each outcome the walk takes below.
         let open = &open[..];
-        // An argument opaque at load, else the first an answer may make so: a use an answer leaves
-        // to the call refuses it, as the load refuses one it leaves there itself.
-        let evaluated = |position: usize| match wanted[position] {
-            Wanted::Evaluated(part) => Some(part),
-            Wanted::Label(_) => None,
-        };
-        let opaque_at = (0..wanted.len())
-            .find(|at| crate::values::held_opaque(types, scratch, arguments[*at]))
-            .and_then(|at| Some((evaluated(at)?, true)))
-            .or_else(|| {
-                open.first()
-                    .and_then(|(at, _)| Some((evaluated(*at)?, false)))
-            });
-        let opaque = opaque_at.map(|(part, closed)| {
-            let refusal = self.opaque_use(level, part, OpaqueUse::LeftToCall, node.source);
-            (refusal, closed)
-        });
         let refusing = Refusing {
             key: list.elements,
             no_admitting: &no_admitting,
@@ -8242,7 +8444,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             members: &listed_members,
             refused,
             dropped,
-            opaque,
+            left: left_to_call,
+            opaque: Some(&*opaque.leak()).filter(|opaque| !opaque.is_empty()),
         };
         let plain = self.members_plain(&sites);
         let built = self.selection_of(
@@ -8251,25 +8454,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             list.candidates,
             (ends, open),
             (&askings, plain),
-            refusing,
-        );
-        let built = built.as_ref();
-        let asked = |candidate: Candidate| {
-            (askings.iter())
-                .position(|asking| asking.candidate == candidate)
-                .expect("a judged candidate is asked of") as u32
-        };
-        if judged.is_empty() {
-            // The load's instance refusal, else what the first dropped argument lacks, its lower
-            // end named through its bounds.
-            let lacks = dropped.and_then(|(_, lacks)| lacks);
-            let error = refused.or(lacks).unwrap_or_else(no_admitting);
-            if let Some(layout) = built.map(|built| built.selection.layout) {
-                let lacks = layout.dropped.and_then(|(_, lacks)| lacks);
-                let refusal = layout.refused.or(lacks).unwrap_or(layout.no_admitting());
-                self.lay_selection(level, node, built, SiteAnswer::Refused(refusal));
-            }
-            return Err(error);
+            &refusing,
+        )?;
+        let built = &built;
+        // The load takes the selection's decision, each ask answered rigidly, as a binding answers
+        // it from the stored question.
+        let decision = built.decide(types, scratch);
+        let layout = built.selection.layout;
+        if let SiteAnswer::Refused(arm) = decision {
+            let worded = built.worded(&refusing, node.source, scratch);
+            self.lay_selection(level, node, (built, worded));
+            return Err(worded[usize::from(arm)].expect("a selection refuses in a refusal's arm"));
         }
         // The call's type, from which candidates run as every binding agrees.
         let ran = match unknown_kept {
@@ -8278,21 +8473,59 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         // Where the text selects no one candidate, an answer selects among those kept, and the
         // use's content tree is keyed on the call.
-        let undecided = built.filter(|_| !unknown_kept);
-        // A *maybe* an *always* one strictly outranks at the first class never runs.
-        let always = || {
-            judged.iter().filter_map(|other| match other.known {
-                Known::Closed(always) if other.verdict == Verdict::Always => Some(always.into()),
-                _ => None,
-            })
+        let undecided = Some(built).filter(|_| !unknown_kept);
+        let worded = match built.varies() {
+            true => built.worded(&refusing, node.source, scratch),
+            false => &[],
         };
+        self.lay_selection(level, node, (built, worded));
+        let (kept, always) = match decision {
+            SiteAnswer::Arm(arm) => {
+                let chosen = (layout.candidate_of(arm))
+                    .and_then(|at| judged.iter().find(|judgement| judgement.asked == at))
+                    .copied()
+                    .expect("the candidate a selection selects is judged");
+                let points = (self.points(level, &chosen, contributions, node.source))
+                    .expect("a selected candidate's points are exact");
+                let Candidate::One(coordinate) = chosen.candidate else {
+                    unreachable!("an always candidate is no spread");
+                };
+                self.use_exits(level, arguments, minted_free, &sites, &[chosen]);
+                self.made(level, node, &sites, &[chosen]);
+                let site = self.node_site(level, node);
+                if !self.unfilled {
+                    self.record_selection(level, site, points);
+                }
+                self.set_narrowing(level, index, Narrowing::Selected(coordinate));
+                if let Some(undecided) = undecided.filter(|_| answered) {
+                    let undecided = resident(self.lay, undecided.laid(self.lay));
+                    self.set_undecided(level, index, undecided);
+                }
+                if !self.unfilled {
+                    self.trace(level, node, coordinate, site);
+                }
+                self.route_use(level, node, built, &[(chosen, true)]);
+                return Ok(ran);
+            }
+            SiteAnswer::Kept { kept, always, .. } => (kept, always),
+            // A selection refuses, selects or keeps: a use one of whose arguments never arrives
+            // returned already.
+            _ => unreachable!("a selection's decision at the load: {decision:?}"),
+        };
+        // Those the decision keeps, each *always* where it holds so.
         let mut left = BumpVec::with_capacity_in(judged.len(), scratch);
-        left.extend(judged.iter().copied().filter(|judgement| {
-            !matches!(judgement.known, Known::Closed(maybe)
-                if judgement.verdict == Verdict::Maybe
-                    && crate::scope::never_runs(types, scratch, maybe.into(), always()))
-        }));
-        let mut judged = left;
+        left.extend(
+            (judged.iter())
+                .filter(|judgement| kept.contains(judgement.asked))
+                .map(|judgement| Judgement {
+                    verdict: match always.contains(judgement.asked) {
+                        true => Verdict::Always,
+                        false => Verdict::Maybe,
+                    },
+                    ..*judgement
+                }),
+        );
+        let judged = left;
 
         // Where every candidate kept is one closed function, how they rank is the same at every
         // run: the table of each pair's answer, in scratch until a kept list records it. Over a
@@ -8326,78 +8559,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 crate::scope::Table::asked(scratch, types, scratch, &shapes, builtin, &mut asked)
             }
         };
-        if judged
-            .iter()
-            .all(|judgement| judgement.verdict == Verdict::Always)
-        {
-            let decided = match (&judged[..], table) {
-                ([_], _) => Some(Ok(0)),
-                (_, Some(table)) => Some(table.decide(u64::MAX >> (64 - judged.len()))),
-                // More than a table ranks: the lattice's own elimination.
-                _ if closed => {
-                    let survivors = judge::select(types, scratch, &shapes);
-                    Some(crate::scope::winner(&survivors, builtin))
-                }
-                // Several, a rigid one among them: ranked at the call.
-                _ => None,
-            };
-            let chosen = match decided {
-                Some(Ok(survivor)) => Some(judged[survivor]),
-                Some(Err(count)) => {
-                    let ambiguous =
-                        built.map(|built| built.selection.layout.ambiguous(count as u32));
-                    let taken = SiteAnswer::Refused(ambiguous.unwrap_or_default());
-                    self.lay_selection(level, node, built, taken);
-                    return Err(ShapeError::Ambiguous {
-                        key: list.elements,
-                        arguments: uppers(),
-                        members: listed_members(),
-                        count,
-                        at: node.source,
-                    });
-                }
-                None => None,
-            };
-            // A candidate whose group has a variable with no point is left to solve at the call.
-            let chosen = chosen.and_then(|chosen| {
-                let points = self.points(level, &chosen, &contributions, node.source)?;
-                Some((chosen, points))
-            });
-            if let Some((chosen, points)) = chosen {
-                let Candidate::One(coordinate) = chosen.candidate else {
-                    unreachable!("an always candidate is no spread");
-                };
-                let taken = SiteAnswer::Arm(asked(chosen.candidate) as u16 + 1);
-                self.lay_selection(level, node, built, taken);
-                self.use_exits(level, arguments, minted_free, &sites, &[chosen]);
-                self.made(level, node, list, &sites, &[chosen])?;
-                let site = self.node_site(level, node);
-                if !self.unfilled {
-                    self.record_selection(level, site, points);
-                }
-                self.set_narrowing(level, index, Narrowing::Selected(coordinate));
-                if let Some(undecided) = undecided.filter(|_| answered) {
-                    let undecided = resident(self.lay, undecided.laid(self.lay));
-                    self.set_undecided(level, index, undecided);
-                }
-                if !self.unfilled {
-                    self.trace(level, node, coordinate, site);
-                }
-                self.route_use(level, node, &[(chosen, Some(points))]);
-                return Ok(ran);
-            }
-        }
-        // An *always* candidate whose group has a variable with no point is admitted at the call.
+        // Each *always* candidate's points, which the decision read exact.
         let mut points = BumpVec::with_capacity_in(judged.len(), scratch);
-        for judgement in judged.iter_mut() {
-            let solved = match judgement.verdict {
-                Verdict::Always => self.points(level, judgement, &contributions, node.source),
-                _ => Some(Points::NONE),
-            };
-            points.push(solved.unwrap_or(Points::NONE));
-            if solved.is_none() {
-                judgement.verdict = Verdict::Maybe;
-            }
+        for judgement in judged.iter() {
+            points.push(match judgement.verdict {
+                Verdict::Always => (self.points(level, judgement, contributions, node.source))
+                    .expect("an always candidate's points are exact"),
+                _ => Points::NONE,
+            });
         }
         if judged.len() < list.candidates.len()
             || table.is_some()
@@ -8430,31 +8599,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let undecided = resident(self.lay, undecided.laid(self.lay));
             self.set_undecided(level, index, undecided);
         }
-        let (mut kept, mut always) = (0u64, 0u64);
-        for judgement in judged.iter() {
-            let at = asked(judgement.candidate);
-            kept |= 1 << at;
-            if judgement.verdict == Verdict::Always {
-                always |= 1 << at;
-            }
-        }
-        let ranked = table.is_some();
-        let taken = SiteAnswer::Kept {
-            kept,
-            always,
-            ranked,
-        };
-        self.lay_selection(level, node, built, taken);
         let mut routed = BumpVec::with_capacity_in(judged.len(), scratch);
         routed.extend(
-            (judged.iter().zip(points.iter())).map(|(judgement, points)| {
-                let solved = judgement.verdict == Verdict::Always;
-                (*judgement, solved.then_some(*points))
-            }),
+            (judged.iter()).map(|judgement| (*judgement, judgement.verdict == Verdict::Always)),
         );
-        self.route_use(level, node, &routed);
+        self.route_use(level, node, built, &routed);
         self.use_exits(level, arguments, minted_free, &sites, &judged);
-        self.made(level, node, list, &sites, &judged)?;
+        self.made(level, node, &sites, &judged);
         // A lone closed signature head, with no hole skipped, is the only list that may admit, and
         // every function in it returns retyped to the head's return.
         Ok(ran)
@@ -8463,26 +8614,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The type of a call whose selection is `built`, each judged candidate returning its `arms`
     /// entry where it runs: the union, per end, of each candidate's return on what it does
     /// ([`Run`]) — closed where every binding agrees, else a decided name per candidate on
-    /// [`Question::Runs`], so a binding gives what a fresh load selects. Over more candidates
-    /// than a table ranks, each may run.
-    fn selection_type(&self, built: Option<&Built<'p, 'o>>, arms: &[Interval]) -> Interval {
+    /// [`Question::Runs`], so a binding gives what a fresh load selects.
+    fn selection_type(&self, built: &Built<'p, 'o>, arms: &[Interval]) -> Interval {
         let (types, scratch) = (self.types, self.scratch);
         let never = Parametric::from(KType::NEVER);
         let (mut lowers, mut uppers) = (
             BumpVec::with_capacity_in(arms.len(), scratch),
             BumpVec::with_capacity_in(arms.len(), scratch),
         );
-        for (candidate, arm) in (0..arms.len() as u16).zip(arms) {
-            let run = match built {
-                Some(built) => built.runs(types, scratch, candidate),
-                None => Some(Run::May),
-            };
-            let (lower, upper) = match run {
+        for ((candidate, _), arm) in built.selection.asked().zip(arms) {
+            let (lower, upper) = match built.runs(types, scratch, candidate) {
                 Some(Run::Never) => (never, never),
                 Some(Run::May) => (never, arm.upper),
                 Some(Run::Selected) => (arm.lower, arm.upper),
                 None => {
-                    let built = built.expect("a run left to a binding is a selection's");
                     let question = Question::Runs {
                         selection: built.laid(self.lay),
                         candidate,
@@ -8533,41 +8678,27 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return;
         };
         let site = self.node_site(level, node);
-        let restamp = (exact == Some(true))
-            .then(|| judge::restamp(self, types, scratch, declared))
-            .flatten();
-        if let Some(restamp) = restamp
+        let rigid = match exact {
+            Some(true) => judge::restamp(self, types, scratch, declared)
+                .map(|restamp| Answer::Restamps(restamp.how)),
+            _ => judge::rigid(self, types, scratch, &Question::Restamp { declared }),
+        };
+        let segment = self.chain[level].shape.segment();
+        let mut scan = ScanSite::new(segment, site, SiteLayout::MemberRetype, scratch);
+        if let Some(verdict) = verdict {
+            let rigid = judge::rigid(self, types, scratch, &verdict);
+            scan.ask(AskRole::Verdict, verdict, rigid);
+        }
+        scan.ask(
+            AskRole::Exact { refusal: None },
+            exactly,
+            exact.map(Answer::Bool),
+        );
+        if let Some(restamp) = self.restamped(scan, declared, rigid)
             && !self.unfilled
         {
             self.record_retype(level, site, restamp);
         }
-        let mut asks = BumpVec::with_capacity_in(3, self.scratch);
-        asks.extend(verdict);
-        asks.push(exactly);
-        self.lay_restamp(level, (site, SiteRule::MemberRetype), &mut asks, declared);
-    }
-
-    /// Lay the question `rule` decides at `site` of the shape at `level`: `asks`, then how a value
-    /// is re-stamped at `declared`. A binding re-stamps as its answers do: each arm a restamp's
-    /// how, by its answer's index.
-    pub(super) fn lay_restamp(
-        &mut self,
-        level: ChainLevel,
-        (site, rule): (Site, SiteRule),
-        asks: &mut BumpVec<'_, Question<'p>>,
-        declared: Parametric,
-    ) {
-        let restamped = Question::Restamp { declared };
-        asks.push(restamped);
-        let arms = |pass: &mut Self| {
-            pass.lay.fill(restamped.answer_count() as usize, |at| {
-                let Answer::Restamps(how) = restamped.nth_answer(at as u32) else {
-                    unreachable!("a restamp question's answers are restamps");
-                };
-                Payload::Restamp(Restamp { how, at: declared })
-            })
-        };
-        self.lay_decided(level, site, rule, asks, arms);
     }
 
     /// The return of the callable body whose tail call `node` is, as the contract its frame owes
@@ -8593,55 +8724,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Some(self.in_body(owned, Part::Return))
     }
 
-    /// Whether a call of `callee`, its group at `solution`, keeps the contract `returns`, all
-    /// written over names: [`kept`](crate::program::kept)'s rule, its return's fit decided where a
-    /// binding does not decide it ([`judge::fit_decided`]), then whether the hop drops no retype
-    /// ([`unchanged_decided`](Self::unchanged_decided)). With no solution a quantified callee
-    /// keeps nothing.
-    fn kept_decided(
-        &self,
-        returns: Parametric,
-        callee: DeclaredType<Parametric>,
-        solution: Option<&[Parametric]>,
-    ) -> Option<bool> {
-        let (types, scratch) = (self.types, self.scratch);
-        let solution = match (callee, solution) {
-            (DeclaredType::Type(_), _) => &[][..],
-            (DeclaredType::Scheme(_), Some(solution)) => solution,
-            (DeclaredType::Scheme(_), None) => return Some(false),
-        };
-        let Some(ret) = self.routed_return(callee, solution) else {
-            return Some(false);
-        };
-        match judge::fit_decided(self, types, scratch, ret, returns)? {
-            false => Some(false),
-            true => self.unchanged_decided(Some(ret), returns),
-        }
-    }
-
-    /// Whether a hop into a callee returning `ret` drops no retype of a frame owing `returns`:
-    /// `ret` is `returns` itself, or `returns` re-stamps nothing — decided where no binding
-    /// decides it otherwise. `ret` is `None` where the load does not read the callee's return
-    /// exactly, so only a contract that re-stamps nothing decides.
-    fn unchanged_decided(&self, ret: Option<Parametric>, returns: Parametric) -> Option<bool> {
-        let (types, scratch) = (self.types, self.scratch);
-        let rigid = |question: Question<'p>| judge::rigid(self, types, scratch, &question);
-        let same = ret.map(|ret| {
-            rigid(Question::Same {
-                a: ret.into(),
-                b: returns.into(),
-            })
-        });
-        if same == Some(Some(Answer::Bool(true))) {
-            return Some(true);
-        }
-        match (rigid(Question::Restamp { declared: returns }), same) {
-            (Some(Answer::Restamps(Restamping::Keeps)), _) => Some(true),
-            (Some(Answer::Restamps(_)), Some(Some(Answer::Bool(false)))) => Some(false),
-            _ => None,
-        }
-    }
-
     /// What a call of `callee`, its group at `solution`, returns, written over names, which a
     /// tail call's route fits against its frame's contract. `None` where the callee is no
     /// function, which keeps nothing.
@@ -8662,60 +8744,36 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record the route of the keyworded use `node` where it is the tail call of the callable body
-    /// at `level`: per candidate the call reads, in its order — each judged, beside the points an
-    /// *always* one's group solves to — whether its return keeps the frame's contract, where the
-    /// frame's return is closed or over names and a scheme's points are exact, and whether it hops
-    /// into the frame's own body. A builtin's call, a surfaced key's and a spread's are decided at
-    /// the call. The use's selection question routes alike
-    /// ([`Selectable::routed`](crate::scope::Selectable::routed)).
+    /// at `level`, whose selection is `built`: per candidate the call reads, in its order — each
+    /// kept, beside whether the decision solves it, selecting it or keeping it *always* — the
+    /// route its [`Selectable::routed`](crate::scope::Selectable::routed) gives over the load's
+    /// answers, the fit door the walk calls feeding the ask it answers.
     fn route_use(
         &mut self,
         level: ChainLevel,
         node: &KExpression<'graph>,
-        judged: &[(Judgement<'_>, Option<Points<'_>>)],
+        built: &Built<'p, 'o>,
+        judged: &[(Judgement<'_>, bool)],
     ) {
-        let Some(returns) = self.tail_returns(level, node) else {
+        if self.tail_returns(level, node).is_none() {
             return;
-        };
-        let (shape, scratch) = (self.chain[level].shape, self.scratch);
+        }
+        let (types, scratch) = (self.types, self.scratch);
+        let selection = built.selection;
         let per = self.lay.fill(judged.len(), |at| {
-            let (judgement, points) = judged[at];
-            let Candidate::One(coordinate) = judgement.candidate else {
-                return CandidateRoute {
-                    kept: None,
-                    hop: false,
-                };
-            };
-            let decided = self.builtin(judgement.candidate).is_none()
-                && !judgement.surfaced
-                && !judgement.retyped;
-            let kept = match (returns, judgement.known.shape()) {
-                (Some(returns), Some(callee)) if decided => {
-                    let solution = match callee {
-                        DeclaredType::Type(_) => Some(BumpVec::new_in(scratch)),
-                        // An exact point is closed or over names; a carried one is the call's.
-                        DeclaredType::Scheme(_) => points.and_then(|points| {
-                            let mut solved =
-                                BumpVec::with_capacity_in(points.points.len(), scratch);
-                            for point in points.points {
-                                solved.push(match point {
-                                    Point::Closed(point) => Parametric::from(*point),
-                                    Point::Rigid(point) => *point,
-                                    Point::Carried(_) => return None,
-                                });
-                            }
-                            Some(solved)
-                        }),
-                    };
-                    solution
-                        .and_then(|solution| self.kept_decided(returns, callee, Some(&solution)))
-                }
+            let (judgement, solved) = judged[at];
+            let candidate = &selection.candidates[usize::from(judgement.asked.index())];
+            let fits = match candidate.route.and_then(|route| route.keeps) {
+                Some((Some(keep), _)) => Some(keep.fits),
                 _ => None,
             };
-            CandidateRoute {
-                kept,
-                hop: self.shapes.hops_at(shape, coordinate),
-            }
+            let mut asks = AskedBy(|index: u16| match selection.asks[usize::from(index)] {
+                Question::Fits { a, b } if Some(index) == fits => {
+                    judge::fit_decided(self, types, scratch, a.ty, b).map(Answer::Bool)
+                }
+                _ => built.answer(types, scratch, index),
+            });
+            (candidate.routed(solved, &mut asks)).expect("a tail call's candidate is routed")
         });
         self.record_route(level, self.node_site(level, node), Route { per });
     }
@@ -8740,11 +8798,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let (shape, types, scratch) = (self.chain[level].shape, self.types, self.scratch);
         let hop = self.shapes.hops_by_name(shape, &node.parts[0].value);
-        let mut asks = BumpVec::new_in(scratch);
-        let mut ask = |question| {
-            asks.push(question);
-            asks.len() as u16 - 1
-        };
+        let mut asks = crate::scope::RoutingAsks::new(scratch);
+        let rigid =
+            |pass: &Self, question: &Question<'p>| judge::rigid(pass, types, scratch, question);
         let fit_of = |a: Parametric, b: Parametric| Question::Fits {
             a: a.into(),
             b: b.into(),
@@ -8754,148 +8810,59 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             b: b.into(),
         };
         // An exact callee over names is read as written; a scheme, never solved here, keeps
-        // nothing. Only a variable head is typed over names.
-        let (kept, keeps, exact) = match (returns, head) {
-            (None, _) => (None, None, None),
+        // nothing. Only a variable head is typed over names. Each door the walk calls feeds its
+        // ask; the route is the routing's decision over them.
+        let (keeps, exact) = match (returns, head) {
+            (None, _) => (None, None),
             (Some(returns), Bound::Type(head))
                 if judge::node_unless_variable(types, head.upper).is_some() =>
             {
                 let (same, exact) = judge::exact_decided(self, types, scratch, head);
-                let exact = (exact, ask(same));
+                let exactly = asks.ask(same, exact.map(Answer::Bool));
                 let ret = self.routed_return(DeclaredType::Type(head.upper), &[]);
-                let kept = match (exact.0, ret) {
-                    (Some(true), Some(ret)) => {
-                        match judge::fit_decided(self, types, scratch, ret, returns) {
-                            Some(true) => self.unchanged_decided(Some(ret), returns),
-                            fits => fits,
+                let keep = ret.map(|ret| {
+                    let fits = fit_of(ret, returns);
+                    let fit = match exact {
+                        Some(true) => {
+                            judge::fit_decided(self, types, scratch, ret, returns).map(Answer::Bool)
                         }
+                        _ => rigid(self, &fits),
+                    };
+                    let same = same_of(ret, returns);
+                    let restamps = Question::Restamp { declared: returns };
+                    crate::scope::KeepAsks {
+                        fits: asks.ask(fits, fit),
+                        same: Some(asks.ask(same, rigid(self, &same))),
+                        restamps: asks.ask(restamps, rigid(self, &restamps)),
                     }
-                    (Some(true), None) => Some(false),
-                    _ => None,
-                };
-                let keep = ret.map(|ret| crate::scope::KeepAsks {
-                    fits: ask(fit_of(ret, returns)),
-                    same: Some(ask(same_of(ret, returns))),
-                    restamps: ask(Question::Restamp { declared: returns }),
                 });
-                (kept, Some((keep, false)), Some(exact.1))
+                (Some((keep, false)), Some(exactly))
             }
             // The call's return lies under `upper`, so only a contract that re-stamps nothing
             // tells that a hop drops no retype.
             (Some(returns), Bound::Type(_)) => match over_names {
                 Some(upper) => {
-                    let kept = match judge::fit_decided(self, types, scratch, upper, returns) {
-                        Some(true) => self.unchanged_decided(None, returns),
-                        fits => fits,
-                    };
+                    let fit = judge::fit_decided(self, types, scratch, upper, returns);
+                    let restamps = Question::Restamp { declared: returns };
                     let keep = crate::scope::KeepAsks {
-                        fits: ask(fit_of(upper, returns)),
+                        fits: asks.ask(fit_of(upper, returns), fit.map(Answer::Bool)),
                         same: None,
-                        restamps: ask(Question::Restamp { declared: returns }),
+                        restamps: asks.ask(restamps, rigid(self, &restamps)),
                     };
-                    (kept, Some((Some(keep), false)), None)
+                    (Some((Some(keep), false)), None)
                 }
-                None => (None, None, None),
+                None => (None, None),
             },
-            (Some(_), Bound::Scheme(..)) => (Some(false), Some((None, false)), None),
+            (Some(_), Bound::Scheme(..)) => (Some((None, false)), None),
         };
-        let per = self.lay.fill(1, |_| CandidateRoute { kept, hop });
         let site = self.node_site(level, node);
-        self.record_route(level, site, Route { per });
         let routing = crate::scope::Routing { keeps, exact, hop };
-        self.lay_route(level, site, routing, &asks);
-    }
-
-    /// Lay the question `rule` decides at `site` of the shape at `level` over `asks`, its outcomes
-    /// laid by `arms`, where its decision under the asks' rigid answers reads one with none,
-    /// taking that decision: a rigid answer holds at every binding.
-    pub(super) fn lay_decided(
-        &mut self,
-        level: ChainLevel,
-        site: Site,
-        rule: SiteRule,
-        asks: &[Question<'p>],
-        arms: impl FnOnce(&mut Self) -> &'o [Payload<'o>],
-    ) {
-        self.lay_taken(level, (site, rule), asks, arms, None);
-    }
-
-    /// [`lay_decided`](Self::lay_decided), taking `taken` where the walk records its outcome, so
-    /// the law that the walk decides as the question does compares the two.
-    pub(super) fn lay_taken(
-        &mut self,
-        level: ChainLevel,
-        (site, rule): (Site, SiteRule),
-        asks: &[Question<'p>],
-        arms: impl FnOnce(&mut Self) -> &'o [Payload<'o>],
-        taken: Option<SiteAnswer>,
-    ) {
-        let (types, scratch, lay) = (self.types, self.scratch, self.lay);
-        let mut posed = BumpVec::with_capacity_in(asks.len(), scratch);
-        posed.extend(asks.iter().map(|question| Posed {
-            question: *question,
-            rigid: judge::rigid(&*self, types, scratch, question),
-        }));
-        if posed.iter().all(|posed| posed.rigid.is_some()) {
-            return;
-        }
-        let mut question = SiteQuestion {
-            segment: self.chain[level].shape.segment(),
-            site,
-            rule,
-            asks: collect(lay, posed.iter().map(|posed| posed.laid(lay))),
-            arms: arms(self),
-            taken: SiteAnswer::Undecided,
-        };
-        let mut open = false;
-        let decided = crate::scope::decide(
-            &question,
-            &mut AskedBy(|at: u16| {
-                let rigid = posed[usize::from(at)].rigid;
-                open |= rigid.is_none();
-                rigid
-            }),
-        );
-        question.taken = taken.unwrap_or(decided);
-        if open {
+        let (kept, laid) = asks.finish(self.lay, (shape.segment(), site), routing);
+        let per = self.lay.fill(1, |_| CandidateRoute { kept, hop });
+        self.record_route(level, site, Route { per });
+        if let Some(question) = laid {
             self.lay_question(question);
         }
-    }
-
-    /// Lay the question of the tail route `routing` of the call by name at `site`, its asks `asks`,
-    /// where an ask the route reads has no rigid answer, so the load leaves the route to the call:
-    /// a rigid answer holds at every binding.
-    fn lay_route(
-        &mut self,
-        level: ChainLevel,
-        site: Site,
-        routing: crate::scope::Routing,
-        asks: &[Question<'p>],
-    ) {
-        let (types, scratch, lay) = (self.types, self.scratch, self.lay);
-        let mut posed = BumpVec::with_capacity_in(asks.len(), scratch);
-        posed.extend(asks.iter().map(|question| Posed {
-            question: *question,
-            rigid: judge::rigid(&*self, types, scratch, question),
-        }));
-        let mut open = false;
-        routing.kept(&mut AskedBy(|at: u16| {
-            let rigid = posed[usize::from(at)].rigid;
-            open |= rigid.is_none();
-            rigid
-        }));
-        if !open {
-            return;
-        }
-        let question = SiteQuestion {
-            segment: self.chain[level].shape.segment(),
-            site,
-            rule: SiteRule::TailRoute,
-            asks: collect(lay, posed.iter().map(|posed| posed.laid(lay))),
-            arms: lay.fill(1, |_| Payload::Routing(routing)),
-            taken: SiteAnswer::Undecided,
-        };
-        self.lay_question(question);
     }
 
     /// Mark the shape at `level` porous where the keyworded use whose arguments are typed
@@ -9214,45 +9181,65 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Record the instance each of `sites`, the instance arguments of the keyworded use `node`,
-    /// takes at the candidates `kept`, which must agree on it: a member of a module the load cannot
-    /// see is read at the type the selection's answer wants it at ([`MemberWanted::OfUse`]).
+    /// takes at the candidates `kept`: where they disagree, as the selection's answer takes it
+    /// ([`InstanceRead::OfUse`]), by its index among the candidates' `wanted`. The selection's
+    /// question refuses a binding whose candidates left disagree.
     fn made(
         &mut self,
         level: ChainLevel,
         node: &'graph KExpression<'graph>,
-        list: &'graph CandidateList<'graph>,
         sites: &[InstanceArgument<'graph, 'o>],
         kept: &[Judgement<'_>],
-    ) -> Result<(), ShapeError<'o>> {
-        let mut members = 0;
+    ) {
+        let (types, scratch) = (self.types, self.scratch);
+        let members = (sites.iter())
+            .filter(|site| matches!(site.instancing, Instancing::Member { .. }))
+            .count() as u16;
+        let (mut member, mut scheme) = (0, members);
         for (index, site) in sites.iter().enumerate() {
             let made = kept[0].instances[index];
             let disagree = kept
                 .iter()
                 .any(|judgement| judgement.instances[index].1 != made.1);
-            // A member of a module the load cannot see, wanted at different types: at the type the
-            // candidate the selection's answer runs wants it at, else read as it is where the
-            // binding's module declares it at a type.
-            if let Instancing::Member { typed, .. } = site.instancing {
-                let wanted = MemberWanted::OfUse {
-                    site: self.node_site(level, node),
-                    argument: members,
-                };
-                members += 1;
-                if disagree {
-                    self.record_member(level, site, typed, wanted);
-                    continue;
+            let argument = match site.instancing {
+                Instancing::Member { .. } => &mut member,
+                Instancing::Scheme(..) => &mut scheme,
+            };
+            *argument += 1;
+            if !disagree {
+                self.record_instance(level, site, made);
+                continue;
+            }
+            // A member of a module the load cannot see, read at the type the candidate the answer
+            // runs wants it at, else as it is where the binding's module declares it at a type;
+            // a quantified function at that candidate's instance, typed by every one's.
+            let (typed, member) = match site.instancing {
+                Instancing::Member {
+                    name,
+                    carried,
+                    typed,
+                } => (typed, Some((name, carried))),
+                Instancing::Scheme(..) => {
+                    let mut uppers = BumpVec::with_capacity_in(kept.len(), scratch);
+                    uppers.extend(kept.iter().map(|each| each.instances[index].0.upper));
+                    let upper = types.union_of(scratch, &uppers);
+                    let never = Parametric::from(KType::NEVER);
+                    (
+                        Interval {
+                            lower: never,
+                            upper,
+                        },
+                        None,
+                    )
                 }
-            }
-            if disagree {
-                return Err(ShapeError::AmbiguousInstance {
-                    key: list.elements,
-                    at: node.source,
-                });
-            }
-            self.record_instance(level, site, made);
+            };
+            let read = InstanceRead::OfUse {
+                site: self.node_site(level, node),
+                argument: *argument - 1,
+                member,
+            };
+            self.record_of_use(level, site, typed, read);
         }
-        Ok(())
     }
 
     /// Record the instance `made` the instance argument `site` of the shape at `level` takes: its
@@ -9272,7 +9259,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Instancing::Scheme(..) => {
                 let solution = self.instance(level, solution, typed.upper, site.at);
                 if let Instanced::Literal(body) = site.instanced {
-                    self.fix_born_instance(body, solution);
+                    self.fix_born_instance(body, InstanceRead::Solved(solution));
                     return;
                 }
                 InstanceRead::Solved(solution)
@@ -9288,27 +9275,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.record_read(level, site, read);
     }
 
-    /// Record the member argument `site` of the shape at `level`, read at `typed`, as wanted at
-    /// `wanted`.
-    fn record_member(
+    /// Record the instance argument `site` of the shape at `level`, read at `typed`, as `read`
+    /// reads it: a literal `FN` is born at it.
+    fn record_of_use(
         &mut self,
         level: ChainLevel,
         site: &InstanceArgument<'graph, 'o>,
         typed: Interval,
-        wanted: MemberWanted,
+        read: InstanceRead<'o>,
     ) {
         self.record_part(level, self.site(level, site.part), typed);
         if self.unfilled {
             return;
         }
-        let Instancing::Member { name, carried, .. } = site.instancing else {
-            unreachable!("a member argument is read off a module");
-        };
-        let read = InstanceRead::Member {
-            name,
-            carried,
-            wanted,
-        };
+        if let Instanced::Literal(body) = site.instanced {
+            self.fix_born_instance(body, read);
+        }
         self.record_read(level, site, read);
     }
 

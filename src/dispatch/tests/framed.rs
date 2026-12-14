@@ -88,7 +88,7 @@ fn run_drift(case: &Resumable, call: &str) -> Option<(Vec<String>, usize)> {
                 if answer != expected {
                     drift.push(format!(
                         "{:?} at {:?} of {:?}: {answer:?}, the stored law {expected:?} under {levels:?}",
-                        stored.rule, stored.site, stored.segment
+                        stored.rule(), stored.site, stored.segment
                     ));
                 }
             }
@@ -113,7 +113,7 @@ fn framed<'d>(door: &Door<'d, '_>, staged: &[(Unknown, Bound<'d>)]) -> Vec<Optio
         .map(|question| {
             let shape = shapes.shape_at(question.segment);
             (read(question.segment))
-                .then(|| facts.site_answer(shape, question.site, question.rule))
+                .then(|| facts.site_answer(shape, question.site, question.rule()))
                 .flatten()
         })
         .collect()
@@ -161,7 +161,9 @@ fn drift(case: &Resumable) -> (Vec<String>, usize) {
             if answer != expected {
                 drift.push(format!(
                     "{:?} at {:?} of {:?}: {answer:?}, the stored law {expected:?}",
-                    question.rule, question.site, question.segment
+                    question.rule(),
+                    question.site,
+                    question.segment
                 ));
             }
         }

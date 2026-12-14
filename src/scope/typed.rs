@@ -28,7 +28,7 @@ use crate::values::Chain;
 use crate::values::digest::{DigestHasher, Tag};
 
 use super::shape::{Candidate, Coordinate, Segment, Site};
-use super::site::Selection;
+use super::site::{MOST_KEPT, MatchArm, Members, Selection};
 use super::tree::{Binder, Identity, Tree};
 
 /// A callable's type, and how its `FOR ALL` group's declaration order maps onto that type's
@@ -443,8 +443,9 @@ pub enum ErasingBinder {
     Annotation,
 }
 
-/// A use of an opaque value the load refuses where no other refusal holds, since the use admits
-/// what an erasing type holds ([`ShapeError::OpaqueUse`](super::ShapeError::OpaqueUse)).
+/// A use of an opaque value the load refuses, since the use admits what an erasing type holds
+/// ([`ShapeError::OpaqueUse`](super::ShapeError::OpaqueUse)): a `:!` and an application before
+/// their other checks, a use left to the call once some candidate admits its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpaqueUse {
     /// Applied, as a function, a container or a string is.
@@ -1049,10 +1050,35 @@ pub type StaticType<'graph> = Static<'graph, KType, Parametric>;
 
 /// What an argument contributes to its slot's solve, as the load fixed it: its upper end where it
 /// is closed; over names, the argument's static type whole, which a binding closes to its upper
-/// end, or to `Unknown` where that is `Any` and the ends are not one type, since only an opaque
-/// argument, held at exactly `Any`, contributes `Any`; `Unknown` where the call reads the type the
-/// argument carries.
-pub type Contribution<'graph> = Static<'graph, KType, Interval>;
+/// end, or to [`Carried`](Contribution::Carried) where that is `Any` and the ends are not one type,
+/// since only an opaque argument, held at exactly `Any`, contributes `Any`. The three cases that
+/// contribute nothing leave the call to read the type the argument carries.
+#[derive(Clone, Copy, Debug)]
+pub enum Contribution<'graph> {
+    /// The slot solves nothing: an unquantified slot, a label, an instance argument, or a slot no
+    /// candidate solves.
+    Unsolving,
+    /// The load reads nothing of the argument's type: it names no lexical variable the load
+    /// locates.
+    Unread,
+    /// The argument contributes the type it carries: its upper end is `Any` and its ends are not
+    /// one type.
+    Carried,
+    /// The same type at every run.
+    Closed(KType),
+    /// Over rigid variables the run supplies, each read at its coordinate.
+    Rigid {
+        value: Interval,
+        variables: &'graph [Variable],
+    },
+}
+
+impl Contribution<'_> {
+    /// Whether the argument contributes a type the load knows to its slot's solve.
+    pub fn contributes(&self) -> bool {
+        matches!(self, Contribution::Closed(_) | Contribution::Rigid { .. })
+    }
+}
 
 /// What one variable of a selected candidate's group solves to at every run of its call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1145,6 +1171,12 @@ pub enum StaticInstance<'graph> {
 /// type that module carries and the type the read is wanted at, written over names, which the
 /// frame's binding closes and instances the member at
 /// ([`member_instance_closed`](super::application::member_instance_closed)).
+///
+/// Where it is the instance argument `argument` ([`Selectable::wanted`](super::Selectable)) of
+/// the keyworded use at `site`, whose candidates take it at different types, it is read
+/// [`OfUse`](Self::OfUse): as the candidate the selection's answer runs takes it, or as every
+/// candidate the answer keeps agrees on — a member, `member` its name and its module's carried
+/// type, wanted at that type; else a quantified function, solved at that instance.
 #[derive(Clone, Copy, Debug)]
 pub enum InstanceRead<'graph> {
     Solved(StaticInstance<'graph>),
@@ -1153,6 +1185,11 @@ pub enum InstanceRead<'graph> {
         name: ValueSymbol,
         carried: Parametric,
         wanted: MemberWanted,
+    },
+    OfUse {
+        site: Site,
+        argument: u16,
+        member: Option<(ValueSymbol, Parametric)>,
     },
 }
 
@@ -1163,11 +1200,6 @@ pub enum MemberWanted {
     Nothing,
     /// The type the text wants it at, written over names.
     At(Parametric),
-    /// It is the instance argument `argument`, among the member arguments, of the keyworded use
-    /// at `site`, whose candidates want it at different types: the type the candidate the
-    /// selection's answer runs wants it at, or the type every candidate the answer keeps agrees
-    /// on ([`Selectable::wanted`](super::site::Selectable::wanted)).
-    OfUse { site: Site, argument: u16 },
 }
 
 impl MemberWanted {
@@ -1226,15 +1258,23 @@ pub enum Elimination<'graph> {
 /// every pair's answer, by position in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Table<'graph> {
-    /// `beats[class * len + at]`: the positions the candidate at `at` strictly outranks at `class`.
-    beats: &'graph [u64],
-    builtins: u64,
+    /// `beats[class * len + at]`: the entries the one at `at` strictly outranks at `class`.
+    beats: &'graph [Members<Entry>],
+    builtins: Members<Entry>,
     len: u16,
 }
 
+/// A position in the list a [`Table`] ranks: a kept list's entries, a `MATCH`'s arms, the
+/// functions a call admits, or a header's covers. Minted only by a table or a set, so below
+/// [`Table::MOST`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Entry(u16);
+
+super::site::member!(Entry);
+
 impl<'graph> Table<'graph> {
-    /// The longest list a table ranks: one bit per candidate.
-    pub const MOST: usize = 64;
+    /// The longest list a table ranks: one bit per entry.
+    pub const MOST: usize = MOST_KEPT;
 
     /// The table of `len` candidates over `classes` classes, `outranks(class, a, b)` answering
     /// whether the candidate at `a` strictly outranks the one at `b` there, laid through `lay`;
@@ -1249,15 +1289,17 @@ impl<'graph> Table<'graph> {
         if len > Self::MOST {
             return None;
         }
+        let all = Members::<Entry>::below(len);
         let beats = lay.fill(classes * len, |at| {
             let class = u16::try_from(at / len).expect("a shape has fewer than 65536 slots");
             let a = at % len;
-            ((0..len).filter(|b| *b != a && outranks(class, a, *b)))
-                .fold(0, |mask, b| mask | 1 << b)
+            (all.iter())
+                .filter(|b| usize::from(b.index()) != a && outranks(class, a, b.index().into()))
+                .collect()
         });
-        let builtins = (0..len)
-            .filter(|at| builtin(*at))
-            .fold(0u64, |mask, at| mask | 1 << at);
+        let builtins = (all.iter())
+            .filter(|at| builtin(at.index().into()))
+            .collect();
         Some(Table {
             beats,
             builtins,
@@ -1331,33 +1373,47 @@ impl<'graph> Table<'graph> {
             })
     }
 
-    /// Which of those `admitted` names, by position, survive the class-by-class elimination: at
-    /// each class, a survivor another survivor strictly outranks there drops out.
-    pub fn survivors(&self, admitted: u64) -> u64 {
+    /// Every entry it ranks.
+    pub fn all(&self) -> Members<Entry> {
+        Members::below(usize::from(self.len))
+    }
+
+    /// The entry at `at` of the list it ranks.
+    pub fn entry(&self, at: usize) -> Entry {
+        assert!(
+            at < usize::from(self.len),
+            "an entry lies in the list a table ranks"
+        );
+        Entry(at as u16)
+    }
+
+    /// Which of those `admitted` survive the class-by-class elimination: at each class, a survivor
+    /// another survivor strictly outranks there drops out.
+    pub fn survivors(&self, admitted: Members<Entry>) -> Members<Entry> {
         let len = usize::from(self.len);
         let mut survivors = admitted;
         for class in self.beats.chunks(len.max(1)) {
-            if survivors.count_ones() <= 1 {
+            if survivors.len() <= 1 {
                 break;
             }
-            let beaten = (0..len)
-                .filter(|at| survivors & 1 << at != 0)
-                .fold(0u64, |mask, at| mask | class[at]);
-            survivors &= !beaten;
+            let beaten = (survivors.iter()).fold(Members::EMPTY, |beaten, at| {
+                beaten.union(class[usize::from(at.index())])
+            });
+            survivors = survivors.difference(beaten);
         }
         survivors
     }
 
-    /// The candidate a call runs among those `admitted` names, by position: the lone
-    /// [survivor](Self::survivors), else the first builtin among several in list order. `Err` with
-    /// the survivors' count where several survive and none is a builtin, or where none admitted.
-    pub fn decide(&self, admitted: u64) -> Result<usize, usize> {
+    /// The entry a call runs among those `admitted`: the lone [survivor](Self::survivors), else
+    /// the first builtin among several in list order. `Err` with the survivors' count where
+    /// several survive and none is a builtin, or where none admitted.
+    pub fn decide(&self, admitted: Members<Entry>) -> Result<Entry, usize> {
         let survivors = self.survivors(admitted);
-        match survivors.count_ones() {
-            1 => Ok(survivors.trailing_zeros() as usize),
-            count => match survivors & self.builtins {
-                0 => Err(count as usize),
-                builtins => Ok(builtins.trailing_zeros() as usize),
+        match survivors.single() {
+            Some(only) => Ok(only),
+            None => match survivors.intersection(self.builtins).iter().next() {
+                None => Err(survivors.len()),
+                Some(builtin) => Ok(builtin),
             },
         }
     }
@@ -1377,8 +1433,8 @@ impl<'graph> Table<'graph> {
 #[derive(Clone, Copy, Debug)]
 pub struct UseStatics<'graph> {
     pub narrowing: Narrowing<'graph>,
-    /// Per argument, the static type its solving slot is solved from — `Unknown` where the call
-    /// reads the carried type. Empty for a use every argument of which does.
+    /// Per argument, what its solving slot is solved from — one that contributes nothing where the
+    /// call reads the carried type. Empty for a use every argument of which does.
     pub contributions: &'graph [Contribution<'graph>],
     /// Where the text does not select one candidate, what an answer selects among, which the
     /// use's content tree is keyed on ([`Called`](super::Called)).
@@ -1406,9 +1462,9 @@ impl UseStatics<'_> {
 /// those that admit rank, and the arm the run takes without admitting where the load selected one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arms<'graph> {
-    pub kept: &'graph [(u16, Verdict)],
+    pub kept: &'graph [(MatchArm, Verdict)],
     pub ranking: Elimination<'graph>,
-    pub chosen: Option<u16>,
+    pub chosen: Option<MatchArm>,
 }
 
 /// How a call in its frame body's tail position routes its frame, as the walk fixed it: per

@@ -37,7 +37,7 @@ fn nodes(source: &str) -> Vec<String> {
                 };
                 let owns: Vec<String> = (node.owns().iter())
                     .filter_map(|question| folded.facts.question(*question).stored())
-                    .map(|stored| format!("{:?}", stored.rule))
+                    .map(|stored| format!("{:?}", stored.rule()))
                     .collect();
                 format!("{site}: {}", owns.join(" "))
             })
@@ -101,7 +101,7 @@ fn questions_reading(source: &str, rule: &str) -> Vec<Vec<String>> {
                 GraphQuestion::Site { question, asks } => Some((question, asks)),
                 GraphQuestion::Decides { .. } => None,
             })
-            .filter(|(question, _)| format!("{:?}", question.rule) == rule)
+            .filter(|(question, _)| format!("{:?}", question.rule()) == rule)
             .map(|(_, asks)| {
                 let mut names: Vec<String> = (asks.iter().flatten())
                     .flat_map(|ask| facts.ask(*ask).names.iter().map(|name| spelled(*name)))
@@ -225,7 +225,7 @@ fn answers_under_the_module(
             .copied()
             .filter(|question| {
                 (facts.question(*question).stored())
-                    .is_some_and(|stored| format!("{:?}", stored.rule) == rule)
+                    .is_some_and(|stored| format!("{:?}", stored.rule()) == rule)
             })
             .collect();
         assert!(!owned.is_empty(), "the node owns a question reading {rule}");
@@ -652,7 +652,7 @@ fn statement_owning(source: &str, rule: SiteRule) -> bindgraph::NodeId {
             .find(|node| {
                 (node.owns().iter())
                     .filter_map(|question| laid.facts.question(*question).stored())
-                    .any(|stored| stored.rule == rule)
+                    .any(|stored| stored.rule() == rule)
             })
             .and_then(|node| laid.graph.node_at(node.site()))
             .expect("a statement owns the rule")
@@ -1672,7 +1672,7 @@ fn laid_shape(source: &str) -> (Vec<String>, Vec<(String, usize)>, Vec<usize>, u
         let mut questions: Vec<_> = (graph.questions().iter().enumerate())
             .map(|(at, question)| {
                 let rule = match facts.questions[at] {
-                    GraphQuestion::Site { question, .. } => format!("{:?}", question.rule),
+                    GraphQuestion::Site { question, .. } => format!("{:?}", question.rule()),
                     GraphQuestion::Decides { .. } => "Decides".to_string(),
                 };
                 (rule, question.reads().len())

@@ -106,7 +106,7 @@ pub use keyed::{Keyed, KeyedEntry};
 pub use nominal::{Handed, Nominals, Schema, Showing, sealed_nominals};
 pub use question::{
     Answer, Levels, LevelsOver, Posed, Question, StoreBinds, answer, free_variables, is_module,
-    rebound, unsatisfiable,
+    rebound, restamp_arm, restamping, unsatisfiable,
 };
 pub(crate) use record_types::tree_types;
 pub use record_types::{CloseLaying, Closed, Closer, Laying, Named, rebuilt_closed};
@@ -125,7 +125,7 @@ pub use rigid::{
 pub use rule::Rule;
 #[cfg(test)]
 pub use rule::STORED_RUNS;
-pub use runs::{GuardKind, Run, first_ranked, guard_outranks, never_runs, solve_read, winner};
+pub use runs::{GuardKind, Run, first_ranked, guard_outranks, solve_read, winner};
 pub use shape::{
     Arm, BodyShape, BuiltinIndex, Candidate, CandidateList, CaptureChain, CaptureSlot,
     CaptureSource, CaptureSpec, Component, ComponentIndex, Coordinate, Guard, HeadReadSlot, Lands,
@@ -139,9 +139,12 @@ pub use shape::{
 pub use shapes::{BindSite, CallSite, Code, LexicalLevel, Origin, Shapes};
 pub use signed::{Signed, Signing, sealed_signature};
 pub use site::{
-    ArmChoice, ArmsLayout, AskedBy, Asks, EncloserWords, GuardAsks, Handles, InstanceCheck,
-    KeepAsks, Lack, Need, Passes, Passing, Payload, PointAsk, Rebinds, Routing, Selectable,
-    Selecting, Selection, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule, decide,
+    ArmChoice, ArmsKept, ArmsLayout, ArmsRefusal, AskRole, Asked, AskedBy, AskedCounter, Asks,
+    Contributing, EncloserWords, GuardAsks, Handles, InstanceArms, InstanceCheck, KeepAsks, Lack,
+    ListPosition, MOST_KEPT, MatchArm, Member, Members, Minting, Need, Opaques, Passes, Passing,
+    Payload, PointAsk, Rebinds, Routing, RoutingAsks, ScanSite, Selectable, Selecting, Selection,
+    SelectionRefusal, SiteAnswer, SiteAnswers, SiteAsk, SiteLayout, SiteQuestion, SiteRule,
+    WantedAt, decide,
 };
 pub use tree::{
     ArmClause, ArmGuard, ArmNode, Bare, Binder, BinderAt, BornAt, Built, Called, Callee,
@@ -150,9 +153,9 @@ pub use tree::{
 };
 pub use typed::{
     Arms, AsWritten, BodyClass, Caching, Callable, CandidateRoute, Contribution, Elaboration,
-    ElaborationDisplay, Elimination, ErasingBinder, FunctionGroupMap, HandedTo, Handoff, Holding,
-    InstanceRead, Kept, MemberWanted, Narrowing, OpaqueUse, ParameterBinding, PathEntry, PathName,
-    Pick, Pins, Point, Points, Rebounds, Registered, Resolution, Resolved, Root, Route,
+    ElaborationDisplay, Elimination, Entry, ErasingBinder, FunctionGroupMap, HandedTo, Handoff,
+    Holding, InstanceRead, Kept, MemberWanted, Narrowing, OpaqueUse, ParameterBinding, PathEntry,
+    PathName, Pick, Pins, Point, Points, Rebounds, Registered, Resolution, Resolved, Root, Route,
     ShapeGroupMap, Shaped, Spelling, Static, StaticCallable, StaticInstance, StaticRegistered,
     StaticType, Table, Unresolved, Unwalked, UseStatics, Variable, ViewSlots, WIDEST, Width,
     written_or,
