@@ -211,11 +211,37 @@ A rule with a discrete door is laid whole as a **stored site question**
 function** from their answers to its outcome, a `SiteAnswer` that holds no
 type; and one **payload** per outcome, what the outcome writes, laid over
 names — a candidate's type and what its call passes, an arm's, a refusal's
-template. The walk runs the decision function with each ask answered
-rigidly, and an instance runs it with each ask answered under its binding, so
-the load and an instance cannot drift. A refusal keeps the types it was judged over the same way, and is
+template. Each rule has one **layout**, which places its arms and its asks;
+each ask is laid beside what it is asked for (an arrival, either half of an
+open end, a check, a rank) and the arm it refuses in, so no decision function
+reads a question's shape to learn it. The walk takes its outcome at a site from
+the decision function, each ask answered rigidly, as it lays the question, and
+an instance runs it with each ask answered under its binding, so the load and
+an instance cannot drift. A refusal keeps the types it was judged over the same way, and is
 worded by reading them, the binding written in. No statement is typed again
 under a binding: a question is the grain of work after the load.
+
+A stored kept set is a bit per candidate or arm, and a site answer holding one
+is `Copy` and borrows nothing, so a use keeps at most sixty-four candidates and
+a `MATCH` has at most sixty-four arms; past either, the load refuses in words
+that name the limit ([selection](../dispatch/README.md#selection)).
+
+**Rules no site lays.** Eight doors a binding could decide otherwise have no
+site rule, since each would ask through a module the run builds and waits on
+module substitution; the item that first lays one adds its rule from this
+list:
+
+- a `:|` view over a closed content tree, the tree the view records at its
+  site (`Records::view_tree`);
+- a part's type through its content tree (the walk's `part_tree`);
+- a `USING … SCOPE` header's picks (the walk's `picks`, recorded by
+  `record_picks`);
+- whether `(head arg)` is a read, and of which container;
+- whether a path's root is exact (the walk's `exact_root`);
+- whether a binder is a module binder (the walk's `is_module_binder`);
+- a value member read through a module the run builds: a carried type, a view
+  or a path (`signature_value`);
+- a signature meet's member, over the paths a module parameter's pins read.
 
 ### Unknowns
 
@@ -558,9 +584,10 @@ Each is a law in the dispatch suite's property tests, generated over programs
 and bindings; a fresh load of the program with the binding declared is the
 oracle.
 
-- **A stored question decides as the walk did.** At the load, each stored
-  question's decision function under each ask's rigid answer gives the
-  walk's outcome, its route included ([stored](../dispatch/tests/stored.rs)).
+- **The walk takes the stored question's decision.** Each laid ask's answer
+  at the load is its question's rigid answer, and what the walk takes at the
+  site, its route included, is the decision function's answer over them
+  ([stored](../dispatch/tests/stored.rs)).
 - **A stored question decides as a fresh load.** Under a binding, a stored
   question decides as the fresh load with the binding declared does at its
   site, and its taken arm's payload, applied, is what that load fixes there.

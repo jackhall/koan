@@ -424,8 +424,10 @@ never read as its bound; one some contribution reaches binds its least
 instance, so `:(FN :{x :Number} -> Any)` fixes `Elt` to `Number`. A
 quantified callee's other arguments solve its group first, a variable a class
 ranked before the slot's solves taken as the call solves it, and the slot is
-read through that solve. The candidates the text leaves a keyworded use must
-agree on each instance.
+read through that solve. The candidates a keyworded use keeps must agree on
+each instance once its overloads are picked: at the load where the text fixes
+which it keeps, and otherwise under each binding, which refuses where the
+overloads it keeps want the instance at different types.
 
 The instance is made where the solve that fixes it is decided
 ([where a solve is decided](binding-graph.md#where-a-solve-is-decided)):

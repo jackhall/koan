@@ -196,6 +196,20 @@ a member is unhandled from the run that meets it.
   checks `y :(Number | Str)` against `Ty`: at `Ty = Number` it holds on one
   member alone, so that binding is refused, at load where the load makes its
   instance and as a fault where a run computes the type.
+- *An instance wanted at a `FOR ALL` name — open.* Under
+  [one layout per site rule](../module-tracing/site-question-layouts.md),
+  this loads, and each binding decides whether an instance lies under `Elt`:
+
+  ```koan
+  EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(
+    (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))
+  )
+  ```
+
+  Read
+  through its bound `Any`, the return check is unsettled, so this item's rule
+  would refuse `GIVE` at its declaration; or the instance stays each binding's,
+  as a selection is.
 - *Selection — decided.* Left to each binding. A load-time coverage check is
   [unplanned work](README.md#unplanned-work).
 - *A requirement no bound states — decided.* Refused. `FRESH` loads under

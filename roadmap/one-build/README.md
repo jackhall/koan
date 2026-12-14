@@ -101,7 +101,10 @@ as surprises, not scheduled.
   of 64 or more names, and a quantified function type or expression shape with
   64 or more parameters or slots, since a stored solve
   (`Rule::Solved`) names its slots and its pinned variables by a bit each
-  ([`TooWide`](../../src/elaborate/README.md#refusals)).
+  ([`TooWide`](../../src/elaborate/README.md#refusals)). It likewise refuses a
+  use keeping more than 64 candidates and a `MATCH` of more than 64 arms,
+  since a stored question keeps a bit per kept candidate or arm
+  ([stored questions](../../src/build/README.md#stored-questions)).
   The limit is the representation's, not the language's. Over
   [the binding graph](../../design/binding-graph.md#instances) the load lays
   each stored question once, so the positions could rest beside its operands

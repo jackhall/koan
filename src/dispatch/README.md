@@ -275,7 +275,10 @@ again. A variable's point is an argument's carried type only where that
 argument's slot solves it alone: the variable is the slot's whole type, and no
 other slot of its class or an earlier one names it, since admission solves a
 variable jointly at the first class naming it. A use none of whose candidates
-ranks first refuses the load as an ambiguity. Any other call admits its *maybe* candidates, takes each *always*
+ranks first refuses the load as an ambiguity. A use keeps at most sixty-four
+candidates, and its selection asks at most 65,535 questions, since its
+[stored question](../build/README.md#stored-questions) keeps a bit per kept
+candidate: past either, the use refuses the load in words that name the limit. Any other call admits its *maybe* candidates, takes each *always*
 one as admitted, its points read as a selected one's are, ranks as above, and
 chooses what selection over the full list would: a law holds every subset of
 a recorded table to the lattice's own elimination. Several rigid candidates are ranked at
@@ -1639,11 +1642,13 @@ that all always admit with none ranking first. A `MATCH … WITH` guard over an
 [opaque](#erasing-types) scrutinee refuses the load, naming the read that made
 it opaque, since a guard would narrow what the program erased. Where every arm left always
 admits, the one they rank first is recorded as the arm the run takes; a lone
-*maybe* arm is not, since the scrutinee may miss it. Where every guard is
-closed, the ranking is laid as an elimination table, which holds up to
-`Table::MOST` arms; past it, the load and the run rank the guards themselves
-([`first_ranked`](select.rs)). A guard over a `FOR ALL` name ranks at the run,
-since its relation to another guard need not hold under every binding. The unit
+*maybe* arm is not, since the scrutinee may miss it. A `MATCH` has at most
+sixty-four arms, its `_` among them, since its stored question keeps a bit per
+arm: one with more refuses the load in words that name the limit. Where every
+guard is closed, the ranking is laid as an elimination table. A guard over a
+`FOR ALL` name ranks at the run, off the guards themselves
+([`first_ranked`](select.rs)), since its relation to another guard need not
+hold under every binding. The unit
 record's entry, [`Arms`](../scope/typed.rs), is keyed by the `MATCH`'s site.
 
 **A `MATCH`'s static type** spans its kept arms': the chosen arm's where the
@@ -2081,9 +2086,9 @@ that name declared;
 a name its paths, views, content trees and headers are written over, each set
 beside what a fresh load with the binding declared reads;
 [stored](tests/stored.rs) — the stored-question laws, over the
-[generated](tests/generate.rs) programs and bindings: a stored question
-decides as the walk did at the load, as a fresh load with its binding declared
-does under it, and its asks only narrow as more of the binding is written in,
+[generated](tests/generate.rs) programs and bindings: each laid ask's
+answer at the load is its question's rigid answer, a stored question decides
+as a fresh load with its binding declared does under it, and its asks only narrow as more of the binding is written in,
 save that a verdict on an ask reading a name bound to a type no value
 carries, nor is held at, may go from *always* to *never*, since no call over
 such a value ever runs;
