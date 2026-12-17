@@ -64,10 +64,11 @@ use bindgraph::{
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect};
 use crate::scope::Summary;
 use crate::scope::{
-    Address, Answer, Asks, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf, LexicalLevel,
-    LoadFacts, NameAddress, NodeCapture, Passes, Passing, PathEntry, Payload, PointAsk, Question,
-    Resolution, Rule, Run, Segment, Selectable, Selecting, ShapeKind, Shapes, Site, SiteAnswer,
-    SiteQuestion, SiteRule, Slot, Tree, UnitIndex, Unknown, Within, decide, free_variables,
+    Address, Answer, Asks, Binder, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf,
+    LexicalLevel, LoadFacts, NameAddress, Passes, Passing, PathEntry, Payload, PointAsk, Question,
+    Reach, Resolution, Rule, Run, Segment, Selectable, Selecting, ShapeKind, Shapes, Site,
+    SiteAnswer, SiteQuestion, SiteRule, Slot, Tree, UnitIndex, Unknown, Visit, decide,
+    free_variables, tree_own_types,
 };
 use crate::source::SourceRef;
 use crate::type_lattice::{
@@ -77,7 +78,7 @@ use crate::values::{Chain, ContentDigest};
 
 /// Where a name stands in the types written over it: a site name's lexical level, or a derived
 /// name by its term's id.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum NameVariable {
     Level(usize),
     Derived(DerivedId),
@@ -102,7 +103,7 @@ pub type SiteKey = (Segment, crate::scope::Site, SiteRule);
 pub struct TermId(u32);
 
 /// A `NameQuestion`: one ask of a stored site question, by its index among the fold's.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AskId(u32);
 
 /// Which of the names an unknown binds a name of the graph is: a type name, or one of a module
@@ -917,6 +918,7 @@ pub fn folded<'g>(
         names: BumpVec::new_in(scratch),
         named: bump_table(scratch),
         answered: bump_table(scratch),
+        followed: bump_table(scratch),
         classes: bump_table(scratch),
         terms: BumpVec::new_in(scratch),
         asks: BumpVec::new_in(scratch),
@@ -939,7 +941,14 @@ pub fn folded<'g>(
         for ask in question.asks {
             ask.posed.question.each_type(&mut |ty| {
                 let (mut read, mut through) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
-                fold.reads(question.segment, ty, &mut read, Some(&mut through));
+                let mut walk = Walk::new(scratch);
+                fold.reads(
+                    question.segment,
+                    ty,
+                    &mut read,
+                    Some(&mut through),
+                    &mut walk,
+                );
             });
         }
     }
@@ -1054,16 +1063,47 @@ struct Fold<'f, 'g, 'x, 'tier, 'pair, 'reg, 'door, L> {
     /// Each name by its unknown and which name there it is.
     named: BumpBackedMap<'x, (Unknown, NameKind), NameId>,
     /// What each decided derived name is to the graph, by the segment reading it — whose levels
-    /// its types are written in — and its id.
-    answered: BumpBackedMap<'x, (Segment, DerivedId), Answered>,
+    /// its types are written in — and its id; `None` where its question reads a name no binding
+    /// writes in.
+    answered: BumpBackedMap<'x, (Segment, DerivedId), Option<Answered>>,
     /// One path of each path class beside its resolution: what the class reads.
     classes: BumpBackedMap<'x, PathClass, (PathEntry<'g>, Resolution<'g>)>,
+    /// What each term or class a read followed reads in full, by its visit and whether the read
+    /// gathers `through` ([`Fold::followed`]): what a term or a class reads is the same wherever a
+    /// read meets it, so a load follows each once.
+    followed: BumpBackedMap<'x, (Visit, bool), FollowedReads<'x>>,
     terms: BumpVec<'x, GraphTerm<'g>>,
     asks: BumpVec<'x, GraphAsk<'g>>,
     questions: BumpVec<'x, GraphQuestion<'g>>,
     sites: BumpVec<'x, (SiteKey, QuestionId)>,
     calls: BumpVec<'x, LaidCall>,
     left: usize,
+}
+
+/// What a term or a class reads in full: the names a read gathers into its `into` and its
+/// `through`, in walk order; `None` where it reads a name no binding writes in.
+type FollowedReads<'x> = Option<(&'x [(NameId, NameVariable)], &'x [NameId])>;
+
+#[cfg(test)]
+thread_local! {
+    /// `test`-only: how many terms and classes the lay's reads have followed.
+    pub static FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One read's walk: the terms and classes it is inside, outermost first, and the depth from which
+/// a cycle cut the visits on it, `usize::MAX` where none is cut.
+struct Walk<'x> {
+    stack: BumpVec<'x, Visit>,
+    cut: usize,
+}
+
+impl<'x> Walk<'x> {
+    fn new(scratch: BumpAllocator<'x>) -> Self {
+        Walk {
+            stack: BumpVec::new_in(scratch),
+            cut: usize::MAX,
+        }
+    }
 }
 
 /// A call laid, by its edge's id: its callee and where it is written.
@@ -1126,21 +1166,15 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         let shape = self.shapes.shape_at(segment);
         // Each inline body the unit runs, by its site, beside whether it is laid yet.
         let mut inline = BumpVec::new_in(self.scratch);
-        for statement in 0..shape.body().len() {
-            if shape.unit_of_statement(statement) != unit {
-                continue;
-            }
-            for (site, nested) in shape.nested_in(statement) {
+        for statement in shape.holds(unit).statements {
+            for (site, nested) in shape.nested_in(*statement as usize) {
                 if let ShapeKind::Block | ShapeKind::Module = nested.kind() {
                     inline.push((*site, nested.segment(), false));
                 }
             }
         }
         let mut parts = BumpVec::new_in(self.scratch);
-        parts.extend(
-            (self.load.held_sites(shape).iter().copied())
-                .filter(|site| shape.unit_of_site(*site) == unit),
-        );
+        parts.extend(self.load.held_by(shape, unit).map(|(_, site)| site));
         // Sites number an outer part before the parts inside it: each part closes once the next
         // lies outside it.
         let mut open = BumpVec::<Site>::new_in(self.scratch);
@@ -1369,13 +1403,15 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     /// name by its level, a module binder's carried name, and through any other derived name the
     /// names its term reads. A path class's variable stands for no name: where `through` gathers
     /// them, the names its recipe reads ([`class_reads`](Self::class_reads)). `false` where it reads
-    /// a name no binding writes in.
+    /// a name no binding writes in. Each term or class is followed through the load's memo
+    /// ([`followed`](Self::followed)).
     fn reads(
         &mut self,
         segment: Segment,
         ty: DeclaredType<Parametric>,
         into: &mut BumpVec<'_, (NameId, NameVariable)>,
         mut through: Option<&mut BumpVec<'_, NameId>>,
+        walk: &mut Walk<'_>,
     ) -> bool {
         let push = |into: &mut BumpVec<'_, (NameId, NameVariable)>, read| {
             if !into.contains(&read) {
@@ -1417,10 +1453,27 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                         },
                         _ => {}
                     }
-                    let mut read = true;
-                    name.term.each_type(&mut |operand| {
-                        read = read && self.reads(segment, operand, into, through.as_deref_mut());
-                    });
+                    let visit = Visit::Derived(segment, term);
+                    let read = self.followed(
+                        visit,
+                        into,
+                        through.as_deref_mut(),
+                        walk,
+                        |fold, into, mut through, walk| {
+                            let mut read = true;
+                            name.term.each_type(&mut |operand| {
+                                read = read
+                                    && fold.reads(
+                                        segment,
+                                        operand,
+                                        into,
+                                        through.as_deref_mut(),
+                                        walk,
+                                    );
+                            });
+                            read
+                        },
+                    );
                     if !read {
                         return false;
                     }
@@ -1429,13 +1482,91 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     let Some(through) = through.as_deref_mut() else {
                         return false;
                     };
-                    if !self.class_reads(segment, class, into, through) {
+                    let visit = Visit::Class(segment, class);
+                    let read = self.followed(
+                        visit,
+                        into,
+                        Some(through),
+                        walk,
+                        |fold, into, through, walk| {
+                            let through = through.expect("a class is read where `through` gathers");
+                            fold.class_reads(segment, class, into, through, walk)
+                        },
+                    );
+                    if !read {
                         return false;
                     }
                 }
                 Variable::Quantified { .. }
                 | Variable::Parameter { .. }
                 | Variable::Projection { .. } => {}
+            }
+        }
+        true
+    }
+
+    /// Follow `visit` within a read, merging what it reads in full into `into` and `through`: from
+    /// the load's memo where a read followed it already, else by `follow` over lists of its own,
+    /// recorded once its walk is whole. A visit already on the walk's stack is a cycle: it is
+    /// skipped, and each visit above it is cut, unrecorded, since what it read lacks the cycle's
+    /// part, which the visit on the stack gathers itself. `false` where it reads a name no binding
+    /// writes in, which is recorded whole or cut.
+    fn followed<'w>(
+        &mut self,
+        visit: Visit,
+        into: &mut BumpVec<'_, (NameId, NameVariable)>,
+        through: Option<&mut BumpVec<'_, NameId>>,
+        walk: &mut Walk<'w>,
+        follow: impl FnOnce(
+            &mut Self,
+            &mut BumpVec<'x, (NameId, NameVariable)>,
+            Option<&mut BumpVec<'x, NameId>>,
+            &mut Walk<'w>,
+        ) -> bool,
+    ) -> bool {
+        let key = (visit, through.is_some());
+        let held = match self.followed.get(&key).copied() {
+            Some(held) => held,
+            None if let Some(at) = walk.stack.iter().position(|on| *on == visit) => {
+                walk.cut = walk.cut.min(at + 1);
+                return true;
+            }
+            None => {
+                #[cfg(test)]
+                FOLLOWED.with(|followed| followed.set(followed.get() + 1));
+                let depth = walk.stack.len();
+                walk.stack.push(visit);
+                let (mut own, mut own_through) =
+                    (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
+                let read = follow(
+                    self,
+                    &mut own,
+                    through.is_some().then_some(&mut own_through),
+                    walk,
+                );
+                walk.stack.pop();
+                let whole = depth < walk.cut;
+                if walk.cut > depth {
+                    walk.cut = usize::MAX;
+                }
+                let held: FollowedReads<'x> = read.then(|| (&*own.leak(), &*own_through.leak()));
+                if whole || held.is_none() {
+                    self.followed.insert(key, held);
+                }
+                held
+            }
+        };
+        let Some((own, own_through)) = held else {
+            return false;
+        };
+        for read in own {
+            if !into.contains(read) {
+                into.push(*read);
+            }
+        }
+        if let Some(through) = through {
+            for name in own_through {
+                push_name(through, *name);
             }
         }
         true
@@ -1454,128 +1585,67 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         class: PathClass,
         into: &mut BumpVec<'_, (NameId, NameVariable)>,
         through: &mut BumpVec<'_, NameId>,
+        walk: &mut Walk<'_>,
     ) -> bool {
         let Some(&(entry, resolution)) = self.classes.get(&class) else {
             return false;
         };
         if let Some(application) = entry.through
-            && !self.reads(segment, application.into(), into, Some(through))
+            && !self.reads(segment, application.into(), into, Some(through), walk)
         {
             return false;
         }
-        self.tree_reads(segment, resolution.tree, false, into, through)
+        self.tree_reads(segment, resolution.tree, into, through, walk)
     }
 
     /// Each name the content tree `tree`, read in `segment`, reads, gathered as
     /// [`class_reads`](Self::class_reads) gathers them: a bound binder's carried name, and its
-    /// content name too where the tree reads the binder's identity — anywhere but a bare leaf
-    /// (`within`); each name the types it holds are written over; and the names a call leaf's
-    /// selection and arguments read where every candidate [unfolds](Self::unfolds), so a binding
-    /// that selects one reads the result off its summary, else its holder's alone: the run binds
-    /// the holder whole at its seam, where the question is answered.
+    /// content name too where the tree reads the binder's identity — anywhere but a bare leaf; each
+    /// name the types it holds are written over; and the names a call leaf's selection and arguments
+    /// read where every candidate [unfolds](Self::unfolds), so a binding that selects one reads the
+    /// result off its summary, else its holder's alone: the run binds the holder whole at its seam,
+    /// where the question is answered.
     fn tree_reads(
         &mut self,
         segment: Segment,
         tree: Tree<'g>,
-        within: bool,
         into: &mut BumpVec<'_, (NameId, NameVariable)>,
         through: &mut BumpVec<'_, NameId>,
+        walk: &mut Walk<'_>,
     ) -> bool {
-        let ty = |fold: &mut Self, ty: Parametric, into: &mut BumpVec<'_, _>, through: &mut _| {
-            fold.reads(segment, ty.into(), into, Some(through))
-        };
-        match tree {
-            Tree::Digest(..) | Tree::Leaf(Leaf::Unnamed(_)) => true,
-            Tree::Body { captures, .. } => (captures.iter())
-                .all(|(_, capture)| self.tree_reads(segment, *capture, true, into, through)),
-            Tree::Knot { members, .. } => members.iter().all(|member| {
-                member
-                    .born
-                    .digested()
-                    .iter()
-                    .all(|point| ty(self, *point, into, through))
-                    && member.captures.iter().all(|(_, capture)| match capture {
-                        NodeCapture::Fellow(_) => true,
-                        NodeCapture::Tree(tree) => {
-                            self.tree_reads(segment, *tree, true, into, through)
-                        }
-                    })
-            }),
-            Tree::View {
-                application,
-                admitted,
-                source,
-                underlying,
-                ..
-            } => {
-                ty(self, application, into, through)
-                    && ty(self, admitted, into, through)
-                    && self.tree_reads(segment, *source, true, into, through)
-                    && self.tree_reads(segment, *underlying, true, into, through)
-            }
-            Tree::Retyped {
-                carried, source, ..
-            } => {
-                ty(self, carried, into, through)
-                    && self.tree_reads(segment, *source, true, into, through)
-            }
-            Tree::TypeValue { named, .. } => ty(self, named, into, through),
-            Tree::Building { built, .. } => built.parts().all(|part| {
-                part.own.is_none_or(|own| ty(self, own, into, through))
-                    && self.tree_reads(segment, part.tree, true, into, through)
-            }),
-            Tree::Arm { arm, .. } => {
-                (arm.arms.iter())
-                    .all(|guard| guard.admits.is_none_or(|by| ty(self, by, into, through)))
-                    && arm
-                        .clause
-                        .union()
-                        .is_none_or(|union| ty(self, union, into, through))
-                    && self.tree_reads(segment, arm.scrutinee, true, into, through)
-            }
-            Tree::Leaf(Leaf::Bound {
-                binder,
-                within: None,
-                ..
-            }) => {
-                let carried = self.site_name(binder.unknown(), NameKind::Carried, KType::ANY);
-                push_name(through, carried);
-                if within {
-                    let content = self.site_name(binder.unknown(), NameKind::Content, KType::ANY);
-                    push_name(through, content);
+        let bare = matches!(tree, Tree::Leaf(Leaf::Bound { within: None, .. }));
+        !tree.reach(|tree| {
+            let mut at = segment;
+            match *tree {
+                // A module a frame binds, whose types are the frame's own.
+                Tree::Digest(..) => return Reach::Skip,
+                // A binder of another run is what that run's captures or call make it.
+                Tree::Leaf(Leaf::Bound {
+                    binder,
+                    within: None,
+                    ..
+                }) => {
+                    self.push_names(binder, !bare, through);
+                    return Reach::Skip;
                 }
-                true
-            }
-            // A binder of another run is what that run's captures or call make it.
-            Tree::Leaf(Leaf::Bound {
-                within: Some(run), ..
-            }) => match run {
-                Within::Body(captures) => (captures.iter())
-                    .all(|(_, capture)| self.tree_reads(segment, *capture, true, into, through)),
-                Within::Call(call) => {
-                    (call.arguments.iter()).all(|(_, argument)| {
-                        self.tree_reads(segment, *argument, true, into, through)
-                    }) && (call.solution.iter()).all(|(_, point)| ty(self, *point, into, through))
-                }
-            },
-            Tree::Leaf(Leaf::Call { call, holder, .. }) => {
-                if let Some(holder) = holder.filter(|_| !self.unfolds(call)) {
-                    for kind in [NameKind::Carried, NameKind::Content] {
-                        let name = self.site_name(holder.unknown(), kind, KType::ANY);
-                        push_name(through, name);
+                Tree::Leaf(Leaf::Call { call, holder, .. }) => {
+                    if let Some(holder) = holder.filter(|_| !self.unfolds(call)) {
+                        self.push_names(holder, true, through);
+                        return Reach::Skip;
                     }
-                    return true;
+                    at = call.at;
                 }
-                let mut read = true;
-                for ask in call.selection.asks {
-                    ask.each_type(&mut |asked| {
-                        read = read && self.reads(call.at, asked, into, Some(through));
-                    });
-                }
-                read && (call.arguments.iter())
-                    .all(|argument| self.tree_reads(segment, *argument, true, into, through))
+                _ => {}
             }
-        }
+            let mut read = true;
+            tree_own_types(tree, &mut |ty| {
+                read = read && self.reads(at, ty, into, Some(through), walk);
+            });
+            match read {
+                true => Reach::Enter,
+                false => Reach::Stop,
+            }
+        })
     }
 
     /// Whether every candidate of `call` some binding may run leaves the run no module to bind, so
@@ -1584,10 +1654,11 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     /// and a summary holding no call only an answer selects, which may be the callee's own.
     fn unfolds(&self, call: &Called<'_>) -> bool {
         let selection = call.selection;
+        let runs = selection.rigid_runs(self.types, self.scratch);
         selection.asked().all(|(at, candidate)| {
             let callee = call.callees[usize::from(candidate.position.0)];
             candidate.builtin
-                || selection.rigid_runs(self.types, self.scratch, at) == Some(Run::Never)
+                || runs.of(at) == Some(Run::Never)
                 || !callee.quantified
                     && callee.body.body().is_some_and(|body| {
                         self.load.closing(body).is_some_and(|(closing, _)| {
@@ -1625,9 +1696,9 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         &'g [(NameId, NameVariable)],
         BumpVec<'x, NameId>,
     )> {
-        let mut read = BumpVec::new_in(self.scratch);
+        let (mut read, mut walk) = (BumpVec::new_in(self.scratch), Walk::new(self.scratch));
         for ty in tys {
-            if !self.reads(segment, *ty, &mut read, None) {
+            if !self.reads(segment, *ty, &mut read, None, &mut walk) {
                 return None;
             }
         }
@@ -1750,30 +1821,36 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     /// Gather into `names` what [`passed_names`](Self::passed_names) gathers for `tree`: `false`
     /// where the walk does not follow it.
     fn passed_into(&mut self, tree: Tree<'g>, names: &mut BumpVec<'x, NameId>) -> bool {
-        let (binder, kinds) = match tree {
-            _ if tree.closed() => return true,
-            Tree::Retyped { source, .. } => return self.passed_into(*source, names),
-            Tree::Arm { arm, .. } => return self.passed_into(arm.scrutinee, names),
-            Tree::Building { built, .. } => {
-                return (built.parts()).all(|part| self.passed_into(part.tree, names));
-            }
-            Tree::Leaf(Leaf::Bound {
-                binder,
-                within: None,
-                ..
-            }) => (binder, &[NameKind::Carried, NameKind::Content][..]),
-            // An answer gives a holder its carried name alone.
-            Tree::Leaf(Leaf::Call {
-                holder: Some(holder),
-                ..
-            }) => (holder, &[NameKind::Carried][..]),
-            _ => return false,
-        };
-        for kind in kinds {
-            let name = self.site_name(binder.unknown(), *kind, KType::ANY);
+        !tree.reach(|tree| {
+            let (binder, content) = match *tree {
+                _ if tree.closed() => return Reach::Skip,
+                Tree::Retyped { .. } | Tree::Arm { .. } | Tree::Building { .. } => {
+                    return Reach::Enter;
+                }
+                Tree::Leaf(Leaf::Bound {
+                    binder,
+                    within: None,
+                    ..
+                }) => (binder, true),
+                // An answer gives a holder its carried name alone.
+                Tree::Leaf(Leaf::Call {
+                    holder: Some(holder),
+                    ..
+                }) => (holder, false),
+                _ => return Reach::Stop,
+            };
+            self.push_names(binder, content, names);
+            Reach::Skip
+        })
+    }
+
+    /// Gather into `names` the carried name of `binder`, and its content name where `content`.
+    fn push_names(&mut self, binder: Binder, content: bool, names: &mut BumpVec<'_, NameId>) {
+        let content = content.then_some(NameKind::Content);
+        for kind in std::iter::once(NameKind::Carried).chain(content) {
+            let name = self.site_name(binder.unknown(), kind, KType::ANY);
             push_name(names, name);
         }
-        true
     }
 
     /// Where the use `question` sits at is written: the node at its site.
@@ -1985,9 +2062,9 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     ) -> Option<Option<AskId>> {
         let (mut read, mut through) =
             (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
-        let mut mapped = true;
+        let (mut mapped, mut walk) = (true, Walk::new(self.scratch));
         question.each_type(&mut |ty| {
-            mapped = mapped && self.reads(segment, ty, &mut read, Some(&mut through));
+            mapped = mapped && self.reads(segment, ty, &mut read, Some(&mut through), &mut walk);
         });
         if !mapped {
             return None;
@@ -2040,13 +2117,13 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         arms: &'g [Parametric],
     ) -> Option<Answered> {
         if let Some(&held) = self.answered.get(&(segment, id)) {
-            return Some(held);
+            return held;
         }
         let mut reads = BumpVec::new_in(self.scratch);
         let mut contents = BumpVec::with_capacity_in(arms.len(), self.scratch);
         for arm in arms {
             let Some((content, read)) = self.type_term(segment, (*arm).into()) else {
-                self.answered.insert((segment, id), Answered::Through);
+                self.answered.insert((segment, id), Some(Answered::Through));
                 return Some(Answered::Through);
             };
             for name in read.iter() {
@@ -2055,7 +2132,10 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             contents.push(content);
         }
         let site = self.closing_site(segment);
-        let ask = self.posed(segment, site, question, &mut reads)?;
+        let Some(ask) = self.posed(segment, site, question, &mut reads) else {
+            self.answered.insert((segment, id), None);
+            return None;
+        };
         let answered = if reads.is_empty() {
             Answered::Constant
         } else {
@@ -2077,7 +2157,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             }
             Answered::Name(name)
         };
-        self.answered.insert((segment, id), answered);
+        self.answered.insert((segment, id), Some(answered));
         Some(answered)
     }
 }
@@ -2274,7 +2354,8 @@ fn takes_a_part(rule: Rule) -> bool {
 
 /// Whether `tree` holds the leaf of a call only an answer selects among.
 fn holds_call(tree: Tree<'_>) -> bool {
-    let mut held = matches!(tree, Tree::Leaf(Leaf::Call { .. }));
-    tree.subtrees(&mut |subtree| held = held || holds_call(*subtree));
-    held
+    tree.reach(|tree| match tree {
+        Tree::Leaf(Leaf::Call { .. }) => Reach::Stop,
+        _ => Reach::Enter,
+    })
 }

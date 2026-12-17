@@ -11,7 +11,10 @@
 //! The four laws — commutativity, associativity, idempotence and absorption — hold over every
 //! concrete type, and that is what fixes both operations.
 
-use bumpstorage::{BumpAllocator, BumpVec};
+#[cfg(any(test, feature = "counters"))]
+use std::cell::Cell;
+
+use bumpstorage::{BumpAllocator, BumpBackedMap, BumpVec, bump_table};
 
 use super::chain::TypeChain;
 use super::handle::Handle;
@@ -72,17 +75,77 @@ pub(super) fn meet_through_variables<'run>(
     a: Linked<'run>,
     b: Linked<'run>,
 ) -> Linked<'run> {
-    lockstep(types, scratch, a, b, Variance::Co, &mut Meet)
+    let mut pairs = Met {
+        scratch,
+        entered: 0,
+        table: None,
+    };
+    met(types, scratch, a, b, &mut pairs)
+}
+
+/// How many pairs one meet enters before it starts keeping what each met at: a small meet keeps no
+/// table.
+const ARM: usize = 32;
+
+/// What one [`meet_through_variables`] call has met each pair at, once it has entered [`ARM`]
+/// pairs. Types are DAGs, so two records whose fields share a node meet that node's pair once
+/// rather than once per path to it.
+struct Met<'s, 'run> {
+    scratch: BumpAllocator<'s>,
+    entered: usize,
+    table: Option<BumpBackedMap<'s, (Handle, Handle), Linked<'run>>>,
+}
+
+/// The meet of `a` and `b` at a covariant position, through what this meet has kept.
+fn met<'s, 'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    a: Linked<'run>,
+    b: Linked<'run>,
+    pairs: &mut Met<'s, 'run>,
+) -> Linked<'run> {
+    let key = (a.handle(), b.handle());
+    if let Some(&kept) = pairs.table.as_ref().and_then(|table| table.get(&key)) {
+        return kept;
+    }
+    #[cfg(any(test, feature = "counters"))]
+    MET.with(|count| count.set(count.get() + 1));
+    let out = lockstep(
+        types,
+        scratch,
+        a,
+        b,
+        Variance::Co,
+        &mut Meet { root: true, pairs },
+    );
+    pairs.entered += 1;
+    if pairs.table.is_none() && pairs.entered >= ARM {
+        pairs.table = Some(bump_table(pairs.scratch));
+    }
+    if let Some(table) = &mut pairs.table {
+        table.insert(key, out);
+    }
+    out
+}
+
+#[cfg(any(test, feature = "counters"))]
+thread_local! {
+    /// How many pairs every meet has met afresh, not from what it kept.
+    pub static MET: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The rebuilding [`Lockstep`] instance. Every pair it reaches structurally is at
 /// [`Variance::Co`]: a contravariant position under a meet is a join, which [`enter`] answers
-/// outright rather than descending into.
+/// outright rather than descending into. `root` routes every pair below the first back through
+/// [`met`], as the order routes its pairs through its verdict cache, so each is kept.
 ///
 /// [`enter`]: Lockstep::enter
-struct Meet;
+struct Meet<'p, 's, 'run> {
+    root: bool,
+    pairs: &'p mut Met<'s, 'run>,
+}
 
-impl<'run> Lockstep<'run> for Meet {
+impl<'run> Lockstep<'run> for Meet<'_, '_, 'run> {
     type Out = Linked<'run>;
 
     fn enter(
@@ -96,6 +159,10 @@ impl<'run> Lockstep<'run> for Meet {
         if v == Variance::Contra {
             return Some(join(types, scratch, a, b));
         }
+        if !self.root {
+            return Some(met(types, scratch, a, b, self.pairs));
+        }
+        self.root = false;
         if a == b {
             return Some(a);
         }
@@ -113,22 +180,22 @@ impl<'run> Lockstep<'run> for Meet {
         if !matches!(na, TypeNode::Union { .. }) && !matches!(nb, TypeNode::Union { .. }) {
             return None;
         }
-        let mut met = BumpVec::new_in(scratch);
+        let mut members_met = BumpVec::new_in(scratch);
         if let TypeNode::Union { members } = na {
-            met.extend(
+            members_met.extend(
                 members
                     .iter()
-                    .map(|x| meet_through_variables(types, scratch, x, b)),
+                    .map(|x| met(types, scratch, x, b, self.pairs)),
             );
         }
         if let TypeNode::Union { members } = nb {
-            met.extend(
+            members_met.extend(
                 members
                     .iter()
-                    .map(|y| meet_through_variables(types, scratch, a, y)),
+                    .map(|y| met(types, scratch, a, y, self.pairs)),
             );
         }
-        Some(types.union_of(scratch, &met))
+        Some(types.union_of(scratch, &members_met))
     }
 
     fn leaf(

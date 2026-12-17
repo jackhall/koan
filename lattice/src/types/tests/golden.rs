@@ -12,7 +12,7 @@ use crate::types::digest::{ComponentMember, node_digest};
 use crate::types::handle::{DeclaredType, Handle, KType, Parametric, TypeHandle, builtin_types};
 use crate::types::kind::KKind;
 use crate::types::node::{
-    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, Step, TypeNode,
+    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, SpellingPiece, Step, TypeNode,
 };
 use crate::types::record::Record;
 use crate::types::render::display_name;
@@ -566,12 +566,16 @@ fn every_compound_variant_digests_as_pinned() {
                 .derived(
                     scratch,
                     DerivedId([3, 0]),
-                    elt,
+                    &[
+                        SpellingPiece::Text("("),
+                        SpellingPiece::Operand(number_or_str.into()),
+                        SpellingPiece::Text(" & Elt)"),
+                    ],
                     KType::NUMBER,
                     number_or_str,
                 )
                 .raw(),
-            0x032fe2283320fac2a71f60e1983387f5,
+            0x3654271e097f8c1885015abbee1543e6,
         ),
         (
             "Union",

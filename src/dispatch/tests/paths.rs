@@ -702,6 +702,86 @@ fn a_class_is_reachable_through_a_member_of_a_captured_module() {
     );
 }
 
+/// A member read through module bodies built over a parameter follows each derived name and path
+/// class its types read once, in the walk and in the lay: their terms share the names they read,
+/// so following each every time it is met grows the load's scratch exponentially in the chain.
+#[test]
+fn a_member_read_through_bodies_over_a_parameter_follows_each_name_once() {
+    let source = format!(
+        "{COUNTER}LET outer = (FN :{{m :Counter}} -> Str = #(\n  \
+         (MODULE outerbox OVER #[m] = (LET v = (m :| Counter)))\n  \
+         (LET x0 :(outerbox.v.Carrier) = outerbox.v.zero)\n  \
+         \"done\"))"
+    );
+    let before = crate::tests::allocated_bytes();
+    loaded(&source, |_| ());
+    let bytes = crate::tests::allocated_bytes() - before;
+    // About 2.6 MB; following each name every time it is met, either recursion asks for over 15.
+    assert!(bytes < 8 << 20, "the load asked the heap for {bytes} bytes");
+}
+
+/// `outer`, which builds `depth` module bodies over its parameter, each inside the last, reads a
+/// member through them all, and is called, so the load closes its body under the call's binding.
+fn called_through_bodies(depth: usize) -> String {
+    let mut nested = "(LET v = (m :| Counter))".to_string();
+    for level in (0..depth).rev() {
+        nested = format!("(MODULE b{level} OVER #[m] = {nested})");
+    }
+    let path: String = (0..depth).map(|level| format!("b{level}.")).collect();
+    format!(
+        "{COUNTER}LET outer = (FN :{{m :Counter}} -> Str = #(\n  {nested}\n  \
+         (LET x0 = {path}v.zero)\n  \"done\"))\nPRINT (outer {{m = ints}})"
+    )
+}
+
+/// How many path classes the load of `source` resolved afresh under some binding.
+fn classes_fresh(source: &str) -> usize {
+    use crate::dispatch::graph::CLASSES_FRESH;
+    CLASSES_FRESH.with(|count| count.set(0));
+    loaded(source, |_| ());
+    CLASSES_FRESH.with(std::cell::Cell::get)
+}
+
+/// A call into bodies built over a parameter works out each path class and each derived name once
+/// per closing under the call's binding: the closing re-enters itself through every class a tree
+/// application reads and every name a term reads, so working each out every time it is met grows
+/// the load exponentially in the bodies' depth.
+#[test]
+fn a_call_site_through_bodies_over_a_parameter_resolves_each_class_once() {
+    super::assert_linear("classes resolved afresh", |n| {
+        classes_fresh(&called_through_bodies(n / 8))
+    });
+    let before = crate::tests::allocated_bytes();
+    loaded(&called_through_bodies(2), |_| ());
+    let bytes = crate::tests::allocated_bytes() - before;
+    // About 1.5 MB at two bodies deep; working each derived name out every time it is met asks for
+    // over 60.
+    assert!(
+        bytes < 16 << 20,
+        "the load asked the heap for {bytes} bytes"
+    );
+}
+
+/// A call over values whose types share a subtree reads the path class at its leaves once,
+/// however many times the shared type holds it: `r{level}` pairs two `r{level - 1}`.
+#[test]
+fn a_call_over_values_sharing_a_subtree_resolves_their_class_once() {
+    let shared = |levels: usize| {
+        let mut lines = String::from("  (LET r0 = m.zero)\n");
+        for level in 1..=levels {
+            let below = level - 1;
+            lines += &format!("  (LET r{level} = {{a = r{below}, b = r{below}}})\n");
+        }
+        format!(
+            "{COUNTER}LET f = (FN :{{m :Counter}} -> Str = #(\n{lines}  \"done\"))\n\
+             PRINT (f {{m = ints}})"
+        )
+    };
+    let two = classes_fresh(&shared(2));
+    assert_eq!(two, 1, "the call's closing resolves `m`'s class");
+    assert_eq!(classes_fresh(&shared(6)), two);
+}
+
 /// A class's variable reaches through a member chain however deep: `inner` reads `Carrier`
 /// through `outerbox.box.v`, two module bodies down.
 #[test]
@@ -721,6 +801,96 @@ fn a_class_is_reachable_through_a_nested_member_chain() {
     assert_eq!(
         z,
         "[(ONE OF (RETYPED TO Carrier), Never), (ONE OF Carrier, Never)]"
+    );
+}
+
+/// A path through a record's field, rooted at no module binder, is the module's type wherever it is
+/// written, and a use solving over it selects and runs as it does through a module's own path.
+#[test]
+fn a_path_through_a_records_field_types_a_use() {
+    let through = |statements: &[&str]| {
+        let statements = statements.join("\n  ");
+        run(&format!(
+            "{COUNTER}EXPR FOR ALL #[Elt] #(NAMED y :Elt) -> Str = #(\"other\")\n\
+             EXPR #(NAMED y :Number) -> Str = #(\"number\")\n\
+             EXPR FOR ALL #[Elt] #(LAST xs :(LIST OF Elt) AND y :Elt) -> Elt = #(y)\n\
+             LET h = (FN :{{m :Counter}} -> :{{a :Counter}} = #({{a = m}}))\n\
+             LET g = (FN :{{m :Counter}} -> Str = #(\n  \
+             (LET r = (h {{m = m}}))\n  {statements}))\n\
+             PRINT (g {{m = ints}})"
+        ))
+    };
+    let x = "(LET x :(r.a.Carrier) = r.a.zero)";
+    for statements in [
+        &[x, "(NAMED x)"][..],
+        &[x, "(NAMED (SAME x AND x))"],
+        &[x, "(NAMED (LAST [x x] AND x))"],
+        &[
+            "(LET Car = r.a.Carrier)",
+            "(LET y :Car = r.a.zero)",
+            "(NAMED y)",
+        ],
+        &[
+            "(LET xs :(LIST OF (r.a.Carrier)) = [r.a.zero])",
+            "(NAMED (LAST xs AND r.a.zero))",
+        ],
+        &[
+            "(LET n :(Counter WITH {Carrier = (r.a.Carrier)}) = r.a)",
+            "(NAMED n.zero)",
+        ],
+        &["(NAMED (r.a.zero :! (r.a.Carrier)))"],
+        &["(NAMED (MATCH r.a.zero WITH #{:(r.a.Carrier): it, _: \"none\"}))"],
+        &[
+            "(LET f = (FN :{x :(r.a.Carrier)} -> (r.a.Carrier) = #(x)))",
+            "(NAMED (f {x = r.a.zero}))",
+        ],
+        &[
+            "(LET f = (FN :{} -> Str = #(\n    (LET x :(r.a.Carrier) = r.a.zero)\n    (NAMED x))))",
+            "(f {})",
+        ],
+    ] {
+        assert_eq!(through(statements), "number", "{statements:?}");
+    }
+}
+
+/// A path through a record whose tree the load cannot reduce reads the module's type off the field
+/// of the type the record carries.
+#[test]
+fn a_path_steps_through_the_field_of_a_record_the_run_binds() {
+    assert_eq!(
+        run(&format!(
+            "{COUNTER}EXPR FOR ALL #[Elt] #(NAMED y :Elt) -> Str = #(\"other\")\n\
+             EXPR #(NAMED y :Number) -> Str = #(\"number\")\n\
+             LET g = (FN :{{m :Counter}} -> Str = #(\n  \
+             (LET r = (MATCH m.zero WITH #{{:Number: {{a = m}}, _: {{a = m}}}}))\n  \
+             (LET x :(r.a.Carrier) = r.a.zero)\n  \
+             (NAMED x)))\n\
+             PRINT (g {{m = ints}})"
+        )),
+        "number"
+    );
+}
+
+/// A frame binds the record a path is rooted at where a statement makes it, as it binds a module.
+#[test]
+fn a_record_a_path_is_rooted_at_is_bound_at_its_statement() {
+    assert_eq!(
+        run(&format!(
+            "{COUNTER}LET Leaf = :{{m :Counter}}\n\
+             LET Pair = :{{a :Leaf, b :Leaf}}\n\
+             LET Pairs = :{{a :Pair, b :Pair}}\n\
+             LET h = (FN :{{m :Counter}} -> Pairs = #(\n  \
+             (LET r0 = {{n = (1 + 1), m = m}})\n  \
+             (LET r1 = {{a = r0, b = r0}})\n  \
+             (LET r2 = {{a = r1, b = r1}})\n  \
+             (r2)))\n\
+             LET g = (FN :{{k :Counter}} -> Str = #(\n  \
+             (LET r = (h {{m = k}}))\n  \
+             (LET x = r.a.a.m.zero)\n  \
+             \"done\"))\n\
+             PRINT (g {{k = ints}})"
+        )),
+        "done"
     );
 }
 
@@ -904,4 +1074,77 @@ fn a_type_member_a_body_never_binds_refuses_the_load() {
         run("MODULE mx = (LET s = 1)\nLET x :(mx.Foo) = 1\nPRINT x"),
         "load: <test>:2:7: SIG (s: Number) has no member Foo"
     );
+}
+
+/// `outer` builds `depth` module bodies over each of its two parameters and reads a member through
+/// each chain, then pairs the two members in either order: its questions read `m`'s names, `k`'s,
+/// or both, first one and then the other.
+fn called_through_two_chains(depth: usize) -> String {
+    let chain = |over: &str, prefix: &str, leaf: &str| {
+        let mut nested = format!("(LET {leaf} = ({over} :| Counter))");
+        for level in (0..depth).rev() {
+            nested = format!("(MODULE {prefix}{level} OVER #[{over}] = {nested})");
+        }
+        let path: String = (0..depth)
+            .map(|level| format!("{prefix}{level}."))
+            .collect();
+        (nested, path)
+    };
+    let ((over_m, through_m), (over_k, through_k)) = (chain("m", "b", "v"), chain("k", "c", "w"));
+    format!(
+        "{COUNTER}LET outer = (FN :{{m :Counter, k :Counter}} -> Str = #(\n  {over_m}\n  {over_k}\n  \
+         (LET x0 = {through_m}v.zero)\n  (LET y0 = {through_k}w.zero)\n  \
+         (LET z0 = (SAME x0 AND y0))\n  (LET z1 = (SAME y0 AND x0))\n  \"done\"))\n\
+         PRINT (outer {{m = ints, k = ints}})"
+    )
+}
+
+/// How many derived names the load of `source` worked out afresh under some binding, beside how
+/// many bindings its domain's asks were asked under.
+fn derived_fresh(source: &str) -> (usize, usize) {
+    use crate::dispatch::graph::{BINDINGS_LAID, DERIVED_FRESH};
+    DERIVED_FRESH.with(|count| count.set(0));
+    BINDINGS_LAID.with(|count| count.set(0));
+    loaded(source, |_| ());
+    let read = |count: &'static std::thread::LocalKey<std::cell::Cell<usize>>| {
+        count.with(std::cell::Cell::get)
+    };
+    (read(&DERIVED_FRESH), read(&BINDINGS_LAID))
+}
+
+/// Every question a call into bodies built over a parameter asks is asked under the call's binding
+/// of `m`, and an outer body's types hold every inner body's derived names, so working them out
+/// once per question grows the load quadratically in the bodies' depth: the questions share them.
+#[test]
+fn a_call_site_through_bodies_over_a_parameter_works_out_each_derived_name_once() {
+    super::assert_linear("derived names worked out afresh", |n| {
+        derived_fresh(&called_through_bodies(n / 8)).0
+    });
+    let [at12, at24, at48] = [12, 24, 48].map(|depth| {
+        let source = called_through_bodies(depth);
+        let before = crate::tests::allocated_bytes();
+        loaded(&source, |_| ());
+        crate::tests::allocated_bytes() - before
+    });
+    // The scratch grows by chunks that double, so the bytes are read at doubling depths: a linear
+    // load's second doubling adds about twice its first (6 MB, then 11, 22 at 12, 24, 48 deep), a
+    // quadratic one's four times.
+    assert!(
+        at48 - at24 <= 3 * (at24 - at12),
+        "the load's bytes grow faster than linearly: {at12} at 12, {at24} at 24, {at48} at 48"
+    );
+}
+
+/// Questions over two parameters read `m`'s names, `k`'s, or both in either order, so they are
+/// asked under several bindings: each still works out each derived name once.
+#[test]
+fn a_call_site_through_bodies_over_two_parameters_works_out_each_derived_name_once_per_binding() {
+    let (_, bindings) = derived_fresh(&called_through_two_chains(1));
+    assert!(
+        bindings > 2,
+        "the questions are asked under {bindings} bindings"
+    );
+    super::assert_linear("derived names worked out afresh", |n| {
+        derived_fresh(&called_through_two_chains(n / 8)).0
+    });
 }

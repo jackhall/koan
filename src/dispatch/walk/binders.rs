@@ -246,10 +246,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// every reader gathers the binder's static type, which the settling unit fixed.
     pub(super) fn giver(&self, unknown: Unknown) -> Option<Giver<'o>> {
         let level = self.level_of(unknown.segment)?;
-        (self.chain[level].givers.iter())
-            .rev()
-            .find(|(address, _, _)| *address == unknown.at)
-            .map(|(_, giver, _)| *giver)
+        (self.chain[level].givers.get(&unknown.at)).map(|(giver, _)| *giver)
     }
 
     /// Whether `typed`, the static type of the module binder `unknown`, is one point written over

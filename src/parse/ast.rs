@@ -829,7 +829,7 @@ impl<'a> KExpression<'a> {
     /// Visit each part this node owns: its own and, depth first, those of the syntax nested in
     /// them, a quote's only where a builtin reads it as written — the parts whose marks and
     /// splices a quote of this node holds at its root.
-    pub fn each_owned(&self, visit: &mut impl FnMut(&ExpressionPart<'a>)) {
+    pub fn each_owned(&self, visit: &mut impl FnMut(&'a ExpressionPart<'a>)) {
         let slots = self.written_slots();
         for (index, part) in self.parts.iter().enumerate() {
             owned_part(&part.value, slots.at(index), visit);
@@ -1105,9 +1105,9 @@ impl<'a> std::fmt::Debug for KExpression<'a> {
 
 /// [`KExpression::each_owned`] for `part`; `written` where a builtin reads it as written.
 fn owned_part<'a>(
-    part: &ExpressionPart<'a>,
+    part: &'a ExpressionPart<'a>,
     written: bool,
-    visit: &mut impl FnMut(&ExpressionPart<'a>),
+    visit: &mut impl FnMut(&'a ExpressionPart<'a>),
 ) {
     visit(part);
     match part {

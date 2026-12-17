@@ -11,8 +11,7 @@
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
-    AsWritten, BodyShape, Guard, ShapeError, Static, StaticType, TypeExpression, each_part,
-    source_of,
+    AsWritten, BodyShape, Guard, ShapeError, Static, StaticType, TypeExpression, source_of,
 };
 use crate::symbols::Symbol;
 use crate::type_lattice::Parametric;
@@ -44,7 +43,7 @@ pub fn arms_under<'graph, 'o, 'x>(
                 at,
             });
         };
-        let node = clause_node(statement, expression.part);
+        let node = clause_node(shape, expression);
         let mut labels = BumpVec::new_in(scratch);
         let mut defaulted = false;
         for guard in arm_guards(shape, node) {
@@ -73,21 +72,18 @@ pub fn arms_under<'graph, 'o, 'x>(
     Ok(())
 }
 
-/// The `MATCH … UNDER` node within `statement` whose union clause is `clause`.
+/// The `MATCH … UNDER` node of `shape` whose union clause `expression` is.
 fn clause_node<'graph>(
-    statement: &'graph KExpression<'graph>,
-    clause: &ExpressionPart<'graph>,
+    shape: &BodyShape<'graph>,
+    expression: &TypeExpression<'graph>,
 ) -> &'graph KExpression<'graph> {
-    let holds = |node: &KExpression<'_>| matches!(node.parts, [_, _, _, written, _, _] if std::ptr::eq(&written.value, clause));
-    let mut found = holds(statement).then_some(statement);
-    each_part(statement, |part| {
-        if let ExpressionPart::Expression(node) = part
-            && holds(node)
-        {
-            found = Some(node);
-        }
-    });
-    found.expect("a union clause is written in its `MATCH … UNDER`")
+    let holds = |node: &&KExpression<'_>| {
+        matches!(node.parts, [_, _, _, written, _, _]
+            if std::ptr::eq(&written.value, expression.part))
+    };
+    (shape.own_nodes(expression.statement as usize))
+        .find(holds)
+        .expect("a union clause is written in a match")
 }
 
 /// The guard of each arm of the `MATCH` `node` of `shape`, in written order.

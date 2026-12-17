@@ -2,6 +2,34 @@
 
 A functional, graph-based language with a metaprogrammable expression syntax and an ML-like module system.
 
+## Vision
+
+Koan is meant to be a general-purpose language whose programs stay readable
+as they grow: expressive, reasonably fast, and built for abstraction that is
+useful and easy to read. Three aims shape it:
+
+- **Code that reads like plain English.** A definition is an expression shape,
+  fixed keywords around typed slots, so a call reads as a phrase:
+  `JOIN names BY ", "`.
+- **Metaprogramming that stays legible.** Code is a typed data structure, not
+  text, and the sigils say what runs when: `#` quotes, `$` resolves where the
+  quote is written, `\` where the code is run.
+- **Complexity that grows gently with the size of a codebase.** Values never
+  change, a function's type names its effects, and a module is a value with a
+  stated signature.
+
+Koan leaves out what other languages keep by habit: mutation, objects, an
+imperative style of statements and loops, and a stack and a heap the program
+must choose between. It borrows what earlier languages got right and tries to
+leave what held each back: Lisp's code as data, with types and without the
+parentheses; Haskell's typed effects, without asking a program to write its
+monads; Python's readability and its easy reach to foreign code; and Julia's
+reuse of one definition across types its author never saw.
+
+Its first homes are backend web services and command-line and system tools.
+Not all of this is built: the [roadmap](roadmap/README.md) lists what is
+still to come.
+
 ## Build
 
 Standard Cargo project, edition 2024.

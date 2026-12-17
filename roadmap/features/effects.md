@@ -38,6 +38,11 @@ building one content at every run.
   swaps the handler.
 - *Effect polymorphism — open.* Whether a higher-order function is polymorphic
   in its argument's row, so one `MAP` serves pure and effectful callers.
+- *How two actions are sequenced — open.* A body's statements sequence the
+  actions they build, in the order its units run
+  ([units](../../src/scope/README.md#units)), so no program writes `BIND`; or
+  a program chains actions through the `Monad` signature's members itself.
+  Recommended: the body's statements.
 
 ## Dependencies
 
@@ -46,4 +51,8 @@ building one content at every run.
 - [Families as parameters](families-as-parameters.md) — a `Monad` signature
   over a family.
 
-**Unblocks:** none — a leaf.
+**Unblocks:**
+
+- [Failure as an effect](failure-as-an-effect.md) — the row a failing
+  function names.
+- [Input and output](input-and-output.md) — each operation is an effect's.

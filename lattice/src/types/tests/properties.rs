@@ -3076,6 +3076,74 @@ proptest! {
 
 // --- 10. Rendering ---
 
+/// A generated type held one to four levels deep in a type that holds each level twice: a
+/// record's two fields, a union of a list and a dict over it, a list of a record pairing it with
+/// its list, or a dict to a record of it. What a labelled rendering labels.
+fn shared() -> BoxedStrategy<Handle> {
+    let world = world();
+    (one(), prop::collection::vec(0u8..4, 1..5))
+        .prop_map(move |(a, forms)| {
+            let (types, names) = (&world.types, &world.binders);
+            let mut at = a.raw();
+            for form in forms {
+                at = with_scratch(|scratch| match form {
+                    0 => types.record(scratch, &[(names[0], at), (names[1], at)]),
+                    1 => types.union_of(scratch, &[types.list(at), types.dict(at, at)]),
+                    2 => {
+                        let paired =
+                            types.record(scratch, &[(names[0], at), (names[1], types.list(at))]);
+                        types.list(paired)
+                    }
+                    _ => types.dict(at, types.record(scratch, &[(names[2], at)])),
+                });
+            }
+            at
+        })
+        .boxed()
+}
+
+/// `text` with the labels its legend defines written back in, each where it stands: after a
+/// slot's `:`, as a union's member, or bare.
+fn expanded(text: &str) -> String {
+    let Some((body, legend)) = text.split_once("\n  where ") else {
+        return text.to_string();
+    };
+    let definitions: Vec<&str> = legend
+        .split("\n        ")
+        .map(|line| {
+            line.split_once(" = ")
+                .expect("a legend line defines a label")
+                .1
+        })
+        .collect();
+    fn expand(text: &str, definitions: &[&str]) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('@') {
+            let (before, after) = rest.split_at(at);
+            let digits = after[1..].chars().take_while(char::is_ascii_digit).count();
+            let number: usize = after[1..=digits].parse().expect("a label's number");
+            let definition = expand(definitions[number - 1], definitions);
+            if before.ends_with(':') && definition.starts_with(':') {
+                out.push_str(&before[..before.len() - 1]);
+                out.push_str(&definition);
+            } else if (before.ends_with(":(") || before.ends_with("| "))
+                && definition.starts_with(":(")
+            {
+                out.push_str(before);
+                out.push_str(&definition[1..]);
+            } else {
+                out.push_str(before);
+                out.push_str(&definition);
+            }
+            rest = &after[1 + digits..];
+        }
+        out.push_str(rest);
+        out
+    }
+    expand(body, &definitions)
+}
+
 proptest! {
     #![proptest_config(binary())]
 
@@ -3086,6 +3154,19 @@ proptest! {
         let twice = crate::types::display_name(a, &world.types, &world.symbols).to_string();
         prop_assert!(!once.is_empty());
         prop_assert_eq!(once, twice);
+    }
+
+    /// A labelled rendering, each label written back in where it stands, is the whole rendering;
+    /// one with no label is the whole rendering as it is.
+    #[test]
+    fn a_labelled_rendering_expands_to_the_whole(a in shared()) {
+        let world = world();
+        let labelled = crate::types::display_name(wrap::<Parametric>(a), &world.types, &world.symbols)
+            .to_string();
+        let whole =
+            crate::types::display_name_whole(wrap::<Parametric>(a), &world.types, &world.symbols)
+                .to_string();
+        prop_assert_eq!(expanded(&labelled), whole);
     }
 
     #[test]

@@ -93,7 +93,7 @@ const WRAPS: &str = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
 /// What a frame binds a module binder to when its slot holds the top-level module `name`: the
 /// digest of the content `source`, the module `name` is declared over, beside its bare signature,
 /// retyped where `name` is a retype of it.
-fn framed<'d>(door: &Door<'d, '_>, name: &str, source: &str) -> Bound<'d> {
+pub(super) fn framed<'d>(door: &Door<'d, '_>, name: &str, source: &str) -> Bound<'d> {
     let Bound::Module { carried, tree } = door.module(name) else {
         unreachable!("a module binds a module")
     };

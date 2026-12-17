@@ -278,14 +278,19 @@ variable jointly at the first class naming it. A use none of whose candidates
 ranks first refuses the load as an ambiguity. A use keeps at most sixty-four
 candidates, and its selection asks at most 65,535 questions, since its
 [stored question](../build/README.md#stored-questions) keeps a bit per kept
-candidate: past either, the use refuses the load in words that name the limit. Any other call admits its *maybe* candidates, takes each *always*
-one as admitted, its points read as a selected one's are, ranks as above, and
-chooses what selection over the full list would: a law holds every subset of
-a recorded table to the lattice's own elimination. Several rigid candidates are ranked at
-the call: a relation between shapes over a lexical variable holds at every run,
-but its absence need not — `INNER y :Elt` strictly outranks `INNER y :Number`
-over a rigid `Elt` bounded by `Number`, and ties with it where `Elt` is
-`Number`.
+candidate: past either, the use refuses the load in words that name the limit.
+A call whose candidate a binding selects is typed by a decided name per
+candidate, and each name holds the selection: the types its candidates rank by,
+a pair's question built as it is read. A binding decides the selection once,
+for every candidate, and each of those names reads that decision; a `MATCH`'s
+arms are decided the same way. Any other call admits its *maybe* candidates,
+takes each *always* one as admitted, its points read as a selected one's are,
+ranks as above, and chooses what selection over the full list would: a law
+holds every subset of a recorded table to the lattice's own elimination.
+Several rigid candidates are ranked at the call: a relation between shapes over
+a lexical variable holds at every run, but its absence need not — `INNER y
+:Elt` strictly outranks `INNER y :Number` over a rigid `Elt` bounded by
+`Number`, and ties with it where `Elt` is `Number`.
 
 **A keyworded call binds by the registration.** The argument record binds each
 slot to the parameter the registration names for it — or packs every slot into
@@ -1191,7 +1196,7 @@ reads ([the store](../build/README.md#the-store)): a lexical variable's home,
 a type binder the type half left unknown, and a module binder whose content
 tree a fact reads — through a view, a path rooted at it or an unfold over it —
 each beside a read of the frontier of every unit or closing record the unit
-read, cut to its chain. Every rule that reads a variable through its ends — a verdict, a
+read, cut to its chain. A memoized read's hit gathers what its miss gathered. Every rule that reads a variable through its ends — a verdict, a
 *fits*, a solve, an end read, a piece read through a bound, two parametric
 types compared, a retype of the bare name — reads it through one of the
 walk's judgement doors, which marks the unknowns of what it judged open,
@@ -1422,9 +1427,8 @@ is read: on the chain, and through a body's tree once per that tree's
 captures. So a module binder read from many sites, by name or through the
 module around it, lays its body's captures once. A binder's tree is rebuilt
 per read only where something besides the text shaped it: a cycle cut on an
-outer binder, a fallback the walk's progress could still sharpen (a module
-body not yet walked, a closure not yet typed, a type not yet closed), or a
-leaf keyed on the read site.
+outer binder, or a fallback the walk's progress could still sharpen (a module
+body not yet walked, a closure not yet typed, a type not yet closed).
 A call **unfolds** where the load knows its callee: a keyworded use selected at
 one registration whose `FOR ALL` variables solve to closed points, or a call by
 name of an unquantified closure over a record literal. Its tree is the callee's
@@ -1505,9 +1509,11 @@ the walk, and the search stops at the first holder that witnesses the class. The
 class until it fixes another module binder's content tree, even one that holds
 no module.
 A use records a path variable at a path through such a binder, minted where
-the walk holds none, and a static type read across a callable or module
-boundary reads each path variable whose class is not reachable through its
-bounds, its upper end from above and its lower end from below.
+the walk holds none. A path through a record's field is rooted at the record,
+and a use reads it by the path the chain spells. A static type read across a
+callable or module boundary reads each path variable whose class is not
+reachable through its bounds, its upper end from above and its lower end from
+below.
 
 **Pins are stored.** A value the run retypes by its fit is typed at its
 application [pinned at its paths](#static-types), and a member read over an
@@ -1523,17 +1529,16 @@ view door's type half,
 registry: each carrier and the view's signature, `from*` over the underlying,
 each member's declared type under either side and the types of each nested
 module's view, at any depth ([`views`](walk/views.rs)). A view's members are
-its underlying's, so what a module carries is read off the underlying's tree:
-a `MODULE` body's exact signature, which the walk keeps by body; a closed
-retype's, the type the load computed for it, each member read through it at the
-type it declares; a module a frame binds, by the signature its frame recorded
-beside its digest; and a member an opaque view rebuilt, as the coercion
-walk rebuilds it, a list's or dict's cells of several signatures one by one.
-The walk keeps what each read yields — a view over a closed tree by its print, a
-value a view rebuilt by what it was rebuilt from — and a view over an open tree
-reads nothing, since its source or its fit is unknown and it binds nothing the
-load knows, so a chain of views, open or closed, reads each link once. A `:|`
-fits its source once: the walk keeps what each fit solves by the view's
+its underlying's, so what a module carries is read off the underlying's tree: a
+`MODULE` body's exact signature, which the walk keeps by body; a closed
+retype's, the type the load computed for it; and a module a frame binds, by the
+signature its frame recorded beside its digest. A list's or dict's cells of
+several signatures are read one by one. A view is built over a module that is no
+view itself, so the load never reads a member a view rebuilt. The walk keeps
+each member read of a closed body by the body's print, and a view over an open
+tree reads nothing, since its source or its fit is unknown and it binds nothing
+the load knows, so a chain of views, open or closed, reads each link once. A
+`:|` fits its source once: the walk keeps what each fit solves by the view's
 application and its source's print, beside the type the source carries, and
 builds each view's tree over its own source, so two sources of one content
 share a fit but not a tree. The one fit that keys the tree also gives what a

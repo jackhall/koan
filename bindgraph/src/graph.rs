@@ -164,12 +164,6 @@ impl<K: Kept> Ask<K> {
     }
 }
 
-impl<K: Kept> PartialEq for Ask<K> {
-    fn eq(&self, other: &Self) -> bool {
-        self.names == other.names && self.question == other.question
-    }
-}
-
 impl<K: Kept> fmt::Debug for Ask<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ask")

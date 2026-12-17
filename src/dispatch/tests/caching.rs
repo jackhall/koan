@@ -538,14 +538,9 @@ fn handoffs(program: &Program<'_>) -> usize {
     every_shape(program.shape(), &mut shapes);
     let mut handed = 0;
     for shape in shapes {
-        for statement in shape.body() {
-            let mut sites = vec![shape.site_of_node(statement)];
-            crate::scope::each_part(statement, |part| {
-                if let crate::parse::ExpressionPart::Expression(node) = part {
-                    sites.push(shape.site_of_node(node));
-                }
-            });
-            handed += (sites.into_iter())
+        for index in 0..shape.body().len() {
+            handed += (shape.own_nodes(index))
+                .map(|node| shape.site_of_node(node))
                 .filter(|site| !program.facts().handoffs(shape, *site).is_empty())
                 .count();
         }

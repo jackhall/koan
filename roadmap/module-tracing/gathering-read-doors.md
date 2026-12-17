@@ -15,8 +15,10 @@ read. The read and the gather are separate calls:
 - Some memo tables keep no unit and replay nothing on a hit: the views'
   `steps`, `rebuilds`, `modules` and `sides`
   ([`views.rs`](../../src/dispatch/walk/views.rs)), and `leaf_binders`. A
-  comment argues the views read closed trees alone. One table is gathered by
-  one of its two readers and not the other.
+  comment argues the views read closed trees alone. No program looks up
+  `rebuilds` or `modules`: a view is built over a module that is no view
+  itself, so the load never reads a member a view rebuilt. One table is
+  gathered by one of its two readers and not the other.
 - `selection_at` gathers the use's unit, not the unit stored beside the
   selection.
 - `follow` returns the capture a read crossed, and some callers drop it.
@@ -27,20 +29,24 @@ read. The read and the gather are separate calls:
   gather and return the fact. The reads that gather nothing are doors of
   their own, named for it.
 - Every fact the walk keeps, a body's signature among them, rests beside the
-  unit that fixed it.
+  unit that fixed it. A body's class and mint counts are load facts no
+  frontier tracks, and their tables are
+  [walk-state-owners](walk-state-owners.md)'.
 - A memo's hit gathers what its miss gathered. A law holds a unit typed with
   every memo cleared to the frontier it has with them warm.
-- A read that crosses a capture into code notes the capture.
+- A read that crosses a capture into code notes the capture as its giver
+  says ([which binders are names](../../design/binding-graph.md#which-binders-are-names)),
+  and a hole it reads.
 
 **Directions.**
 
-- *One memo type — open.* One type for the walk's memo tables, a miss
-  recording the units it gathered and a hit gathering each, as the reach memo
-  does now; or each table kept as written and brought to that rule.
-  Recommended: one type.
-- *A table said to read nothing a binding changes — open.* Replay as any
-  other, or check on each miss that it gathered nothing. Recommended: the
-  check, which turns the comment into a test.
+- *One memo type — decided.* One type for the walk's memo tables. A miss's
+  gathering is laid as a frontier of its own, beside the still-running units
+  it read, and a hit reads that frontier as one entry and gathers those
+  units. A hit poses none of the miss's questions again: they stay in the
+  miss's unit record.
+- *A table said to read nothing a binding changes — decided.* The check: a
+  test holds each such memo's miss to gathering nothing.
 
 ## Dependencies
 

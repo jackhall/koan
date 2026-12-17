@@ -350,7 +350,7 @@ pub(super) fn shape_specificity<'run>(
 /// value slot or a keyworded member may be a scheme.
 ///
 /// Symbols and handles rather than rendered text: rendering needs the symbol interner, which is the
-/// caller's, so [`render_fits_failure`](super::render::render_fits_failure) produces the fragment.
+/// caller's, so the caller words the failure.
 /// `Copy` and unboxed, so a negative verdict allocates nothing it does not name. A run it names is
 /// either an asked schema's own (`'run`) or staged in the caller's scratch (`'s`).
 #[derive(Clone, Copy, Debug)]
@@ -483,6 +483,9 @@ pub(super) fn fits_at_open<'run, 's>(
     let mut reached = BumpVec::new_in(scratch);
     for root in std::iter::once(offered).chain(fixed.iter().map(|(_, pin)| *pin)) {
         visit(scratch, root, &mut |at, node, _| {
+            if !at.contains_rigid() {
+                return Visit::Skip;
+            }
             if rigid(node) {
                 reached.push(at);
             }
@@ -491,6 +494,7 @@ pub(super) fn fits_at_open<'run, 's>(
     }
     let hidden = solution.iter().any(|(_, solved)| {
         visit(scratch, solved, &mut |at, node, _| match *node {
+            _ if !at.contains_rigid() => Visit::Skip,
             TypeNode::Lexical { level, .. } if stand_in(level) => Visit::Stop,
             _ if rigid(node) && !reached.contains(&at) => Visit::Stop,
             _ => Visit::Descend,
@@ -754,12 +758,17 @@ pub(super) fn parameter_occurs<'run>(
     let holds = |root: Linked<'run>| {
         visit(scratch, root, &mut |at, _, _| match at == parameter {
             true => Visit::Stop,
+            false if !at.contains_rigid() => Visit::Skip,
             false => Visit::Descend,
         })
     };
     let (mut co, mut contra, mut exact) = (false, false, false);
     let mut look = |root: Linked<'run>| {
         visit(scratch, root, &mut |at, node, context| {
+            // The parameter is a `Parameter` node, which no subtree free of variables holds.
+            if !at.contains_rigid() {
+                return Visit::Skip;
+            }
             if at == parameter {
                 match context.variance() {
                     Variance::Co => co = true,

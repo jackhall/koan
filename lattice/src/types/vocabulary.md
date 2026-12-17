@@ -110,9 +110,12 @@ subtree.
   renders it. A **derived name** (`Derived`) is a type a rule over lexical
   variables hands back that no other node spells
   ([derived names](../../../src/build/README.md#derived-names)): it is named
-  by a `DerivedId`, a digest of its term computed outside the lattice and held
-  as identity alone, carries a name that renders it, and has a lower end and
-  a bound, and every relation treats it as a lexical variable. No scheme
+  by a `DerivedId`, a digest of its term computed outside the lattice, and
+  carries the term's **spelling** as a template: pieces of text between its
+  operands, each operand a type handle that is no child of the node. The id,
+  the template (its text and its operands' digests) and the two ends are its
+  identity. It renders by its template, each operand as any type renders, and
+  has a lower end and a bound, and every relation treats it as a lexical variable. No scheme
   captures a lexical, a path or a derived variable and no solve binds one.
   The five share the rigid rule in
   *fits*, the substitution mechanism, and the role of the rigid side in a

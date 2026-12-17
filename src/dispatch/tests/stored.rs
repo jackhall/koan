@@ -28,7 +28,7 @@ use crate::scope::{
     Contribution, DerivedId, DerivedTerm, Fixed, InstanceRead, Laying, MatchArm, Members,
     NameAddress, Passing, Payload, Point, Question, Run, Segment, Selectable, Selection,
     ShapeError, SiteAnswer, SiteAsk, SiteQuestion, SiteRule, Slot, Spellings, StaticInstance,
-    decide, each_part, free_variables, part_of, rigid_answer,
+    decide, each_part, free_variables, rigid_answer,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -247,9 +247,9 @@ fn site_keys(
         let (mut uses, mut parts) = (vec![shape.site_of_node(statement)], Vec::new());
         each_part(statement, |part| {
             if let ExpressionPart::Expression(node) = part {
-                uses.push(shape.site_of_node(node));
+                uses.extend(shape.sites().find_node(node));
             }
-            parts.push(shape.site(part));
+            parts.extend(shape.sites().find(part));
         });
         for (at, site) in uses.into_iter().enumerate() {
             keys.insert(
@@ -263,12 +263,7 @@ fn site_keys(
                 .or_insert_with(|| format!("{path} #{written} part {at}"));
         }
     }
-    let within = |site| {
-        (skipped.iter()).any(|index| {
-            let statement = &shape.body()[*index];
-            shape.site_of_node(statement) == site || part_of(shape, statement, site).is_some()
-        })
-    };
+    let within = |site| skipped.contains(&shape.sites().statement_of(site));
     let nested = (shape.nested_shapes().iter()).filter(|(site, _)| !within(*site));
     for (index, (_, nested)) in nested.enumerate() {
         site_keys(nested, symbols, bound, &format!("{path}/{index}"), keys);
@@ -887,21 +882,45 @@ fn runs_drift(question: &SiteQuestion<'_>, decided: SiteAnswer) -> Vec<String> {
     let crate::scope::SiteLayout::Selection(layout) = question.layout else {
         return Vec::new();
     };
-    let asks: Vec<Question<'_>> = question.asks.iter().map(|ask| ask.posed.question).collect();
+    let asked = |index: u16| question.asks[usize::from(index)].posed.question;
     let candidates: Vec<Selectable<'_>> = (question.arms.iter())
         .filter_map(|arm| match arm {
             Payload::Candidate { candidate, .. } => Some(**candidate),
             _ => None,
         })
         .collect();
+    let count = candidates.len() as u16;
+    let plain = (0..layout.members).map(|member| layout.plain(member, count));
+    let asks: Vec<Question<'_>> = (0..layout.agrees).chain(plain).map(asked).collect();
+    let taken: Vec<Parametric> = (0..usize::from(layout.members + layout.schemes))
+        .flat_map(|argument| (candidates.iter()).map(move |each| each.wanted[argument].ty()))
+        .collect();
+    let ranked: Vec<crate::scope::Shaped<'_>> = (0..layout.ranked)
+        .filter(|_| layout.asks() > usize::from(layout.ranks))
+        .map(
+            |at| match asked(layout.outranks(0, at, u16::from(at == 0))) {
+                Question::Outranks { a, .. } => a,
+                other => panic!("a ranking ask pairs two shapes, not {other:?}"),
+            },
+        )
+        .collect();
     let selection = Selection {
         asks: &asks,
+        taken: &taken,
+        ranked: &ranked,
         layout,
         candidates: &candidates,
     };
     let mut drifted = Vec::new();
+    // A selection builds each ask its question lists.
+    for index in 0..question.asks.len() as u16 {
+        if selection.ask(index) != asked(index) {
+            drifted.push(format!("the selection builds another ask at {index}"));
+        }
+    }
+    let runs = selection.runs(&mut Rigid(question.asks));
     for (at, _) in selection.asked() {
-        let Some(run) = selection.runs(at, &mut Rigid(question.asks)) else {
+        let Some(run) = runs.of(at) else {
             continue;
         };
         let agrees = match decided {

@@ -768,18 +768,19 @@ without descending, whatever it holds.
 
 **Circular values compare as a bisimulation.** A data node compares as the
 plain value of its kind would, its links resolved through it, so a node and a
-plain value of the same kind and contents are equal. Two nodes compare under a
-set of pairs already entered, each member beside the type it is seen at, since
-one node reached at two seen types shows two surfaces: a pair is recorded before its
-cells are compared, and a pair met again while recorded counts as equal. That
-is the coinductive hypothesis — the greatest fixpoint, bisimilarity — and it is
-sound because every result is a conjunction: a hypothesis never turns an
-unequal pair equal, and every recorded pair is fully compared by the call that
-recorded it. So a one-node ring and a two-node ring with the same contents are
-equal. A node against a plain value records nothing, since the plain side is
-finite and bounds the descent. A seen type always lies above the memo and is
-built from the types the program declares, so a cycle returns to a pair already
-entered. Plain values and data nodes share one reading, the door's `Surface`, so
+plain value of the same kind and contents are equal. Containers and tagged
+values, nodes and plain values alike, compare under a set of pairs already
+entered, each side beside the type it is seen at, since one part reached at two
+seen types shows two surfaces: a pair is recorded before its cells are
+compared, and a pair met again counts as equal. That is the coinductive
+hypothesis — the greatest fixpoint, bisimilarity — and it is sound because
+every result is a conjunction: a hypothesis never turns an unequal pair equal,
+and every recorded pair is fully compared by the call that recorded it. So a
+one-node ring and a two-node ring with the same contents are equal. A plain
+value is finite, but one whose holders share their parts can have exponentially
+many paths; recording every pair makes a comparison take a step per pair of
+parts, not per path. A seen type always lies above the memo and is built from
+the types the program declares, so a cycle returns to a pair already entered. Plain values and data nodes share one reading, the door's `Surface`, so
 equality, rendering, the mark pass below and the deep copy are written once over
 both.
 

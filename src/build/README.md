@@ -158,7 +158,9 @@ of each open unit. A read of an unknown adds it to the innermost gathering,
 and a read of an
 ended unit record or closing adds one read of its frontier, cut to the
 reader's chain ([the cut](#frontiers-and-seams)); only an unknown declared on
-the reader's chain is gathered. A unit's **frontier** is its gathering when it
+the reader's chain is gathered. A read the walk memoizes keeps what its miss
+gathered beside its value, and each hit gathers that again, so what a unit
+waits on never turns on which unit read first. A unit's **frontier** is its gathering when it
 ends: its own unknowns, each beside its mark ([stored
 questions](#stored-questions)), sorted and deduplicated, a named mark dropped
 where the same unknown holds an open one, beside each frontier it read, once
@@ -323,7 +325,11 @@ joined, so it gives exactly the survivors' join.
 
 A derived name is named by its term's content, as a class is, so two sites
 retyping to `Elt` share one name and every walk that meets a term names it
-alike. The walk lays each name it meets once, in its base's layer. A binding
+alike. A derived name is shown by its term's spelling, `(Elt & Number)` or
+`(Boxed DECLARED OVER :{v :Elt})`, with each operand rendered as any type is,
+so a message writes a part its operands share once
+([rendering](../../lattice/src/types/README.md#writing-a-new-walk)). The walk lays each
+name it meets once, in its base's layer. A binding
 gives a derived name what the rule gives its term with the binding written
 in: a type where the binding closes the term, else the name of the term it
 leaves.
@@ -626,6 +632,9 @@ oracle.
   bindings, its names in any order, reads at every step of the chain as a
   fresh store making them under that step's binding at once: nothing a store
   filed before a step changes the step's answers.
+- **A memo changes no frontier.** A unit typed with every memo of the walk
+  cleared has the frontier it has with them warm, over the tutorial's
+  programs, the example programs and generated ones.
 - **No unit is typed after the load.** The load types each unit it reaches
   once, and a run types none of the program's: only a composition's own load
   types units, of its own shapes ([graphs](../dispatch/tests/graphs.rs)).

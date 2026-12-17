@@ -47,8 +47,8 @@ use crate::elaborate::judge::{self, Derives, Marks};
 use crate::elaborate::{
     applied_variant, arm_shapes, bare_family, variant_label, variant_named, variants,
 };
-use crate::memory::{BumpVec, Lays, collect, resident};
-use crate::parse::{ExpressionPart, KExpression};
+use crate::memory::{BumpVec, Lays, resident};
+use crate::parse::KExpression;
 use crate::scope::{
     Answer, ArmChoice, ArmClause, ArmGuard, Arms, ArmsLayout, ArmsRefusal, AskRole, AskedBy,
     BodyShape, Elimination, Guard, GuardAsks, GuardKind, MOST_KEPT, MatchArm, OpaqueUse, Payload,
@@ -86,24 +86,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Option<(&'graph KExpression<'graph>, bool)> {
         let shape = self.chain[level].shape;
         let (_, statement) = self.shapes.parent(block.segment())?;
-        let holding = &shape.body()[statement as usize];
+        // A node grouping the `MATCH` alone is read as the `MATCH` it groups.
         let arms_of = |node: &'graph KExpression<'graph>| match of_node(shape, node) {
-            Form::Match { under, .. }
+            Form::Match { node, under }
                 if arm_shapes(shape, node).any(|arm| arm.segment() == block.segment()) =>
             {
                 Some((node, under))
             }
             _ => None,
         };
-        let mut found = arms_of(holding);
-        crate::scope::each_part(holding, |part| {
-            if let ExpressionPart::Expression(node) = part
-                && found.is_none()
-            {
-                found = arms_of(node);
-            }
-        });
-        found
+        shape.own_nodes(statement as usize).find_map(arms_of)
     }
 
     /// The arms of the `MATCH` `node` of the shape at `level`, as an arm's `it` tree reads them,
@@ -255,8 +247,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // Which arms run is the question's decision, each ask answered by its door as it is
         // read, the answers kept for the question.
         let choice = self.arm_choice(scrutinee, clause, under_union, &reads);
-        let mut answered = BumpVec::with_capacity_in(choice.asks.len(), scratch);
-        answered.resize(choice.asks.len(), None);
+        let mut answered = BumpVec::with_capacity_in(choice.layout.asks(), scratch);
+        answered.resize(choice.layout.asks(), None);
         let mut open = false;
         let (taken, kept) = choice.kept(&mut AskedBy(|at: u16| {
             let at = usize::from(at);
@@ -373,13 +365,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             ranks: asks.len() as u16,
             ranked: typed.len() as u16,
         };
-        for a in typed.iter() {
-            for b in typed.iter().filter(|b| !std::ptr::eq(*b, a)) {
-                asks.push(Question::Under { a: *a, b: *b });
-            }
-        }
         ArmChoice {
             asks: asks.leak(),
+            // A lone arm ranks against none.
+            typed: match typed.len() > 1 {
+                true => typed.leak(),
+                false => &[],
+            },
             layout,
             guards: guards.leak(),
         }
@@ -422,7 +414,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// rigid answer.
     fn arms_door(&self, choice: ArmChoice<'p>, at: usize) -> Option<Answer> {
         let (types, scratch) = (self.types, self.scratch);
-        match choice.asks[at] {
+        match choice.ask(at as u16) {
             Question::NeverSatisfies { value, wanted } => {
                 judge::never_satisfies_decided(self, types, scratch, value, wanted)
             }
@@ -449,25 +441,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) {
         let (types, scratch, lay) = (self.types, self.scratch, self.lay);
         let guards = choice.guards;
-        let asks = collect(
-            lay,
-            choice
-                .asks
-                .iter()
-                .zip(answered)
-                .map(|(question, answered)| {
-                    let rigid =
-                        answered.unwrap_or_else(|| judge::rigid(&*self, types, scratch, question));
-                    SiteAsk {
-                        posed: Posed {
-                            question: *question,
-                            rigid,
-                        }
-                        .laid(lay),
-                        role: AskRole::Placed,
-                    }
-                }),
-        );
+        let asks = lay.fill(answered.len(), |at| {
+            let question = choice.ask(at as u16);
+            let rigid =
+                answered[at].unwrap_or_else(|| judge::rigid(&*self, types, scratch, &question));
+            SiteAsk {
+                posed: Posed { question, rigid }.laid(lay),
+                role: AskRole::Placed,
+            }
+        });
         let layout = choice.layout;
         let arms = lay.fill(usize::from(layout.arms()), |at| {
             match layout.match_arm_of(at as u16) {
@@ -496,15 +478,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     fn arms_type(&self, choice: ArmChoice<'p>, typed: &[Interval]) -> Interval {
         let (types, scratch) = (self.types, self.scratch);
         let (never, any) = (Parametric::from(KType::NEVER), Parametric::from(KType::ANY));
-        let mut rigid = BumpVec::with_capacity_in(choice.asks.len(), scratch);
-        rigid.extend((choice.asks.iter()).map(|ask| judge::rigid(self, types, scratch, ask)));
+        let rigid = scratch.fill(choice.layout.asks(), |at| {
+            judge::rigid(self, types, scratch, &choice.ask(at as u16))
+        });
+        let runs = choice.runs(&mut AskedBy(|ask: u16| rigid[usize::from(ask)]));
         let (mut lower, mut uppers) = (any, BumpVec::with_capacity_in(typed.len(), scratch));
         // Whether an opaque arm surely runs, and the questions deciding whether each other runs.
         let (mut opaque, mut opaque_where) = (false, BumpVec::new_in(scratch));
         for (arm, each) in choice.arms().zip(typed) {
-            let run = choice.runs(arm, &mut AskedBy(|ask: u16| rigid[usize::from(ask)]));
             let held_opaque = opaque_arm(types, scratch, *each);
-            let (low, up) = match run {
+            let (low, up) = match runs.of(arm) {
                 Some(Run::Never) => (any, never),
                 Some(Run::May | Run::Selected) => {
                     opaque |= held_opaque;
@@ -513,7 +496,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 None => {
                     let question = Question::Arms { choice, arm };
                     let decided = |arms: &[Parametric], undecided| {
-                        judge::decided(self, types, scratch, (question, arms), undecided)
+                        judge::left_open(self, (question, arms), undecided)
                     };
                     let up = decided(&[never, each.upper, each.upper], each.upper);
                     if held_opaque {
@@ -533,13 +516,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         // An opaque arm a binding decides makes the span opaque where it runs.
         for question in opaque_where {
-            lower = judge::decided(
-                self,
-                types,
-                scratch,
-                (question, &[lower, upper, upper]),
-                never,
-            );
+            lower = judge::left_open(self, (question, &[lower, upper, upper]), never);
         }
         Interval { lower, upper }
     }
@@ -758,10 +735,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The site of the arm `arm` in the shape at `level`.
     fn arm_site(&self, level: ChainLevel, arm: &BodyShape<'graph>) -> crate::scope::Site {
-        let shape = self.chain[level].shape;
-        (shape.nested_shapes().iter())
-            .find_map(|(site, nested)| (nested.segment() == arm.segment()).then_some(*site))
-            .expect("an arm is nested in its shape")
+        (self.chain[level].shape.nesting(arm.segment())).expect("an arm is nested in its shape")
     }
 }
 

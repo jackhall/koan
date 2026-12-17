@@ -79,9 +79,11 @@ pub use build_layer::BuildLayer;
 pub use builtins::Builtins;
 pub use closure::{ClosureBindings, Encloser};
 pub use composition::{ComposedSyntax, Composition, quote_paths};
+#[cfg(test)]
+pub use derived::SPELLED;
 pub use derived::{
     Binds, CarriedTerm, Carrier, Decider, Derived, DerivedName, DerivedTerm, LevelsOnly,
-    NameAddress, Spellings, handed,
+    NameAddress, Spellings, Visit, Visited, handed, lone_arm,
 };
 pub(crate) use facts::Flattened;
 pub use facts::{
@@ -105,16 +107,15 @@ pub use heads::{
 pub use keyed::{Keyed, KeyedEntry};
 pub use nominal::{Handed, Nominals, Schema, Showing, sealed_nominals};
 pub use question::{
-    Answer, Levels, LevelsOver, Posed, Question, StoreBinds, answer, free_variables, is_module,
-    rebound, restamp_arm, restamping, unsatisfiable,
+    Answer, Decision, Levels, LevelsOver, Posed, Question, StoreBinds, answer, free_variables,
+    is_module, rebound, restamp_arm, restamping, unsatisfiable,
 };
-pub(crate) use record_types::tree_types;
 pub use record_types::{CloseLaying, Closed, Closer, Laying, Named, rebuilt_closed};
+pub(crate) use record_types::{tree_own_types, tree_types};
 pub use records::{
     AtRun, BodyAt, BodyRef, BodySignature, Born, CaptureRead, Closing, CodeSyntax, ComposedRoot,
     Facts, FactsOver, Fixed, Folds, Held, Holder, Layers, LoadFacts, LoadRecords, NamedVariable,
     Restamp, Retypes, Summary, Traced, Typed, UnitFacts, UnitRecord, UseRead, Written,
-    reads_module_binders,
 };
 #[cfg(test)]
 pub(crate) use records::{REBOUND, RIGID_AT_RUN, RecordSource, TERM_PROBES, rigid_at_run};
@@ -132,25 +133,28 @@ pub use shape::{
     Listed, ListedMember, Located, Mention, MentionClass, NeverSatisfied, Offer, PathId, Position,
     QuotedPart, Ranking, Registration, Repeated, Scalar, Segment, ShapeError, ShapeKind, Shown,
     Site, Sites, Slot, SpelledPath, SurfacedHead, Target, TopLevel, TypeExpression, Unit,
-    UnitHolds, UnitIndex, UnitWork, ViewRefused, Which, arm_refused, each_part, follow, in_body_of,
-    part_of, refused_lines, role_source, selection_refused, shown_against, source_of, spelled,
-    view_refused,
+    UnitHolds, UnitIndex, UnitWork, ViewRefused, Which, arm_refused, follow, in_body_of,
+    refused_lines, role_source, selection_refused, shown_against, source_of, spelled, view_refused,
 };
+#[cfg(test)]
+pub use shape::{LOOKED_UP, each_part};
 pub use shapes::{BindSite, CallSite, Code, LexicalLevel, Origin, Shapes};
 pub use signed::{Signed, Signing, sealed_signature};
 pub use site::{
     ArmChoice, ArmsKept, ArmsLayout, ArmsRefusal, AskRole, Asked, AskedBy, AskedCounter, Asks,
     Contributing, EncloserWords, GuardAsks, Handles, InstanceArms, InstanceCheck, KeepAsks, Lack,
     ListPosition, MOST_KEPT, MatchArm, Member, Members, Minting, Need, Opaques, Passes, Passing,
-    Payload, PointAsk, Rebinds, Routing, RoutingAsks, ScanSite, Selectable, Selecting, Selection,
-    SelectionRefusal, SiteAnswer, SiteAnswers, SiteAsk, SiteLayout, SiteQuestion, SiteRule,
-    WantedAt, decide,
+    Payload, PointAsk, Rebinds, Routing, RoutingAsks, Runs, ScanSite, Selectable, Selecting,
+    Selection, SelectionRefusal, SiteAnswer, SiteAnswers, SiteAsk, SiteLayout, SiteQuestion,
+    SiteRule, WantedAt, decide,
 };
 pub use tree::{
     ArmClause, ArmGuard, ArmNode, Bare, Binder, BinderAt, BornAt, Built, Called, Callee,
-    CalleeBody, Identity, KnotNode, Leaf, NodeCapture, Part, Revealed, Sealing, ShownParts, Tree,
-    Unfolded, ViewRecord, Within, hides,
+    CalleeBody, Identity, KnotNode, Leaf, NodeCapture, Part, Reach, Revealed, Sealing, ShownParts,
+    Tree, Unfolded, ViewRecord, Within, hides,
 };
+#[cfg(test)]
+pub use tree::{LAID, REACHED, WIDEST_REACH};
 pub use typed::{
     Arms, AsWritten, BodyClass, Caching, Callable, CandidateRoute, Contribution, Elaboration,
     ElaborationDisplay, Elimination, Entry, ErasingBinder, FunctionGroupMap, HandedTo, Handoff,
@@ -161,3 +165,5 @@ pub use typed::{
     written_or,
 };
 pub use writes::Writes;
+#[cfg(test)]
+pub use {question::REWRITTEN, site::PAIRING};

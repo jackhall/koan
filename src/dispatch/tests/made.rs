@@ -21,7 +21,7 @@ use crate::scope::{
 use crate::values::tests::reading;
 use crate::values::{BuildBudget, Chain};
 
-use super::super::graph::{GraphDomain, Minted, Modules, Named, Naming, ask};
+use super::super::graph::{Bindings, GraphDomain, Minted, Modules, Named, Naming, ask};
 use super::generate::resumable;
 use super::{Koan, output};
 
@@ -83,6 +83,7 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
             scratch: &bump,
             naming,
             noted: None,
+            kept: &Bindings::new(&bump),
         };
         let lend = Bump::new();
         let resting = Resting::new(&lend, None);

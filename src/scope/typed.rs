@@ -21,8 +21,8 @@ use crate::memory::{BumpAllocator, BumpVec, Lays, collect};
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, Symbol, SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, Interval, KType, Parametric, PathClass, Scheme, TypeNode, Verdict, display_name,
-    outranks,
+    DeclaredType, Interval, KType, Parametric, PathClass, Scheme, TypeNode, Verdict, in_message,
+    labelled, outranks,
 };
 use crate::values::Chain;
 use crate::values::digest::{DigestHasher, Tag};
@@ -212,6 +212,17 @@ impl<'x> Shaped<'x> {
         }
         for (_, pin) in self.pins.0 {
             each((*pin).into());
+        }
+    }
+
+    /// Feed `hasher` which of the group's variables the bounds and the pins are of, which
+    /// [`each_type`](Self::each_type) does not hand.
+    pub fn places_fed(&self, hasher: &mut DigestHasher) {
+        for places in [self.rebounds.0, self.pins.0] {
+            hasher.count(places.len());
+            for (at, _) in places {
+                hasher.count(usize::from(*at));
+            }
         }
     }
 
@@ -655,12 +666,12 @@ pub fn written_or(
     f: &mut fmt::Formatter<'_>,
     written: Option<AsWritten>,
     ty: impl Into<DeclaredType<Parametric>>,
-    (symbols, types): (&SymbolInterner, &Chain<'_, '_, '_, '_>),
+    symbols: &SymbolInterner,
 ) -> fmt::Result {
     match written {
         Some(AsWritten::Name(name)) => write!(f, "{}", symbols.display(name.symbol())),
         Some(AsWritten::Source(source)) => write!(f, "{}", source.text()),
-        None => write!(f, "{}", display_name(ty, types, symbols)),
+        None => write!(f, "{}", in_message(ty)),
     }
 }
 
@@ -671,8 +682,21 @@ pub struct ElaborationDisplay<'x, 'run, 'p, 'reg> {
     types: &'x Chain<'run, 'p, 'reg, 'x>,
 }
 
+/// The message its boundary writes: its holes filled and its labels defined after it
+/// ([`labelled`]).
 impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&labelled(self.raw(), self.types, self.symbols))
+    }
+}
+
+impl ElaborationDisplay<'_, '_, '_, '_> {
+    /// The message with each type it names as a hole, for a message that holds it.
+    pub fn raw(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| self.holed(f))
+    }
+
+    fn holed(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.error {
             Elaboration::NotAType { name, .. } => {
                 write!(f, "{} names no type", self.symbols.display(name.symbol()))
@@ -684,11 +708,10 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
                 ..
             } => {
                 let bound = variable_bound(self.types, *name);
-                let name = display_name(*name, self.types, self.symbols);
+                let name = in_message(*name);
                 let written = (*written, bound);
-                let bound = |f: &mut fmt::Formatter<'_>| {
-                    written_or(f, written.0, written.1, (self.symbols, self.types))
-                };
+                let bound =
+                    |f: &mut fmt::Formatter<'_>| written_or(f, written.0, written.1, self.symbols);
                 match spelling {
                     Spelling::Field(member) => {
                         write!(
@@ -720,7 +743,7 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
             Elaboration::NoSuchMember { owner, name, .. } => write!(
                 f,
                 "{} has no member {}",
-                display_name(*owner, self.types, self.symbols),
+                in_message(*owner),
                 self.symbols.display(*name)
             ),
             Elaboration::NoPiece {
@@ -733,19 +756,19 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
                 "{} has no member {}: its bound {} declares none",
                 self.symbols.display(name.symbol()),
                 self.symbols.display(*member),
-                display_name(*bound, self.types, self.symbols)
+                in_message(*bound)
             ),
             Elaboration::MemberDisagrees { owner, name, .. } => write!(
                 f,
                 "the parts of {} fix its member {} at different types, so no module has one {}",
-                display_name(*owner, self.types, self.symbols),
+                in_message(*owner),
                 self.symbols.display(*name),
                 self.symbols.display(*name)
             ),
             Elaboration::MemberUnsure { owner, name, .. } => write!(
                 f,
                 "a module fitting {} may give its member {} no one type; pin {} at one `FOR ALL` name in every part, or read it in the head",
-                display_name(*owner, self.types, self.symbols),
+                in_message(*owner),
                 self.symbols.display(*name),
                 self.symbols.display(*name)
             ),
@@ -755,8 +778,8 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
                 f,
                 "{} is pinned at {}, outside its bound {}, so no module fits",
                 self.symbols.display(*name),
-                display_name(*pin, self.types, self.symbols),
-                display_name(*bound, self.types, self.symbols)
+                in_message(*pin),
+                in_message(*bound)
             ),
             Elaboration::Bound { .. } => f.write_str("a bound names a type variable or Never"),
             Elaboration::Quantified { .. } => {
@@ -799,7 +822,7 @@ impl fmt::Display for ElaborationDisplay<'_, '_, '_, '_> {
             Elaboration::Erasing {
                 written, binder, ..
             } => {
-                let written = display_name(*written, self.types, self.symbols).to_string();
+                let written = in_message(*written).to_string();
                 write_erasing(f, &written, *binder, None)
             }
             Elaboration::ModuleReturn { .. } => write_module_return(f, ErasingBinder::Return),
@@ -997,7 +1020,7 @@ impl Resolved {
         through: Option<Parametric>,
         identity: Identity,
     ) -> Option<PathClass> {
-        if identity == Identity::Unnamed {
+        if let Identity::Unnamed(_) = identity {
             return None;
         }
         let mut hasher = DigestHasher::new(Tag::PathClass);

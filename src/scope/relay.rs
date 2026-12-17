@@ -45,7 +45,7 @@ impl<'to, L: Lays<'to>> Relay<L> {
                 second,
             },
             ShapeError::ShadowsBuiltin { name, at } => ShapeError::ShadowsBuiltin { name, at },
-            ShapeError::Unbound { name, site, at } => ShapeError::Unbound { name, site, at },
+            ShapeError::Unbound { name, at } => ShapeError::Unbound { name, at },
             ShapeError::QuantifiedValue { at } => ShapeError::QuantifiedValue { at },
             ShapeError::Unfixed {
                 variables,

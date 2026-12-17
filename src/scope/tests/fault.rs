@@ -379,11 +379,7 @@ fn each_entry_refusal_has_its_kind() {
             builtin: KType::NUMBER,
             at: place(1),
         };
-        let unbound = ShapeError::Unbound {
-            name,
-            site: Site(0),
-            at: place(2),
-        };
+        let unbound = ShapeError::Unbound { name, at: place(2) };
         let shaped = |error: &ShapeError<'_>| {
             let refusal: EntryRefusal<'_> = EntryRefusal::shaped(error);
             (refusal.kind, refusal.at, refusal.nth)

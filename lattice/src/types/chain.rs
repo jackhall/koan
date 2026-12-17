@@ -63,8 +63,8 @@ use super::handle::{DeclaredType, Handle, KType, Naming, Parametric, TypeHandle,
 #[cfg(test)]
 use super::kind::KKind;
 use super::node::{
-    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, PieceStep, Step, TypeNode,
-    Variable,
+    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, PieceStep, Spelling,
+    SpellingPiece, Step, TypeNode, Variable,
 };
 use super::numbering;
 use super::order::{Dropped, is_subtype_of, unsubsumed};
@@ -77,12 +77,12 @@ use super::shape::{
     DeferredReturnSurface, DispatchTokenElement, StoredElement, class_of, written_order,
 };
 use super::signatures::canonical_applications;
-use super::stored::{Content, Flags, Linked, StoredNode, copied, mapped_fields};
+use super::stored::{Content, Flags, Linked, StoredNode, copied, mapped_fields, spelled};
 use super::substitute::{rewrite_siblings, substitute_quantified};
 use super::tiers::{Agent, AgentTier, ChainPosition, Frozen, Habitat, Halves, Own, lay_one};
 use super::verdicts::{Answer, MemoKind, Relation, VerdictKey};
 use super::walk::Variance;
-use super::walk::unary::{Visit, children, visit, visit_free_quantified, visit_in};
+use super::walk::unary::{Visit, children, visit, visit_free_quantified, visit_in, visit_once};
 
 /// The porous and exposing flags of a flagged `node`, from its children's
 /// ([type tiers](../../../design/type-tiers.md#porosity)). A child at a flipped position — a
@@ -845,8 +845,11 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
 
     /// A bound is concrete by its type. An opaque carrier is concrete too, but a bound holds none:
     /// the elaborator refuses one there, and this checks that it did.
+    /// A bound holds no variable either, which lets a walk that seeks variables skip a variable's
+    /// ends by the variable's own flags.
     fn assert_bound(&self, bound: Linked<'t>) {
         debug_assert!(!bound.contains_carrier(), "a bound holds no opaque carrier");
+        debug_assert!(!bound.contains_rigid(), "a bound holds no variable");
     }
 
     /// A code kind needing `names` where its code is built. `kind` is a code kind below `Code`;
@@ -971,27 +974,34 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         })
     }
 
-    /// The derived name of the term whose digest is `term`, rendered `name`, between `lower` and
-    /// `bound`. A `lower` other than `Never` lies strictly under `bound`, as a lexical variable's
-    /// does.
+    /// The derived name of the term whose digest is `term`, rendered by `spelling`, between
+    /// `lower` and `bound`. A `lower` other than `Never` lies strictly under `bound`, as a lexical
+    /// variable's does. The spelling is laid with the node, each operand linked as an end is, so
+    /// no operand lies in a younger tier than the node.
     pub fn derived(
         &self,
         scratch: BumpAllocator<'_>,
         term: DerivedId,
-        name: TypeSymbol,
+        spelling: &[SpellingPiece<'_, Parametric>],
         lower: KType,
         bound: KType,
     ) -> Parametric {
         let (lower, bound) = (lower.linked(self), bound.linked(self));
-        Parametric::read(self.derived_node(scratch, term, name, lower, bound))
+        let digest = digest::derived_digest(term, spelling, lower.digest(), bound.digest());
+        if let Some(found) = self.find(digest) {
+            return Parametric::read(found);
+        }
+        let mut link = |operand: Parametric| operand.linked(self);
+        let laid = spelled(self.half, spelling, &mut link);
+        Parametric::read(self.derived_node(scratch, term, laid, lower, bound))
     }
 
-    /// [`derived`](Self::derived) as a node.
+    /// [`derived`](Self::derived) as a node, its spelling laid.
     pub(super) fn derived_node(
         &self,
         scratch: BumpAllocator<'_>,
         term: DerivedId,
-        name: TypeSymbol,
+        spelling: Spelling<'t>,
         lower: Linked<'t>,
         bound: Linked<'t>,
     ) -> Linked<'t> {
@@ -1002,10 +1012,10 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
                 || (lower != bound && is_subtype_of(self, scratch, lower, bound)),
             "a derived name's lower end lies strictly under its bound",
         );
-        let digest = digest::derived_digest(term, name, lower.digest(), bound.digest());
+        let digest = digest::derived_digest(term, spelling, lower.digest(), bound.digest());
         self.intern_digested(digest, || TypeNode::Derived {
             term,
-            name,
+            spelling,
             lower,
             bound,
         })
@@ -1869,7 +1879,8 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
                 !pins.is_some_and(|pins| pins.iter().any(|(pin, _)| pin.symbol() == name.symbol()))
             })
         };
-        visit(
+        // No stored flag marks a signature below, so a shared node is entered once instead.
+        visit_once(
             scratch,
             self.enter(declared.raw()),
             &mut |_, node, context| {
@@ -1903,7 +1914,8 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
     ) -> bool {
         let kt = self.enter(kt.raw());
         kt.contains_rigid()
-            && visit(scratch, kt, &mut |_, node, _| match *node {
+            && visit(scratch, kt, &mut |at, node, _| match *node {
+                _ if !at.contains_rigid() => Visit::Skip,
                 TypeNode::Parameter { name: found, .. } if found == name => Visit::Stop,
                 _ => Visit::Descend,
             })
@@ -1925,8 +1937,8 @@ impl<'t, H: Habitat<'t>> TypeChain<'t, H> {
         };
         // A nested scheme's own group shadows these, so the walk skips it.
         kt.contains_quantified()
-            && visit_in(scratch, kt, Variance::Co, &mut |_, node, context| {
-                if node.binds_quantifiers() {
+            && visit_in(scratch, kt, Variance::Co, &mut |at, node, context| {
+                if !at.contains_quantified() || node.binds_quantifiers() {
                     return Visit::Skip;
                 }
                 match *node {

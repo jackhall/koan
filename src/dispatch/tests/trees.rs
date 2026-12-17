@@ -87,6 +87,23 @@ fn a_view_over_a_parameter_reads_back_a_leaf_on_the_parameter() {
     });
 }
 
+/// A module body's annotated `LET`, read through the module's tree, holds its value retyped to the
+/// annotation, as the body's own walk typed it.
+#[test]
+fn an_annotated_let_read_through_its_modules_tree_is_its_value_retyped() {
+    let source = format!(
+        "{COUNTER}MODULE holds OVER #[ints Counter] = ((LET held :Counter = ints) (LET v = 1))\n\
+         LET view = (holds.held :| Counter)"
+    );
+    loaded(&source, |program| {
+        let tree = let_tree(program, program.shape(), "view");
+        assert!(
+            matches!(tree, Tree::Retyped { .. }),
+            "the member's value, retyped: {tree:?}"
+        );
+    });
+}
+
 #[test]
 fn a_view_over_a_capture_reads_back_the_leaf_its_source_is() {
     let source = format!(

@@ -24,7 +24,7 @@
 #[cfg(test)]
 use std::cell::Cell;
 
-use crate::memory::{Bump, BumpAllocator, BumpVec};
+use crate::memory::{Bump, BumpAllocator, BumpBackedSet, BumpVec, bump_set};
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{KType, MemoKind, Parametric, TypeNode};
 
@@ -111,15 +111,21 @@ pub(super) fn filled_against(
 
 /// Whether `ktype` holds a record, or a variable, at a position the fill reaches: itself, a list's
 /// element, a dict's value, a record's field or a union's member. What the load reads off a
-/// literal's element to know the fill leaves it as it is.
+/// literal's element to know the fill leaves it as it is. A type at several positions is read once.
 pub fn may_hold_record(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     ktype: Parametric,
 ) -> bool {
     let mut stack = BumpVec::new_in(scratch);
+    let mut entered: BumpBackedSet<_> = bump_set(scratch);
     stack.push(ktype);
     while let Some(at) = stack.pop() {
+        #[cfg(test)]
+        super::WALK_STEPS.with(|steps| steps.set(steps.get() + 1));
+        if !entered.insert(at) {
+            continue;
+        }
         match types.node(at) {
             TypeNode::Record { .. }
             | TypeNode::Quantified { .. }
@@ -141,8 +147,8 @@ pub fn may_hold_record(
 /// Whether a value held at `from` and restamped at `to` may come to hide a field it stores: at some
 /// position, a record `to` holds there lacks, or names at exactly `Null`, a field `from`'s record
 /// there names at a type other than exactly `Null`, which is the only kind of field a record that
-/// hides nothing stores. A walk of the two types alone, memoized in the lattice
-/// ([`MemoKind::Hides`]); two applications of one family are compared by their arguments, as the
+/// hides nothing stores. A walk of the two types alone, comparing each pair once, memoized in the
+/// lattice ([`MemoKind::Hides`]); two applications of one family are compared by their arguments, as the
 /// order compares them, and a new argument exactly `Null` where the old one is not may hide.
 pub fn hides_more(types: &Chain<'_, '_, '_, '_>, from: KType, to: KType) -> bool {
     if from == to {
@@ -153,10 +159,13 @@ pub fn hides_more(types: &Chain<'_, '_, '_, '_>, from: KType, to: KType) -> bool
     }
     let scratch = Bump::new();
     let mut stack = BumpVec::new_in(&scratch);
+    let mut compared: BumpBackedSet<_> = bump_set(&scratch);
     stack.push((from, to));
     let mut hides = false;
     'walk: while let Some((from, to)) = stack.pop() {
-        if from == to {
+        #[cfg(test)]
+        super::WALK_STEPS.with(|steps| steps.set(steps.get() + 1));
+        if from == to || !compared.insert((from, to)) {
             continue;
         }
         let mut each = BumpVec::new_in(&scratch);

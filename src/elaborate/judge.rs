@@ -31,12 +31,12 @@
 //! judgement whose operands are [`KType`] alone, which holds no variable by its type.
 
 use crate::memory::collect;
-use crate::memory::{BumpAllocator, BumpVec};
+use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, bump_table};
 pub use crate::scope::free_variables;
 use crate::scope::{
     Answer, Decider, DerivedId, DerivedTerm, NeverSatisfied, Nominals, OpenKind, Question,
     Rebounds, Restamp, Rule, Shaped, Showing, Signed, Unwalked, bare_variable, constructed_upper,
-    handed, is_module, is_variable, kind_varies, rigid_verdict,
+    handed, is_module, is_variable, kind_varies, lone_arm, rigid_verdict,
 };
 pub use crate::scope::{rigid_answer, rigid_within, variable_outside};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
@@ -2253,6 +2253,21 @@ pub fn decided<U>(
     (handed(types, scratch, term, name).ok().flatten()).unwrap_or(undecided)
 }
 
+/// [`decided`] of a question its caller found no rigid answer to: the one arm where every arm is
+/// it, else the derived name typed on them.
+pub fn left_open<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    (question, arms): (Question<'_>, &[Parametric]),
+    undecided: Parametric,
+) -> Parametric {
+    debug_assert_eq!(arms.len() as u32, question.answer_count());
+    let term = DerivedTerm::Decided {
+        decision: Decider::Answer(question),
+        arms,
+    };
+    lone_arm(arms).unwrap_or_else(|| marks.derive(term).unwrap_or(undecided))
+}
+
 /// [`decided`] with each answer's type given by `arm`: only the rigid answer's where there is one,
 /// so an arm no binding takes lays nothing.
 pub fn decided_by<U>(
@@ -2332,7 +2347,11 @@ pub fn never_unless<U>(
         return end;
     };
     // A signature is `Never` at no binding, so asks nothing.
-    if never_with(marks, types, end, *first) || is_signature_name(marks, types, *first) {
+    let mut known = bump_table(scratch);
+    #[cfg(test)]
+    NEVER_CALLS.with(|calls| calls.set(calls.get() + 1));
+    if never_with(marks, types, end, *first, &mut known) || is_signature_name(marks, types, *first)
+    {
         return never_unless(marks, types, scratch, rest, end, undecided);
     }
     let question = Question::Same {
@@ -2349,24 +2368,51 @@ pub fn never_unless<U>(
 /// Whether `end` is `Never` at every binding that makes `upper` `Never`: `Never` itself, `upper`, a
 /// projection rooted at it (a piece of `Never` is `Never`), a union of such, or a derived name whose
 /// term is: a piece, a retype or a meet over one, a decided term every arm of which is, or one
-/// over whether such a type is `Never` whose *yes* arm is.
+/// over whether such a type is `Never` whose *yes* arm is. Terms share the terms they read, so
+/// `known` keeps each answer for `upper`: a type met again is not read again.
 fn never_with(
     marks: &dyn Marks,
     types: &Chain<'_, '_, '_, '_>,
     end: Parametric,
     upper: Parametric,
+    known: &mut BumpBackedMap<'_, Parametric, bool>,
 ) -> bool {
     if end == upper || end == Parametric::from(KType::NEVER) {
         return true;
     }
-    let operand = |operand: &DeclaredType<Parametric>| match operand {
-        DeclaredType::Type(operand) => never_with(marks, types, *operand, upper),
+    if let Some(&held) = known.get(&end) {
+        return held;
+    }
+    let never = never_through(marks, types, end, upper, known);
+    known.insert(end, never);
+    never
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `test`-only: how many nodes [`never_with`] has read, and how many reads it has begun.
+    pub static NEVER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static NEVER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`never_with`] at `end`'s node, past its own two checks.
+fn never_through(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    end: Parametric,
+    upper: Parametric,
+    known: &mut BumpBackedMap<'_, Parametric, bool>,
+) -> bool {
+    #[cfg(test)]
+    NEVER_READS.with(|reads| reads.set(reads.get() + 1));
+    let mut operand = |operand: &DeclaredType<Parametric>| match operand {
+        DeclaredType::Type(operand) => never_with(marks, types, *operand, upper, known),
         DeclaredType::Scheme(_) => false,
     };
     match types.node(end) {
-        TypeNode::Projection { base, .. } => never_with(marks, types, base, upper),
+        TypeNode::Projection { base, .. } => never_with(marks, types, base, upper, known),
         TypeNode::Union { members } => {
-            (members.iter()).all(|member| never_with(marks, types, member, upper))
+            (members.iter()).all(|member| never_with(marks, types, member, upper, known))
         }
         TypeNode::Derived { term, .. } => match marks.term(term) {
             Some(DerivedTerm::Output {
@@ -2386,10 +2432,10 @@ fn never_with(
             }) if b == DeclaredType::Type(KType::NEVER.into()) && operand(&a) => {
                 let yes = (0..question.answer_count())
                     .position(|index| question.nth_answer(index) == Answer::Bool(true));
-                yes.is_some_and(|yes| never_with(marks, types, arms[yes], upper))
+                yes.is_some_and(|yes| never_with(marks, types, arms[yes], upper, known))
             }
             Some(DerivedTerm::Decided { arms, .. }) => {
-                (arms.iter()).all(|arm| never_with(marks, types, *arm, upper))
+                (arms.iter()).all(|arm| never_with(marks, types, *arm, upper, known))
             }
             _ => false,
         },

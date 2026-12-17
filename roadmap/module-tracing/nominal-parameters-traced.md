@@ -72,11 +72,14 @@ A newtype parameter's field is read the same way: with
 `NEWTYPE Hop = :{c :Counter}`, `EXPR #(GO h :Hop) -> Number = #(ECHO h.c)` is
 refused at load too.
 
-The run's path binding (`path_binding` in
-[paths.rs](../../src/elaborate/paths.rs)) reads a path through module
-members alone, so a written `:(rr.c.Carrier)` faults at run with
-`` `Carrier` names no binding visible here ``. With `(LET i = rr.c)` first,
-`ECHO i` prints `0` and `:(i.Carrier)` binds.
+A record carries its declared field type, `Counter`, where it is bound to a
+parameter or returned from a call the load cannot unfold, and not what the
+module it holds pins. The run's path binding (`path_binding` in
+[paths.rs](../../src/elaborate/paths.rs)) reads a path off the carried type, so
+a written `:(rr.c.Carrier)` faults at run with
+`` `Carrier` names no binding visible here ``, and a build with debug
+assertions panics. With `(LET i = rr.c)` first, `ECHO i` prints `0` and
+`:(i.Carrier)` binds.
 
 **Acceptance criteria.**
 

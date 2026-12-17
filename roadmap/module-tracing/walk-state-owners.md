@@ -10,13 +10,19 @@ of them, so tables that must agree agree by how their writers are written:
   reach reads without changing the count.
 - **Minting.** A body's count of views over closed trees and of the mints it
   folds in is kept on the level and on the unit, and a unit's record lists
-  its minting sites once each while the count counts each typing.
+  its minting sites once each while the count counts each typing. Whether a
+  module body mints (`module_mints`), a level's porous exit and whether a body
+  it runs mints are kept beside no unit: load facts no frontier tracks.
 - **The write log.** A level table's write is laid only where a matching
   entry is logged, and a body's signature reaches its record around the log.
-- **Trees.** A tree's memo is keyed without the binder its read names. On
-  the chain a provisional tree is frozen in the tree memo, and a binder's
-  tree is kept out of the binder memo only where the binder's own read falls
-  back, not where its right-hand side's tree is provisional
+- **Trees.** A tree's memo is keyed without the binder its read names, so a
+  part held in place, such as the `EVAL` in
+  `SAME (((EVAL code -> Zeroed) :| Ord).zero) (fixed.zero)`, reads as a leaf
+  on its holder where `viewed_tree` reaches the memo first, and as unnamed
+  where a reader naming no binder does. On the chain a provisional tree is
+  frozen in the tree memo, and a binder's tree is kept out of the binder memo
+  only where the binder's own read falls back, not where its right-hand
+  side's tree is provisional
   ([`trees.rs`](../../src/dispatch/walk/trees.rs)). A call leaf holding a
   candidate the load could not resolve is settled.
 - **Fields as channels.** `ahead` is a stack some pushes never pop; a level's
@@ -36,6 +42,9 @@ of them, so tables that must agree agree by how their writers are written:
   and the demand bookkeeping. No method outside an owner reads its fields.
 - A provisional tree, a call leaf holding an unresolved candidate among
   them, is kept out of every memo that freezes a tree.
+- A part held in place reads as the same tree from every reader, and the
+  memo cold law (`dispatch/tests/memos.rs`) holds over the programs it
+  leaves out for the tree memo's key.
 - A reach is recomputed after any write to what it reads: a test records a
   built tree and a module's retyped members and finds the next reach fresh.
 - A unit's count of closed views is the number of its minting sites that are

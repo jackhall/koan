@@ -108,6 +108,13 @@ use std::marker::PhantomData;
 use crate::memory::{BumpAllocator, DropFree, Edge, Ready, Writer, covariant, reattachable};
 use crate::type_lattice::{DeclaredType, KType, Parametric};
 
+#[cfg(test)]
+thread_local! {
+    /// `test`-only: how many steps the walks that meet a shared part once took: pairs of parts
+    /// compared, types and pairs of types read, and parts looked into for a hidden field.
+    static WALK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What `values` asks of a knot member at one region lifetime — a function or a data node of a
 /// knot: its memoized type, what rebuilding its knot at a destination writes, the fellow member an
 /// edge of its own names, and what the node holds. A member is `Copy`, so it carries no drop glue
@@ -395,6 +402,18 @@ impl<'cell, X: Knotted> Value<'cell, X> {
     /// a call's head, which an instance site reads instantiated ([`CALL_ONLY`]).
     pub fn concrete_ktype(&self) -> KType {
         self.ktype().as_type().expect(CALL_ONLY)
+    }
+
+    /// Where the storage of a list, dict, record or tagged value is laid, the same for each holder
+    /// sharing it: what a walk knows a part it has met by. `None` for any other value.
+    fn laid(&self) -> Option<*const ()> {
+        Some(match self {
+            Value::List(list) => std::ptr::from_ref(*list).cast(),
+            Value::Dict(dict) => std::ptr::from_ref(*dict).cast(),
+            Value::Record(record) => std::ptr::from_ref(*record).cast(),
+            Value::Tagged(tagged) => std::ptr::from_ref(*tagged).cast(),
+            _ => return None,
+        })
     }
 
     /// What rebuilding this value at a destination writes: the word itself and what it points at.

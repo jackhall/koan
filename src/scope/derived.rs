@@ -18,27 +18,30 @@
 //! name holds one handle. A walk lays each name it meets ([`Derived`]), and a reader finds a name's
 //! term by its id ([`Binds::term`]).
 //!
-//! A derived name renders as its term: it is named through [`Spellings`], the symbols door, by the
-//! spelling its rule gives (`(ELEMENT OF Elt)`). The lattice's `Term` is a type's minting term, a
-//! different thing.
+//! A derived name renders as its term: [`Spellings`], the symbols door, names it with the
+//! spelling its rule gives (`(ELEMENT OF Elt)`), each type the term reads an operand rendered as
+//! any type renders. The lattice's `Term` is a type's minting term, a different thing.
+
+use std::fmt::Write as _;
 
 use crate::dispatch::Minting;
-use crate::memory::{BumpAllocator, BumpVec, Lays, collect};
+use crate::memory::{BumpAllocator, BumpBackedSet, BumpVec, Lays, collect};
 use crate::source::SourceRef;
-use crate::symbols::{SymbolInterner, TypeSymbol, ValueSymbol};
+use crate::symbols::{SymbolInterner, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Variable, bound_above,
-    display_name, join,
+    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, SpellingPiece, Variable,
+    bound_above, join,
 };
 use crate::values::Chain;
 use crate::values::digest::{DigestHasher, Tag};
 
 use super::facts::Unknown;
 use super::nominal::{Handed, Nominals, sealed_nominals};
-use super::question::{Question, free_variables, rebound};
+use super::question::{Answer, Question, free_variables, rebound};
 use super::record_types::Closed;
 use super::rigid::{rigid_answer, spelled_point};
 use super::rule::Rule;
+use super::shape::Segment;
 use super::signed::{Signed, sealed_signature};
 use super::typed::Resolved;
 
@@ -200,6 +203,31 @@ pub trait Binds {
         None
     }
 
+    /// What this binding gave the derived name `id` before, where it keeps answers: a memo for
+    /// every closing under the binding, so a name met again is not substituted again. `None` where
+    /// it keeps none.
+    fn bound_kept(&self, id: DerivedId) -> Option<Option<Parametric>> {
+        let _ = id;
+        None
+    }
+
+    /// Keep what this binding gives the derived name `id` ([`bound_kept`](Self::bound_kept)).
+    fn keep_bound(&self, id: DerivedId, bound: Option<Parametric>) {
+        let _ = (id, bound);
+    }
+
+    /// The answer every binding of the names this one leaves gives `question`, a decided name's
+    /// with the binding written in. A binding that keeps answers decides a use's selection or a
+    /// `MATCH`'s arms once ([`Decision`](super::question::Decision)).
+    fn rigid(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        question: &Question<'_>,
+    ) -> Option<Answer> {
+        decided_rigidly(types, scratch, question)
+    }
+
     /// What the binding makes the variable of the path class `class`: the closed type a bound
     /// module binder the class's paths read through gives it (module substitution), or the class
     /// its paths fall in once the binding is written into their application or tree. `None` where
@@ -321,7 +349,7 @@ impl<'a> DerivedTerm<'a> {
     }
 
     /// Hand `each` every type the term reads: a rule's operands, or a decided name's question's
-    /// types and its arms.
+    /// types and its arms. A carried term reads its module binder, not its ends.
     pub fn each_type(&self, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
         match *self {
             DerivedTerm::Output { operands, .. } => operands.iter().for_each(|ty| each(*ty)),
@@ -486,10 +514,10 @@ impl<'a> DerivedTerm<'a> {
         }
     }
 
-    /// Write the spelling the term renders as: a rule's, or a decided name's arms, `(ONE OF a, b)`.
+    /// Write the spelling the term renders as, each type it reads an operand: a rule's, or a decided name's arms, `(ONE OF a, b)`.
     fn spell(
         &self,
-        f: &mut std::fmt::Formatter<'_>,
+        f: &mut Spelled<'_>,
         (types, symbols): (&Chain<'_, '_, '_, '_>, &SymbolInterner),
     ) -> std::fmt::Result {
         match *self {
@@ -504,7 +532,7 @@ impl<'a> DerivedTerm<'a> {
                     if at > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{}", display_name(*arm, types, symbols))?;
+                    f.operand(*arm);
                 }
                 f.write_str(")")
             }
@@ -528,7 +556,7 @@ impl<'a> DerivedTerm<'a> {
                     if at > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{}", display_name(*operand, types, symbols))?;
+                    f.operand(*operand);
                 }
                 f.write_str(")")
             }
@@ -539,9 +567,7 @@ impl<'a> DerivedTerm<'a> {
                         f.write_str(", ")?;
                     }
                     match operand {
-                        DeclaredType::Type(ty) => {
-                            write!(f, "{}", display_name(*ty, types, symbols))?
-                        }
+                        DeclaredType::Type(ty) => f.operand(*ty),
                         DeclaredType::Scheme(_) => f.write_str("Any")?,
                     }
                 }
@@ -607,7 +633,7 @@ impl<'a> DerivedTerm<'a> {
 
 /// A name address as a rigid's or an open variable's spelling shows it: short, and unlike any
 /// other address.
-fn spell_address(f: &mut std::fmt::Formatter<'_>, name: NameAddress) -> std::fmt::Result {
+fn spell_address(f: &mut Spelled<'_>, name: NameAddress) -> std::fmt::Result {
     let short = |id: DerivedId| id.0[0] >> 40;
     match name {
         NameAddress::Site(unknown) => write!(f, "{}.{:?}", unknown.segment.index(), unknown.at),
@@ -653,14 +679,9 @@ pub fn handed<E>(
             decision: Decider::Answer(question),
             arms,
         } => {
-            if let [first, rest @ ..] = arms
-                && rest.iter().all(|arm| arm == first)
-            {
-                return Ok(Some(*first));
-            }
-            // A decided name's question asks no module of a name, so it reads no term.
-            match rigid_answer(types, scratch, &|_| None, &question) {
-                Some(answer) => Ok(arms.get(answer.index_in(&question) as usize).copied()),
+            let rigid = &mut |question: &Question<'_>| decided_rigidly(types, scratch, question);
+            match decided_arm(&question, arms, rigid) {
+                Some(arm) => Ok(Some(arm)),
                 None => named(name),
             }
         }
@@ -707,8 +728,34 @@ pub fn handed<E>(
     }
 }
 
-/// The **symbols door** a store names derived names through: each is named by its term's
-/// spelling, recorded in the interner the program's refusals render through.
+/// The rigid answer to `question`, a decided name's, which asks no module of a name and so reads no
+/// term.
+fn decided_rigidly(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    question: &Question<'_>,
+) -> Option<Answer> {
+    rigid_answer(types, scratch, &|_| None, question)
+}
+
+/// The type of the decided term of `question` over `arms`, where it is no name: the one arm where
+/// every arm is it, else the arm of the answer `rigid` gives the question.
+pub(super) fn decided_arm(
+    question: &Question<'_>,
+    arms: &[Parametric],
+    rigid: &mut dyn FnMut(&Question<'_>) -> Option<Answer>,
+) -> Option<Parametric> {
+    lone_arm(arms).or_else(|| Some(arms[rigid(question)?.index_in(question) as usize]))
+}
+
+/// The one type every arm of a decided term is, where they are one.
+pub fn lone_arm(arms: &[Parametric]) -> Option<Parametric> {
+    let (first, rest) = arms.split_first()?;
+    (rest.iter().all(|arm| arm == first)).then_some(*first)
+}
+
+/// The **symbols door** a store names derived names through: each is rendered by its term's
+/// spelling, whose words render through the interner the program's refusals render through.
 #[derive(Clone, Copy)]
 pub struct Spellings<'x> {
     symbols: &'x SymbolInterner,
@@ -724,41 +771,90 @@ impl<'x> Spellings<'x> {
         self.symbols
     }
 
-    /// The derived name of `term`: named by its id and its spelling, between the term's ends.
+    /// The derived name of `term`: named by its id and rendered by its spelling, between the
+    /// term's ends.
     pub fn named<'a>(
         &self,
         (types, scratch): (&Chain<'_, '_, '_, '_>, BumpAllocator<'_>),
         term: DerivedTerm<'a>,
     ) -> DerivedName<'a> {
-        let spelling = Spelling {
-            term,
-            types,
-            symbols: self.symbols,
-        };
-        let name = TypeSymbol::spelled(&spelling.to_string(), self.symbols)
-            .expect("a term spells parenthesized, with a space");
+        let mut spelled = Spelled::new(scratch);
+        term.spell(&mut spelled, (types, self.symbols))
+            .expect("a spelling writes to its scratch");
         let (lower, bound) = term.ends(types, scratch);
         let id = term.id();
         DerivedName {
             id,
             term,
-            ty: types.derived(scratch, id, name, lower, bound),
+            ty: types.derived(scratch, id, spelled.finished(), lower, bound),
         }
     }
 }
 
-/// A term's spelling, as its rule writes it.
-struct Spelling<'w, 'a, 'c, 'm, 'n, 'k> {
-    term: DerivedTerm<'a>,
-    types: &'w Chain<'c, 'm, 'n, 'k>,
-    symbols: &'w SymbolInterner,
+/// A derived name's spelling as its rule writes it: runs of text, and between them the types it
+/// reads, each an operand rendered as any type renders, so a part the term shares is one node.
+pub struct Spelled<'x> {
+    scratch: BumpAllocator<'x>,
+    pieces: BumpVec<'x, SpellingPiece<'x, Parametric>>,
+    text: BumpVec<'x, u8>,
 }
 
-impl std::fmt::Display for Spelling<'_, '_, '_, '_, '_, '_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.term.spell(f, (self.types, self.symbols))
+impl<'x> Spelled<'x> {
+    fn new(scratch: BumpAllocator<'x>) -> Self {
+        Spelled {
+            scratch,
+            pieces: BumpVec::new_in(scratch),
+            text: BumpVec::new_in(scratch),
+        }
+    }
+
+    /// Write `ty` as the next operand.
+    pub fn operand(&mut self, ty: Parametric) {
+        #[cfg(test)]
+        SPELLED.with(|spelled| spelled.set(spelled.get() + 1));
+        self.close_text();
+        self.pieces.push(SpellingPiece::Operand(ty));
+    }
+
+    fn close_text(&mut self) {
+        if !self.text.is_empty() {
+            let text = std::mem::replace(&mut self.text, BumpVec::new_in(self.scratch));
+            let text = std::str::from_utf8(text.leak()).expect("written as UTF-8");
+            self.pieces.push(SpellingPiece::Text(text));
+        }
+    }
+
+    fn finished(mut self) -> &'x [SpellingPiece<'x, Parametric>] {
+        self.close_text();
+        self.pieces.leak()
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// `test`-only: how many operands derived names' spellings have written.
+    pub static SPELLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl std::fmt::Write for Spelled<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.text.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// A derived name or a path class that one transitive read of the names a type reads followed, by
+/// the segment it was read in. A read follows each once: what a term or a class reads is the same
+/// wherever the read meets it, and terms share the terms they read, so following one each time it
+/// is met costs exponentially in how deeply terms nest.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Visit {
+    Derived(Segment, DerivedId),
+    Class(Segment, PathClass),
+}
+
+/// What one transitive read has followed ([`Visit`]).
+pub type Visited<'x> = BumpBackedSet<'x, Visit>;
 
 /// One derived name: its term's id, its term, and the lattice node that names it, which holds the
 /// id, its rendering as its name and its closed ends.
@@ -778,6 +874,18 @@ impl DerivedName<'_> {
             ty: self.ty,
         }
     }
+
+    /// Hand `each` every type a reader of the name reads: its own, each its term reads, and a
+    /// carried term's ends, which a binding is written into and which lead to no name of their own
+    /// ([`DerivedTerm::each_type`]).
+    pub fn each_type(&self, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
+        each(self.ty.into());
+        self.term.each_type(each);
+        if let DerivedTerm::Carried(carried) = self.term {
+            each(carried.lower.into());
+            each(carried.bound.into());
+        }
+    }
 }
 
 /// The derived names one walk laid, sorted by id: the table a reader finds a name's term in.
@@ -790,17 +898,16 @@ impl<'a> Derived<'a> {
     /// The table of a walk that laid no name.
     pub const EMPTY: Derived<'static> = Derived { names: &[] };
 
-    /// `names`, a walk's laid names in the order met, as a table: sorted by id, each once, laid
-    /// through `lay`.
-    pub fn sorted(
+    /// `names`, a walk's laid names, each of its own id, as a table: sorted by id, laid through
+    /// `lay`.
+    pub fn sorted<'n, 'x: 'n>(
         lay: impl Lays<'a>,
         scratch: BumpAllocator<'_>,
-        names: &[DerivedName<'_>],
+        names: impl Iterator<Item = &'n DerivedName<'x>>,
     ) -> Self {
-        let mut sorted = BumpVec::with_capacity_in(names.len(), scratch);
-        sorted.extend(names.iter().copied());
+        let mut sorted = BumpVec::new_in(scratch);
+        sorted.extend(names.copied());
         sorted.sort_unstable_by_key(|name| name.id);
-        sorted.dedup_by_key(|name| name.id);
         Derived {
             names: collect(lay, sorted.iter().map(|name| name.laid(lay))),
         }
@@ -832,10 +939,7 @@ impl<'a> Derived<'a> {
 
     /// Hand `each` every type the table's names and their terms read.
     pub fn each_type(&self, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
-        for name in self.names.iter() {
-            each(name.ty.into());
-            name.term.each_type(each);
-        }
+        self.names.iter().for_each(|name| name.each_type(each));
     }
 }
 

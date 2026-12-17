@@ -16,8 +16,10 @@ mod question;
 mod quoted_uses;
 mod quotes;
 mod rewrite;
+mod runs;
 mod shapes;
 mod sites;
+mod trees;
 mod typed;
 mod units;
 
@@ -328,7 +330,7 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
             second: at,
         },
         E::ShadowsBuiltin { name, .. } => E::ShadowsBuiltin { name, at },
-        E::Unbound { name, site, .. } => E::Unbound { name, site, at },
+        E::Unbound { name, .. } => E::Unbound { name, at },
         E::Unfixed {
             variables, wanted, ..
         } => E::Unfixed {

@@ -461,7 +461,7 @@ EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
             .expect("`hq` holds a content tree");
         tree.identity()
     });
-    assert_eq!(identity, crate::scope::Identity::Unnamed);
+    assert!(matches!(identity, crate::scope::Identity::Unnamed(_)));
 }
 
 /// A header whose carried type spells no application, a meet over a run-bound name, records no

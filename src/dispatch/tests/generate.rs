@@ -1252,6 +1252,13 @@ pub(super) enum Statement {
     PassSurfaced,
     /// `LET pr = {c = m}` and `LET s = (GIVE pr.c)`: a module passed on through a record value.
     PassRecord,
+    /// `LET ra = {n = (1 + 1), m = m, x = x}`, `LET rb = {a = ra, b = ra}`, `LET rc = {a = rb, b =
+    /// rb}` and `LET s = (GIVE rc.b.a.m)`: a module passed on through records that share their
+    /// parts, over a leaf no binder names.
+    PassShared,
+    /// A record sharing one part, annotated at two types that hide different fields of it, then
+    /// `LET s = (GIVE ne.l.b.m)` and an annotation through the other's member.
+    PassNarrowed,
     /// `LET pv = (Link.More m)` and `LET s = (MATCH pv UNDER Link WITH #{More: (GIVE it), End:
     /// ("n")})`: a module passed on through a variant and its arm.
     PassVariant,
@@ -1533,10 +1540,11 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
                 | Statement::PassCaptured
                 | Statement::PassRetyped
                 | Statement::PassRecord
+                | Statement::PassShared
                 | Statement::PassGuarded
                 | Statement::Quote(Quoted::DollarModule) => module,
-                // The construction needs a payload at `Counter`.
-                Statement::PassVariant => counter,
+                // The construction, and the narrower record types, need a payload at `Counter`.
+                Statement::PassVariant | Statement::PassNarrowed => counter,
                 Statement::PassMember | Statement::PassSurfaced => outer,
                 Statement::UsingHead => picks,
                 Statement::Call(Argument::NZero) => local,
@@ -1836,6 +1844,8 @@ fn statement() -> impl Strategy<Value = Statement> {
         1 => Just(Statement::PassMember),
         1 => Just(Statement::PassSurfaced),
         1 => Just(Statement::PassRecord),
+        1 => Just(Statement::PassShared),
+        1 => Just(Statement::PassNarrowed),
         1 => Just(Statement::PassVariant),
         1 => Just(Statement::PassGuarded),
         1 => Just(Statement::HeldTwice),
@@ -2153,6 +2163,21 @@ impl Statement {
             Statement::PassRecord => {
                 format!("LET pr{index} = {{c = m}}\n  LET s{index} = (GIVE pr{index}.c)")
             }
+            Statement::PassShared => format!(
+                "LET ra{index} = {{n = (1 + 1), m = m, x = x}}\n  \
+                 LET rb{index} = {{a = ra{index}, b = ra{index}}}\n  \
+                 LET rc{index} = {{a = rb{index}, b = rb{index}}}\n  \
+                 LET s{index} = (GIVE rc{index}.b.a.m)"
+            ),
+            Statement::PassNarrowed => format!(
+                "LET na{index} = {{m = m, h = 1}}\n  \
+                 LET nb{index} = {{a = na{index}, b = na{index}}}\n  \
+                 LET nc{index} :{{a :{{m :Counter}}, b :{{m :Counter}}}} = nb{index}\n  \
+                 LET nd{index} :{{a :{{m :Counter}}, b :{{m :Counter, h :Number}}}} = nb{index}\n  \
+                 LET ne{index} = {{l = nc{index}, r = nd{index}}}\n  \
+                 LET s{index} = (GIVE ne{index}.l.b.m)\n  \
+                 LET zn{index} :(ne{index}.r.a.m.Carrier) = ne{index}.l.b.m.zero"
+            ),
             Statement::PassVariant => format!(
                 "LET pv{index} = (Link.More m)\n  \
                  LET s{index} = (MATCH pv{index} UNDER Link WITH #{{More: (GIVE it), End: (\"n\")}})"

@@ -36,7 +36,7 @@ use super::question::{Answer, Posed, Question};
 use super::record_types::{Close, CloseLaying, Closed, Closer, Laying, Named};
 use super::shape::{
     BodyShape, Candidate, CaptureSlot, Coordinate, Lands, Located, Segment, ShapeError, Site, Slot,
-    Target,
+    Target, UnitIndex, looked_up,
 };
 use super::shapes::{LexicalLevel, Shapes};
 use super::site::{
@@ -102,32 +102,6 @@ pub struct UnitFacts<'a> {
     pub posed: &'a [Posed<'a>],
     /// Each rule the unit decided at a site of a body it ran, stored whole, by body, site and rule.
     pub questions: Keyed<'a, SiteQuestion<'a>>,
-}
-
-/// Whether `key` reads a path class or the type a `:Module` binder carries, itself or through a
-/// derived name's term (`names` finds each): a substitution by levels closes neither, so a
-/// binding that keeps every question walks a layer whose keys read one.
-pub fn reads_module_binders<'n>(
-    types: &crate::values::Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
-    key: DeclaredType<Parametric>,
-    names: &dyn Fn(crate::type_lattice::DerivedId) -> Option<DerivedName<'n>>,
-) -> bool {
-    use crate::type_lattice::Variable;
-    (super::free_variables(types, scratch, key).iter()).any(|variable| match variable {
-        Variable::Path { .. } => true,
-        Variable::Derived { term, .. } => names(*term).is_some_and(|name| match name.term {
-            DerivedTerm::Carried(_) => true,
-            term => {
-                let mut reads = false;
-                term.each_type(&mut |operand| {
-                    reads = reads || reads_module_binders(types, scratch, operand, names);
-                });
-                reads
-            }
-        }),
-        _ => false,
-    })
 }
 
 /// One body's facts from one unit, each table sorted by its key: the type channel's, then the
@@ -634,6 +608,15 @@ pub(crate) trait RecordSource<'a>: Copy {
 }
 
 impl<'graph> RecordSource<'graph> for LoadRecords<'graph> {
+    /// A composition's own records carry its terms; the program's load carries none.
+    fn composed(&self) -> bool {
+        !self.layer.terms().is_empty()
+    }
+
+    fn term(&self, digest: TypeDigest) -> Option<&'graph Term<'graph>> {
+        self.layer.terms().get(digest).map(|(_, term)| term)
+    }
+
     fn shapes(&self) -> &'graph Shapes<'graph> {
         self.shapes
     }
@@ -691,7 +674,7 @@ impl<'step> RecordSource<'step> for Layers<'step> {
 
     fn term(&self, digest: TypeDigest) -> Option<&'step Term<'step>> {
         self.composition?;
-        self.base.layer.terms().get(digest).map(|(_, term)| term)
+        self.base.term(digest)
     }
 
     fn shapes(&self) -> &'step Shapes<'step> {
@@ -735,8 +718,8 @@ impl<'step> RecordSource<'step> for Layers<'step> {
     }
 }
 
-// Every type the load's records name lies in the root or the agent tier, so a raw read of them
-// needs no mint; a step's [`Facts`] hands a walk its records only through [`Facts::whole`].
+// Every type the program's load names lies in the root or the agent tier, so a raw read of it
+// needs no mint; a composition's is read through [`FactsOver::minting`]; a step's [`Facts`] hands a walk its records only through [`Facts::whole`].
 impl<'a> RecordSource<'a> for LoadFacts<'a> {
     fn shapes(&self) -> &'a Shapes<'a> {
         self.0.shapes()
@@ -1369,14 +1352,24 @@ impl<'graph> LoadFacts<'graph> {
 impl<'a, S: RecordSource<'a>> FactsOver<S> {
     /// `fact`, read off these records, with every type it names resolving in `types`, the reading
     /// frame's chain: each the chain lacks is minted from its term ([`RecordSource::term`]). A frame
-    /// mints only what it reads, once per tier the chain interns in. Over the load and the
-    /// under the root, every type a fact names lies in the root or the agent tier
-    /// already. Every reader of a fact naming a type reads through it, so none can skip it.
+    /// mints only what it reads, once per tier the chain interns in. Over the program's load every
+    /// type a fact names lies in the root or the agent tier already. Every reader of a fact naming a type reads through it, so none can skip it.
     fn minted<T: Named>(&self, types: &Chain<'_, '_, '_, '_>, fact: T) -> T {
+        self.minting(types, |each| fact.each_named(each));
+        fact
+    }
+
+    /// [`minted`](Self::minted) for each type `named` hands its visitor: what a reader of a raw
+    /// record, or of the binding graph's facts over these records, reads through.
+    pub(crate) fn minting(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        named: impl FnOnce(&mut dyn FnMut(DeclaredType<Parametric>)),
+    ) {
         if !self.0.composed() {
-            return fact;
+            return;
         }
-        fact.each_named(&mut |kt| {
+        named(&mut |kt| {
             if types.resolves(kt) {
                 return;
             }
@@ -1387,7 +1380,6 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
                 None => debug_assert!(false, "a type a fact names has a term"),
             }
         });
-        fact
     }
 
     /// `fact`, read off these records, closed and minted ([`minted`](Self::minted)): each type it
@@ -1545,6 +1537,11 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     /// The shape table these are facts of.
     pub fn shapes(&self) -> &'a Shapes<'a> {
         self.0.shapes()
+    }
+
+    /// A code shape's carried type ([`BodyShape::code_type`]).
+    pub fn code_type(&self, types: &Chain<'_, '_, '_, '_>, shape: &BodyShape<'_>) -> KType {
+        self.minted(types, shape.code_type())
     }
 
     /// The term of the derived name `id`, which the innermost layer that laid it holds.
@@ -2656,7 +2653,7 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
             Address::Capture(_) => {
                 let entry = UnitId {
                     segment: shape.segment(),
-                    unit: super::shape::UnitIndex::ENTRY,
+                    unit: UnitIndex::ENTRY,
                 };
                 let typed = self.typed_in(shape, entry)?;
                 typed.givers.get(address).map(|(_, giver)| *giver)
@@ -2713,6 +2710,29 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     /// The held slot of the part `shape` holds in place at `site`, where it holds one there.
     pub fn held_index(&self, shape: &BodyShape<'_>, site: Site) -> Option<usize> {
         self.held_sites(shape).binary_search(&site).ok()
+    }
+
+    /// The parts the unit `unit` of `shape` holds in place, each beside its held slot, in program
+    /// order.
+    pub fn held_by(
+        &self,
+        shape: &'a BodyShape<'_>,
+        unit: UnitIndex,
+    ) -> impl Iterator<Item = (usize, Site)> + use<'a, S> {
+        let held = self.held_sites(shape);
+        let statements = shape.holds(unit).statements.iter();
+        statements.flat_map(move |statement| {
+            let sites = shape.sites().run_of(*statement as usize);
+            looked_up(1);
+            let first = held.partition_point(|site| *site < sites.start);
+            (first..).zip(
+                held[first..]
+                    .iter()
+                    .copied()
+                    .take_while(move |site| *site < sites.end)
+                    .inspect(|_| looked_up(1)),
+            )
+        })
     }
 
     /// The parameters of the callable or block `shape`, or the captures of the quote's code

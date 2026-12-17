@@ -9,7 +9,7 @@
 //! binds the module its two names' contents give it, a call unfolds into its callee's laid summary,
 //! and a member read through a body is a tree no binder names, which resolves nothing. A class the
 //! binding renames another to is filed nowhere: an ask's answer is discrete, so the renamed class
-//! never leaves the ask.
+//! never leaves the asks under that binding, read in that body ([`Bindings`](super::Bindings)).
 
 use std::cell::Cell;
 
@@ -19,12 +19,13 @@ use crate::memory::{BumpAllocator, bump_table, resident};
 use crate::scope::{
     Binder, BinderAt, Bound, Closed, Identity, Leaf, LoadFacts, NameAddress, OpenKind, Root,
     Segment, ShapeError, Site, Slot, StaticCallable, StaticType, Tree, Unknown, rebound,
+    tree_types,
 };
 use crate::type_lattice::{DeclaredType, KType, Parametric, PathClass};
 use crate::values::Chain;
 
 use super::classes::{ClassFacts, ClassOf};
-use super::trees::{Apply, Fit, Substitution, TreeFacts};
+use super::trees::{Apply, Substitution, TreeFacts, TreeMemos};
 use super::{Content, GraphFacts, Writes};
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
@@ -39,36 +40,46 @@ pub struct Modules<'m, 'g> {
     pub segment: Segment,
 }
 
-impl<'g> Modules<'_, 'g> {
+impl<'m, 'g> Modules<'m, 'g> {
     /// The signature every run of the `MODULE` or `GROUP` body `body` ties, where the load typed it
-    /// exactly.
-    fn signature(&self, body: Segment) -> Option<KType> {
+    /// exactly, resolving in `types`.
+    fn signature(&self, types: &Chain<'_, '_, '_, '_>, body: Segment) -> Option<KType> {
         let unit = self.load.shapes().birth_unit(body)?;
         let (facts, _) = self.load.unit(unit)?;
         let (_, typed) = facts.typed.get(body)?;
-        typed.signature?.closed()
+        let signature = typed.signature?.closed()?;
+        self.load.minting(types, |each| each(signature.into()));
+        Some(signature)
+    }
+
+    /// The laid content tree `tree`, each type it names resolving in `types`.
+    fn minted<'x>(&self, types: &Chain<'_, '_, '_, '_>, tree: Tree<'x>) -> Tree<'x> {
+        self.load.minting(types, |each| tree_types(&tree, each));
+        tree
     }
 
     /// The module the passed tree `tree`, written at `site`, is with `writes` written in by tree
     /// application, where the binding closes it: the type it carries, beside its bare member's
     /// digest and, where the load knows them, its bare signature and sealing, as a frame records
     /// them beside its digest. `None` where the tree stays open.
-    pub(super) fn passed<'x>(
+    pub(super) fn passed<'w, 'x>(
         &self,
         types: &'x Chain<'_, '_, '_, 'x>,
         scratch: BumpAllocator<'x>,
-        writes: &Writes<'_, '_, 'g>,
+        writes: &Writes<'w, '_, 'g>,
         tree: Tree<'x>,
         site: Site,
     ) -> Option<Operand<'x>>
     where
         'g: 'x,
+        'm: 'w,
     {
         let mut facts = Applying {
             writes,
             modules: *self,
             types,
             scratch,
+            memos: TreeMemos::new(scratch),
         };
         let mut done = bump_table(scratch);
         let mut apply = facts.apply();
@@ -128,6 +139,7 @@ impl<'f, 'w, 'n, 'g: 'x, 'x, 'tier: 'x, 'pair, 'reg>
             modules: self.modules,
             types: self.types,
             scratch: self.scratch,
+            memos: TreeMemos::new(self.scratch),
         }
     }
 }
@@ -149,6 +161,10 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
 {
     fn class_of(&self, class: PathClass) -> Option<ClassOf<'o>> {
         let (entry, resolution) = self.modules.facts.class(class)?;
+        self.modules.minted(self.types, resolution.tree);
+        (self.modules.load).minting(self.types, |each| {
+            (entry.through.iter()).for_each(|through| each((*through).into()));
+        });
         if let Some(site) = self.modules.root_site(entry.root) {
             self.recipe.set(Some((resolution.tree, site)));
             self.applied.set(None);
@@ -170,7 +186,7 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
     }
 
     fn signature(&self, body: Segment) -> Option<KType> {
-        self.modules.signature(body)
+        self.modules.signature(self.types, body)
     }
 
     /// The recipe's content tree with the binding substituted, where it differs. A binding a fresh
@@ -212,12 +228,13 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
 }
 
 /// Tree application's facts under a binding of the graph: the load's laid records, and the
-/// binding's contents. Nothing is memoized past one application.
+/// binding's contents. What it works out lasts as long as it does: one application.
 pub(super) struct Applying<'f, 'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
     writes: &'f Writes<'w, 'n, 'g>,
     modules: Modules<'w, 'g>,
     types: &'x Chain<'tier, 'pair, 'reg, 'x>,
     scratch: BumpAllocator<'x>,
+    memos: TreeMemos<'x, 'x, ()>,
 }
 
 impl<'f, 'w, 'n, 'g: 'x, 'x, 'tier: 'x, 'pair, 'reg>
@@ -260,7 +277,9 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
     ) -> Read<'x, Tree<'x>> {
         let load = self.modules.load;
         Ok(match load.content(load.shapes().shape_at(body), slot) {
-            Some(laid) if captures.is_empty() || laid.closed() => laid,
+            Some(laid) if captures.is_empty() || laid.closed() => {
+                self.modules.minted(self.types, laid)
+            }
             _ => Tree::Leaf(Leaf::Unnamed(site)),
         })
     }
@@ -271,12 +290,14 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
     }
 
     fn signature(&self, body: Segment) -> Option<KType> {
-        self.modules.signature(body)
+        self.modules.signature(self.types, body)
     }
 
     /// The callee's laid summary: none for a callee in a recursive component.
     fn summary(&mut self, callee: Segment) -> Read<'x, Option<Tree<'x>>> {
-        Ok((self.modules.load.closing(callee)).and_then(|(closing, _)| closing.summary.last()))
+        let summary =
+            (self.modules.load.closing(callee)).and_then(|(closing, _)| closing.summary.last());
+        Ok(summary.map(|summary| self.modules.minted(self.types, summary)))
     }
 
     /// The module the binding binds a binder of `segment`, or of a block around it out to the
@@ -316,12 +337,12 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
     /// statement and it lies on the reading chain, as the walk reads it.
     fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
         let (load, shapes) = (self.modules.load, self.modules.load.shapes());
-        let (parent, _) = shapes.parent(body)?;
+        let (parent, statement) = shapes.parent(body)?;
         if !shapes.encloses(parent, self.modules.segment) {
             return None;
         }
         let shape = shapes.shape_at(parent);
-        let slot = shape.birthing(body)?;
+        let slot = shape.birthing(statement as usize, body)?;
         let given = load.giver(shape, crate::scope::Address::Slot(slot))?;
         matches!(given, crate::scope::Giver::Statement(_)).then_some(crate::scope::Binder {
             body: parent,
@@ -358,7 +379,10 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
         // The closed tree the load computed for the module, as a layer stages it, else its digest.
         let load = self.modules.load;
         let mut tree: &'x Tree<'x> = match load.tree_of(digest) {
-            Some(tree) => tree,
+            Some(tree) => {
+                self.modules.minted(self.types, *tree);
+                tree
+            }
             None => resident(
                 self.scratch,
                 Tree::Digest(digest, Some(resident(self.scratch, bare))),
@@ -374,17 +398,16 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
         rebound(self.types, self.scratch, ty, self.writes)
     }
 
-    fn fitted(&mut self, _: (KType, Identity)) -> Option<Fit> {
-        None
+    /// A binding's application reads laid records alone, so an entry stands for nothing to gather.
+    type Filed = ();
+
+    fn memos(&mut self) -> &mut TreeMemos<'x, 'x, ()> {
+        &mut self.memos
     }
 
-    fn file_fit(&mut self, _: (KType, Identity), _: Fit) {}
+    fn filing(&self) {}
 
-    fn viewed(&mut self, _: Identity) -> Option<Option<Exposure<'x, 'x>>> {
-        None
-    }
-
-    fn file_viewed(&mut self, _: Identity, _: Option<Exposure<'x, 'x>>) {}
+    fn refiled(&mut self, (): ()) {}
 }
 
 /// The suite's oracle for a tree under a binding: the load's tree, read in the body this
@@ -444,6 +467,7 @@ impl<'w, 'g> Modules<'w, 'g> {
             modules: self,
             types,
             scratch,
+            memos: TreeMemos::new(scratch),
         };
         let mut done = bump_table(scratch);
         (facts.apply())

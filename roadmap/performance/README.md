@@ -26,6 +26,14 @@ hand.
 Known gaps with no item behind them yet — recorded so they are not rediscovered
 as surprises, not scheduled.
 
+- **No native code.** Every program is run by the evaluator, one expression
+  node at a time
+  ([what a node is](../../src/dispatch/README.md#what-a-node-is)), and nothing
+  compiles a body to machine code. A Cranelift backend is the intended route
+  to a compiled program. What it compiles is undecided: a body, or an
+  [instance](../../design/binding-graph.md#instances) of the binding graph,
+  which already fixes the types a body runs at. So is whether
+  [the build image](../one-build/build-image.md) holds the code.
 - **Binding a knot's members walks the knot per member.**
   [`Knotted::of`](../../src/knot/tie.rs) resolves member `index` through
   `knot.members().nth(index)`, O(n) per call, so binding a component's k

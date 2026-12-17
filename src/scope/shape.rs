@@ -53,8 +53,8 @@ use crate::symbols::{
     ValueSymbol,
 };
 use crate::type_lattice::{
-    DeclaredGroup, DeclaredType, Interval, KType, Parametric, Scheme, TypeNode, display_name,
-    instantiate_quantified,
+    DeclaredGroup, DeclaredType, Interval, KType, Parametric, Scheme, TypeNode, in_message,
+    instantiate_quantified, labelled,
 };
 use crate::values::{Chain, ContentDigest};
 
@@ -553,10 +553,28 @@ pub struct Unit {
     pub last: bool,
 }
 
-/// What one unit of a body holds: the slots it binds, the paths its statements spell and the type
-/// expressions they hold, so a unit's steps walk its own entries and never the whole body.
+#[cfg(test)]
+thread_local! {
+    /// How many slots, statements, parts held in place and keyed entries the lookups over a body
+    /// have visited: what a test reads to see a body's facts looked up without scanning the body.
+    pub static LOOKED_UP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count `visited` entries a lookup over a body visits, in a test build.
+#[inline]
+pub(in crate::scope) fn looked_up(visited: usize) {
+    #[cfg(test)]
+    LOOKED_UP.with(|count| count.set(count.get() + visited));
+    #[cfg(not(test))]
+    let _ = visited;
+}
+
+/// What one unit of a body holds: the statements it runs, the slots it binds, the paths its
+/// statements spell and the type expressions they hold, so a unit's steps walk its own entries and never the whole body.
 #[derive(Clone, Copy, Debug)]
 pub struct UnitHolds<'graph> {
+    /// The statements it runs, in program order.
+    pub statements: &'graph [u32],
     /// In slot order.
     pub slots: &'graph [Slot],
     /// Indices into [`BodyShape::spelled`], in its order.
@@ -656,6 +674,8 @@ pub struct BodyShape<'graph> {
     unit_of_slot: &'graph [UnitIndex],
     /// The unit running each statement, by statement.
     unit_of_statement: &'graph [UnitIndex],
+    /// The slots each statement binds, by statement.
+    statement_slots: &'graph [&'graph [Slot]],
     /// What each unit holds, by unit: the entry's first.
     holds: &'graph [UnitHolds<'graph>],
     /// Where each statement's nested shapes start in `nested_order`, by statement, then the end.
@@ -866,6 +886,14 @@ impl<'graph> BodyShape<'graph> {
         self.sites.located(site)
     }
 
+    /// The part at `site`, which names one.
+    pub fn part_at(&self, site: Site) -> &'graph ExpressionPart<'graph> {
+        match self.located(site) {
+            Located::Part(part) => part,
+            Located::Node(_) => unreachable!("the site names a part"),
+        }
+    }
+
     /// The site of `part`, which this body's statements hold.
     pub fn site(&self, part: &ExpressionPart<'_>) -> Site {
         self.sites.site(part)
@@ -1010,7 +1038,7 @@ impl<'graph> BodyShape<'graph> {
         self.unit_of_slot[slot.index()]
     }
 
-    /// The slots, spelled paths and type expressions of the unit `unit`.
+    /// The statements, slots, spelled paths and type expressions of the unit `unit`.
     pub fn holds(&self, unit: UnitIndex) -> UnitHolds<'graph> {
         self.holds[unit.index() as usize]
     }
@@ -1018,6 +1046,22 @@ impl<'graph> BodyShape<'graph> {
     /// The unit that runs statement `index` of [`body`](Self::body).
     pub fn unit_of_statement(&self, index: usize) -> UnitIndex {
         self.unit_of_statement[index]
+    }
+
+    /// The slots statement `index` binds, in slot order: its name's, then each registration's.
+    pub fn statement_slots(&self, index: usize) -> &'graph [Slot] {
+        let slots = self.statement_slots[index];
+        looked_up(slots.len());
+        slots
+    }
+
+    /// The binder whose whole right-hand side the part at `site` is.
+    pub fn binding_whole(&self, site: Site) -> Option<Slot> {
+        (self
+            .statement_slots(self.sites.statement_of(site))
+            .iter()
+            .copied())
+        .find(|slot| (self.rhs(*slot)).is_some_and(|part| self.site(part) == site))
     }
 
     /// The unit that runs the statement holding `site`.
@@ -1083,6 +1127,14 @@ impl<'graph> BodyShape<'graph> {
         self.nested.entries()
     }
 
+    /// The site of the body `segment`, where it is nested in this shape.
+    pub fn nesting(&self, segment: Segment) -> Option<Site> {
+        let nested = self.nested.entries();
+        // Nested bodies take their segments in program order.
+        let at = nested.binary_search_by_key(&segment, |(_, body)| body.segment());
+        at.ok().map(|at| nested[at].0)
+    }
+
     /// What this body is to the `MATCH` holding it: `Some` exactly for an arm.
     pub fn arm(&self) -> Option<Arm<'graph>> {
         self.arm
@@ -1104,9 +1156,10 @@ impl<'graph> BodyShape<'graph> {
         self.binder(slot).birth.map(|(_, body)| body)
     }
 
-    /// The first slot whose binder births `body`, a body nested in this shape ([`Self::births`]).
-    pub fn birthing(&self, body: Segment) -> Option<Slot> {
-        (0..self.slots() as u32).map(Slot).find(|slot| {
+    /// The first slot whose binder births `body`, a body nested in statement `index` of this shape
+    /// ([`Self::births`]).
+    pub fn birthing(&self, index: usize, body: Segment) -> Option<Slot> {
+        (self.statement_slots(index).iter().copied()).find(|slot| {
             self.births(*slot)
                 .is_some_and(|born| born.segment() == body)
         })
@@ -1137,21 +1190,28 @@ impl<'graph> BodyShape<'graph> {
     /// site with its first part, which [`located`](Self::located) reads there, so this searches
     /// the statement holding `site` for it. `None` where no node sits at `site`.
     pub fn node_at(&self, site: Site) -> Option<&'graph KExpression<'graph>> {
-        let statement = self.body.get(self.sites.statement_of(site))?;
-        let at = |node: &KExpression<'_>| self.sites.find_node(node) == Some(site);
-        if at(statement) {
-            return Some(statement);
-        }
-        let mut found = None;
-        each_part(statement, |part| {
-            if let ExpressionPart::Expression(node) = part
-                && found.is_none()
-                && at(node)
-            {
-                found = Some(*node);
-            }
-        });
-        found
+        self.own_nodes(self.sites.statement_of(site))
+            .find(|node| self.sites.find_node(node) == Some(site))
+    }
+
+    /// The statement `index`, then each expression node within it that is this body's own, in
+    /// program order: none a nested body holds, nor a nested body's own node.
+    pub fn own_nodes(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = &'graph KExpression<'graph>> + use<'graph> {
+        let sites = self.sites;
+        let body: &'graph [KExpression<'graph>] = self.body;
+        let within = sites
+            .of_statement(index)
+            .iter()
+            .filter_map(move |at| match at {
+                Located::Part(ExpressionPart::Expression(node)) => {
+                    sites.find_node(node).map(|_| *node)
+                }
+                _ => None,
+            });
+        std::iter::once(&body[index]).chain(within)
     }
 
     /// The site of the node the part at `site` holds, where the part is an expression: where a
@@ -1312,18 +1372,11 @@ pub fn role_source(node: &KExpression<'_>, role: crate::parse::Role) -> SourceRe
     }
 }
 
-/// Call `visit` on every part within `node`, at any depth, in written order.
+/// Call `visit` on every part within `node`, at any depth, in written order: the bodies nested in
+/// it included, where [`BodyShape::own_nodes`] keeps to one body.
+#[cfg(test)]
 pub fn each_part<'a>(node: &'a KExpression<'a>, mut visit: impl FnMut(&'a ExpressionPart<'a>)) {
     build::each_part_within(node, &mut visit)
-}
-
-/// The part at `site` of `shape` within `node`, at any depth. `None` when `node` does not hold it.
-pub fn part_of<'a>(
-    shape: &BodyShape<'_>,
-    node: &'a KExpression<'a>,
-    site: Site,
-) -> Option<&'a ExpressionPart<'a>> {
-    build::part_within(node, shape.sites.address(site))
 }
 
 /// `name` read through `mark` at `at` over one body's declared names and captures: a local visible
@@ -1362,11 +1415,7 @@ pub enum ShapeError<'graph> {
     /// A binding under a builtin's name, declared at `at`.
     ShadowsBuiltin { name: BinderSymbol, at: SourceRef },
     /// A name read at `at`, where no binding of it is visible.
-    Unbound {
-        name: BinderSymbol,
-        site: Site,
-        at: SourceRef,
-    },
+    Unbound { name: BinderSymbol, at: SourceRef },
     /// The last statement of a body whose value is read — a callable's, an arm's, a quote's —
     /// binding a quantified function by a keyworded form at `at`: the statement's value is the
     /// body's, and a keyworded form's function is read only at the head of a call.
@@ -1912,8 +1961,21 @@ pub struct ShapeErrorDisplay<'x, 'run, 'p, 'reg> {
     types: &'x Chain<'run, 'p, 'reg, 'x>,
 }
 
+/// The message its boundary writes: its holes filled and its labels defined after it
+/// ([`labelled`]).
 impl fmt::Display for ShapeErrorDisplay<'_, '_, '_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&labelled(self.raw(), self.types, self.symbols))
+    }
+}
+
+impl ShapeErrorDisplay<'_, '_, '_, '_> {
+    /// The message with each type it names as a hole, for a message that holds it.
+    pub fn raw(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| self.holed(f))
+    }
+
+    fn holed(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: ", self.error.at())?;
         self.message(f)
     }
@@ -1925,7 +1987,8 @@ pub struct Unlocated<'x, 'run, 'p, 'reg>(ShapeErrorDisplay<'x, 'run, 'p, 'reg>);
 
 impl fmt::Display for Unlocated<'_, '_, '_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.message(f)
+        let message = fmt::from_fn(|f| self.0.message(f));
+        f.write_str(&labelled(message, self.0.types, self.0.symbols))
     }
 }
 
@@ -1952,7 +2015,7 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
             Some(member) => write!(
                 f,
                 ": {} has no member {}",
-                display_name(above(refused.value.lower), self.types, self.symbols),
+                in_message(above(refused.value.lower)),
                 name(&member)
             ),
             None => Ok(()),
@@ -1988,7 +2051,7 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 hint,
                 ..
             } => {
-                let shown = |ty: &KType| display_name(*ty, self.types, self.symbols).to_string();
+                let shown = |ty: &KType| in_message(*ty).to_string();
                 let hint = hint.as_ref().map(shown);
                 super::typed::write_erasing(f, &shown(written), *binder, hint.as_deref())
             }
@@ -2059,11 +2122,7 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                         )
                     }
                     Some(wanted) => {
-                        write!(
-                            f,
-                            "{} does not fix ",
-                            display_name(above(*wanted), self.types, self.symbols)
-                        )?;
+                        write!(f, "{} does not fix ", in_message(above(*wanted)))?;
                         types(f)
                     }
                 }
@@ -2071,8 +2130,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
             ShapeError::NoInstance { scheme, wanted, .. } => write!(
                 f,
                 "{} has no instance under {}",
-                display_name(*scheme, self.types, self.symbols),
-                display_name(above(*wanted), self.types, self.symbols)
+                in_message(*scheme),
+                in_message(above(*wanted))
             ),
             ShapeError::MemberUninstanced {
                 name: member,
@@ -2199,7 +2258,7 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
             } => write!(
                 f,
                 "`{form:?}` takes {} as its part {index}",
-                display_name(*slot, self.types, self.symbols)
+                in_message(*slot)
             ),
             ShapeError::DictDefault { .. } => {
                 f.write_str("a dict's `_` default is not supported yet")
@@ -2210,31 +2269,17 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
             ),
             ShapeError::NoAdmittingArm {
                 scrutinee, union, ..
-            } => arm_refused(
-                f,
-                above(*scrutinee),
-                union.map(above),
-                None,
-                self.symbols,
-                self.types,
-            ),
+            } => arm_refused(f, above(*scrutinee), union.map(above), None),
             ShapeError::AmbiguousArms {
                 count, scrutinee, ..
-            } => arm_refused(
-                f,
-                above(*scrutinee),
-                None,
-                Some(*count),
-                self.symbols,
-                self.types,
-            ),
+            } => arm_refused(f, above(*scrutinee), None, Some(*count)),
             ShapeError::NotUnion {
                 clause, written, ..
             } => {
                 write!(
                     f,
                     "`MATCH … UNDER` takes a union, and {} is not one",
-                    display_name(*clause, self.types, self.symbols)
+                    in_message(*clause)
                 )?;
                 // A nominal or a family's application may be a variant, which names no union.
                 match self.types.node(*clause) {
@@ -2246,11 +2291,11 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                             ": it is bound where the program runs, maybe to a lone variant; \
                              spell the clause UNDER ",
                         )?;
-                        written_or(f, *written, bound, (self.symbols, self.types))
+                        written_or(f, *written, bound, self.symbols)
                     }
                     TypeNode::Lexical { bound, .. } => {
                         f.write_str(": it is bound where the program runs, and its bound ")?;
-                        written_or(f, *written, bound, (self.symbols, self.types))?;
+                        written_or(f, *written, bound, self.symbols)?;
                         f.write_str(" is no union")
                     }
                     TypeNode::SetMember { .. } | TypeNode::ConstructorApply { .. } => {
@@ -2263,13 +2308,13 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 f,
                 "{} names no variant of {}",
                 self.symbols.display(*label),
-                display_name(*union, self.types, self.symbols)
+                in_message(*union)
             ),
             ShapeError::Uncovered { union, variant, .. } => write!(
                 f,
                 "this `MATCH … UNDER {}` has no arm for {}; add a `_` arm to default it",
-                display_name(*union, self.types, self.symbols),
-                display_name(*variant, self.types, self.symbols)
+                in_message(*union),
+                in_message(*variant)
             ),
             ShapeError::LoneVariant { name, .. } => write!(
                 f,
@@ -2300,7 +2345,7 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 f,
                 "this overload of `{}` takes operands the builtin {} already takes",
                 self.key(key),
-                display_name(*builtin, self.types, self.symbols)
+                in_message(*builtin)
             ),
             ShapeError::AmbiguousInstance { key, .. } => write!(
                 f,
@@ -2380,17 +2425,16 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     }
                     Ok(())
                 };
-                let (types, symbols) = (self.types, self.symbols);
                 for shape in shapes.iter() {
                     let (shown, against) =
-                        refused_lines(types, scratch, arguments, listing, *shape);
+                        refused_lines(self.types, scratch, arguments, listing, *shape);
                     f.write_str("\n  ")?;
                     listed(f, shown.len(), &|f, index| {
-                        write!(f, "{}", shown[index].display(types, symbols))
+                        write!(f, "{}", shown[index].display())
                     })?;
                     f.write_str(", which can never satisfy ")?;
                     listed(f, against.len(), &|f, index| {
-                        write!(f, "{}", display_name(against[index], types, symbols))
+                        write!(f, "{}", in_message(against[index]))
                     })?;
                 }
                 Ok(())
@@ -2408,26 +2452,23 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 write!(
                     f,
                     "{} has no field {}: its bound ",
-                    display_name(*of, self.types, self.symbols),
+                    in_message(*of),
                     name(field),
                 )?;
-                written_or(f, *written, above(*of), (self.symbols, self.types))?;
+                written_or(f, *written, above(*of), self.symbols)?;
                 write!(
                     f,
                     " declares none; a body reads a field only some bindings have through \
                      `MATCH … WITH`"
                 )
             }
-            ShapeError::NoField { of, field, .. } => write!(
-                f,
-                "{} has no field {}",
-                display_name(above(*of), self.types, self.symbols),
-                name(field)
-            ),
+            ShapeError::NoField { of, field, .. } => {
+                write!(f, "{} has no field {}", in_message(above(*of)), name(field))
+            }
             ShapeError::NoMember { of, member, .. } => write!(
                 f,
                 "{} has no member {}",
-                display_name(above(*of), self.types, self.symbols),
+                in_message(above(*of)),
                 name(member)
             ),
             ShapeError::Unlisted { name: read, .. } => {
@@ -2465,15 +2506,15 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 ..
             } => {
                 let arguments = member_listed(self.types, scratch, arguments, members);
-                selection_refused(f, key, arguments, Some(*count), self.symbols, self.types)
+                selection_refused(f, key, arguments, Some(*count), self.symbols)
             }
             ShapeError::ReturnNeverSatisfied { refused, .. } => {
                 let (body, returns) = refused.worded(self.types, scratch);
                 write!(
                     f,
                     "this body returns {}, which can never satisfy its declared return {}",
-                    body.display(self.types, self.symbols),
-                    display_name(returns, self.types, self.symbols)
+                    body.display(),
+                    in_message(returns)
                 )?;
                 lacked(f, refused)
             }
@@ -2482,8 +2523,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 write!(
                     f,
                     "this value is {}, which can never satisfy its ascription {}",
-                    value.display(self.types, self.symbols),
-                    display_name(ascribed, self.types, self.symbols)
+                    value.display(),
+                    in_message(ascribed)
                 )?;
                 lacked(f, refused)
             }
@@ -2498,8 +2539,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 write!(
                     f,
                     "this value is {}, which can never satisfy its annotation {}",
-                    value.display(self.types, self.symbols),
-                    display_name(annotated, self.types, self.symbols)
+                    value.display(),
+                    in_message(annotated)
                 )?;
                 lacked(f, refused)
             }
@@ -2517,32 +2558,28 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 write!(
                     f,
                     "this argument is {}, which can never satisfy the parameters ",
-                    arguments.display(self.types, self.symbols)
+                    arguments.display()
                 )?;
                 let callee = match *callee {
                     DeclaredType::Type(function) => {
-                        write!(
-                            f,
-                            "{} ",
-                            display_name(above(*parameters), self.types, self.symbols)
-                        )?;
+                        write!(f, "{} ", in_message(above(*parameters)))?;
                         DeclaredType::Type(above(function))
                     }
                     DeclaredType::Scheme(scheme) => DeclaredType::Scheme(
                         crate::type_lattice::scheme_bound_above(self.types, scratch, scheme),
                     ),
                 };
-                write!(f, "of {}", display_name(callee, self.types, self.symbols))
+                write!(f, "of {}", in_message(callee))
             }
             ShapeError::SpreadNeverAList { value, .. } => write!(
                 f,
                 "`..` spreads a list, and this value is {}, which can never be one",
-                display_name(above(*value), self.types, self.symbols)
+                in_message(above(*value))
             ),
             ShapeError::SpliceNeverCode { value, .. } => write!(
                 f,
                 "`$..` splices a list of code, and this value is {}, which can never be one",
-                display_name(above(*value), self.types, self.symbols)
+                in_message(above(*value))
             ),
             ShapeError::SpliceInKnot { .. } => f.write_str(
                 "a quote holding a splice is composed when it is born, so it cannot name a fellow \
@@ -2579,32 +2616,27 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 write!(
                     f,
                     "{} can never be read by {}",
-                    display_name(above(*container), self.types, self.symbols),
-                    display_name(above(*argument), self.types, self.symbols)
+                    in_message(above(*container)),
+                    in_message(above(*argument))
                 )
             }
             ShapeError::NotAModule { refused, .. } => view_refused(
                 f,
                 ViewRefused::NotAModule(refused.worded(self.types, scratch).0),
-                self.symbols,
-                self.types,
             ),
-            ShapeError::NotASignature { ascribed, .. } => view_refused(
-                f,
-                ViewRefused::NotASignature(*ascribed),
-                self.symbols,
-                self.types,
-            ),
+            ShapeError::NotASignature { ascribed, .. } => {
+                view_refused(f, ViewRefused::NotASignature(*ascribed))
+            }
             ShapeError::NotCode { refused, .. } => write!(
                 f,
                 "this value is {}, which can never be code for `EVAL` to run",
-                (refused.worded(self.types, scratch).0).display(self.types, self.symbols)
+                (refused.worded(self.types, scratch).0).display()
             ),
             ShapeError::BodyNotCode { refused, .. } => write!(
                 f,
                 "this body is {}, which can never be code: write the body as a quote, #(…), or \
                  name code",
-                (refused.worded(self.types, scratch).0).display(self.types, self.symbols)
+                (refused.worded(self.types, scratch).0).display()
             ),
             ShapeError::ParameterOutsideBody { name: read, .. } => write!(
                 f,
@@ -2616,19 +2648,17 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 write!(
                     f,
                     "this `EVAL`'s code returns {}, which can never satisfy its declared return {}",
-                    code.display(self.types, self.symbols),
-                    display_name(returns, self.types, self.symbols)
+                    code.display(),
+                    in_message(returns)
                 )?;
                 lacked(f, refused)
             }
             ShapeError::Type { error, .. } => {
-                write!(f, "{}", error.display(self.symbols, self.types))
+                write!(f, "{}", error.display(self.symbols, self.types).raw())
             }
             ShapeError::RepeatedGuard { guard, first, .. } => {
                 match guard {
-                    Repeated::Type(handle) => {
-                        write!(f, "`{}`", display_name(*handle, self.types, self.symbols))?
-                    }
+                    Repeated::Type(handle) => write!(f, "`{}`", in_message(*handle))?,
                     Repeated::Value(scalar) => {
                         f.write_str("`")?;
                         ExpressionPart::Literal(scalar.literal()).write_summary(f, self.symbols)?;
@@ -2681,7 +2711,6 @@ pub fn selection_refused<A: Copy + Into<Shown>>(
     arguments: &[A],
     ambiguous: Option<usize>,
     symbols: &SymbolInterner,
-    types: &Chain<'_, '_, '_, '_>,
 ) -> fmt::Result {
     let key = spelled(key, symbols);
     match ambiguous {
@@ -2692,7 +2721,7 @@ pub fn selection_refused<A: Copy + Into<Shown>>(
         if index > 0 {
             f.write_str(", ")?;
         }
-        write!(f, "{}", (*argument).into().display(types, symbols))?;
+        write!(f, "{}", (*argument).into().display())?;
     }
     f.write_str(")")?;
     match ambiguous {
@@ -2709,10 +2738,8 @@ pub fn arm_refused(
     scrutinee: KType,
     union: Option<KType>,
     ambiguous: Option<usize>,
-    symbols: &SymbolInterner,
-    types: &Chain<'_, '_, '_, '_>,
 ) -> fmt::Result {
-    let scrutinee = display_name(scrutinee, types, symbols);
+    let scrutinee = in_message(scrutinee);
     match (ambiguous, union) {
         (Some(count), _) => write!(
             f,
@@ -2721,7 +2748,7 @@ pub fn arm_refused(
         (None, Some(union)) => write!(
             f,
             "no arm of `MATCH … UNDER {}` admits {scrutinee}",
-            display_name(union, types, symbols)
+            in_message(union)
         ),
         (None, None) => write!(f, "no arm of `MATCH` admits {scrutinee}"),
     }
@@ -2875,15 +2902,11 @@ impl Shown {
     }
 
     /// This rendered: the type, or `at least` it.
-    pub fn display<'d>(
-        self,
-        types: &'d Chain<'_, '_, '_, '_>,
-        symbols: &'d SymbolInterner,
-    ) -> impl fmt::Display + 'd {
+    pub fn display(self) -> impl fmt::Display {
         fmt::from_fn(move |f| match self {
-            Shown::Is(named) => write!(f, "{}", display_name(named, types, symbols)),
+            Shown::Is(named) => write!(f, "{}", in_message(named)),
             Shown::AtLeast(lower) => {
-                write!(f, "at least {}", display_name(lower, types, symbols))
+                write!(f, "at least {}", in_message(lower))
             }
         })
     }
@@ -2911,29 +2934,18 @@ pub enum ViewRefused {
 }
 
 /// A refused view worded, for the load's refusal and the run's fault alike.
-pub fn view_refused(
-    f: &mut fmt::Formatter<'_>,
-    refused: ViewRefused,
-    symbols: &SymbolInterner,
-    types: &Chain<'_, '_, '_, '_>,
-) -> fmt::Result {
+pub fn view_refused(f: &mut fmt::Formatter<'_>, refused: ViewRefused) -> fmt::Result {
     match refused {
         ViewRefused::NotAModule(Shown::AtLeast(value)) => write!(
             f,
             "a value at least {} is no module to ascribe",
-            display_name(value, types, symbols)
+            in_message(value)
         ),
-        ViewRefused::NotAModule(Shown::Is(value)) => write!(
-            f,
-            "{} is no module to ascribe",
-            display_name(value, types, symbols)
-        ),
+        ViewRefused::NotAModule(Shown::Is(value)) => {
+            write!(f, "{} is no module to ascribe", in_message(value))
+        }
         ViewRefused::NotASignature(ascribed) => {
-            write!(
-                f,
-                "{} is no signature",
-                display_name(ascribed, types, symbols)
-            )
+            write!(f, "{} is no signature", in_message(ascribed))
         }
     }
 }

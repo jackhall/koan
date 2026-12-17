@@ -131,7 +131,7 @@ impl<'graph, 'x> Builder<'graph, 'x, '_> {
     }
 
     /// Whether `node` is a block the pairwise rewrite synthesized.
-    fn is_block(&self, node: &'graph KExpression<'graph>) -> bool {
+    pub(super) fn is_block(&self, node: &KExpression<'graph>) -> bool {
         self.built_as(node)
             .is_some_and(|built| built.kind == BuiltKind::Block)
     }

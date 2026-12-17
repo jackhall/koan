@@ -13,10 +13,11 @@ use crate::type_lattice::{
     DeclaredType, DerivedId, Interval, KKind, KType, Parametric, Side, TypeNode, Variable, Verdict,
     meet, read_through, shape_slots,
 };
-use crate::values::digest::DigestHasher;
+use crate::values::ContentDigest;
+use crate::values::digest::{DigestHasher, Tag};
 use crate::values::{Chain, Restamping};
 
-use super::derived::{Binds, DerivedName, DerivedTerm, Spellings, handed};
+use super::derived::{Binds, Decider, DerivedName, DerivedTerm, Spellings, decided_arm, handed};
 use super::facts::{Binding, Bound, OpenKind};
 use super::heads::judge_signed;
 use super::record_types::Closed;
@@ -26,7 +27,7 @@ use super::runs::Run;
 use super::runs::solve_read;
 use super::shape::Shown;
 use super::shapes::Shapes;
-use super::site::{ArmChoice, Selection};
+use super::site::{ArmChoice, Asked, MatchArm, Runs, Selection};
 use super::typed::{Resolved, Shaped};
 
 /// What a discrete door judged: enough to judge it again under another binding.
@@ -393,11 +394,7 @@ impl<'a> Question<'a> {
                 each((*a).into());
                 each((*b).into());
             }
-            Question::Runs { selection, .. } => {
-                for ask in selection.asks.iter() {
-                    ask.each_type(each);
-                }
-            }
+            Question::Runs { selection, .. } => selection.each_type(each),
             Question::Defined { operands, .. } => operands.iter().for_each(|ty| each(*ty)),
             Question::Declared { path, owner } => {
                 each((*path).into());
@@ -418,11 +415,7 @@ impl<'a> Question<'a> {
                     each(Parametric::from(*builtin).into());
                 }
             }
-            Question::Arms { choice, .. } => {
-                for ask in choice.asks.iter() {
-                    ask.each_type(each);
-                }
-            }
+            Question::Arms { choice, .. } => choice.each_type(each),
         }
     }
 
@@ -628,7 +621,8 @@ impl<'a> Question<'a> {
 /// What substitutes one type of a question.
 pub type Substitute<'f> = dyn FnMut(DeclaredType<Parametric>) -> DeclaredType<Parametric> + 'f;
 
-fn parametric(declared: &mut Substitute<'_>, ty: Parametric) -> Parametric {
+/// The type `declared` substitutes for `ty`.
+pub(super) fn parametric(declared: &mut Substitute<'_>, ty: Parametric) -> Parametric {
     match declared(ty.into()) {
         DeclaredType::Type(ty) => ty,
         DeclaredType::Scheme(_) => unreachable!("a type substitutes to a type"),
@@ -660,7 +654,7 @@ pub(super) fn answer_fed(hasher: &mut DigestHasher, answer: Answer) {
 
 impl Question<'_> {
     /// Feed `hasher` the question's content, alike across two lays: its variant, a verdict's run
-    /// lengths, then every type it names.
+    /// lengths, which variables an operand's bounds are of, then every type it names.
     pub fn fed(&self, hasher: &mut DigestHasher) {
         let variant = match *self {
             Question::Verdict {
@@ -709,6 +703,16 @@ impl Question<'_> {
         variant.inspect(|variant| {
             hasher.count(*variant);
         });
+        match self {
+            Question::Verdict { shape, .. } | Question::Fits { a: shape, .. } => {
+                shape.places_fed(hasher);
+            }
+            Question::Outranks { a, b, .. } => {
+                a.places_fed(hasher);
+                b.places_fed(hasher);
+            }
+            _ => {}
+        }
         self.each_type(&mut |ty| _ = hasher.feed(ty.digest()));
     }
 }
@@ -848,6 +852,56 @@ impl Binds for LevelsOver<'_, '_> {
     }
 }
 
+/// A use's selection or a `MATCH`'s arms decided whole, which each [`Question::Runs`] or
+/// [`Question::Arms`] of it reads one member of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Decision {
+    Selection(Runs<Asked>),
+    Arms(Runs<MatchArm>),
+}
+
+impl Decision {
+    /// The digest of what `question` reads a member of, the same for every member's question:
+    /// `None` for a question of another kind.
+    pub fn key(question: &Question<'_>) -> Option<ContentDigest> {
+        let mut hasher = DigestHasher::new(Tag::Derived);
+        match question {
+            Question::Runs { selection, .. } => selection.fed(hasher.count(0)),
+            Question::Arms { choice, .. } => choice.fed(hasher.count(1)),
+            _ => return None,
+        }
+        Some(hasher.finished())
+    }
+
+    /// What `question` reads a member of, decided with each ask answered rigidly: `None` for a
+    /// question of another kind.
+    pub fn of(
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        question: &Question<'_>,
+    ) -> Option<Self> {
+        match question {
+            Question::Runs { selection, .. } => {
+                Some(Decision::Selection(selection.rigid_runs(types, scratch)))
+            }
+            Question::Arms { choice, .. } => {
+                Some(Decision::Arms(choice.rigid_runs(types, scratch)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The answer to `question`, one of the decision's: `None` where a binding decides it.
+    pub fn answer(&self, question: &Question<'_>) -> Option<Answer> {
+        let run = match (self, question) {
+            (Decision::Selection(runs), Question::Runs { candidate, .. }) => runs.of(*candidate),
+            (Decision::Arms(runs), Question::Arms { arm, .. }) => runs.of(*arm),
+            _ => unreachable!("a decision answers its own questions"),
+        };
+        run.map(Answer::Run)
+    }
+}
+
 /// The closed door's answer to `question`: `None` where it cannot be written in the question's
 /// rigid terms. A retype not the point at its declared type re-stamps at an end, so it is not
 /// written.
@@ -903,11 +957,9 @@ pub fn answer(
         Question::Under { a, b } => (types.concrete(a))
             .zip(types.concrete(b))
             .map(|(a, b)| Answer::Bool(crate::type_lattice::is_subtype_of(types, scratch, a, b))),
-        Question::Runs {
-            selection,
-            candidate,
-        } => (selection.rigid_runs(types, scratch, candidate)).map(Answer::Run),
-        Question::Arms { choice, arm } => (choice.rigid_runs(types, scratch, arm)).map(Answer::Run),
+        Question::Runs { .. } | Question::Arms { .. } => {
+            Decision::of(types, scratch, question)?.answer(question)
+        }
         Question::Overlaps {
             registered,
             against,
@@ -1028,6 +1080,8 @@ pub fn rebound(
     if types.concrete_declared(ty).is_some() {
         return Closed::Same;
     }
+    #[cfg(test)]
+    REWRITTEN.with(|count| count.set(count.get() + 1));
     let mut changed = false;
     let read = read_through(types, scratch, ty, Side::Above, &mut |variable| {
         let written = bound_variable(types, scratch, variable, binds)?;
@@ -1039,6 +1093,12 @@ pub fn rebound(
         (true, Some(closed)) => Closed::Type(closed),
         (true, None) => Closed::Partial(read),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many types over names a binding was written into ([`rebound`]).
+    pub static REWRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What `binds` writes in for `variable`: a bound level's closed type, a derived name's term
@@ -1081,13 +1141,30 @@ fn path_bound(
 
 /// What `binds` gives the derived name `id`: its term, with the binding written in, handed again.
 /// `None` where no table `binds` reads holds the term, or the binding writes nothing into it.
+/// A binding that keeps answers ([`Binds::bound_kept`]) works each name out once.
 fn bound_derived(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     id: DerivedId,
     binds: &dyn Binds,
 ) -> Option<Parametric> {
+    // A name whose term is not held yet keeps nothing, so a later read finds its term.
     let term = binds.term(id)?;
+    if let Some(kept) = binds.bound_kept(id) {
+        return kept;
+    }
+    let bound = term_bound(types, scratch, term, binds);
+    binds.keep_bound(id, bound);
+    bound
+}
+
+/// What `binds` gives a derived name whose term is `term` ([`bound_derived`]).
+fn term_bound(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    term: DerivedTerm<'_>,
+    binds: &dyn Binds,
+) -> Option<Parametric> {
     // A carried name is the type the binding binds its binder to, else its bound written over.
     if let DerivedTerm::Carried(term) = term
         && let Some(carried) = binds.carried(term.binder())
@@ -1097,6 +1174,14 @@ fn bound_derived(
     let (term, changed) = term.substituted(types, scratch, binds);
     if !changed {
         return None;
+    }
+    if let DerivedTerm::Decided {
+        decision: Decider::Answer(question),
+        arms,
+    } = term
+    {
+        let rigid = &mut |question: &Question<'_>| binds.rigid(types, scratch, question);
+        return (decided_arm(&question, arms, rigid)).or_else(|| binds.name(types, scratch, term));
     }
     handed(types, scratch, term, &mut |term| {
         binds.name(types, scratch, term).ok_or(())

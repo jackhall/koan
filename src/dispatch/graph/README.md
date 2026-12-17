@@ -31,6 +31,9 @@ answered name no answer gives content is its rigid, named by its address too.
   Whether a path's type member is declared is asked through module
   substitution instead: yes where it resolves the path's class, no where the
   module the binding gives declares no such member.
+  A domain works out each derived name and path class once per binding it is
+  asked under: asks read in one body, over names holding the same contents,
+  share what they work out, and it dies with the domain.
 - **Apply.** `apply` writes a binding into a term, each name it leaves open
   written as its open variable, and gives nothing where a derived name's rule
   cannot compute over the content. A module a call passes by its content tree
@@ -59,7 +62,8 @@ a binding written into its leaves and the views, retypes, member reads, record
 values and variants over it built again, and a `MATCH` arm's `it` reduced
 where it can tell the arm the run takes, by the run's own choice of arm: to
 the content the run binds `it` to, or, where the run takes another arm, to
-nothing that passes. [`modules.rs`](modules.rs) hands both what a question asked
+nothing that passes. Applying a binding to a tree works out each view and each
+restamp in it once. [`modules.rs`](modules.rs) hands both what a question asked
 under a binding reads: the class recipes the fold laid and the contents the
 binding gives the names a recipe reads. Every function here is closed over
 its inputs and types no statement.

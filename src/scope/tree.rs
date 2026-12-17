@@ -16,6 +16,10 @@
 //! body holds it: a `MODULE` or `GROUP` body's captures, or the substitution of a call the load
 //! unfolds. A leaf no binder names is unlike every tree, itself included.
 //!
+//! Trees share their parts, so a tree has far more paths than nodes. A walk that gathers from one
+//! goes through [`Tree::reach`], which enters each part once; what is worked out of a tree and kept
+//! is keyed on its identity.
+//!
 //! A tree with no leaf is **closed**, and its [digest](Tree::digest) is the one the run computes
 //! for the value the expression evaluates to, through the run's own recipes in
 //! [`values::digest`](crate::values::digest). Each tree carries an [`Identity`], computed from its
@@ -32,7 +36,7 @@
 
 use std::fmt;
 
-use crate::memory::{BumpAllocator, BumpBackedSet, BumpVec, Lays, bump_set, collect};
+use crate::memory::{Bump, BumpAllocator, BumpBackedSet, BumpVec, Lays, bump_set, collect};
 use crate::symbols::{BinderSymbol, KeySymbol, Symbol, ValueSymbol};
 use crate::type_lattice::{DeclaredType, KType, Parametric};
 use crate::values::digest::{
@@ -155,7 +159,7 @@ pub struct ArmNode<'graph> {
 /// One arm of a `MATCH`, as tree application reads it: its block's segment, and a type guard's
 /// type, closed or written over names. `None` for every other guard: a label's variant is read off
 /// the clause's union once it is closed, as the run reads it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ArmGuard {
     pub arm: Segment,
     pub admits: Option<Parametric>,
@@ -191,12 +195,25 @@ pub enum ShownParts<'a> {
 
 /// A tree's identity: the digest the run computes where the tree is closed; the run's recipes
 /// over each leaf's key where it is open, so two open trees share an identity exactly where they are
-/// alike, leaf for leaf; and nothing where a leaf no binder names sits in it.
+/// alike, leaf for leaf; and where a leaf no binder names sits in it, a digest over every field of
+/// the node and its children's identities. That last keys what a walk works out of the tree, and
+/// never makes the tree equal to another ([`Tree::same_as`]).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Identity {
     Closed(ContentDigest),
     Open(ContentDigest),
-    Unnamed,
+    Unnamed(ContentDigest),
+}
+
+/// What a [`Tree::reach`] rule does at the tree it was handed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reach {
+    /// Reach the trees this one is built over.
+    Enter,
+    /// Leave them, and carry on with the rest.
+    Skip,
+    /// End the whole walk here.
+    Stop,
 }
 
 /// One closure of a knot: its body, the solution it is born at, and each capture its content
@@ -284,7 +301,7 @@ pub struct Called<'graph> {
 
 /// A candidate of a [`Called`]: what it calls, each argument's parameter slot there in the call's
 /// slot order, and whether a `FOR ALL` group quantifies it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Callee<'graph> {
     pub body: CalleeBody,
     pub parameters: &'graph [Slot],
@@ -294,7 +311,7 @@ pub struct Callee<'graph> {
 /// What a call candidate calls: a builtin, a callable body of the program's, or one the load
 /// could not resolve to either — a registration whose capture crosses into a quote's code, a hole,
 /// a name a quote's code is offered, or a registration not typed yet.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum CalleeBody {
     Builtin,
     Body(Segment),
@@ -456,7 +473,9 @@ impl<'graph> Tree<'graph> {
         Tree::Body {
             body: shape.segment(),
             captures,
-            identity,
+            identity: identity.apart(|hasher| {
+                hasher.feed(shape.segment());
+            }),
         }
     }
 
@@ -496,7 +515,11 @@ impl<'graph> Tree<'graph> {
         Tree::Knot {
             members,
             index,
-            identity: identity.opened(over_names),
+            identity: identity.opened(over_names).apart(|hasher| {
+                for node in members {
+                    hasher.feed(node.body);
+                }
+            }),
         }
     }
 
@@ -520,7 +543,11 @@ impl<'graph> Tree<'graph> {
                 from,
             ))
         });
-        let identity = identity.opened(from.is_none() || types.concrete(application).is_none());
+        let identity = identity
+            .opened(from.is_none() || types.concrete(application).is_none())
+            .apart(|hasher| {
+                hasher.feed(admitted).feed(context).feed(source.identity());
+            });
         Tree::View {
             application,
             admitted,
@@ -674,7 +701,10 @@ impl<'graph> Tree<'graph> {
             hasher.finished()
         }) {
             Identity::Closed(digest) => Identity::Open(digest),
-            identity => identity,
+            identity => identity.apart(|hasher| {
+                hasher.feed(call.at).feed(call.callees).feed(holder);
+                call.selection.fed(hasher);
+            }),
         };
         Tree::Leaf(Leaf::Call {
             call,
@@ -713,7 +743,11 @@ impl<'graph> Tree<'graph> {
         Tree::Building {
             built,
             seen: None,
-            identity: identity.opened(true),
+            identity: identity.opened(true).apart(|hasher| {
+                for part in built.parts() {
+                    hasher.feed(part.own);
+                }
+            }),
         }
     }
 
@@ -770,7 +804,9 @@ impl<'graph> Tree<'graph> {
         // An arm's `it` is open however closed its scrutinee.
         let identity = match identity {
             Identity::Closed(digest) => Identity::Open(digest),
-            identity => identity,
+            identity => identity.apart(|hasher| {
+                hasher.feed(arm.arms).feed(arm.index);
+            }),
         };
         Tree::Arm { arm, identity }
     }
@@ -788,7 +824,12 @@ impl<'graph> Tree<'graph> {
             | Tree::TypeValue { identity, .. }
             | Tree::Leaf(Leaf::Bound { identity, .. })
             | Tree::Leaf(Leaf::Call { identity, .. }) => identity,
-            Tree::Leaf(Leaf::Unnamed(_)) => Identity::Unnamed,
+            Tree::Leaf(Leaf::Unnamed(site)) => Identity::Unnamed(
+                DigestHasher::new(Tag::Leaf)
+                    .count(7)
+                    .count(site.index())
+                    .finished(),
+            ),
         }
     }
 
@@ -810,7 +851,7 @@ impl<'graph> Tree<'graph> {
     pub fn digest(&self) -> Option<ContentDigest> {
         match self.identity() {
             Identity::Closed(digest) => Some(digest),
-            Identity::Open(_) | Identity::Unnamed => None,
+            Identity::Open(_) | Identity::Unnamed(_) => None,
         }
     }
 
@@ -819,7 +860,7 @@ impl<'graph> Tree<'graph> {
     /// The one equality trees have.
     pub fn same_as(&self, other: &Tree<'graph>) -> bool {
         match (self.identity(), other.identity()) {
-            (Identity::Unnamed, _) | (_, Identity::Unnamed) => false,
+            (Identity::Unnamed(_), _) | (_, Identity::Unnamed(_)) => false,
             (mine, theirs) => mine == theirs,
         }
     }
@@ -857,6 +898,52 @@ impl<'graph> Tree<'graph> {
             },
         }
     }
+
+    /// Walk the trees `visit` reaches from this one, each before what it is built over and those in
+    /// order, handing it each laid tree once, where a walk down every path would first. Answers
+    /// whether `visit` stopped the walk. Trees are told apart by where they are laid, since an
+    /// [`Identity`] leaves out fields a rule may read; so a rule must ask nothing a second visit
+    /// of one tree would answer otherwise.
+    pub fn reach(&self, mut visit: impl FnMut(&Tree<'graph>) -> Reach) -> bool {
+        // The walk's own bump: laid in the load's scratch, the stack and the set would last the load.
+        let scratch = Bump::new();
+        let mut entered: BumpBackedSet<'_, *const Tree<'graph>> = bump_set(&scratch);
+        let mut pending: BumpVec<'_, &Tree<'graph>> = BumpVec::new_in(&scratch);
+        pending.push(self);
+        while let Some(tree) = pending.pop() {
+            if !entered.insert(std::ptr::from_ref(tree)) {
+                continue;
+            }
+            #[cfg(test)]
+            counted(entered.len());
+            match visit(tree) {
+                Reach::Stop => return true,
+                Reach::Skip => {}
+                Reach::Enter => {
+                    let from = pending.len();
+                    tree.subtrees(&mut |subtree| pending.push(subtree));
+                    pending[from..].reverse();
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many trees the walks of [`Tree::reach`] handed their rules, and the most one walk did.
+    pub static REACHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static WIDEST_REACH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many tree nodes over others were built.
+    pub static LAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one more tree reached, the `at`th of its walk.
+#[cfg(test)]
+fn counted(at: usize) {
+    REACHED.with(|reached| reached.set(reached.get() + 1));
+    WIDEST_REACH.with(|widest| widest.set(widest.get().max(at)));
 }
 
 /// Every closed tree among `trees` and their subtrees, keyed by its identity, laid through `lay`:
@@ -873,8 +960,8 @@ pub fn closed_trees<'a>(
     pending.extend(trees);
     while let Some(tree) = pending.pop() {
         let identity = tree.identity();
-        // A shared subtree is walked once; a leaf no binder names is unlike every tree.
-        if identity != Identity::Unnamed && !seen.insert(identity) {
+        // A shared subtree is walked once.
+        if !seen.insert(identity) {
             continue;
         }
         if let Identity::Closed(digest) = identity {
@@ -887,11 +974,13 @@ pub fn closed_trees<'a>(
 
 impl Identity {
     /// A node's identity over its `children`'s, in order: `digest` reads each child's digest, or each
-    /// child's open key where one is open.
+    /// child's key where one is open or unnamed.
     fn over(
         children: impl Iterator<Item = Identity>,
         digest: impl FnOnce(&mut dyn Iterator<Item = ContentDigest>) -> ContentDigest,
     ) -> Identity {
+        #[cfg(test)]
+        LAID.with(|laid| laid.set(laid.get() + 1));
         let (mut open, mut unnamed) = (false, false);
         let children: smallvec::SmallVec<[ContentDigest; 8]> = children
             .map(|identity| match identity {
@@ -900,19 +989,31 @@ impl Identity {
                     open = true;
                     digest
                 }
-                Identity::Unnamed => {
+                Identity::Unnamed(digest) => {
                     unnamed = true;
-                    ContentDigest::NONE
+                    digest
                 }
             })
             .collect();
-        if unnamed {
-            return Identity::Unnamed;
-        }
         let digest = digest(&mut children.into_iter());
-        match open {
-            true => Identity::Open(digest),
-            false => Identity::Closed(digest),
+        match (unnamed, open) {
+            (true, _) => Identity::Unnamed(digest),
+            (false, true) => Identity::Open(digest),
+            (false, false) => Identity::Closed(digest),
+        }
+    }
+
+    /// This identity, where it is unnamed, told apart by what `feed` hashes too: each field of the
+    /// node its recipe leaves out. A closed or an open tree's leaves them out by design.
+    fn apart(self, feed: impl FnOnce(&mut DigestHasher)) -> Identity {
+        match self {
+            Identity::Unnamed(digest) => {
+                let mut hasher = DigestHasher::new(Tag::Leaf);
+                hasher.count(8).digest(digest);
+                feed(&mut hasher);
+                Identity::Unnamed(hasher.finished())
+            }
+            identity => identity,
         }
     }
 

@@ -22,8 +22,11 @@
 //! same type. So no record stores a value under a field its type has at exactly `Null`, and
 //! [`Value::along`] reads what the door reads. A value without the bit, and no such field at its
 //! top, is never visited. A knot member is never copied: the door reads it at its holder's type.
+//!
+//! A part reached down several paths at one old and one new view is walked once, and its copy is
+//! shared as the part is, so a copy holds no more parts than its source.
 
-use crate::memory::{BumpAllocator, BumpVec, Writer, collect};
+use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Writer, bump_table, collect};
 use crate::symbols::Symbol;
 use crate::type_lattice::{KType, TypeNode};
 
@@ -54,6 +57,10 @@ enum Frame<'cell, 'x, X> {
     },
 }
 
+/// What a walk has answered of each part it left: by where the part is laid and its old and new
+/// views, its copy, or `None` where the part stands.
+type Answered<'x, 'cell, X> = BumpBackedMap<'x, (*const (), KType, KType), Option<Value<'cell, X>>>;
+
 /// `value`, held so far at its own type, as it is to be held at `view`: each part whose view there
 /// would show a field the part's view so far hides copied without that field, and each holder
 /// above it rebuilt. `value` itself where its bit is clear and it drops no field at its top.
@@ -61,6 +68,26 @@ pub(super) fn unhidden<'cell, X: Knotted + 'cell>(
     writer: Writer<'cell, '_>,
     types: &Chain<'_, 'cell, '_, '_>,
     scratch: BumpAllocator<'_>,
+    value: Value<'cell, X>,
+    view: KType,
+) -> Value<'cell, X> {
+    unhidden_among(
+        writer,
+        types,
+        scratch,
+        &mut bump_table(scratch),
+        value,
+        view,
+    )
+}
+
+/// [`unhidden`], beside other values whose parts it may share: `answered` holds what the walks
+/// before it answered.
+fn unhidden_among<'cell, X: Knotted + 'cell>(
+    writer: Writer<'cell, '_>,
+    types: &Chain<'_, 'cell, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    answered: &mut Answered<'_, 'cell, X>,
     value: Value<'cell, X>,
     view: KType,
 ) -> Value<'cell, X> {
@@ -84,9 +111,16 @@ pub(super) fn unhidden<'cell, X: Knotted + 'cell>(
         new: view,
     });
     let mut results: BumpVec<'_, Option<Value<'cell, X>>> = BumpVec::new_in(scratch);
+    let met = |part: &Value<'cell, X>| part.laid().expect("only a composite is entered");
     while let Some(frame) = stack.pop() {
+        #[cfg(test)]
+        super::WALK_STEPS.with(|steps| steps.set(steps.get() + 1));
         match frame {
             Frame::Enter { part, old, new } => {
+                if let Some(result) = answered.get(&(met(&part), old, new)) {
+                    results.push(*result);
+                    continue;
+                }
                 let mut entered = BumpVec::new_in(scratch);
                 let mut children = BumpVec::new_in(scratch);
                 let copied = opened(
@@ -125,7 +159,7 @@ pub(super) fn unhidden<'cell, X: Knotted + 'cell>(
                 let mut replaced = BumpVec::with_capacity_in(children.len(), scratch);
                 replaced.extend(results.drain(from..));
                 let changed = replaced.iter().any(Option::is_some);
-                results.push((copied || changed).then(|| {
+                let result = (copied || changed).then(|| {
                     let at = Rebuilt {
                         old,
                         new,
@@ -134,7 +168,9 @@ pub(super) fn unhidden<'cell, X: Knotted + 'cell>(
                         replaced: &replaced,
                     };
                     rebuilt(writer, types, scratch, part, &at)
-                }));
+                });
+                answered.insert((met(&part), old, new), result);
+                results.push(result);
             }
         }
     }
@@ -154,7 +190,7 @@ enum Narrowing {
 /// `view` lacks, or names at exactly `Null` over another type, and gains none `view` adds. A list's
 /// element and a dict's value narrow; a union narrows each member by what the door takes it at in
 /// `view`; anything else is `own`. `own` itself where `view` may hide nothing of it
-/// ([`hides_more`]).
+/// ([`hides_more`]). A pair reached at several positions is narrowed once.
 pub(super) fn narrowed(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -174,10 +210,17 @@ pub(super) fn narrowed(
     let mut stack = BumpVec::new_in(scratch);
     stack.push(Narrowing::Enter(own, view));
     let mut results: BumpVec<'_, KType> = BumpVec::new_in(scratch);
+    let mut answered: BumpBackedMap<'_, (KType, KType), KType> = bump_table(scratch);
     while let Some(step) = stack.pop() {
+        #[cfg(test)]
+        super::WALK_STEPS.with(|steps| steps.set(steps.get() + 1));
         match step {
             Narrowing::Enter(own, view) if unchanged(own, view) => results.push(own),
             Narrowing::Enter(own, view) => {
+                if let Some(narrowed) = answered.get(&(own, view)) {
+                    results.push(*narrowed);
+                    continue;
+                }
                 let mut children = BumpVec::new_in(scratch);
                 match (types.node(own), types.node(view)) {
                     (TypeNode::Union { members }, _) => children.extend(
@@ -247,6 +290,7 @@ pub(super) fn narrowed(
                     }
                     _ => unreachable!("only a composite or a union is left"),
                 };
+                answered.insert((own, view), built);
                 results.push(built);
             }
         }
@@ -363,9 +407,10 @@ pub(super) fn unhidden_cells<'cell, X: Knotted + 'cell>(
     if !cells.iter().any(part_hides) {
         return cells;
     }
+    let mut answered = bump_table(scratch);
     collect(
         writer,
-        (cells.iter()).map(|cell| held_in(writer, types, scratch, *cell, ktype)),
+        (cells.iter()).map(|cell| held_among(writer, types, scratch, &mut answered, *cell, ktype)),
     )
 }
 
@@ -378,6 +423,25 @@ pub fn held_in<'cell, X: Knotted + 'cell>(
     cell: Value<'cell, X>,
     ktype: KType,
 ) -> Value<'cell, X> {
+    held_among(
+        writer,
+        types,
+        scratch,
+        &mut bump_table(scratch),
+        cell,
+        ktype,
+    )
+}
+
+/// [`held_in`], beside the container's other cells: `answered` holds what their walks answered.
+fn held_among<'cell, X: Knotted + 'cell>(
+    writer: Writer<'cell, '_>,
+    types: &Chain<'_, 'cell, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    answered: &mut Answered<'_, 'cell, X>,
+    cell: Value<'cell, X>,
+    ktype: KType,
+) -> Value<'cell, X> {
     if !part_hides(&cell) {
         return cell;
     }
@@ -387,7 +451,8 @@ pub fn held_in<'cell, X: Knotted + 'cell>(
         _ => unreachable!("a container's cells are its elements or values"),
     };
     let view = Seen::of(cell).seen_at(element, types, scratch).ktype();
-    unhidden(writer, types, scratch, cell, view.as_type().expect(SEEN))
+    let view = view.as_type().expect(SEEN);
+    unhidden_among(writer, types, scratch, answered, cell, view)
 }
 
 /// What a part is rebuilt over: its old and new views, whether it is a record to copy, and the

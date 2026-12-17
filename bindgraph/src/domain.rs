@@ -69,7 +69,7 @@ pub trait Kept: 'static {
     /// gives an answered name: a term over names, each left open where it appears.
     type Term: Copy + Eq + fmt::Debug;
     /// One judgement about one or more bound names.
-    type NameQuestion: Copy + Eq + fmt::Debug;
+    type NameQuestion: Copy + Eq + Hash + fmt::Debug;
     /// A `NameQuestion`'s answer.
     type NameAnswer: Copy + Eq + fmt::Debug;
     /// One `SiteQuestion` answered under a binding.

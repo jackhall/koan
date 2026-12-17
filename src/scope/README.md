@@ -726,8 +726,9 @@ holds, each table sorted by its key:
   **contributions**, a static type per argument the call solves from,
   `Unknown` where it reads the carried type — with a use the load fixed
   nothing about left out, every candidate kept and every argument read as
-  carried; each use's selection, and each kept candidate, beside the
-  **points** its group solves to — closed, rigid over the run's variables, or
+  carried; each use's selection, which holds the types its candidates rank and
+  agree by and builds a pair's question as it is read, and each kept candidate,
+  beside the **points** its group solves to — closed, rigid over the run's variables, or
   an argument's carried type — and each kept list of closed candidates beside
   its **elimination table**, which pair outranks which at each class; each
   callable's tail call's **route**, per candidate whether it keeps the frame's
@@ -871,7 +872,10 @@ no binder names (`Leaf::Unnamed`), unlike every tree, itself included. A tree
 with no leaf and no arm is closed, a building only where the load knows the
 type the run sees it at, and its digest is the run's, computed through the
 run's own [recipes](../values/README.md#content-digests). `Tree::same_as` is the one
-equality: closed trees by digest, any other structurally. Trees are `Copy`, and
+equality: closed trees by digest, any other structurally. A tree holding an
+unnamed leaf has a digest too, over its every field, those the other digests
+leave out included: it keys what a walk works out of the tree, and never makes
+the tree like another. Trees are `Copy`, and
 a tree names a body, and a binder its body, by segment.
 
 **Covariant facts.** Every fact — static types, trees, path entries,
@@ -1655,11 +1659,14 @@ holds no cell, so it is covariant in `'graph` and `Sync`; the
 [load-time facts](#load-time-types) rest in unit and closing records beside
 it. A written quote's code shape is built into program storage once, where the
 program loads; composed code's, in its [composition](composition.rs)'s own
-storage, over a copy of the code's syntax. A body's **sites** number each part
-and expression node its statements hold, at any depth, in program order
+storage, over a copy of the code's syntax. A body's **sites** number each of
+its own parts and expression nodes, in program order
 ([`sites`](shape/sites.rs)): an index per shape, plain data a parked state
 holds and resolves back to its part through the shape, and never compared
-across shapes.
+across shapes. A nested body — a callable's, a module's, a `MATCH` arm's, a
+quote's code — is one part of the body around it, and its own sites number what
+it holds. A composing quote's parts are the enclosing body's, which reads its
+splices.
 
 What a koan graph keeps per habitat half is `scope`'s
 [region header](header.rs) (`RegionHeader`, laid as a `HalfHeader`):

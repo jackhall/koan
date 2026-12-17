@@ -94,16 +94,20 @@ pub use handle::{
 };
 pub use image::seed::IMAGE as SEED;
 pub use kind::KKind;
+#[cfg(any(test, feature = "counters"))]
+pub use lattice::MET;
 pub use node::{
-    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, PieceStep, Step, TypeNode,
-    Variable,
+    Binding, ContentKey, DerivedId, Group, NodeSchema, PathClass, PieceStep, Spelling,
+    SpellingPiece, Step, TypeNode, Variable,
 };
 pub use operators::{FoldDirection, ReductionMode};
 pub use ranking::{Judged, Verdict};
 pub use record::Record;
+#[cfg(any(test, feature = "counters"))]
+pub use render::RENDERED;
 pub use render::{
-    ProjectionDisplay, TypeNameDisplay, display_name, display_projection, display_symbol,
-    render_fits_failure, render_keyworded_head, render_symbol,
+    Hole, Labels, Segment, THRESHOLD, TypeNameDisplay, WholeDisplay, Writing, display_name,
+    display_name_whole, display_symbol, in_message, labelled, write_step,
 };
 pub use run::{Elements, Run};
 pub use schema::{
@@ -133,4 +137,6 @@ pub use unify::{
 };
 pub use verdicts::MemoKind;
 pub use walk::Variance;
+#[cfg(any(test, feature = "counters"))]
+pub use walk::unary::{KEPT_TABLES, REBUILDS, REBUILT, VISITED};
 pub use window::{RecursiveGroupWindow, RelativeSchema, SealedGroup};

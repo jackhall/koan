@@ -95,7 +95,8 @@ impl<'s, 't> Numbering<'s, 't> {
     /// it reaches. A nested scheme binds its own group, so the walk skips it.
     fn walk(&mut self, scratch: BumpAllocator<'_>, kt: Linked<'t>) {
         visit(scratch, kt, &mut |kt, node, _| {
-            if node.binds_quantifiers() {
+            // A subtree with no free variable numbers nothing and defers no set worth ordering.
+            if !kt.contains_quantified() || node.binds_quantifiers() {
                 return Visit::Skip;
             }
             match *node {

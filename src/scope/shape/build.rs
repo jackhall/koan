@@ -99,7 +99,7 @@ use super::{
     Listed, Mention, MentionClass, Offer, PathId, Position, QuotedPart, Ranking, Registration,
     Repeated, Scalar, Segment, ShapeError, ShapeKind, Site, Sites, Slot, SpelledPath, SurfacedHead,
     Target, TopLevel, TypeExpression, Unit, UnitHolds, UnitIndex, UnitWork, Which, follow,
-    resolve_here,
+    looked_up, resolve_here,
 };
 use crate::parse::{BodyKind, DefinitionKind, Heads, Opens, Reading, Role};
 use std::cell::Cell;
@@ -110,7 +110,9 @@ mod rewrite;
 mod surface;
 mod threaded;
 
-pub(in crate::scope) use locate::{each_part_within, part_within, source_within};
+#[cfg(test)]
+pub(in crate::scope) use locate::each_part_within;
+pub(in crate::scope) use locate::source_within;
 
 use rewrite::{Built, BuiltKind, chained};
 use surface::{Surfaced, SurfacedKey};
@@ -376,76 +378,76 @@ enum Marked<'graph> {
     Use(&'graph KExpression<'graph>),
 }
 
-/// Every mark `node` holds outside the quote values nested in it, each beside its site: what a code
-/// draft that could not be built would have met. A quote a builtin reads as written is syntax of
-/// the code around it, so its marks are the code's, and so is every quote part of a node holding
-/// a splice, which the splice may make a builtin's body. A group mark over an operator run is left
-/// out: which uses the operator run becomes is the rewrite's, and the code was not built.
+/// Every mark `node` holds outside the quote values nested in it, each beside where an error about
+/// it points: what a code draft that could not be built would have met. A quote a builtin reads as
+/// written is syntax of the code around it, so its marks are the code's, and so is every quote
+/// part of a node holding a splice, which the splice may make a builtin's body. A group mark over
+/// an operator run is left out: which uses the operator run becomes is the rewrite's, and the code
+/// was not built.
 fn code_marks<'graph>(
-    sites: &Sites<'_>,
     node: &KExpression<'graph>,
-    out: &mut BumpVec<'_, (Mark, Marked<'graph>, Site)>,
+    out: &mut BumpVec<'_, (Mark, Marked<'graph>, SourceRef)>,
 ) {
     let slots = node.written_slots();
     for (index, part) in node.parts.iter().enumerate() {
-        part_marks(sites, &part.value, slots.at(index), out);
+        let at = part.span.map_or(node.source, |span| SourceRef {
+            span,
+            file: node.source.file,
+        });
+        part_marks(&part.value, at, slots.at(index), out);
     }
 }
 
-/// [`code_marks`] for one part; `written` when a builtin reads it as written.
+/// [`code_marks`] for one part, located at `at`; `written` when a builtin reads it as written.
 fn part_marks<'graph>(
-    sites: &Sites<'_>,
     part: &ExpressionPart<'graph>,
+    at: SourceRef,
     written: bool,
-    out: &mut BumpVec<'_, (Mark, Marked<'graph>, Site)>,
+    out: &mut BumpVec<'_, (Mark, Marked<'graph>, SourceRef)>,
 ) {
     match part {
-        ExpressionPart::MarkedName(mark, name) => {
-            out.push((*mark, Marked::Name(*name), sites.site(part)))
-        }
-        ExpressionPart::QuotedExpression(node) if written => code_marks(sites, node, out),
+        ExpressionPart::MarkedName(mark, name) => out.push((*mark, Marked::Name(*name), at)),
+        ExpressionPart::QuotedExpression(node) if written => code_marks(node, out),
         ExpressionPart::MarkedUse(mark, node) => {
             let keyed = node
                 .parts
                 .iter()
                 .any(|part| matches!(part.value, ExpressionPart::Keyword(_)));
             if keyed && !chained(node) {
-                out.push((*mark, Marked::Use(node), sites.site_of_node(node)));
+                out.push((*mark, Marked::Use(node), node.source));
             }
-            code_marks(sites, node, out)
+            code_marks(node, out)
         }
         // A filled use's mark names its fill, which nothing resolves where the code is written.
         ExpressionPart::Expression(node)
         | ExpressionPart::SigiledTypeExpr(node)
         | ExpressionPart::RecordType(node)
-        | ExpressionPart::FilledUse(_, _, node) => code_marks(sites, node, out),
+        | ExpressionPart::FilledUse(_, _, node) => code_marks(node, out),
         ExpressionPart::ListLiteral(items) => {
             for item in items.iter() {
-                part_marks(sites, item.part(), written, out);
+                part_marks(item.part(), at, written, out);
             }
         }
         ExpressionPart::Template(template) => {
             for slot in template.slots.iter() {
-                part_marks(sites, slot.part(), written, out);
+                part_marks(slot.part(), at, written, out);
             }
         }
         ExpressionPart::DictLiteral(pairs) => {
             for (key, value) in pairs.iter() {
-                part_marks(sites, key, written, out);
-                part_marks(sites, value, written, out);
+                part_marks(key, at, written, out);
+                part_marks(value, at, written, out);
             }
         }
         ExpressionPart::RecordLiteral(fields) => {
             for (_, value) in fields.iter() {
-                part_marks(sites, value, written, out);
+                part_marks(value, at, written, out);
             }
         }
         // A splice's operand is read where the quote is written, as a `$` name is.
-        ExpressionPart::Splice(name) => out.push((
-            Mark::DOLLAR,
-            Marked::Name(BinderSymbol::Value(*name)),
-            sites.site(part),
-        )),
+        ExpressionPart::Splice(name) => {
+            out.push((Mark::DOLLAR, Marked::Name(BinderSymbol::Value(*name)), at))
+        }
         ExpressionPart::QuotedExpression(_)
         | ExpressionPart::Identifier(_)
         | ExpressionPart::Type(_)
@@ -565,7 +567,6 @@ enum Body<'graph> {
 #[derive(Clone, Copy)]
 struct Over<'graph> {
     listed: Option<&'graph [Listed<'graph>]>,
-    site: Site,
     at: SourceRef,
 }
 
@@ -612,7 +613,7 @@ impl Binders {
         self.len += 1;
     }
 
-    fn iter(&self) -> impl Iterator<Item = Slot> + '_ {
+    fn iter(&self) -> impl ExactSizeIterator<Item = Slot> + '_ {
         self.slots[..self.len as usize].iter().copied()
     }
 
@@ -657,12 +658,52 @@ impl<'graph> Seen<'_, 'graph> {
 
 /// Whether an unmarked name read in a draft stops there, its keyed entries so far, and the position
 /// a statement of it reads at.
-type Own<'a, 'graph> = (
-    bool,
-    &'a [Registered<'graph>],
-    &'a [Ranking<'graph>],
-    Position,
-);
+type Own<'a, 'graph, 'x> = (bool, &'a KeyEntries<'graph, 'x>, Position);
+
+/// A body's keyed entries so far.
+struct KeyEntries<'graph, 'x> {
+    /// Each registration.
+    registered: ByKey<'x, Registered<'graph>>,
+    /// Each ranking a bucket declaration gives.
+    rankings: ByKey<'x, Ranking<'graph>>,
+}
+
+/// Entries in statement order, each chained to the entry of its key before it.
+struct ByKey<'x, T> {
+    entries: BumpVec<'x, (T, Option<u32>)>,
+    /// The latest entry of each key.
+    latest: BumpBackedMap<'x, KeySymbol, u32>,
+}
+
+impl<'x, T> ByKey<'x, T> {
+    fn new(scratch: BumpAllocator<'x>) -> Self {
+        ByKey {
+            entries: BumpVec::new_in(scratch),
+            latest: bump_table(scratch),
+        }
+    }
+
+    fn push(&mut self, key: KeySymbol, entry: T) {
+        let earlier = self.latest.insert(key, self.entries.len() as u32);
+        self.entries.push((entry, earlier));
+    }
+
+    /// Every entry, in statement order.
+    fn iter(&self) -> impl ExactSizeIterator<Item = &T> {
+        self.entries.iter().map(|(entry, _)| entry)
+    }
+
+    /// The entries of `key`, the latest first.
+    fn of(&self, key: KeySymbol) -> impl Iterator<Item = &T> {
+        let at = |index: u32| &self.entries[index as usize];
+        std::iter::successors(
+            self.latest.get(&key).map(|index| at(*index)),
+            move |(_, earlier)| earlier.map(at),
+        )
+        .inspect(|_| looked_up(1))
+        .map(|(entry, _)| entry)
+    }
+}
 
 /// How many slots `key` holds.
 fn slots(key: &[KeyElement]) -> usize {
@@ -698,10 +739,8 @@ struct Draft<'graph, 'x> {
     values: BumpVec<'x, (ValueSymbol, Position)>,
     types: BumpVec<'x, (TypeSymbol, Position)>,
     registrations: BumpVec<'x, (RegistrationSymbol, Position)>,
-    /// Each registration, in statement order.
-    registered: BumpVec<'x, Registered<'graph>>,
-    /// Each bucket declaration, in statement order.
-    rankings: BumpVec<'x, Ranking<'graph>>,
+    /// Its registrations and bucket declarations.
+    entries: KeyEntries<'graph, 'x>,
     /// The slots each statement binds.
     statement_binders: BumpVec<'x, Binders>,
     /// Each keyworded use's candidates, by the use's node site.
@@ -1071,7 +1110,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         draft.form = entry.form;
         draft.nodes.extend(nodes.iter().map(|node| **node));
         draft.body = collect(writer, nodes.iter().map(|node| **node));
-        draft.sites = Sites::of(writer, self.scratch, draft.body);
+        draft.sites = self.sites_of(draft.body);
         self.chain.push(draft);
         let level = self.chain.len() - 1;
         for (statement, node) in nodes.iter().enumerate() {
@@ -1139,18 +1178,23 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         values.sort_unstable_by_key(|(name, _)| *name);
         types.sort_unstable_by_key(|(name, _)| *name);
         let closes = matches!(kind, ShapeKind::Program | ShapeKind::Code) || named.is_some();
-        let (registered, rankings) = self.keyed(closes, heads, nodes)?;
-        let mut registrations = BumpVec::with_capacity_in(registered.len(), scratch);
-        registrations.extend(registered.iter().map(|entry| (entry.symbol, entry.at)));
+        let entries = self.keyed(closes, heads, nodes)?;
+        let mut registrations = BumpVec::with_capacity_in(entries.registered.iter().len(), scratch);
+        registrations.extend(
+            entries
+                .registered
+                .iter()
+                .map(|entry| (entry.symbol, entry.at)),
+        );
         registrations.sort_unstable_by_key(|(symbol, _)| *symbol);
         let mut statement_binders = BumpVec::with_capacity_in(nodes.len(), scratch);
         statement_binders.resize(nodes.len(), Binders::NONE);
-        let entries = values
+        let positions = values
             .iter()
             .map(|(_, position)| *position)
             .chain(types.iter().map(|(_, position)| *position))
             .chain(registrations.iter().map(|(_, position)| *position));
-        for (slot, position) in entries.enumerate() {
+        for (slot, position) in positions.enumerate() {
             // A parameter writes at `0` and binds no statement.
             if let Some(statement) = position.0.checked_sub(1) {
                 statement_binders[statement as usize].push(Slot(slot as u32));
@@ -1180,8 +1224,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             values,
             types,
             registrations,
-            registered,
-            rankings,
+            entries,
             statement_binders,
             candidates: BumpVec::new_in(scratch),
             mentions: BumpVec::new_in(scratch),
@@ -1233,22 +1276,17 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// its keys, ranked by its chaining when it is an operator and otherwise by the declaration it
     /// sees, and each bucket declaration's ranking. Each is refused when it sees another ranking of
     /// its key, or a builtin overload there, that differs from its own.
-    #[allow(clippy::type_complexity)]
     fn keyed(
         &self,
         closes: bool,
         heads: &[SurfacedKey<'graph>],
         nodes: &[&KExpression<'graph>],
-    ) -> Result<
-        (
-            BumpVec<'x, Registered<'graph>>,
-            BumpVec<'x, Ranking<'graph>>,
-        ),
-        ShapeError<'graph>,
-    > {
+    ) -> Result<KeyEntries<'graph, 'x>, ShapeError<'graph>> {
         let depth = self.chain.len() as u32;
-        let mut registered: BumpVec<'x, Registered<'graph>> = BumpVec::new_in(self.scratch);
-        let mut rankings: BumpVec<'x, Ranking<'graph>> = BumpVec::new_in(self.scratch);
+        let mut entries = KeyEntries {
+            registered: ByKey::new(self.scratch),
+            rankings: ByKey::new(self.scratch),
+        };
         // A surfaced key writes where a parameter does, under an index no statement takes: one
         // registration per key, over every head the operand declares there.
         let mut head_keys: BumpVec<'x, KeySymbol> =
@@ -1277,7 +1315,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             let first = *others.next().expect("a key has a head");
             let source = first.head.source();
             self.open_key(first.elements, source)?;
-            let own = (closes, &registered[..], &rankings[..], at);
+            let own = (closes, &entries, at);
             let classes = self.surfaced_classes(own, key, first);
             if others.any(|entry| self.surfaced_classes(own, key, *entry) != classes) {
                 return Err(ShapeError::RankingDisagrees {
@@ -1292,7 +1330,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 staged.extend(surfaced);
                 collect(self.brand.writer(), staged.iter().copied())
             };
-            registered.push(Registered {
+            let registered = Registered {
                 symbol: RegistrationSymbol::of(key, depth, (nodes.len() + index) as u32, 0),
                 at,
                 key,
@@ -1300,7 +1338,8 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 classes,
                 which: first.which,
                 surfaced: Some(surfaced),
-            });
+            };
+            entries.registered.push(key, registered);
         }
         for (index, node) in nodes.iter().enumerate() {
             let spine = node.statement_spine();
@@ -1309,9 +1348,9 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             let form = spine.cache().builtin_shape();
             if form.is_some_and(|form| form.id == BuiltinShapeId::BucketDeclaration) {
                 let ranking = self.declared(spine, at)?;
-                let own = (closes, &registered[..], &rankings[..], at);
+                let own = (closes, &entries, at);
                 self.agrees(own, ranking.key, ranking.elements, ranking.classes, source)?;
-                rankings.push(ranking);
+                entries.rankings.push(ranking.key, ranking);
                 continue;
             }
             let Some(buckets) = spine.binder_plan().and_then(|plan| plan.buckets) else {
@@ -1326,14 +1365,14 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             for (which, elements) in buckets.iter().enumerate() {
                 self.open_key(elements, source)?;
                 let key = KeyElement::key(elements.iter().copied());
-                let own = (closes, &registered[..], &rankings[..], at);
+                let own = (closes, &entries, at);
                 let classes = if operator {
                     self.operator_classes(elements)
                 } else {
                     self.adopted(own, key, slots(elements))
                 };
                 self.agrees(own, key, elements, classes, source)?;
-                registered.push(Registered {
+                let registered = Registered {
                     symbol: RegistrationSymbol::of(key, depth, index as u32, which as u8),
                     at,
                     key,
@@ -1341,10 +1380,11 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                     classes,
                     which: Which::of(buckets.count(), which),
                     surfaced: None,
-                });
+                };
+                entries.registered.push(key, registered);
             }
         }
-        Ok((registered, rankings))
+        Ok(entries)
     }
 
     /// The ranking a bucket declaration at `at` gives its key: keywords, and an integer or `_` per
@@ -1421,7 +1461,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// adopt.
     fn surfaced_classes(
         &self,
-        own: Own<'_, 'graph>,
+        own: Own<'_, 'graph, 'x>,
         key: KeySymbol,
         entry: SurfacedKey<'graph>,
     ) -> &'graph [u16] {
@@ -1459,7 +1499,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
 
     /// A definition's ranking: the classes of the nearest bucket declaration of `key` it sees, or
     /// written order over its `slots`.
-    fn adopted(&self, own: Own<'_, 'graph>, key: KeySymbol, slots: usize) -> &'graph [u16] {
+    fn adopted(&self, own: Own<'_, 'graph, 'x>, key: KeySymbol, slots: usize) -> &'graph [u16] {
         let declared = self.visible(own, self.chain.len(), false, key, |seen| match seen {
             Seen::Declaration(ranking) => Some(ranking.classes),
             Seen::Registration(_) => None,
@@ -1472,7 +1512,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// which is written order, or one a statement it sees gives.
     fn agrees(
         &self,
-        own: Own<'_, 'graph>,
+        own: Own<'_, 'graph, 'x>,
         key: KeySymbol,
         elements: &'graph [KeyElement],
         classes: &[u16],
@@ -1498,35 +1538,29 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// `Some` `visit` returns.
     fn visible<'a, R>(
         &'a self,
-        (closes, registered, rankings, at): Own<'a, 'graph>,
+        (closes, entries, at): Own<'a, 'graph, 'x>,
         from: usize,
         through: bool,
         key: KeySymbol,
         mut visit: impl FnMut(Seen<'a, 'graph>) -> Option<R>,
     ) -> Option<R> {
-        let mut here = |registered: &'a [Registered<'graph>],
-                        rankings: &'a [Ranking<'graph>],
-                        at: Position| {
-            let declarations = rankings
-                .iter()
-                .rev()
-                .filter(|ranking| ranking.key == key && at.sees(ranking.at))
+        let mut here = |entries: &'a KeyEntries<'graph, 'x>, at: Position| {
+            let declarations = (entries.rankings.of(key))
+                .filter(|ranking| at.sees(ranking.at))
                 .map(Seen::Declaration);
-            let definitions = registered
-                .iter()
-                .rev()
-                .filter(|entry| entry.key == key && at.sees(entry.at))
+            let definitions = (entries.registered.of(key))
+                .filter(|entry| at.sees(entry.at))
                 .map(Seen::Registration);
             declarations.chain(definitions).find_map(&mut visit)
         };
-        if let Some(found) = here(registered, rankings, at) {
+        if let Some(found) = here(entries, at) {
             return Some(found);
         }
         if closes {
             return None;
         }
         for draft in self.chain[..from].iter().rev() {
-            if let Some(found) = here(&draft.registered, &draft.rankings, draft.boundary()) {
+            if let Some(found) = here(&draft.entries, draft.boundary()) {
                 return Some(found);
             }
             if draft.closes(through) {
@@ -2325,7 +2359,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         let mut paired = BumpVec::with_capacity_in(parameters.len(), self.scratch);
         paired.extend(parameters.iter().map(|name| (*name, at)));
         let over = match kind {
-            BodyKind::Module => Some(self.over(level, node, form)?),
+            BodyKind::Module => Some(self.over(node, form)?),
             _ => None,
         };
         let entry = Entry {
@@ -2627,7 +2661,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         refusal: Option<ShapeError<'graph>>,
     ) -> Result<Draft<'graph, 'x>, ShapeError<'graph>> {
         let mut marks = BumpVec::new_in(self.scratch);
-        code_marks(&self.chain[level].sites, code, &mut marks);
+        code_marks(code, &mut marks);
         let mut draft = self.binders(
             ShapeKind::Code,
             None,
@@ -2641,7 +2675,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         let mut statements = BumpVec::new_in(self.scratch);
         statements.extend(code.body_statements().map(|(node, _)| *node));
         let statements = collect(writer, statements.iter().copied());
-        draft.sites = Sites::of(writer, self.scratch, statements);
+        draft.sites = self.sites_of(statements);
         self.chain.push(draft);
         let inner = self.chain.len() - 1;
         let reader = Reader {
@@ -2649,7 +2683,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             statement: 0,
             class: MentionClass::Eager,
         };
-        let resolved = self.written_marks(level, statement, inner, reader, &marks);
+        let resolved = self.written_marks(level, inner, reader, &marks);
         self.digest_draft(inner, statements);
         let mut draft = self.chain.pop().expect("this draft was pushed above");
         draft.sites = Sites::EMPTY;
@@ -2709,10 +2743,10 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         let mut statements = BumpVec::new_in(self.scratch);
         statements.extend(code.body_statements().map(|(node, _)| *node));
         let statements = collect(writer, statements.iter().copied());
-        draft.sites = Sites::of(writer, self.scratch, statements);
+        draft.sites = self.sites_of(statements);
         let mut marks = BumpVec::new_in(self.scratch);
         for statement in statements {
-            code_marks(&draft.sites, statement, &mut marks);
+            code_marks(statement, &mut marks);
         }
         self.chain.push(draft);
         self.digest_draft(0, statements);
@@ -2728,7 +2762,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     fn refused_type(
         &self,
         code: &KExpression<'graph>,
-        marks: &[(Mark, Marked<'graph>, Site)],
+        marks: &[(Mark, Marked<'graph>, SourceRef)],
     ) -> KType {
         let mut built = BumpVec::new_in(self.scratch);
         built.extend(marks.iter().filter_map(|(mark, marked, _)| match marked {
@@ -2745,12 +2779,11 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     fn written_marks(
         &mut self,
         level: usize,
-        statement: u32,
         inner: usize,
         reader: Reader,
-        marks: &[(Mark, Marked<'graph>, Site)],
+        marks: &[(Mark, Marked<'graph>, SourceRef)],
     ) -> Result<(), ShapeError<'graph>> {
-        for (mark, marked, site) in marks.iter().copied() {
+        for (mark, marked, at) in marks.iter().copied() {
             if !matches!(mark, Mark::Written(_)) {
                 continue;
             }
@@ -2762,8 +2795,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                         .resolve(inner, name, written, Position::PARAMETER, reader)
                         .is_none()
                     {
-                        let at = self.part_source(level, statement, site);
-                        return Err(ShapeError::Unbound { name, site, at });
+                        return Err(ShapeError::Unbound { name, at });
                     }
                 }
                 Marked::Use(node) => {
@@ -2827,14 +2859,9 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 }
                 let coordinate = match self.builtins.lookup(name) {
                     Some(index) => Coordinate::Builtin(index),
-                    None => {
-                        self.resolve(level, name, None, at, reader)
-                            .ok_or(ShapeError::Unbound {
-                                name,
-                                site: self.site(level, operand),
-                                at: source,
-                            })?
-                    }
+                    None => self
+                        .resolve(level, name, None, at, reader)
+                        .ok_or(ShapeError::Unbound { name, at: source })?,
                 };
                 offered.push((name, Offer::Name(coordinate)));
                 continue;
@@ -2956,6 +2983,12 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         self.chain.truncate(height);
         self.in_type = in_type;
         built
+    }
+
+    /// The sites of `statements`, a draft's body.
+    fn sites_of(&self, statements: &'graph [KExpression<'graph>]) -> Sites<'graph> {
+        let block = |node: &KExpression<'graph>| self.is_block(node);
+        Sites::of(self.brand.writer(), self.scratch, statements, &block)
     }
 
     /// The site of `part` among the statements of the draft at `level`.
@@ -3245,12 +3278,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         if !listing.closed {
             let draft = &self.chain[listing.site];
             let through = listing.mark == Some(Mark::Built);
-            let own = (
-                draft.closes(through),
-                &draft.registered[..],
-                &draft.rankings[..],
-                listing.at,
-            );
+            let own = (draft.closes(through), &draft.entries, listing.at);
             self.visible(own, listing.site, through, key, |seen| {
                 if let Seen::Registration(entry) = seen {
                     found.push((entry.symbol, entry.classes, entry.surfaced.is_some()));
@@ -3348,7 +3376,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 self.resolve(level, name, mark, at, reader)
                     .ok_or_else(|| ShapeError::Unbound {
                         name,
-                        site,
                         at: self.part_source(level, statement, site),
                     })?
             }
@@ -3542,7 +3569,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     /// where it writes none.
     fn over(
         &self,
-        level: usize,
         node: &KExpression<'graph>,
         form: &'static BuiltinShape,
     ) -> Result<Over<'graph>, ShapeError<'graph>> {
@@ -3557,7 +3583,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         else {
             return Ok(Over {
                 listed: None,
-                site: self.node_site(level, node),
                 at: node.source,
             });
         };
@@ -3583,7 +3608,6 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         }
         Ok(Over {
             listed: Some(collect(writer, listed.iter().copied())),
-            site: self.site(level, &part.value),
             at: node.source,
         })
     }
@@ -3613,7 +3637,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         match name {
             BinderSymbol::Registration(symbol) => {
                 let entry = landed.and_then(|at| {
-                    (self.chain[at].registered.iter()).find(|entry| entry.symbol == symbol)
+                    (self.chain[at].entries.registered.iter()).find(|entry| entry.symbol == symbol)
                 });
                 match entry {
                     Some(entry) if lists_key(entry.key) => None,
@@ -3661,11 +3685,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         let Some(over) = self.chain[level].over else {
             return Ok(());
         };
-        let unbound = |name| ShapeError::Unbound {
-            name,
-            site: over.site,
-            at: over.at,
-        };
+        let unbound = |name| ShapeError::Unbound { name, at: over.at };
         let reader = Reader {
             level,
             statement: 0,
@@ -3704,12 +3724,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                     }
                     let parent = level - 1;
                     let draft = &self.chain[parent];
-                    let own = (
-                        draft.closes(false),
-                        &draft.registered[..],
-                        &draft.rankings[..],
-                        draft.boundary(),
-                    );
+                    let own = (draft.closes(false), &draft.entries, draft.boundary());
                     let mut found = BumpVec::new_in(self.scratch);
                     self.visible(own, parent, false, key, |seen| {
                         if let Seen::Registration(entry) = seen {
@@ -3860,6 +3875,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 match draft.channels().name(slot.index()) {
                     BinderSymbol::Registration(symbol) => definitions.extend(
                         draft
+                            .entries
                             .registered
                             .iter()
                             .filter(|entry| entry.symbol == symbol)
@@ -4069,8 +4085,10 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             nested.push((site, sealed));
         }
         debug_assert!(
-            nested.iter().all(|(_, sealed)| sealed.segment < segment),
-            "a body's nested bodies take the segments before its own"
+            (nested.iter().map(|(_, sealed)| sealed.segment))
+                .chain([segment])
+                .is_sorted_by(|one, next| one < next),
+            "a body's nested bodies take the segments before its own, in program order"
         );
         nested_starts.resize(draft.statements as usize + 1, nested.len() as u32);
         // A site is numbered in program order, so the children, drafted in program order, are
@@ -4113,8 +4131,9 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
         let mut offers = draft.offers;
         let offers = Keyed::sorted(writer, &mut offers);
         let channels = Channels::new(&draft.values, &draft.types, &draft.registrations);
-        let mut registrations = BumpVec::with_capacity_in(draft.registered.len(), self.scratch);
-        registrations.extend(draft.registered.iter().map(|entry| {
+        let mut registrations =
+            BumpVec::with_capacity_in(draft.entries.registered.iter().len(), self.scratch);
+        registrations.extend(draft.entries.registered.iter().map(|entry| {
             let index = channels
                 .find(BinderSymbol::Registration(entry.symbol))
                 .expect("a registration has its slot");
@@ -4231,6 +4250,10 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 units: collect(writer, draft.units.iter().copied()),
                 unit_of_slot: collect(writer, draft.unit_of_slot.iter().copied()),
                 unit_of_statement: collect(writer, draft.unit_of_statement.iter().copied()),
+                statement_slots: collect(
+                    writer,
+                    (draft.statement_binders.iter()).map(|binders| collect(writer, binders.iter())),
+                ),
                 holds,
                 nested_starts: collect(writer, nested_starts.iter().copied()),
                 threaded: collect(writer, threaded.iter().copied()),
@@ -4242,7 +4265,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 deferred: draft.deferred,
                 offers,
                 registrations,
-                rankings: collect(writer, draft.rankings.iter().copied()),
+                rankings: collect(writer, draft.entries.rankings.iter().copied()),
                 candidates,
                 required: collect(writer, required.iter().copied()),
                 type_expressions,
@@ -4266,8 +4289,8 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
 
 impl<'graph> Builder<'graph, '_, '_> {
     /// What each unit holds, the entry's first, from the unit binding each slot and running each
-    /// statement among `runs` units past the entry: the slots it binds, and the paths and type
-    /// expressions of the statements it runs.
+    /// statement among `runs` units past the entry: the statements it runs, the slots it binds, and
+    /// the paths and type expressions of those statements.
     fn unit_holds(
         &self,
         (of_slot, of_statement): (&[UnitIndex], &[UnitIndex]),
@@ -4280,6 +4303,10 @@ impl<'graph> Builder<'graph, '_, '_> {
         let running = |statement: u32| {
             (of_statement.get(statement as usize)).map(|unit| unit.index() as usize)
         };
+        let statements = Grouped::lay(brand, scratch, units, {
+            (of_statement.iter().zip(0u32..))
+                .map(|(unit, statement)| (Some(unit.index() as usize), statement))
+        });
         let slots = Grouped::lay(brand, scratch, units, {
             (of_slot.iter().zip(0u32..))
                 .map(|(unit, slot)| (Some(unit.index() as usize), Slot(slot)))
@@ -4294,6 +4321,7 @@ impl<'graph> Builder<'graph, '_, '_> {
         collect(
             brand.writer(),
             (0..units).map(|unit| UnitHolds {
+                statements: statements.of(unit),
                 slots: slots.of(unit),
                 spelled: paths.of(unit),
                 expressions: typed.of(unit),

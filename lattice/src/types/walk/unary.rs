@@ -21,12 +21,23 @@
 //!
 //! Both entry points take the scratch allocator the walk's transient buffers — each node's child
 //! list and the rebuilt children — are built in.
+//!
+//! Types are hash-consed, so a type is a DAG: a node met through two parents is one node. A walk
+//! that met it once per path would cost exponentially in how deeply shared nodes nest. So
+//! [`rebuild`] keeps what it rebuilt each `(node, context)` to, and rebuilds a shared node once per
+//! call. That makes a rebuild rule's contract: it is a function of the node and its [`Context`],
+//! and may be asked once however often the node occurs. A walk whose rule reads every occurrence
+//! is a [`visit`], which keeps nothing; [`visit_once`] is the visit for an idempotent rule. A walk
+//! that seeks what a node's stored flags rule out skips the node whole, which costs no table.
 
-use bumpstorage::{BumpAllocator, BumpVec};
+#[cfg(any(test, feature = "counters"))]
+use std::cell::Cell;
+
+use bumpstorage::{BumpAllocator, BumpBackedMap, BumpBackedSet, BumpVec, bump_set, bump_table};
 
 use super::Variance;
 use crate::types::chain::TypeChain;
-use crate::types::handle::{KType, Naming, TypeHandle};
+use crate::types::handle::{Handle, KType, Naming, TypeHandle};
 use crate::types::node::TypeNode;
 use crate::types::record::map_fields;
 use crate::types::shape::{DispatchTokenElement, map_slots};
@@ -44,7 +55,9 @@ pub enum Visit {
     Stop,
 }
 
-/// What the driver knows about the position a rule is looking at.
+/// What the driver knows about the position a rule is looking at: all a rule sees beside the node,
+/// so with the node's handle it keys what [`rebuild`] keeps and what [`visit_once`] has entered.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Context {
     binder_depth: usize,
     variance: Variance,
@@ -104,8 +117,8 @@ pub fn visit_free_quantified(
     variance: Variance,
     at: &mut impl FnMut(usize, &Context) -> Visit,
 ) -> bool {
-    visit_in(scratch, root, variance, &mut |_, node, context| {
-        if node.binds_quantifiers() {
+    visit_in(scratch, root, variance, &mut |kt, node, context| {
+        if !kt.contains_quantified() || node.binds_quantifiers() {
             return Visit::Skip;
         }
         match *node {
@@ -115,12 +128,34 @@ pub fn visit_free_quantified(
     })
 }
 
+/// [`visit`] for a rule that is **idempotent**: one that a second visit of a `(node, context)` it
+/// was handed before tells nothing new, such as a probe for something a subtree holds. Each pair
+/// is entered once, so a type whose shared nodes nest costs its distinct nodes, not its paths.
+pub fn visit_once<'run>(
+    scratch: BumpAllocator<'_>,
+    root: Linked<'run>,
+    at: &mut impl FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>, &Context) -> Visit,
+) -> bool {
+    let mut context = Context::root(Variance::Co);
+    let mut entered: BumpBackedSet<(Handle, Context)> = bump_set(scratch);
+    let mut once =
+        |kt: Linked<'run>, node: &TypeNode<'run, Linked<'run>>, context: &Context| match entered
+            .insert((kt.handle(), *context))
+        {
+            true => at(kt, node, context),
+            false => Visit::Skip,
+        };
+    visit_at(scratch, root, &mut context, &mut once)
+}
+
 fn visit_at<'run>(
     scratch: BumpAllocator<'_>,
     kt: Linked<'run>,
     context: &mut Context,
     at: &mut impl FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>, &Context) -> Visit,
 ) -> bool {
+    #[cfg(any(test, feature = "counters"))]
+    VISITED.with(|count| count.set(count.get() + 1));
     let node = kt.view();
     match at(kt, &node, context) {
         Visit::Stop => return true,
@@ -156,24 +191,79 @@ fn visit_at<'run>(
 ///
 /// Rebuilt composites re-intern through the chain's ordinary doors — a union through the
 /// canonicalizing one — so a rebuild that changes nothing returns the input node and interns not
-/// one node.
+/// one node. A node met again under the same context is answered what it was rebuilt to before,
+/// without asking `rule` (see the module comment).
 pub fn rebuild<'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'_>,
     root: Linked<'run>,
     rule: &mut impl FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>, &Context) -> Option<Linked<'run>>,
 ) -> Linked<'run> {
-    let mut context = Context::root(Variance::Co);
-    rebuild_at(types, scratch, root, &mut context, rule)
+    rebuild_keeping(types, scratch, root, rule, ARM)
 }
 
-fn rebuild_at<'run>(
+/// [`rebuild`] keeping nothing: what the suite checks the kept rebuild against.
+#[cfg(test)]
+pub(crate) fn rebuild_unkept<'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'_>,
+    root: Linked<'run>,
+    rule: &mut impl FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>, &Context) -> Option<Linked<'run>>,
+) -> Linked<'run> {
+    rebuild_keeping(types, scratch, root, rule, usize::MAX)
+}
+
+/// How many nodes a rebuild enters before it starts keeping what it rebuilt: a small type, as most
+/// are, is walked without a table.
+const ARM: usize = 32;
+
+/// What one [`rebuild`] call has rebuilt, by node and context, once it has entered `arm` nodes.
+struct Kept<'s, 'run> {
+    entered: usize,
+    arm: usize,
+    table: Option<BumpBackedMap<'s, (Handle, Context), Linked<'run>>>,
+}
+
+fn rebuild_keeping<'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'_>,
+    root: Linked<'run>,
+    rule: &mut impl FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>, &Context) -> Option<Linked<'run>>,
+    arm: usize,
+) -> Linked<'run> {
+    #[cfg(any(test, feature = "counters"))]
+    REBUILDS.with(|count| count.set(count.get() + 1));
+    let mut context = Context::root(Variance::Co);
+    let mut kept = Kept {
+        entered: 0,
+        arm,
+        table: None,
+    };
+    rebuild_at(types, scratch, root, &mut context, rule, &mut kept)
+}
+
+fn rebuild_at<'s, 'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'s>,
     kt: Linked<'run>,
     context: &mut Context,
     rule: &mut impl FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>, &Context) -> Option<Linked<'run>>,
+    kept: &mut Kept<'s, 'run>,
 ) -> Linked<'run> {
+    #[cfg(any(test, feature = "counters"))]
+    REBUILT.with(|count| count.set(count.get() + 1));
+    let key = (kt.handle(), *context);
+    if let Some(table) = &kept.table
+        && let Some(&rebuilt) = table.get(&key)
+    {
+        return rebuilt;
+    }
+    kept.entered += 1;
+    if kept.table.is_none() && kept.entered >= kept.arm {
+        #[cfg(any(test, feature = "counters"))]
+        KEPT_TABLES.with(|count| count.set(count.get() + 1));
+        kept.table = Some(bump_table(scratch));
+    }
     let node = kt.view();
     if let Some(replacement) = rule(kt, &node, context) {
         return replacement;
@@ -196,7 +286,7 @@ fn rebuild_at<'run>(
     let mut changed = false;
     for (child, flips) in kids.iter().copied() {
         context.variance = if flips { outer.flipped() } else { outer };
-        let new = rebuild_at(types, scratch, child, context, rule);
+        let new = rebuild_at(types, scratch, child, context, rule, kept);
         changed |= new != child;
         rebuilt.push(new);
     }
@@ -209,15 +299,32 @@ fn rebuild_at<'run>(
     if let TypeNode::Scheme { group, .. } = node {
         for bound in group.bounds {
             let held = types.enter(bound.raw());
-            let new = rebuild_at(types, scratch, held, context, rule);
+            let new = rebuild_at(types, scratch, held, context, rule, kept);
             changed |= new != held;
             rebuilt.push(new);
         }
     }
-    if !changed {
-        return kt;
+    let rebuilt = match changed {
+        true => reassemble(types, scratch, &node, &rebuilt).unwrap_or(kt),
+        false => kt,
+    };
+    if let Some(table) = &mut kept.table {
+        table.insert(key, rebuilt);
     }
-    reassemble(types, scratch, &node, &rebuilt).unwrap_or(kt)
+    rebuilt
+}
+
+#[cfg(any(test, feature = "counters"))]
+thread_local! {
+    /// How many [`rebuild`] calls have run. Koan's suite reads it, beside [`REBUILT`], for the nodes
+    /// a rebuild enters.
+    pub static REBUILDS: Cell<usize> = const { Cell::new(0) };
+    /// How many nodes every rebuild has entered, those answered from what it kept included.
+    pub static REBUILT: Cell<usize> = const { Cell::new(0) };
+    /// How many rebuilds entered enough nodes to start keeping them.
+    pub static KEPT_TABLES: Cell<usize> = const { Cell::new(0) };
+    /// How many nodes every visit has handed its rule.
+    pub static VISITED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// A node's children, in [`children`]'s order, in a buffer sized to their count.
@@ -381,8 +488,8 @@ fn reassemble<'run>(
             types.lexical_node(scratch, level, name, new[0], new[1])
         }
         TypeNode::Path { class, name, .. } => types.path_node(class, name, new[0]),
-        TypeNode::Derived { term, name, .. } => {
-            types.derived_node(scratch, term, name, new[0], new[1])
+        TypeNode::Derived { term, spelling, .. } => {
+            types.derived_node(scratch, term, spelling, new[0], new[1])
         }
         TypeNode::Parameter { name, .. } => types.parameter(name, new[0]),
         TypeNode::SignatureApply { signature, pins } => {

@@ -3,7 +3,10 @@
 //!
 //! Every walk here is a [`unary`](super::walk::unary) instance: a leaf rule. Interning is
 //! insert-if-absent on a content-addressed table and a substitution that binds nothing returns its
-//! input node, so a walk costs one intern per changed composite.
+//! input node, so a walk costs one intern per changed composite. Each rule keeps a node whose
+//! stored flags rule out what it replaces whole, unentered, so a large closed type beside a
+//! variable costs nothing. A read through intervals reads each application pin once per side per
+//! call ([`read_through`]).
 //!
 //! Every walk here is over nodes, and so is every binding it substitutes; [`typed`](super::typed)
 //! types each one the rest of koan calls.
@@ -18,9 +21,10 @@
 //! seeks is inside, a signature too.
 
 use crate::symbols::TypeSymbol;
-use bumpstorage::{BumpAllocator, BumpVec};
+use bumpstorage::{BumpAllocator, BumpBackedMap, BumpVec, bump_table};
 
 use super::chain::TypeChain;
+use super::handle::Handle;
 use super::node::{PathClass, TypeNode, Variable};
 use super::schema::{Members, member};
 use super::stored::Linked;
@@ -44,6 +48,8 @@ pub(super) fn substitute_quantified<'run>(
         return kt;
     }
     rebuild(types, scratch, kt, &mut |kt, node, context| match *node {
+        // No free `Quantified` below: one under a nested scheme is that scheme's.
+        _ if !kt.contains_quantified() => Some(kt),
         TypeNode::Quantified { index, .. } if context.binder_depth() == 0 => {
             Some(bindings.get(index).copied().unwrap_or(kt))
         }
@@ -62,7 +68,8 @@ pub(super) fn substitute_paths<'run>(
     if !kt.contains_rigid() {
         return kt;
     }
-    rebuild(types, scratch, kt, &mut |_, node, _| match *node {
+    rebuild(types, scratch, kt, &mut |at, node, _| match *node {
+        _ if !at.contains_rigid() => Some(at),
         TypeNode::Path { class, name, .. } => binding(class, name),
         _ => None,
     })
@@ -95,7 +102,15 @@ pub(super) fn erase_rigid<'run>(
     scratch: BumpAllocator<'_>,
     kt: Linked<'run>,
 ) -> Linked<'run> {
-    rebuild(types, scratch, kt, &mut |_, node, _| node.rigid_bound())
+    rebuild(
+        types,
+        scratch,
+        kt,
+        &mut |at, node, _| match at.contains_rigid() {
+            true => node.rigid_bound(),
+            false => Some(at),
+        },
+    )
 }
 
 /// `kt` with each free variable — a `Quantified` under none of `kt`'s own schemes, a `Lexical` or
@@ -119,7 +134,7 @@ pub(super) fn bound_above<'run>(
 }
 
 /// Which extreme a read through intervals takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
     /// Above every instance: a variable's upper end at a covariant position, its lower end at a
     /// contravariant one.
@@ -156,26 +171,36 @@ pub(super) fn read_through<'run>(
         &TypeNode<'run, Linked<'run>>,
     ) -> Option<Interval<Linked<'run>>>,
 ) -> Linked<'run> {
-    read_through_dyn(types, scratch, kt, side, interval)
+    read_through_at(types, scratch, kt, side, false, interval, &mut None)
 }
 
-/// What an interval reader is, behind a `dyn`: [`read_application`] wraps one per pin, which a
-/// generic recursion would instantiate without end.
-type IntervalOf<'a, 'run> =
-    dyn FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>) -> Option<Interval<Linked<'run>>> + 'a;
+/// What one [`read_through`] call has read each application pin to, by the pin, the side and
+/// whether the read keeps `Quantified`: an application nested in a pin is read once per side, not
+/// once per path down the pins above it. Made at the first pin read.
+type PinsRead<'s, 'run> = Option<BumpBackedMap<'s, (Handle, Side, bool), Linked<'run>>>;
 
-/// [`read_through`]'s body, over a `dyn` reader.
-fn read_through_dyn<'run>(
+/// [`read_through`]'s body. `kept` says that a `Quantified` free in `kt` is bound by a scheme
+/// around the application pin `kt` sits in, so it is kept rather than read.
+fn read_through_at<'s, 'run, F>(
     types: &TypeChain<'run, impl Habitat<'run>>,
-    scratch: BumpAllocator<'_>,
+    scratch: BumpAllocator<'s>,
     kt: Linked<'run>,
     side: Side,
-    interval: &mut IntervalOf<'_, 'run>,
-) -> Linked<'run> {
+    kept: bool,
+    interval: &mut F,
+    pins: &mut PinsRead<'s, 'run>,
+) -> Linked<'run>
+where
+    F: FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>) -> Option<Interval<Linked<'run>>>,
+{
     if !kt.contains_rigid() && !kt.contains_carrier() {
         return kt;
     }
     rebuild(types, scratch, kt, &mut |at, node, context| {
+        // Nothing below that a reader answers for: no variable, projection or carrier.
+        if !at.contains_rigid() && !at.contains_carrier() {
+            return Some(at);
+        }
         let above = matches!(
             (side, context.variance()),
             (Side::Above, Variance::Co) | (Side::Below, Variance::Contra)
@@ -183,7 +208,7 @@ fn read_through_dyn<'run>(
         let free = match *node {
             TypeNode::SignatureApply { .. } | TypeNode::SignatureMeet { .. } => {
                 return Some(read_application(
-                    types, scratch, at, side, context, interval,
+                    types, scratch, at, side, context, kept, interval, pins,
                 ));
             }
             // Its base sits at its own position, read by a walk rooted there.
@@ -194,11 +219,11 @@ fn read_through_dyn<'run>(
                 bound,
             } => {
                 let side = if above { Side::Above } else { Side::Below };
-                let base = read_through_dyn(types, scratch, base, side, interval);
+                let base = read_through_at(types, scratch, base, side, kept, interval, pins);
                 let end = if above { bound } else { lower };
                 return Some(types.projection_node(scratch, base, step).unwrap_or(end));
             }
-            TypeNode::Quantified { .. } => context.binder_depth() == 0,
+            TypeNode::Quantified { .. } => !kept && context.binder_depth() == 0,
             TypeNode::Lexical { .. }
             | TypeNode::Path { .. }
             | TypeNode::Derived { .. }
@@ -220,15 +245,21 @@ fn read_through_dyn<'run>(
 /// instance is `Never`. A meet so reads each member, and is `Never` where one is.
 ///
 /// Each pin is read by a walk of its own, rooted at the pin, so a `Quantified` an enclosing scheme
-/// of `kt` binds is kept rather than read as free.
-fn read_application<'run>(
+/// of `kt` binds is kept rather than read as free, and read once per side per call (`pins`).
+#[allow(clippy::too_many_arguments)]
+fn read_application<'s, 'run, F>(
     types: &TypeChain<'run, impl Habitat<'run>>,
-    scratch: BumpAllocator<'_>,
+    scratch: BumpAllocator<'s>,
     at: Linked<'run>,
     side: Side,
     context: &Context,
-    interval: &mut IntervalOf<'_, 'run>,
-) -> Linked<'run> {
+    kept: bool,
+    interval: &mut F,
+    pins: &mut PinsRead<'s, 'run>,
+) -> Linked<'run>
+where
+    F: FnMut(Linked<'run>, &TypeNode<'run, Linked<'run>>) -> Option<Interval<Linked<'run>>>,
+{
     if !at.contains_rigid() && !at.contains_carrier() {
         return at;
     }
@@ -237,29 +268,37 @@ fn read_application<'run>(
         (Side::Above, Variance::Co) | (Side::Below, Variance::Contra)
     );
     match at.view() {
-        TypeNode::SignatureApply { signature, pins } => {
-            let bound = context.binder_depth() > 0;
-            let mut read = |pin, side| {
-                read_through_dyn(types, scratch, pin, side, &mut |at, node| match *node {
-                    TypeNode::Quantified { .. } if bound => None,
-                    _ => interval(at, node),
-                })
+        TypeNode::SignatureApply {
+            signature,
+            pins: pinned,
+        } => {
+            let kept = kept || context.binder_depth() > 0;
+            let mut read = |pin: Linked<'run>, side| {
+                let key = (pin.handle(), side, kept);
+                if let Some(read) = pins.as_ref().and_then(|table| table.get(&key)) {
+                    return *read;
+                }
+                let read = read_through_at(types, scratch, pin, side, kept, interval, pins);
+                pins.get_or_insert_with(|| bump_table(scratch))
+                    .insert(key, read);
+                read
             };
-            let mut kept = BumpVec::with_capacity_in(pins.len(), scratch);
-            for &(name, pin) in pins.raw() {
+            let mut held = BumpVec::with_capacity_in(pinned.len(), scratch);
+            for &(name, pin) in pinned.raw() {
                 let upper = read(pin, Side::Above);
                 if upper == read(pin, Side::Below) {
-                    kept.push((name, upper));
+                    held.push((name, upper));
                 } else if !above {
                     return types.never();
                 }
             }
-            types.signature_apply(scratch, signature, &kept)
+            types.signature_apply(scratch, signature, &held)
         }
         TypeNode::SignatureMeet { members } => {
             let mut read = BumpVec::with_capacity_in(members.len(), scratch);
             for member in members.iter() {
-                let member = read_application(types, scratch, member, side, context, interval);
+                let member =
+                    read_application(types, scratch, member, side, context, kept, interval, pins);
                 if member == types.never() {
                     return member;
                 }
@@ -286,7 +325,8 @@ pub(super) fn substitute_parameters<'run>(
     if bindings.is_empty() || !kt.contains_rigid() {
         return kt;
     }
-    rebuild(types, scratch, kt, &mut |_, node, _| match *node {
+    rebuild(types, scratch, kt, &mut |at, node, _| match *node {
+        _ if !at.contains_rigid() => Some(at),
         TypeNode::Parameter { name, .. } => member(bindings, name),
         _ => None,
     })

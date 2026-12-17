@@ -327,14 +327,15 @@ pub enum TypeNode<'run, H: Naming<'run> = Handle> {
     /// decides — read where the program loads
     /// ([build/README.md § Derived names](../../../src/build/README.md#derived-names)). Named by
     /// `term`, a digest of the rule's term computed outside the lattice, so every walk names one
-    /// term alike; lying between `lower` and `bound`, and rendered by `name`. Rigid as a
+    /// term alike; lying between `lower` and `bound`, and rendered by its term's `spelling`, whose
+    /// operands are no children of the node: no walk, relation or substitution reads them. Rigid as a
     /// [`Self::Lexical`] is, and every relation treats it as one: no binder captures it and no
     /// solve binds it, and a reader that knows its term's type under a binding reads it through.
     ///
     /// Every field is identity.
     Derived {
         term: DerivedId,
-        name: TypeSymbol,
+        spelling: Spelling<'run>,
         lower: H::Bound,
         bound: H::Bound,
     },
@@ -536,12 +537,7 @@ pub enum Variable<B = KType> {
         bound: B,
     },
     /// A derived name.
-    Derived {
-        term: DerivedId,
-        name: TypeSymbol,
-        lower: B,
-        bound: B,
-    },
+    Derived { term: DerivedId, lower: B, bound: B },
     /// A signature's head parameter.
     Parameter { name: TypeSymbol, bound: B },
     /// A projection of a lexical variable, between the pieces of its base's two ends. A read
@@ -569,6 +565,17 @@ pub enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathClass(pub [u64; 2]);
 
+/// A derived name's spelling: its term's text, in pieces between its operands.
+pub type Spelling<'run> = &'run [SpellingPiece<'run, Linked<'run>>];
+
+/// One piece of a derived name's spelling: a run of its text, or an operand, a type the name
+/// renders over as any type renders, read as `H`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpellingPiece<'a, H> {
+    Text(&'a str),
+    Operand(H),
+}
+
 /// A derived name's name: a digest of its term, the rule and the types it reads. The digest is
 /// computed outside the lattice, which holds it as identity alone, as it holds a [`PathClass`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -592,16 +599,8 @@ impl<B: Copy> Variable<B> {
             },
             TypeNode::Path { class, name, bound } => Variable::Path { class, name, bound },
             TypeNode::Derived {
-                term,
-                name,
-                lower,
-                bound,
-            } => Variable::Derived {
-                term,
-                name,
-                lower,
-                bound,
-            },
+                term, lower, bound, ..
+            } => Variable::Derived { term, lower, bound },
             TypeNode::Parameter { name, bound } => Variable::Parameter { name, bound },
             TypeNode::Projection { lower, bound, .. } => Variable::Projection { lower, bound },
             _ => return None,
@@ -668,14 +667,8 @@ impl<'run> Variable<Linked<'run>> {
                 name,
                 bound: KType::read(bound),
             },
-            Variable::Derived {
+            Variable::Derived { term, lower, bound } => Variable::Derived {
                 term,
-                name,
-                lower,
-                bound,
-            } => Variable::Derived {
-                term,
-                name,
                 lower: KType::read(lower),
                 bound: KType::read(bound),
             },

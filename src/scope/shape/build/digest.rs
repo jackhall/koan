@@ -119,10 +119,10 @@ impl<'graph> Walk<'_, 'graph, '_, '_> {
     /// A node: a keyworded use's key and candidates where it is one, then its parts in order.
     fn node(&mut self, hasher: &mut DigestHasher, node: &KExpression<'graph>) {
         let draft = &self.builder.chain[self.level];
-        let site = draft.sites.site_of_node(node);
+        let site = draft.sites.find_node(node);
         if let Ok(index) = draft
             .candidates
-            .binary_search_by_key(&site, |(site, _)| *site)
+            .binary_search_by_key(&site, |(site, _)| Some(*site))
         {
             let list = draft.candidates[index].1;
             hasher
@@ -148,12 +148,12 @@ impl<'graph> Walk<'_, 'graph, '_, '_> {
     /// One part, by its kind.
     fn part(&mut self, hasher: &mut DigestHasher, part: &ExpressionPart<'graph>) {
         let draft = &self.builder.chain[self.level];
-        let site = draft.sites.site(part);
+        let site = draft.sites.find(part);
         // The children are drafted in program order, so by site. A callable's body written as any
         // part but a quote is that part as well, which is hashed as written after the body.
         if let Ok(index) = draft
             .children
-            .binary_search_by_key(&site, |(site, _)| *site)
+            .binary_search_by_key(&site, |(site, _)| Some(*site))
         {
             let child = &draft.children[index].1;
             hasher.tag(Tag::Nested).digest(child.code);
@@ -248,10 +248,10 @@ impl<'graph> Walk<'_, 'graph, '_, '_> {
     /// written as it is declared.
     fn leaf(&mut self, hasher: &mut DigestHasher, part: &ExpressionPart<'graph>) {
         let draft = &self.builder.chain[self.level];
-        let site = draft.sites.site(part);
+        let site = draft.sites.find(part);
         match draft
             .mentions
-            .binary_search_by_key(&site, |mention| mention.site)
+            .binary_search_by_key(&site, |mention| Some(mention.site))
         {
             Ok(index) => self.name(hasher, draft.mentions[index].coordinate),
             Err(_) => {

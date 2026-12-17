@@ -37,13 +37,13 @@ use crate::values::digest::DigestHasher;
 use crate::values::{Chain, Restamping};
 
 use super::keyed::KeyedEntry;
-use super::question::{Answer, Posed, Question, Substitute, answer_fed};
+use super::question::{Answer, Posed, Question, Substitute, answer_fed, parametric};
 use super::records::{Fixed, Restamp};
 use super::rigid::rigid_answer;
 use super::runs::{GuardKind, Run};
 use super::shape::{Segment, ShapeError, Site, Slot};
 use super::tree::Tree;
-use super::typed::{CandidateRoute, Contribution, StaticInstance};
+use super::typed::{CandidateRoute, Contribution, Shaped, StaticInstance};
 
 /// A rule decided at `site` of `segment`'s body, beside its asks and the payload of each outcome.
 #[derive(Clone, Copy, Debug)]
@@ -535,6 +535,12 @@ impl ArmsLayout {
         let b = b - u16::from(b > a);
         self.ranks + a * (self.ranked - 1) + b
     }
+
+    /// How many asks the choice has, those of its pairs among them.
+    pub fn asks(&self) -> usize {
+        let ranked = usize::from(self.ranked);
+        usize::from(self.ranks) + ranked * ranked.saturating_sub(1)
+    }
 }
 
 /// One arm of a `MATCH` as its arms question reads it: its guard's kind and where its
@@ -740,6 +746,56 @@ impl Selecting {
         let b = b - u16::from(b > a);
         self.ranks + (class * len + a) * (len - 1) + b
     }
+
+    /// How many asks the selection has, those of its pairs among them.
+    pub fn asks(&self) -> usize {
+        let ranked = usize::from(self.ranked);
+        usize::from(self.ranks) + usize::from(self.classes) * ranked * ranked.saturating_sub(1)
+    }
+
+    /// Which ask sits at `index`: the inverse of [`plain`](Self::plain), [`agree`](Self::agree)
+    /// and [`outranks`](Self::outranks).
+    fn placed(&self, index: u16) -> Placed {
+        if index < self.agrees {
+            return Placed::Stored(index);
+        }
+        if index >= self.ranks {
+            let per = self.ranked * (self.ranked - 1);
+            let at = index - self.ranks;
+            let (a, b) = apart(at % per, self.ranked);
+            let class = at / per;
+            return Placed::Outranks { class, a, b };
+        }
+        let count = self.count() as u16;
+        let pairs = count * count.saturating_sub(1) / 2;
+        let at = index - self.agrees;
+        let (argument, pair) = match at.checked_sub(self.members * (1 + pairs)) {
+            Some(at) => (self.members + at / pairs, at % pairs),
+            None => match (at / (1 + pairs), at % (1 + pairs)) {
+                (member, 0) => return Placed::Stored(self.agrees + member),
+                (member, at) => (member, at - 1),
+            },
+        };
+        // The pairs of `a` and those before it, read from the last pair, fill a triangle.
+        let row = ((8 * u32::from(pairs - 1 - pair) + 1).isqrt() - 1) / 2;
+        let a = count - 2 - row as u16;
+        let b = pair - a * (2 * count - a - 1) / 2 + a + 1;
+        Placed::Agree { argument, a, b }
+    }
+}
+
+/// Which ask of a selection an index names ([`Selecting::placed`]): one it stores, or a pair's,
+/// built from the two it pairs.
+enum Placed {
+    Stored(u16),
+    Agree { argument: u16, a: u16, b: u16 },
+    Outranks { class: u16, a: u16, b: u16 },
+}
+
+/// The `at`th pair of members of a list of `len`, each before every other in turn.
+fn apart(at: u16, len: u16) -> (u16, u16) {
+    let (a, b) = (at / (len - 1), at % (len - 1));
+    (a, b + u16::from(b >= a))
 }
 
 /// One candidate a use's selection may keep, as the load kept it: where its asks sit and what the
@@ -1557,17 +1613,180 @@ fn admits(each: &Selectable<'_>, asks: &mut dyn Asks) -> Admission {
     }
 }
 
+/// What each candidate of a use, or each arm of a `MATCH`, does at its call ([`Run`]), read off
+/// one pass over the decision ([`Selection::runs`], [`ArmChoice::runs`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Runs<I> {
+    selected: Members<I>,
+    may: Members<I>,
+    /// Those a binding decides.
+    open: Members<I>,
+}
+
+impl<I: Member> Runs<I> {
+    /// What the member `at` does: `None` where a binding decides it.
+    pub fn of(&self, at: I) -> Option<Run> {
+        if self.open.contains(at) {
+            return None;
+        }
+        Some(match (self.selected.contains(at), self.may.contains(at)) {
+            (true, _) => Run::Selected,
+            (_, true) => Run::May,
+            _ => Run::Never,
+        })
+    }
+
+    /// The member every binding selects.
+    pub fn selected(&self) -> Option<I> {
+        self.selected.difference(self.open).iter().next()
+    }
+
+    /// What each member does as `chosen` decides it: the one chosen is selected and the rest never
+    /// run, else those kept may run. `None` where the use is refused or never runs.
+    fn chosen(chosen: Chosen<I>) -> Option<Self> {
+        let (selected, may) = match chosen {
+            Chosen::Outcome(_) => return None,
+            Chosen::Kept {
+                chosen: Some(chosen),
+                ..
+            } => (Members::only(chosen), Members::EMPTY),
+            Chosen::Kept { kept, .. } => (Members::EMPTY, kept),
+        };
+        Some(Runs {
+            selected,
+            may,
+            open: Members::EMPTY,
+        })
+    }
+
+    /// What each member does where one completion gives `one` and another `other`: what the two
+    /// agree on, the rest left open.
+    fn agreed(one: Self, other: Self) -> Self {
+        let differ = |a: Members<I>, b: Members<I>| a.difference(b).union(b.difference(a));
+        Runs {
+            open: (one.open.union(other.open))
+                .union(differ(one.selected, other.selected))
+                .union(differ(one.may, other.may)),
+            ..one
+        }
+    }
+}
+
+/// What each of `all` does as `decide` decides it, read under every answer an undecided ask of
+/// `asks` may give, `question` the question at an index: what every such completion that returns a
+/// value agrees on, and *never* where none does. A member two completions disagree on is left
+/// open, as is every one where more completions than [`MOST_COMPLETIONS`] are read, or one reads
+/// more undecided asks than [`MOST_OPEN`].
+fn completed<'q, I: Member>(
+    all: Members<I>,
+    (asks, question): (&mut dyn Asks, &dyn Fn(u16) -> Question<'q>),
+    decide: &mut dyn FnMut(&mut Completing<'q, '_>) -> Option<Runs<I>>,
+) -> Runs<I> {
+    let open = Runs {
+        selected: Members::EMPTY,
+        may: Members::EMPTY,
+        open: all,
+    };
+    let mut trail = Trail::default();
+    let mut agreed = None;
+    for _ in 0..MOST_COMPLETIONS {
+        let mut completing = Completing {
+            asks: &mut *asks,
+            question,
+            trail: &mut trail,
+            read: 0,
+        };
+        let runs = decide(&mut completing);
+        if trail.over {
+            return open;
+        }
+        agreed = match (agreed, runs) {
+            (Some(agreed), Some(runs)) => Some(Runs::agreed(agreed, runs)),
+            (agreed, runs) => agreed.or(runs),
+        };
+        if agreed.is_some_and(|agreed| all.difference(agreed.open).is_empty()) {
+            return open;
+        }
+        if !trail.advance() {
+            return agreed.unwrap_or(Runs {
+                open: Members::EMPTY,
+                ..open
+            });
+        }
+    }
+    open
+}
+
 /// A use's selection decision as a value: its asks, written over names, its layout and its
 /// candidates, which the call's type and a content tree's call keep so a binding decides which
 /// candidate runs ([`Selection::runs`]). The decision reads no point's upper end and no route.
+///
+/// An ask that pairs two candidates is not stored: the selection holds what each candidate is
+/// paired by, and builds the question as it is read ([`ask`](Self::ask)), so closing, laying and
+/// hashing it touch each candidate's types once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Selection<'a> {
+    /// The asks that pair no candidates: those below [`Selecting::agrees`], then each member
+    /// argument's [`Selecting::plain`].
     pub asks: &'a [Question<'a>],
+    /// What each candidate takes each instance argument at ([`Selectable::wanted`]), argument by
+    /// argument; empty where the candidates cannot split.
+    pub taken: &'a [Parametric],
+    /// The shape each ranked candidate ranks by; empty where no two rank.
+    pub ranked: &'a [Shaped<'a>],
     pub layout: Selecting,
     pub candidates: &'a [Selectable<'a>],
 }
 
 impl<'a> Selection<'a> {
+    /// The question at `index`.
+    pub fn ask(&self, index: u16) -> Question<'a> {
+        match self.layout.placed(index) {
+            Placed::Stored(at) => self.asks[usize::from(at)],
+            Placed::Agree { argument, a, b } => {
+                paired();
+                let taken = self.taken_at(argument);
+                Question::Same {
+                    a: taken[usize::from(a)].into(),
+                    b: taken[usize::from(b)].into(),
+                }
+            }
+            Placed::Outranks { class, a, b } => {
+                paired();
+                Question::Outranks {
+                    a: self.ranked[usize::from(a)],
+                    b: self.ranked[usize::from(b)],
+                    class,
+                }
+            }
+        }
+    }
+
+    /// What each candidate takes the instance argument `argument` at.
+    fn taken_at(&self, argument: u16) -> &'a [Parametric] {
+        let count = self.candidates.len();
+        &self.taken[usize::from(argument) * count..][..count]
+    }
+
+    /// Hand `each` every type the asks name.
+    pub fn each_type(&self, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
+        let each = &mut |ty| {
+            read_types(1);
+            each(ty);
+        };
+        let (asks, plain) = self.asks.split_at(usize::from(self.layout.agrees));
+        asks.iter().for_each(|ask| ask.each_type(each));
+        if !self.taken.is_empty() {
+            for argument in 0..self.layout.members + self.layout.schemes {
+                if let Some(plain) = plain.get(usize::from(argument)) {
+                    plain.each_type(each);
+                }
+                (self.taken_at(argument).iter()).for_each(|ty| each((*ty).into()));
+            }
+        }
+        self.ranked.iter().for_each(|shape| shape.each_type(each));
+    }
+
     /// Its decision from the answers `asks` gives ([`selected`]): the walk takes it at the load,
     /// a binding from its stored question.
     pub fn decide(&self, asks: &mut dyn Asks) -> SiteAnswer {
@@ -1579,82 +1798,44 @@ impl<'a> Selection<'a> {
         )
     }
 
-    /// What the candidate at `at` does at its call ([`Run`]) as [`chosen`] decides it, read
-    /// under every answer an undecided ask may give: the run every such completion agrees on,
-    /// past those where the call is refused or never runs, which return no value; `None` where
-    /// two disagree, or more completions than [`MOST_COMPLETIONS`] are read. The one chosen is
-    /// selected and the rest never run; else those kept may run, a lone one retyped to its
-    /// surfaced head selected.
-    pub fn runs(&self, at: Asked, asks: &mut dyn Asks) -> Option<Run> {
+    /// What each candidate does at its call as [`chosen`] decides it, read under every answer an
+    /// undecided ask may give ([`completed`]); a lone candidate kept, retyped to its surfaced
+    /// head, is selected.
+    pub fn runs(&self, asks: &mut dyn Asks) -> Runs<Asked> {
         let candidates = self.candidates;
-        let mut trail = Trail::default();
-        let mut agreed = None;
-        for _ in 0..MOST_COMPLETIONS {
-            let mut completing = Completing {
-                asks: &mut *asks,
-                questions: self.asks,
-                trail: &mut trail,
-                read: 0,
+        let candidate = |at: Asked| &candidates[usize::from(at.index())];
+        let count = candidates.len();
+        let question = &|index| self.ask(index);
+        completed(Members::below(count), (asks, question), &mut |completing| {
+            let runs = Runs::chosen(chosen(&self.layout, count, candidate, completing))?;
+            let lone = (runs.may.single()).and_then(|at| Some((at, candidate(at).retyped?)));
+            let Some((at, retyped)) = lone else {
+                return Some(runs);
             };
-            let chosen = chosen(
-                &self.layout,
-                candidates.len(),
-                |at| &candidates[usize::from(at.index())],
-                &mut completing,
-            );
-            if completing.trail.over {
-                return None;
-            }
-            let retyped = |completing: &mut Completing<'_, '_>| {
-                let ask = candidates[usize::from(at.index())].retyped;
-                ask.map(|ask| completing.ask(ask)) == Some(Some(Answer::Bool(true)))
+            // No other candidate reads this ask, so left undecided it opens this one alone.
+            let (selected, open) = match completing.settled(retyped) {
+                Some(Answer::Bool(true)) => (Members::only(at), Members::EMPTY),
+                Some(_) => return Some(runs),
+                None => (Members::EMPTY, Members::only(at)),
             };
-            let run = match chosen {
-                Chosen::Outcome(_) => None,
-                Chosen::Kept {
-                    chosen: Some(chosen),
-                    ..
-                } => Some(match chosen == at {
-                    true => Run::Selected,
-                    false => Run::Never,
-                }),
-                Chosen::Kept { kept, .. } if !kept.contains(at) => Some(Run::Never),
-                Chosen::Kept { kept, .. }
-                    if kept == Members::only(at) && retyped(&mut completing) =>
-                {
-                    Some(Run::Selected)
-                }
-                Chosen::Kept { .. } => Some(Run::May),
-            };
-            if completing.trail.over {
-                return None;
-            }
-            match (agreed, run) {
-                (_, None) => {}
-                (None, Some(run)) => agreed = Some(run),
-                (Some(agreed), Some(run)) if agreed != run => return None,
-                (Some(_), Some(_)) => {}
-            }
-            if !trail.advance() {
-                return Some(agreed.unwrap_or(Run::Never));
-            }
-        }
-        None
+            Some(Runs {
+                selected,
+                may: Members::EMPTY,
+                open,
+            })
+        })
     }
 
-    /// [`runs`](Self::runs) with each ask answered rigidly: what the candidate at `at` does as
-    /// every binding of the names the asks are written over agrees.
+    /// [`runs`](Self::runs) with each ask answered rigidly: what each candidate does as every
+    /// binding of the names the asks are written over agrees.
     pub fn rigid_runs(
         &self,
         types: &Chain<'_, '_, '_, '_>,
         scratch: BumpAllocator<'_>,
-        at: Asked,
-    ) -> Option<Run> {
-        let asks = self.asks;
-        let mut rigid = AskedBy(|index: u16| {
-            rigid_answer(types, scratch, &|_| None, &asks[usize::from(index)])
-        });
-        self.runs(at, &mut rigid)
+    ) -> Runs<Asked> {
+        self.runs(&mut AskedBy(|index: u16| {
+            rigid_answer(types, scratch, &|_| None, &self.ask(index))
+        }))
     }
 
     /// Each of its candidates, by its position among those asked.
@@ -1664,20 +1845,12 @@ impl<'a> Selection<'a> {
             .zip(self.candidates)
     }
 
-    /// The candidate every binding of the names the asks are written over selects.
-    pub fn selected(
-        &self,
-        types: &Chain<'_, '_, '_, '_>,
-        scratch: BumpAllocator<'_>,
-    ) -> Option<Asked> {
-        (Members::below(self.candidates.len()).iter())
-            .find(|at| self.rigid_runs(types, scratch, *at) == Some(Run::Selected))
-    }
-
     /// This selection with its slices laid again through `lay`.
     pub fn laid<'to>(&self, lay: impl Lays<'to>) -> Selection<'to> {
         Selection {
             asks: collect(lay, self.asks.iter().map(|ask| ask.laid(lay))),
+            taken: collect(lay, self.taken.iter().copied()),
+            ranked: collect(lay, self.ranked.iter().map(|shape| shape.laid(lay))),
             layout: self.layout,
             candidates: collect(lay, self.candidates.iter().map(|each| each.laid(lay))),
         }
@@ -1685,16 +1858,22 @@ impl<'a> Selection<'a> {
 
     /// This selection with every type its asks name mapped by `declared`, laid through `lay`.
     pub fn mapped<'x>(&self, lay: impl Lays<'x>, declared: &mut Substitute<'_>) -> Selection<'x> {
-        let asks = self.asks;
+        let (asks, taken, ranked) = (self.asks, self.taken, self.ranked);
+        let declared = &mut |ty| {
+            read_types(1);
+            declared(ty)
+        };
         Selection {
             asks: lay.fill(asks.len(), |at| asks[at].mapped(lay, declared)),
+            taken: lay.fill(taken.len(), |at| parametric(declared, taken[at])),
+            ranked: lay.fill(ranked.len(), |at| ranked[at].mapped(lay, declared)),
             layout: self.layout,
             candidates: collect(lay, self.candidates.iter().map(|each| each.laid(lay))),
         }
     }
 
     /// Feed `hasher` the selection's content, alike across two lays: every field the decision
-    /// reads, then each ask.
+    /// reads, each ask it stores, then what its pairs are built from.
     pub fn fed(&self, hasher: &mut DigestHasher) {
         let Selecting {
             listed,
@@ -1800,20 +1979,56 @@ impl<'a> Selection<'a> {
         for ask in self.asks {
             ask.fed(hasher);
         }
+        hasher.count(self.taken.len());
+        for ty in self.taken {
+            hasher.feed(ty.digest());
+        }
+        hasher.count(self.ranked.len());
+        for shape in self.ranked {
+            shape.places_fed(hasher);
+            shape.each_type(&mut |ty| _ = hasher.feed(ty.digest()));
+        }
     }
 }
 
 /// Which arms of a `MATCH` run, as a value: its asks, written over names, its layout and
 /// its arms, which the `MATCH`'s type keeps so a binding decides what each arm does
-/// ([`ArmChoice::runs`]).
+/// ([`ArmChoice::runs`]). An ask that pairs two arms is built as it is read, as a
+/// [`Selection`]'s is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ArmChoice<'a> {
+    /// The asks that pair no arms: those below [`ArmsLayout::ranks`].
     pub asks: &'a [Question<'a>],
+    /// The type each ranked arm ranks by; empty where no two rank.
+    pub typed: &'a [Parametric],
     pub layout: ArmsLayout,
     pub guards: &'a [GuardAsks],
 }
 
 impl<'a> ArmChoice<'a> {
+    /// The question at `index`.
+    pub fn ask(&self, index: u16) -> Question<'a> {
+        let Some(at) = index.checked_sub(self.layout.ranks) else {
+            return self.asks[usize::from(index)];
+        };
+        paired();
+        let (a, b) = apart(at, self.layout.ranked);
+        Question::Under {
+            a: self.typed[usize::from(a)],
+            b: self.typed[usize::from(b)],
+        }
+    }
+
+    /// Hand `each` every type the asks name.
+    pub fn each_type(&self, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
+        let each = &mut |ty| {
+            read_types(1);
+            each(ty);
+        };
+        self.asks.iter().for_each(|ask| ask.each_type(each));
+        self.typed.iter().for_each(|ty| each((*ty).into()));
+    }
+
     /// Which arms run as [`armed`] decides it over the answers `asks` gives, beside the answer it
     /// gives the question: `Err` that answer where the `MATCH` is refused or never runs.
     pub fn kept(&self, asks: &mut dyn Asks) -> (SiteAnswer, Result<ArmsKept, ()>) {
@@ -1836,68 +2051,27 @@ impl<'a> ArmChoice<'a> {
         (arms_answer(&self.layout, chosen), kept)
     }
 
-    /// What the arm at `at` does ([`Run`]) as [`armed`] decides it, read under every answer an
-    /// undecided ask may give: the run every such completion agrees on, past those where the
-    /// `MATCH` is refused or its scrutinee never arrives, which return no value; `None` where two
-    /// disagree, or more completions than [`MOST_COMPLETIONS`] are read. The one chosen is
-    /// selected and the rest never run; else those kept may run.
-    pub fn runs(&self, at: MatchArm, asks: &mut dyn Asks) -> Option<Run> {
+    /// What each arm does as [`armed`] decides it, read under every answer an undecided ask may
+    /// give ([`completed`]).
+    pub fn runs(&self, asks: &mut dyn Asks) -> Runs<MatchArm> {
         let guards = self.guards;
-        let mut trail = Trail::default();
-        let mut agreed = None;
-        for _ in 0..MOST_COMPLETIONS {
-            let mut completing = Completing {
-                asks: &mut *asks,
-                questions: self.asks,
-                trail: &mut trail,
-                read: 0,
-            };
-            let chosen = armed(
-                &self.layout,
-                |at| guards[usize::from(at.index())],
-                &mut completing,
-            );
-            if completing.trail.over {
-                return None;
-            }
-            let run = match chosen {
-                Chosen::Outcome(_) => None,
-                Chosen::Kept {
-                    chosen: Some(chosen),
-                    ..
-                } => Some(match chosen == at {
-                    true => Run::Selected,
-                    false => Run::Never,
-                }),
-                Chosen::Kept { kept, .. } if !kept.contains(at) => Some(Run::Never),
-                Chosen::Kept { .. } => Some(Run::May),
-            };
-            match (agreed, run) {
-                (_, None) => {}
-                (None, Some(run)) => agreed = Some(run),
-                (Some(agreed), Some(run)) if agreed != run => return None,
-                (Some(_), Some(_)) => {}
-            }
-            if !trail.advance() {
-                return Some(agreed.unwrap_or(Run::Never));
-            }
-        }
-        None
+        let guard = |at: MatchArm| guards[usize::from(at.index())];
+        let (all, question) = (Members::below(guards.len()), &|index| self.ask(index));
+        completed(all, (asks, question), &mut |completing| {
+            Runs::chosen(armed(&self.layout, guard, completing))
+        })
     }
 
-    /// [`runs`](Self::runs) with each ask answered rigidly: what the arm at `at` does as every
-    /// binding of the names the asks are written over agrees.
+    /// [`runs`](Self::runs) with each ask answered rigidly: what each arm does as every binding of
+    /// the names the asks are written over agrees.
     pub fn rigid_runs(
         &self,
         types: &Chain<'_, '_, '_, '_>,
         scratch: BumpAllocator<'_>,
-        at: MatchArm,
-    ) -> Option<Run> {
-        let asks = self.asks;
-        let mut rigid = AskedBy(|index: u16| {
-            rigid_answer(types, scratch, &|_| None, &asks[usize::from(index)])
-        });
-        self.runs(at, &mut rigid)
+    ) -> Runs<MatchArm> {
+        self.runs(&mut AskedBy(|index: u16| {
+            rigid_answer(types, scratch, &|_| None, &self.ask(index))
+        }))
     }
 
     /// Each of its arms, by its position as written.
@@ -1909,6 +2083,7 @@ impl<'a> ArmChoice<'a> {
     pub fn laid<'to>(&self, lay: impl Lays<'to>) -> ArmChoice<'to> {
         ArmChoice {
             asks: collect(lay, self.asks.iter().map(|ask| ask.laid(lay))),
+            typed: collect(lay, self.typed.iter().copied()),
             layout: self.layout,
             guards: collect(lay, self.guards.iter().copied()),
         }
@@ -1916,16 +2091,21 @@ impl<'a> ArmChoice<'a> {
 
     /// This choice with every type its asks name mapped by `declared`, laid through `lay`.
     pub fn mapped<'x>(&self, lay: impl Lays<'x>, declared: &mut Substitute<'_>) -> ArmChoice<'x> {
-        let asks = self.asks;
+        let (asks, typed) = (self.asks, self.typed);
+        let declared = &mut |ty| {
+            read_types(1);
+            declared(ty)
+        };
         ArmChoice {
             asks: lay.fill(asks.len(), |at| asks[at].mapped(lay, declared)),
+            typed: lay.fill(typed.len(), |at| parametric(declared, typed[at])),
             layout: self.layout,
             guards: collect(lay, self.guards.iter().copied()),
         }
     }
 
     /// Feed `hasher` the choice's content, alike across two lays: its layout, each arm's asks,
-    /// then each ask.
+    /// then each ask it stores and each type its pairs are built from.
     pub fn fed(&self, hasher: &mut DigestHasher) {
         let ArmsLayout {
             count,
@@ -1950,7 +2130,34 @@ impl<'a> ArmChoice<'a> {
         for ask in self.asks {
             ask.fed(hasher);
         }
+        hasher.count(self.typed.len());
+        for ty in self.typed {
+            hasher.feed(ty.digest());
+        }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many types the walks over a selection's or an arm choice's asks read, and how many asks
+    /// of a pair they built: what a test reads to see a use cost no more than its pairs.
+    pub static PAIRING: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
+/// Count `types` types a walk over a selection's or an arm choice's asks reads, in a test build.
+#[inline]
+fn read_types(types: usize) {
+    #[cfg(test)]
+    PAIRING.with(|counts| counts.set([counts.get()[0] + types, counts.get()[1]]));
+    #[cfg(not(test))]
+    let _ = types;
+}
+
+/// Count an ask built from the pair it is of, in a test build.
+#[inline]
+fn paired() {
+    #[cfg(test)]
+    PAIRING.with(|counts| counts.set([counts.get()[0], counts.get()[1] + 1]));
 }
 
 /// Asks answered by a function of their index.
@@ -2000,22 +2207,32 @@ impl Trail {
 /// Asks answered as given, each undecided one by the answer the trail takes for it.
 struct Completing<'q, 'a> {
     asks: &'a mut dyn Asks,
-    questions: &'q [Question<'q>],
+    /// The question at an index.
+    question: &'a dyn Fn(u16) -> Question<'q>,
     trail: &'a mut Trail,
     /// How many undecided asks this completion has read.
     read: usize,
 }
 
-impl Asks for Completing<'_, '_> {
-    fn ask(&mut self, index: u16) -> Option<Answer> {
+impl Completing<'_, '_> {
+    /// The answer to the ask at `index` where it is settled: as given, or as this completion
+    /// takes it; `None` where the ask is undecided and this completion has not read it.
+    fn settled(&mut self, index: u16) -> Option<Answer> {
         if let Some(answer) = self.asks.ask(index) {
             return Some(answer);
         }
-        let trail = &mut *self.trail;
-        let question = &self.questions[usize::from(index)];
-        if let Some(depth) = (0..self.read).find(|depth| trail.asked[*depth] == index) {
-            return Some(question.nth_answer(u32::from(trail.taken[depth])));
+        let depth = (0..self.read).find(|depth| self.trail.asked[*depth] == index)?;
+        Some((self.question)(index).nth_answer(u32::from(self.trail.taken[depth])))
+    }
+}
+
+impl Asks for Completing<'_, '_> {
+    fn ask(&mut self, index: u16) -> Option<Answer> {
+        if let Some(answer) = self.settled(index) {
+            return Some(answer);
         }
+        let trail = &mut *self.trail;
+        let question = (self.question)(index);
         let depth = self.read;
         if depth == MOST_OPEN {
             trail.over = true;

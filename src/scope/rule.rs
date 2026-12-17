@@ -12,12 +12,13 @@
 //! The judge's door over a rule is `judge::ruled`; this module holds the rules themselves, so a
 //! derived name's term reaches them from `scope`.
 
+use std::fmt::Write as _;
+
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::symbols::{BinderSymbol, Symbol, SymbolInterner, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     DeclaredType, Interval, KType, NodeSchema, Parametric, Scheme, Step, TypeNode, bound_above,
-    class_step, display_name, display_projection, instance_under, judge_by_class, meet,
-    scheme_slots,
+    class_step, instance_under, judge_by_class, meet, scheme_slots, write_step,
 };
 use crate::values::{
     Chain, construction, filled_union, may_hold_record, representation, retyped_to, under, untagged,
@@ -27,6 +28,7 @@ use super::application::{
     MemberInstance, applied_closed, bounds_refuse, laid_out_closed, member_applied_closed,
     member_instance_closed, wanted_closed,
 };
+use super::derived::Spelled;
 use super::heads::{
     applied, closed_variant, constructed_upper, declared_member, head_params, path_through,
     pin_outside_bound, pinned, shown_view, signature_lacks, signature_value, signature_value_below,
@@ -620,24 +622,28 @@ impl Rule {
         }
     }
 
-    /// Write the spelling output `output` renders as, which names the derived name standing for
-    /// it: a piece as its projection, `(ELEMENT OF Elt)`, a meet as `(a & b)`. Parenthesized and
+    /// Write the spelling output `output` renders as, each type it reads an operand, which names
+    /// the derived name standing for it: a piece as its projection, `(ELEMENT OF Elt)`, a meet as `(a & b)`. Parenthesized and
     /// holding a space, so it is a type spelling no token is.
     pub fn spell(
         &self,
-        f: &mut std::fmt::Formatter<'_>,
+        f: &mut Spelled<'_>,
         (types, symbols): (&Chain<'_, '_, '_, '_>, &SymbolInterner),
         operands: &[DeclaredType<Parametric>],
         output: u8,
     ) -> std::fmt::Result {
-        let shown =
-            |f: &mut std::fmt::Formatter<'_>, operand: DeclaredType<Parametric>| match operand {
-                DeclaredType::Type(ty) => write!(f, "{}", display_name(ty, types, symbols)),
-                DeclaredType::Scheme(_) => f.write_str("Any"),
-            };
+        let shown = |f: &mut Spelled<'_>, operand: DeclaredType<Parametric>| match operand {
+            DeclaredType::Type(ty) => {
+                f.operand(ty);
+                Ok(())
+            }
+            DeclaredType::Scheme(_) => f.write_str("Any"),
+        };
         match (*self, operands) {
             (Rule::Piece(step), [DeclaredType::Type(base)]) => {
-                write!(f, "{}", display_projection(*base, step, types, symbols))
+                write_step(f, step, symbols)?;
+                f.operand(*base);
+                f.write_str(")")
             }
             (Rule::Retyped, [declared]) => {
                 f.write_str("(RETYPED TO ")?;
@@ -887,24 +893,21 @@ fn field_above(
 }
 
 /// Write the record type `record` a spelling's rule reads as it is written: its fields as
-/// `{Name = Type, …}`.
+/// `{Name = Type, …}`, each field's type an operand.
 fn written(
-    f: &mut std::fmt::Formatter<'_>,
+    f: &mut Spelled<'_>,
     (types, symbols): (&Chain<'_, '_, '_, '_>, &SymbolInterner),
     record: Parametric,
 ) -> std::fmt::Result {
     let TypeNode::Record { fields } = types.node(record) else {
-        return write!(f, "{}", display_name(record, types, symbols));
+        f.operand(record);
+        return Ok(());
     };
     f.write_str("{")?;
     for (at, (name, ty)) in fields.iter().enumerate() {
         let between = if at == 0 { "" } else { ", " };
-        write!(
-            f,
-            "{between}{} = {}",
-            symbols.display(name.symbol()),
-            display_name(ty, types, symbols)
-        )?;
+        write!(f, "{between}{} = ", symbols.display(name.symbol()))?;
+        f.operand(ty);
     }
     f.write_str("}")
 }

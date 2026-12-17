@@ -403,6 +403,7 @@ pub(super) fn staged<'graph: 'cell, 'cell, 'x>(
     syntax: CodeSyntax<'graph, 'cell>,
     shape: &BodyShape<'_>,
     activation: &KReading<'_, 'graph, 'cell>,
+    types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
     mut edge: impl FnMut(u32) -> Edge,
 ) -> Staged<'graph, 'cell, 'x> {
@@ -441,7 +442,7 @@ pub(super) fn staged<'graph: 'cell, 'cell, 'x>(
         code,
         bound,
         layout,
-        ktype: shape.code_type(),
+        ktype: facts.code_type(types, shape),
     }
 }
 
@@ -496,7 +497,7 @@ pub fn quote<'graph, 'cell>(
     let (site, shape) = shape_of(activation.shape(), part)
         .expect("a quote is born at the site of a code shape its shape holds");
     let syntax = written.quote(activation.segment(), site);
-    let staged = staged(syntax, shape, activation, scratch, |_| {
+    let staged = staged(syntax, shape, activation, types, scratch, |_| {
         unreachable!("only the tie births a quote that reads a fellow member")
     });
     // Code holding a splice composes here, its own bindings the environment of its own parts.
@@ -812,7 +813,7 @@ pub fn using<'graph, 'cell>(
         }
     }
     if fills.is_empty() {
-        return Ok(built(writer, door, code, types));
+        return Ok(built(writer, (door, facts), code, types));
     }
     let written = (door.shapes())
         .written(shape.segment())
@@ -837,7 +838,7 @@ pub fn using<'graph, 'cell>(
     Ok(composed_code(
         writer,
         body,
-        shape.code_type(),
+        facts.code_type(types, shape),
         &bound,
         types,
     ))
@@ -887,12 +888,12 @@ impl Remark for Filling<'_> {
 /// an error builds too: the `EVAL` that runs it reports the error.
 pub fn built<'graph, 'cell>(
     writer: Writer<'cell, '_>,
-    door: &scope::Code<'_>,
+    (door, facts): (&scope::Code<'_>, &Facts<'_>),
     code: Knotted<'graph, 'cell>,
     types: &Chain<'_, 'cell, '_, '_>,
 ) -> Knotted<'graph, 'cell> {
     let node = code.code().expect("`BUILD` builds a quote's code");
-    let ktype = node.shape(door).code_type();
+    let ktype = facts.code_type(types, node.shape(door));
     if ktype == Value::Knotted(code).concrete_ktype() {
         return code;
     }

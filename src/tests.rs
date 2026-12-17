@@ -2,9 +2,9 @@
 //!
 //! Installs the delegating counter from [`audit/counting_alloc.rs`](../audit/counting_alloc.rs)
 //! over the system allocator, for the library's own unit-test binary only. An allocation
-//! count states a heap contract without drifting with the host: [`allocation_count`] reads
-//! the counter's thread-local tally, so a test brackets the call it is measuring and asserts
-//! the delta.
+//! count states a heap contract without drifting with the host: [`allocation_count`] and
+//! [`allocated_bytes`] read the counter's thread-local tallies, so a test brackets the call it is
+//! measuring and asserts the delta.
 //!
 //! The tally is thread-local because the test harness runs tests concurrently, so a shared
 //! counter would tally every other test's allocations into the bracket.
@@ -16,6 +16,12 @@ mod counting_alloc;
 /// The number of heap allocations this thread has made since it started.
 pub(crate) fn allocation_count() -> u64 {
     counting_alloc::thread_allocations()
+}
+
+/// The number of bytes this thread has asked the heap for since it started: what separates a bump
+/// growing chunk by chunk from a steady one, where the count of a few large chunks cannot.
+pub(crate) fn allocated_bytes() -> u64 {
+    counting_alloc::thread_bytes()
 }
 
 #[global_allocator]

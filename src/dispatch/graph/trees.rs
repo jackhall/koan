@@ -21,8 +21,9 @@
 //!   type the run constructs it at, and [`Apply::arm_tree`] reduces an arm's `it` where the arm the
 //!   run takes is known, by the run's own choice of arm.
 //!
-//! A view's fit and what a closed view binds are memoized through the facts, so each caller keeps
-//! them where it keeps its other facts.
+//! What an application works out and may be asked again — a view's fit, what a closed view binds and
+//! a closed building re-stamped — is kept in one [`TreeMemos`], which every caller owns, keyed on
+//! identity: a tree shares its parts, so one worked out at each path to it would cost the paths.
 
 use crate::elaborate::judge::{self, Derives};
 use crate::elaborate::signature_member;
@@ -32,8 +33,8 @@ use crate::parse::KLiteral;
 use crate::scope::{
     Address, ArmClause, ArmGuard, ArmNode, Arms, Bare, Binder, BodyShape, BornAt, Bound, Built,
     Called, Closed, Elimination, Guard, Identity, KnotNode, Leaf, LexicalLevel, NodeCapture, Part,
-    Position, Revealed, Sealing, Segment, ShapeError, ShapeKind, Shapes, ShownParts, Site, Slot,
-    Static, StaticCallable, Tree, Unfolded, Unknown, Within, closed_variant, declared_field,
+    Position, Reach, Revealed, Sealing, Segment, ShapeError, ShapeKind, Shapes, ShownParts, Site,
+    Slot, Static, StaticCallable, Tree, Unfolded, Unknown, Within, closed_variant, declared_field,
 };
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
@@ -73,15 +74,59 @@ pub enum Substitution<'c, 'o> {
 /// carries, and the member the view shows that its source hides, each where it is known.
 pub type Fit = (Option<KType>, Option<KType>, Option<Revealed>);
 
+/// What tree application has worked out, each entry beside what its owner files with it
+/// ([`TreeFacts::Filed`]).
+pub struct TreeMemos<'p, 'o, T> {
+    /// The fit of each `:|` over closed types, by its application and its source's identity.
+    fits: BumpBackedMap<'p, (KType, Identity), (Fit, T)>,
+    /// What each closed view binds, by its identity.
+    views: BumpBackedMap<'p, Identity, (Option<Exposure<'o, 'p>>, T)>,
+    /// Each closed building re-stamped, by its identity and the type it is seen at then: every field
+    /// it hides is gone from what it is re-stamped to, so its identity says all that is read.
+    restamps: BumpBackedMap<'p, (Identity, KType), (Tree<'o>, T)>,
+}
+
+impl<'p, 'o, T: Copy> TreeMemos<'p, 'o, T> {
+    pub fn new(scratch: BumpAllocator<'p>) -> Self {
+        TreeMemos {
+            fits: bump_table(scratch),
+            views: bump_table(scratch),
+            restamps: bump_table(scratch),
+        }
+    }
+
+    /// What the closed view of `identity` binds, where it is worked out.
+    pub fn view(&self, identity: Identity) -> Option<Option<Exposure<'o, 'p>>> {
+        self.views.get(&identity).map(|(viewed, _)| *viewed)
+    }
+}
+
 /// A read an application makes that a test counts.
 #[derive(Clone, Copy)]
-pub enum Note {
+enum Note {
     /// A view fitted over its source's operand.
     Fit,
     /// What a view binds, read.
     ViewRead,
     /// A leaf's chain laid, of this many labels.
     ChainLabels(usize),
+}
+
+impl Note {
+    /// Count the read, in a test build.
+    fn counted(self) {
+        #[cfg(test)]
+        crate::dispatch::walk::count(|counts| match self {
+            Note::Fit => {
+                counts.source_reads += 1;
+                counts.fits += 1;
+            }
+            Note::ViewRead => counts.view_reads += 1,
+            Note::ChainLabels(len) => counts.chain_labels += len,
+        });
+        #[cfg(not(test))]
+        let _ = self;
+    }
 }
 
 /// What tree application reads past the tree: laid facts, and the binding's content. The doors it
@@ -118,27 +163,21 @@ pub trait TreeFacts<'p, 'o>: Derives {
     /// `ty`, written over the names of `segment`'s chain, with the binding written in.
     fn rebind(&self, segment: Segment, ty: DeclaredType<Parametric>) -> Closed;
 
-    /// The fit of a view at a closed application over a source of an identity, where it is
-    /// memoized.
-    fn fitted(&mut self, key: (KType, Identity)) -> Option<Fit>;
+    /// What the facts file beside each entry of [`memos`](Self::memos): what a read of it must
+    /// gather as the work it stands for did.
+    type Filed: Copy;
 
-    /// Memoize `fit` at `key`.
-    fn file_fit(&mut self, key: (KType, Identity), fit: Fit);
+    fn memos(&mut self) -> &mut TreeMemos<'p, 'o, Self::Filed>;
 
-    /// What the closed view of `identity` binds, where it is memoized.
-    fn viewed(&mut self, identity: Identity) -> Option<Option<Exposure<'o, 'p>>>;
+    /// What to file beside an entry worked out now.
+    fn filing(&self) -> Self::Filed;
 
-    /// Memoize what the closed view of `identity` binds, where nothing is memoized yet.
-    fn file_viewed(&mut self, identity: Identity, viewed: Option<Exposure<'o, 'p>>);
+    /// Gather what reading an entry filed beside `filed` reads.
+    fn refiled(&mut self, filed: Self::Filed);
 
     /// The binder birthing the `MODULE` body `body`, where the load settled it as given at its
     /// statement and it lies on the reader's chain: the run binds it at its statement.
     fn born(&self, body: Segment) -> Option<crate::scope::Binder>;
-
-    /// Note a read a test counts.
-    fn note(&self, note: Note) {
-        let _ = note;
-    }
 }
 
 /// One application's context: the lattice's chain, the scratch and the program storage it lays
@@ -412,7 +451,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         labels: impl Iterator<Item = ValueSymbol>,
         len: usize,
     ) -> &'o [ValueSymbol] {
-        self.facts.note(Note::ChainLabels(len));
+        Note::ChainLabels(len).counted();
         let mut chain = BumpVec::with_capacity_in(len, self.scratch);
         chain.extend(labels);
         collect(self.lay, chain.iter().copied())
@@ -468,7 +507,18 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         {
             return match retype_target(types, scratch, seen.into(), declared).as_type() {
                 Some(target) if target == seen => Ok(tree),
-                Some(target) => self.building_at(built, target, site),
+                Some(target) => {
+                    let key = (tree.identity(), target);
+                    let memoized = self.facts.memos().restamps.get(&key).copied();
+                    if let Some(restamped) = self.read_entry(memoized) {
+                        return Ok(restamped);
+                    }
+                    let shown = resident(self.lay, self.shown(built, seen, site)?);
+                    let restamped = self.building_at(shown, target, site)?;
+                    let filed = self.facts.filing();
+                    (self.facts.memos().restamps).insert(key, (restamped, filed));
+                    Ok(restamped)
+                }
                 None => Ok(unnamed),
             };
         }
@@ -604,10 +654,14 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         };
         let key = (application, source.identity());
         let memoized = admitted == application && context.is_empty();
-        let (from, held, revealed, seed) = match self.facts.fitted(key).filter(|_| memoized) {
+        let fitted = match memoized {
+            true => self.facts.memos().fits.get(&key).copied(),
+            false => None,
+        };
+        let (from, held, revealed, seed) = match self.read_entry(fitted) {
             Some((from, held, revealed)) => (from, held, revealed, None),
             None => {
-                self.facts.note(Note::Fit);
+                Note::Fit.counted();
                 let operand = self.operand_of(source, site)?;
                 let (exposure, revealed) =
                     match view::exposure(operand, application, admitted, context, types, scratch) {
@@ -618,9 +672,10 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 let from = exposure
                     .and_then(|exposure| exposure.from)
                     .map(|from| from.handle);
-                // A leaf no binder names is keyed on its site, which the identity does not tell apart.
-                if memoized && key.1 != Identity::Unnamed {
-                    self.facts.file_fit(key, (from, operand.held, revealed));
+                if memoized {
+                    let fit = (from, operand.held, revealed);
+                    let filed = self.facts.filing();
+                    self.facts.memos().fits.insert(key, (fit, filed));
                 }
                 (from, operand.held, revealed, exposure)
             }
@@ -637,7 +692,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         );
         // A closed view's underlying is closed, so its fit read what the view binds too.
         if let (identity @ Identity::Closed(_), Some(viewed)) = (tree.identity(), seed) {
-            self.facts.file_viewed(identity, Some(viewed));
+            self.file_view(identity, Some(viewed));
         }
         Ok((tree, held, revealed))
     }
@@ -733,6 +788,36 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
             Ok(seen) => self.building_at(built, seen, site),
             Err(_) => Ok(Tree::Leaf(Leaf::Unnamed(site))),
         }
+    }
+
+    /// What `built`, seen at `seen`, holds as the run re-stamps it: each part it shows, as it shows
+    /// it there. A field it hides, or shows at exactly `Null`, is gone: no later type shows what it
+    /// stores.
+    fn shown(&mut self, built: &Built<'o>, seen: KType, site: Site) -> Read<'o, Built<'o>> {
+        let (types, scratch) = (self.types, self.scratch);
+        Ok(match *built {
+            Built::Record(fields) => {
+                let mut parts = BumpVec::with_capacity_in(fields.len(), scratch);
+                for (name, part) in fields {
+                    let field = declared_field(types, scratch, seen, name.symbol());
+                    if let Some(field) = field.filter(|field| *field != KType::NULL) {
+                        let tree = self.retyped_tree(part.tree, field.into(), site)?;
+                        parts.push((*name, Part { tree, ..*part }));
+                    }
+                }
+                Built::Record(collect(self.lay, parts.iter().copied()))
+            }
+            Built::Tagged { head, payload } => Built::Tagged {
+                head,
+                payload: match representation(types, scratch, seen) {
+                    Some(represented) => Part {
+                        tree: self.retyped_tree(payload.tree, represented.into(), site)?,
+                        ..payload
+                    },
+                    None => payload,
+                },
+            },
+        })
     }
 
     /// The building node of `built`, every part closed, seen at `seen`: each part the run's digest
@@ -931,13 +1016,14 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         else {
             return Ok(None);
         };
-        self.facts.note(Note::ViewRead);
+        Note::ViewRead.counted();
         // An open view's fit or source is unknown (`Tree::view`), so it binds nothing the load
         // knows.
         let Identity::Closed(_) = identity else {
             return Ok(None);
         };
-        if let Some(viewed) = self.facts.viewed(identity) {
+        let memoized = self.facts.memos().views.get(&identity).copied();
+        if let Some(viewed) = self.read_entry(memoized) {
             return Ok(viewed);
         }
         // A closed view's application is closed ([`Tree::view`]), and so is the type it was
@@ -948,12 +1034,26 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         ) else {
             return Ok(None);
         };
-        self.facts.note(Note::Fit);
+        Note::Fit.counted();
         let operand = self.operand_of(*source, site)?;
         let (types, scratch) = (self.types, self.scratch);
         let viewed = view::exposure(operand, application, admitted, context, types, scratch).ok();
-        self.facts.file_viewed(identity, viewed);
+        self.file_view(identity, viewed);
         Ok(viewed)
+    }
+
+    /// Keep what the closed view of `identity` binds, where nothing is kept yet.
+    fn file_view(&mut self, identity: Identity, viewed: Option<Exposure<'o, 'p>>) {
+        let filed = self.facts.filing();
+        let views = &mut self.facts.memos().views;
+        views.entry(identity).or_insert((viewed, filed));
+    }
+
+    /// What a memo `entry` holds, what it was filed beside gathered.
+    fn read_entry<T>(&mut self, entry: Option<(T, F::Filed)>) -> Option<T> {
+        let (held, filed) = entry?;
+        self.facts.refiled(filed);
+        Some(held)
     }
 
     /// `callee`'s summary with `arguments` and `solution` substituted, for a call at `site`:
@@ -1038,39 +1138,45 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     /// type value, which may name `callee`'s own `FOR ALL` names, or a leaf on a binder of `callee`
     /// or a body in it other than a parameter, which a call keys on its solution or reads it from.
     fn reads_solution(&self, tree: &Tree<'o>, callee: &BodyShape<'_>) -> bool {
-        if tree.closed() {
-            return false;
-        }
-        if self.writes_types(tree) {
-            return true;
-        }
-        let own = match tree {
-            Tree::TypeValue { .. } => true,
-            Tree::Leaf(Leaf::Bound { binder, .. }) => {
-                let parameter = binder.body == callee.segment()
-                    && binder.slot().is_some_and(|slot| {
-                        let named = callee.slot_name(slot);
-                        matches!(named, BinderSymbol::Value(_))
-                            && callee.slot(named).map(|(_, at)| at) == Some(Position::PARAMETER)
-                    });
-                inside(self.shapes, binder.body, callee.segment()) && !parameter
-            }
-            _ => false,
-        };
-        let mut nested = false;
-        tree.subtrees(&mut |subtree| nested |= !nested && self.reads_solution(subtree, callee));
-        own || nested
+        self.holds_open(tree, |tree| {
+            let own = match tree {
+                Tree::TypeValue { .. } => true,
+                Tree::Leaf(Leaf::Bound { binder, .. }) => {
+                    let parameter = binder.body == callee.segment()
+                        && binder.slot().is_some_and(|slot| {
+                            let named = callee.slot_name(slot);
+                            matches!(named, BinderSymbol::Value(_))
+                                && callee.slot(named).map(|(_, at)| at) == Some(Position::PARAMETER)
+                        });
+                    inside(self.shapes, binder.body, callee.segment()) && !parameter
+                }
+                _ => false,
+            };
+            own || self.node_writes_types(tree)
+        })
     }
 
     /// Whether `tree` holds a type written over names, in any of its nodes or a call keying a leaf:
     /// a type value aside, whose `FOR ALL` names a call writes its points into.
     fn writes_types(&self, tree: &Tree<'o>) -> bool {
-        // A type written over names keeps its node's identity open.
-        if tree.closed() {
-            return false;
-        }
+        self.holds_open(tree, |tree| self.node_writes_types(tree))
+    }
+
+    /// Whether `tree` or a tree it is built over is one `holds` answers for, closed ones aside: a
+    /// type written over names keeps its node's identity open.
+    fn holds_open(&self, tree: &Tree<'o>, holds: impl Fn(&Tree<'o>) -> bool) -> bool {
+        tree.reach(|tree| match tree {
+            _ if tree.closed() => Reach::Skip,
+            _ if holds(tree) => Reach::Stop,
+            _ => Reach::Enter,
+        })
+    }
+
+    /// Whether `tree`'s own node holds a type written over names, as
+    /// [`writes_types`](Self::writes_types) reads it.
+    fn node_writes_types(&self, tree: &Tree<'o>) -> bool {
         let open = |ty: &Parametric| judge::static_of(self.types, *ty).is_none();
-        let own = match tree {
+        match tree {
             Tree::Knot { members, .. } => {
                 (members.iter()).any(|node| node.born.digested().iter().any(open))
             }
@@ -1092,10 +1198,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 ..
             }) => call.solution.iter().any(|(_, point)| open(point)),
             _ => false,
-        };
-        let mut nested = false;
-        tree.subtrees(&mut |subtree| nested |= !nested && self.writes_types(subtree));
-        own || nested
+        }
     }
 
     /// `tree` with `by` substituted, each view and retype over a substituted leaf built again as
@@ -1119,8 +1222,10 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         if let Some(substituted) = done.get(&identity) {
             return Ok(*substituted);
         }
-        // A tree a bound module binder holds is the module the binding binds it to.
-        if let Substitution::Binding(segment) = by
+        // A tree a bound module binder holds is the module the binding binds it to: an open one, as
+        // two binders of one unnamed tree hold two modules.
+        if let Identity::Open(_) = identity
+            && let Substitution::Binding(segment) = by
             && let Some(bound) = self.facts.held(segment, identity)
         {
             done.insert(identity, bound);
@@ -1241,9 +1346,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 ..
             }) => self.substituted_call(called, holder, chain, by, site, done)?,
         };
-        if identity != Identity::Unnamed {
-            done.insert(identity, substituted);
-        }
+        done.insert(identity, substituted);
         Ok(substituted)
     }
 
@@ -1450,7 +1553,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     }
 
     /// The tree of the result of `called`, held whole by `holder`, read through `chain`: the
-    /// candidate its selection over its types closed selects (`Selection::selected`) unfolded, as a
+    /// candidate its selection over its types closed selects (`Selection::runs`) unfolded, as a
     /// fresh load unfolds the call it selects; else the leaf keyed on the call.
     pub fn resolved_call(
         &mut self,
@@ -1461,7 +1564,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
     ) -> Read<'o, Tree<'o>> {
         let leaf = Tree::called(called, holder, chain);
         let selection = called.selection;
-        let Some(at) = selection.selected(self.types, self.scratch) else {
+        let runs = selection.rigid_runs(self.types, self.scratch);
+        let Some(at) = runs.selected() else {
             return Ok(leaf);
         };
         let position = selection.candidates[usize::from(at.index())].position;

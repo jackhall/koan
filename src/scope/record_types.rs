@@ -6,7 +6,7 @@
 //! Each record is destructured whole and each match lists every variant and field, so a
 //! type-bearing field a record gains does not compile until it is visited.
 
-use crate::memory::{Bump, BumpAllocator, BumpVec, Lays, resident};
+use crate::memory::{BumpAllocator, BumpVec, Lays, resident};
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, PathClass, Scheme};
 use crate::values::{Chain, Retype};
 
@@ -20,8 +20,8 @@ use super::rigid::spelled_point;
 use super::shape::{NeverSatisfied, Repeated, ShapeError};
 use super::site::{Passing, Selection};
 use super::tree::{
-    ArmGuard, ArmNode, Built, Identity, KnotNode, Leaf, NodeCapture, Part, Tree, Unfolded,
-    ViewRecord, Within,
+    ArmGuard, ArmNode, Built, Identity, KnotNode, Leaf, Part, Reach, Tree, Unfolded, ViewRecord,
+    Within,
 };
 use super::typed::{
     Callable, Contribution, Elaboration, Holding, InstanceRead, Kept, MemberWanted, Narrowing,
@@ -306,32 +306,22 @@ fn born_types(born: &Born<'_>, each: &mut Each<'_>) {
 
 /// Every type a use an answer selects among names: each of its selection's asks'.
 pub(super) fn undecided_types(selection: &Selection<'_>, each: &mut Each<'_>) {
-    for ask in selection.asks {
-        ask.each_type(each);
-    }
+    selection.each_type(each);
 }
 
-/// Every type `tree` names, its subtrees' included: walked over an explicit stack, so a deep tree
-/// — a chain of record values or variants each built over the last — grows no call stack. The
-/// stack allocates only once a node has subtrees.
+/// Every type `tree` names, its subtrees' included.
 pub(crate) fn tree_types(tree: &Tree<'_>, each: &mut Each<'_>) {
-    let scratch = Bump::new();
-    let mut pending = BumpVec::new_in(&scratch);
-    tree_node_types(tree, each, &mut |at| pending.push(*at));
-    while let Some(tree) = pending.pop() {
-        tree_node_types(&tree, each, &mut |at| pending.push(*at));
-    }
+    tree.reach(|tree| {
+        tree_own_types(tree, each);
+        Reach::Enter
+    });
 }
 
-/// The types `tree`'s own node names, handed to `each`, and each tree it is built over, handed to
-/// `push`.
-fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMut(&Tree<'a>)) {
+/// The types `tree`'s own node names, its subtrees' left out.
+pub(crate) fn tree_own_types(tree: &Tree<'_>, each: &mut Each<'_>) {
     match tree {
         Tree::TypeValue { named, .. } => each((*named).into()),
-        Tree::Leaf(Leaf::Call { call, .. }) => {
-            undecided_types(&call.selection, each);
-            call.arguments.iter().for_each(&mut *push);
-        }
+        Tree::Leaf(Leaf::Call { call, .. }) => undecided_types(&call.selection, each),
         Tree::Digest(_, None) | Tree::Leaf(Leaf::Unnamed(_)) => {}
         Tree::Digest(_, Some(bare)) => {
             bare.signature
@@ -355,9 +345,9 @@ fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMu
         }
         Tree::Body {
             body: _,
-            captures,
+            captures: _,
             identity: _,
-        } => captures.iter().for_each(|(_, at)| push(at)),
+        } => {}
         Tree::Knot {
             members,
             index: _,
@@ -367,38 +357,27 @@ fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMu
                 let KnotNode {
                     body: _,
                     born,
-                    captures,
+                    captures: _,
                 } = member;
                 (born.digested().iter()).for_each(|ktype| each((*ktype).into()));
-                for (_, capture) in *captures {
-                    match capture {
-                        NodeCapture::Fellow(_) => {}
-                        NodeCapture::Tree(at) => push(at),
-                    }
-                }
             }
         }
         Tree::View {
             application,
             admitted,
             context: _,
-            source,
-            underlying,
+            source: _,
+            underlying: _,
             identity: _,
         } => {
             each((*application).into());
             each((*admitted).into());
-            push(source);
-            push(underlying);
         }
         Tree::Retyped {
             carried,
-            source,
+            source: _,
             identity: _,
-        } => {
-            each((*carried).into());
-            push(source);
-        }
+        } => each((*carried).into()),
         Tree::Building {
             built,
             seen,
@@ -408,9 +387,8 @@ fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMu
                 each((*head).into());
             }
             seen.iter().for_each(|ktype| each((*ktype).into()));
-            for Part { tree, own } in built.parts() {
+            for Part { tree: _, own } in built.parts() {
                 own.iter().for_each(|ty| each((*ty).into()));
-                push(tree);
             }
         }
         Tree::Arm { arm, identity: _ } => {
@@ -418,14 +396,13 @@ fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMu
                 arms,
                 index: _,
                 clause,
-                scrutinee,
+                scrutinee: _,
                 chain: _,
             } = arm;
             for ArmGuard { arm: _, admits } in *arms {
                 admits.iter().for_each(|ty| each((*ty).into()));
             }
             clause.union().iter().for_each(|ty| each((*ty).into()));
-            push(scrutinee);
         }
         Tree::Leaf(Leaf::Bound {
             binder: _,
@@ -433,18 +410,12 @@ fn tree_node_types<'a>(tree: &Tree<'a>, each: &mut Each<'_>, push: &mut dyn FnMu
             within,
             identity: _,
         }) => match within {
-            None => {}
-            Some(Within::Body(captures)) => {
-                captures.iter().for_each(|(_, at)| push(at));
-            }
+            None | Some(Within::Body(_)) => {}
             Some(Within::Call(Unfolded {
                 callee: _,
-                arguments,
+                arguments: _,
                 solution,
-            })) => {
-                arguments.iter().for_each(|(_, at)| push(at));
-                solution.iter().for_each(|(_, ktype)| each((*ktype).into()));
-            }
+            })) => solution.iter().for_each(|(_, ktype)| each((*ktype).into())),
         },
     }
 }
@@ -627,11 +598,7 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
         | ShapeError::ModuleReturn { binder: _, at: _ }
         | ShapeError::NotAGuard { at: _ }
         | ShapeError::LoneVariant { name: _, at: _ }
-        | ShapeError::Unbound {
-            name: _,
-            site: _,
-            at: _,
-        }
+        | ShapeError::Unbound { name: _, at: _ }
         | ShapeError::QuantifiedValue { at: _ }
         | ShapeError::AmbiguousInstance { key: _, at: _ }
         | ShapeError::TooManyKept {
@@ -1784,11 +1751,18 @@ impl<'l> CloseLaying<'l> for InstanceRead<'l> {
 
 impl<'l> CloseLaying<'l> for Selection<'l> {
     fn closed_laying(self, closer: &mut impl Laying<'l>) -> Self {
-        let asks = close_slice(closer, self.asks, |ask, closer| {
-            let lay = closer.lay();
-            ask.mapped(lay, &mut |ty| ty.closed(closer))
-        });
-        Selection { asks, ..self }
+        Selection {
+            asks: close_slice(closer, self.asks, |ask, closer| {
+                let lay = closer.lay();
+                ask.mapped(lay, &mut |ty| ty.closed(closer))
+            }),
+            taken: close_slice(closer, self.taken, |ty, closer| ty.closed(closer)),
+            ranked: close_slice(closer, self.ranked, |shape, closer| {
+                let lay = closer.lay();
+                shape.mapped(lay, &mut |ty| ty.closed(closer))
+            }),
+            ..self
+        }
     }
 }
 
@@ -1801,7 +1775,10 @@ impl<'l> CloseLaying<'l> for UseStatics<'l> {
         } = self;
         let undecided = undecided.map(|undecided| {
             let closed = undecided.closed_laying(closer);
-            match std::ptr::addr_eq(closed.asks, undecided.asks) {
+            let same = std::ptr::addr_eq(closed.asks, undecided.asks)
+                && std::ptr::addr_eq(closed.taken, undecided.taken)
+                && std::ptr::addr_eq(closed.ranked, undecided.ranked);
+            match same {
                 true => undecided,
                 false => crate::memory::resident(closer.lay(), closed),
             }
@@ -1959,7 +1936,7 @@ fn close_givers<'l>(
 fn substituted_tree<'l>(closer: &mut impl Laying<'l>, tree: Tree<'l>) -> Option<&'l Tree<'l>> {
     match tree.identity() {
         identity @ Identity::Open(_) => closer.tree(identity),
-        Identity::Closed(_) | Identity::Unnamed => None,
+        Identity::Closed(_) | Identity::Unnamed(_) => None,
     }
 }
 

@@ -467,8 +467,9 @@ fn ran<'graph, 'here, 'scratch>(
             let root = (code.as_code())
                 .and_then(|member| member.code())
                 .and_then(|node| node.flat()?.root());
-            // Composed code is checked here, under its composition: the refusal it reached, then
-            // each name it reads, once the types its facts name resolve in this frame's chain.
+            // Composed code is checked here, under its composition: the refusal the composition
+            // reached, then the code's own, where it is a quote the composition writes, then each
+            // name it reads, once the types its facts name resolve in this frame's chain.
             if let Some(error) = refused {
                 let inner = entry(&step, EntryRefusal::shaped(error));
                 return faulted(step, types, line, inner);
@@ -478,6 +479,11 @@ fn ran<'graph, 'here, 'scratch>(
                 let node = member.code().expect("a code member holds code");
                 let door = step.door().0;
                 let shape = node.shape(&door);
+                let scratch = Bump::new();
+                if let Some(error) = code_refusal(&facts, types, &scratch, shape, member) {
+                    let inner = entry(&step, EntryRefusal::shaped(error));
+                    return faulted(step, types, line, inner);
+                }
                 if let Some(refused) = unbound(member, (door.shapes(), shape), offered, types) {
                     let inner = entry(&step, EntryRefusal::code(refused));
                     return faulted(step, types, line, inner);
@@ -524,7 +530,7 @@ fn ran<'graph, 'here, 'scratch>(
                 .expect("`USING` and `BUILD` take a quote's code");
             let writer = step.writer();
             let finished = match source {
-                None => Value::Knotted(built(writer, &door, member, types)),
+                None => Value::Knotted(built(writer, (&door, &facts), member, types)),
                 Some(source) => match using(writer, &door, &facts, member, source, types, &scratch)
                 {
                     Ok(filled) => Value::Knotted(filled),
@@ -747,6 +753,27 @@ pub fn under_composition<'graph, 'here>(
     }
 }
 
+/// Why the code `code` holds, of the code shape `shape`, cannot be built or does not type: a
+/// capture it binds to a type value is that type, as a load declaring it reads it.
+fn code_refusal<'x, 'step: 'x>(
+    facts: &Facts<'step>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: crate::memory::BumpAllocator<'x>,
+    shape: &BodyShape<'_>,
+    code: Knotted<'_, '_>,
+) -> Option<&'x ShapeError<'x>> {
+    let node = code.code()?;
+    let mut captured = |capture: crate::scope::CaptureSlot| {
+        let capture = shape.captures()[capture.index()];
+        let binding = binding_at(node.bound(), capture.scope(), capture.name)?;
+        match binding.link.resolve(code) {
+            Value::Type(value) => Some(value.handle()),
+            _ => None,
+        }
+    };
+    facts.typing_refusal(types, scratch, shape, &mut captured)
+}
+
 /// What an evaluator asks for to run `code` under `EVAL`, `offered` a record of the names and keys
 /// the `EVAL` offers — a key's field a list of its functions: a frame running the code's shape,
 /// which shares its operands' storage. Refused before anything is spawned, with the fault the
@@ -773,16 +800,7 @@ pub fn eval<'step: 'x, 'x, 'graph, 'here>(
     // Composed code's shape lies in its composition, where its frame checks it.
     if let Some(CodeSyntax::Written { segment, .. }) = node.flat() {
         let shape = door.shape(segment);
-        // A capture the code binds to a type value is that type, as a load declaring it reads it.
-        let mut captured = |capture: crate::scope::CaptureSlot| {
-            let capture = shape.captures()[capture.index()];
-            let binding = binding_at(node.bound(), capture.scope(), capture.name)?;
-            match binding.link.resolve(code) {
-                Value::Type(value) => Some(value.handle()),
-                _ => None,
-            }
-        };
-        if let Some(error) = facts.typing_refusal(types, scratch, shape, &mut captured) {
+        if let Some(error) = code_refusal(facts, types, scratch, shape, code) {
             return Err(scratch.alloc(EntryRefusal::shaped(error)));
         }
         if let Some(refused) = unbound(code, (door.shapes(), shape), offered, types) {
@@ -1943,9 +1961,9 @@ pub(super) fn held_value<'graph, 'here>(
 fn next_held(at: &KReading<'_, '_, '_>, unit: u32) -> Option<Site> {
     let shape = at.shape();
     let index = UnitIndex::of_run(unit as usize);
-    let mut waiting = (at.facts().held_sites(shape).iter().enumerate())
-        .filter(|(held, site)| shape.unit_of_site(**site) == index && at.held(*held).is_none())
-        .map(|(_, site)| *site);
+    let mut waiting = (at.facts().held_by(shape, index))
+        .filter(|(held, _)| at.held(*held).is_none())
+        .map(|(_, site)| site);
     // Sites number an outer part before the parts inside it.
     let mut next = waiting.next()?;
     for site in waiting {
@@ -2670,11 +2688,12 @@ fn bound_at_seams<'graph, 'here>(
             continue;
         }
         let value = view.bound(slot);
-        // The law, against the run: a named or rooted seam holds a module, a type seam a type,
-        // and the frame binds each.
+        // The law, against the run: a named seam holds a module, a rooted one a module or a value
+        // whose type a path reads one out of, a type seam a type, and the frame binds each.
         debug_assert!(
             value.is_some_and(|value| match seam.kind {
-                SeamKind::Named | SeamKind::Rooted => value.as_module().is_some(),
+                SeamKind::Named => value.as_module().is_some(),
+                SeamKind::Rooted => value.as_type().is_none(),
                 SeamKind::Type => value.as_type().is_some(),
             }),
             "{seam:?} of {:?} holds what its kind says at run",

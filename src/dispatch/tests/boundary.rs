@@ -18,6 +18,7 @@ const PREFIXES: &[&str] = &[
     "crate::scope",
     "crate::source",
     "crate::symbols",
+    "crate::tests::allocated_bytes",
     "crate::tests::allocation_count",
     "crate::tests::boundary",
     "crate::tests::case_share",

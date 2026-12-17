@@ -279,6 +279,8 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
         Question::Runs {
             selection: Selection {
                 asks: &[],
+                taken: &[],
+                ranked: &[],
                 layout: Selecting {
                     listed: 0,
                     single: false,
@@ -308,6 +310,7 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
         Question::Arms {
             choice: ArmChoice {
                 asks: &[],
+                typed: &[],
                 layout: ArmsLayout {
                     count: 0,
                     arriving: 0,

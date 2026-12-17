@@ -16,6 +16,7 @@ mod hiding;
 mod render;
 mod satisfaction;
 mod settled;
+mod sharing;
 mod surface;
 mod text;
 mod views;

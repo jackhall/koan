@@ -222,6 +222,7 @@ impl<K: Kept> Text<K> {
             },
             SourceText::Site { .. } => None,
         };
+        let mut typed: Vec<Vec<AnswersId>> = vec![Vec::new(); name_texts.len()];
         for (index, answer) in answers.iter().enumerate() {
             let edge = AnswersId::new(index);
             let name = answer.name;
@@ -254,10 +255,8 @@ impl<K: Kept> Text<K> {
                 return Err(Malformed::MentionsOffChain { edge, name }.into());
             }
             let here = hang(answer);
-            for earlier in answers[..index]
-                .iter()
-                .filter(|earlier| earlier.name == name)
-            {
+            for earlier in &typed[name.index()] {
+                let earlier = &answers[earlier.index()];
                 let apart = matches!(
                     (here, hang(earlier)),
                     (Some((question, arm)), Some((other, other_arm)))
@@ -267,10 +266,7 @@ impl<K: Kept> Text<K> {
                     return Err(Malformed::AnswersNameTwice { edge, name }.into());
                 }
             }
-        }
-        let mut typed: Vec<Vec<AnswersId>> = vec![Vec::new(); name_texts.len()];
-        for (index, answer) in answers.iter().enumerate() {
-            typed[answer.name.index()].push(AnswersId::new(index));
+            typed[name.index()].push(edge);
         }
         for (index, name) in name_texts.iter().enumerate() {
             if *name == NameText::Answered && typed[index].is_empty() {
@@ -658,17 +654,17 @@ impl<K: Kept> Text<K> {
         // Each node's handle: a field per distinct ask its owned questions declare.
         for node in &mut nodes {
             let mut distinct: Vec<&Ask<K>> = Vec::new();
+            let mut field_of: HashMap<(&[NameId], K::NameQuestion), usize> = HashMap::new();
             let mut per_question = Vec::with_capacity(node.owns.len());
             for &question in &node.owns {
                 let mut fields = Vec::new();
                 for ask in &sited[question.index()].asks {
-                    let field = match distinct.iter().position(|seen| *seen == ask) {
-                        Some(field) => field,
-                        None => {
+                    let field = *field_of
+                        .entry((&ask.names, ask.question))
+                        .or_insert_with(|| {
                             distinct.push(ask);
                             distinct.len() - 1
-                        }
-                    };
+                        });
                     fields.push(u32::try_from(field).expect("a node's fields fit u32"));
                 }
                 per_question.push(fields);

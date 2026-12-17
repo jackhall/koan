@@ -41,7 +41,8 @@ use crate::types::chain::TypeChain;
 use crate::types::handle::{DeclaredType, Handle, KType, Parametric, Scheme, TypeHandle, wrap};
 use crate::types::kind::KKind;
 use crate::types::node::{
-    Binding as GroupBinding, ContentKey, DerivedId, Group, PathClass, PieceStep, Step, TypeNode,
+    Binding as GroupBinding, ContentKey, DerivedId, Group, PathClass, PieceStep, SpellingPiece,
+    Step, TypeNode,
 };
 use crate::types::operators::{FoldDirection, ReductionMode};
 use crate::types::ranking;
@@ -1033,7 +1034,16 @@ fn lexical_between(
 ) -> Parametric {
     let types = &world.types;
     match level + 1 == RIGID_LEVELS {
-        true => types.derived(scratch, DerivedId([7, 0]), name, lower, bound),
+        // Each name its own spelling, over its lower end.
+        true => {
+            let name = format!("({} OVER ", world.symbols.render(name.symbol()));
+            let spelling = [
+                SpellingPiece::Text(&name),
+                SpellingPiece::Operand(lower.into()),
+                SpellingPiece::Text(")"),
+            ];
+            types.derived(scratch, DerivedId([7, 0]), &spelling, lower, bound)
+        }
         false => types.lexical_between(scratch, level, name, lower, bound),
     }
 }

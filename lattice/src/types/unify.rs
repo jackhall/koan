@@ -391,8 +391,8 @@ impl Names {
         variance: Variance,
         under_union: bool,
     ) {
-        visit_in(scratch, kt, variance, &mut |_, node, context| {
-            if node.binds_quantifiers() {
+        visit_in(scratch, kt, variance, &mut |at, node, context| {
+            if !at.contains_quantified() || node.binds_quantifiers() {
                 return Visit::Skip;
             }
             match *node {
@@ -1440,7 +1440,8 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
             types,
             scratch,
             declared,
-            &mut |_, node, context| match *node {
+            &mut |at, node, context| match *node {
+                _ if !at.contains_quantified() => Some(at),
                 TypeNode::Quantified { index, .. } if context.binder_depth() == 0 => {
                     collector.pinned(index)
                 }
@@ -1728,8 +1729,8 @@ impl<'run, T> Lockstep<'run> for Admits<'_, '_, 'run, T> {
                     Variance::Contra => Handle::ANY,
                 } =>
             {
-                visit_in(scratch, declared, v, &mut |_, node, context| {
-                    if node.binds_quantifiers() {
+                visit_in(scratch, declared, v, &mut |at, node, context| {
+                    if !at.contains_quantified() || node.binds_quantifiers() {
                         return Visit::Skip;
                     }
                     if let TypeNode::Quantified { index, bound } = *node {

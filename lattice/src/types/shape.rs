@@ -303,7 +303,7 @@ impl DeferredReturnSurface<'_> {
     /// spelling through the run's interner and the `Expression` carrier writes the text it stores.
     pub fn write_surface(
         &self,
-        f: &mut std::fmt::Formatter<'_>,
+        f: &mut impl std::fmt::Write,
         symbols: &SymbolInterner,
     ) -> std::fmt::Result {
         match self {

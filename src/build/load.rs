@@ -5,9 +5,7 @@
 //! walk meets, named by its term's content through the load's [`Spellings`], in its base layer
 //! beside its records.
 
-use std::cell::Cell;
-
-use crate::memory::{BumpAllocator, BumpVec, Lays};
+use crate::memory::{BumpAllocator, DigestTable, Lays, resident};
 use crate::scope::{
     Closing, Derived, DerivedName, DerivedTerm, Frontier, LoadFacts, Segment, Shapes, Spellings,
     Store, UnitFacts, UnitId, UnitRecord, Writes,
@@ -17,8 +15,8 @@ use crate::scope::{
 pub struct LoadStore<'o, 'p, L> {
     lay: L,
     writes: Writes<'o, 'p>,
-    /// Each derived name the walk laid, in the order it met their keys.
-    derived: Cell<BumpVec<'p, DerivedName<'p>>>,
+    /// Each derived name the walk laid, by its id.
+    derived: DigestTable<'p, DerivedName<'p>>,
     /// The shapes the walk types units of, by address, as the tests count them.
     #[cfg(test)]
     shapes: usize,
@@ -39,7 +37,7 @@ impl<'o, 'p, L: Lays<'o>> LoadStore<'o, 'p, L> {
         LoadStore {
             lay,
             writes: Writes::new(shapes, scratch),
-            derived: Cell::new(BumpVec::new_in(scratch)),
+            derived: DigestTable::new(scratch),
             #[cfg(test)]
             shapes: std::ptr::from_ref(shapes) as usize,
             spellings,
@@ -49,18 +47,8 @@ impl<'o, 'p, L: Lays<'o>> LoadStore<'o, 'p, L> {
 
     /// Every record the walk wrote, not yet folded, beside the derived names it laid.
     pub fn facts(&self, scratch: BumpAllocator<'_>) -> LoadFacts<'o> {
-        let derived = self.names(|names| Derived::sorted(self.lay, scratch, names));
+        let derived = Derived::sorted(self.lay, scratch, self.derived.entries());
         self.writes.laid(self.lay, scratch, derived)
-    }
-}
-
-impl<'o, 'p, L> LoadStore<'o, 'p, L> {
-    /// `read` of the derived names laid so far, which it holds meanwhile.
-    fn names<R>(&self, read: impl FnOnce(&mut BumpVec<'p, DerivedName<'p>>) -> R) -> R {
-        let mut names = self.derived.replace(BumpVec::new_in(self.scratch));
-        let read = read(&mut names);
-        self.derived.set(names);
-        read
     }
 }
 
@@ -90,12 +78,12 @@ impl<'o, L: Lays<'o>> Store<'o> for LoadStore<'o, '_, L> {
         }
         let term = term.laid(self.scratch);
         let name = (self.spellings).named((types, self.scratch), term);
-        self.names(|names| names.push(name));
+        (self.derived).insert_at(self.scratch, name.id.0[0], resident(self.scratch, name));
         name
     }
 
     fn derived_name(&self, id: crate::scope::DerivedId) -> Option<DerivedName<'_>> {
-        self.names(|names| names.iter().find(|name| name.id == id).copied())
+        (self.derived.find(id.0[0], |name| name.id == id)).copied()
     }
 
     fn spellings(&self) -> crate::scope::Spellings<'_> {

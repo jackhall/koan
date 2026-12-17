@@ -20,8 +20,8 @@ use super::facts::{Address, UnitId, Unknown};
 use super::groups::Claims;
 use super::shape::{
     BodyShape, Candidate, CaptureChain, CaptureSlot, CaptureSource, ComponentIndex, Coordinate,
-    Lands, PathId, Position, Segment, ShapeError, ShapeKind, Site, Slot, Target, UnitIndex,
-    each_part, follow, source_of,
+    Lands, PathId, Position, Segment, ShapeError, ShapeKind, Site, Slot, Target, UnitIndex, follow,
+    source_of,
 };
 use super::signature::declare_quantifiers;
 use super::typed::{AsWritten, Handoff, Unwalked, ViewSlots};
@@ -274,10 +274,8 @@ impl<'graph> Shapes<'graph> {
             return self.syntax;
         };
         let encloser = self.shape_at(encloser);
-        let (site, _) = (encloser.nested_shapes().iter())
-            .find(|(_, nested)| nested.segment() == segment)
-            .expect("an encloser records each body nested in it");
-        match encloser.located(*site) {
+        let site = (encloser.nesting(segment)).expect("an encloser records each body nested in it");
+        match encloser.located(site) {
             super::Located::Part(
                 ExpressionPart::QuotedExpression(node) | ExpressionPart::Expression(node),
             ) => Some(**node),
@@ -725,26 +723,6 @@ impl<'graph> Table<'_, 'graph> {
     }
 }
 
-/// Where the node at `site` of `shape` is written: its own source. `None` where no statement of
-/// the shape holds it.
-fn node_source(shape: &BodyShape<'_>, site: Site) -> Option<SourceRef> {
-    shape.body().iter().find_map(|statement| {
-        if shape.site_of_node(statement) == site {
-            return Some(statement.source);
-        }
-        let mut found = None;
-        each_part(statement, |part| {
-            if let ExpressionPart::Expression(node) = part
-                && found.is_none()
-                && shape.site_of_node(node) == site
-            {
-                found = Some(node.source);
-            }
-        });
-        found
-    })
-}
-
 impl CaptureChain for Shapes<'_> {
     type At = Segment;
 
@@ -797,7 +775,7 @@ impl Shapes<'_> {
                         matches!(candidate, Candidate::Spread(coordinate)
                             if reads(self.follow(segment, *coordinate)))
                     })
-                    .then(|| node_source(shape, *site))
+                    .then(|| shape.node_at(*site).map(|node| node.source))
                     .flatten()
             });
             for at in mentioned.chain(spread) {

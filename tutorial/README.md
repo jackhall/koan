@@ -70,8 +70,6 @@ you know your way around.
 
 Koan is young, and some things you might reach for aren't here:
 
-- **No arithmetic, comparison, or logical operators.** `1 + 1` does not add.
-  Computation is expressed through functions and dispatch.
 - **No loops.** Recursion is the iteration model (see
   [Pattern matching](06-pattern-matching.md)).
 - **No user-declared traits or interfaces** beyond what unions, record types,

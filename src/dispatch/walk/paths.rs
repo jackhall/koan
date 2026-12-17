@@ -50,10 +50,10 @@ use crate::memory::{BumpBackedMap, BumpVec, bump_table, collect};
 use crate::parse::ExpressionPart;
 use crate::scope::{
     Address, AskRole, Binder, BinderAt, BodyShape, Callable, CaptureSlot, CaptureSource, Closed,
-    Coordinate, Elaboration, Holder, Identity, Leaf, PathEntry, PathName, Position, Registered,
-    Resolution, Resolved, Root, Segment, ShapeError, ShapeKind, Site, SiteLayout, Slot,
+    Coordinate, Elaboration, Holder, Identity, Leaf, PathEntry, PathName, Position, Reach,
+    Registered, Resolution, Resolved, Root, Segment, ShapeError, ShapeKind, Site, SiteLayout, Slot,
     SpelledRoot, Static, StaticCallable, StaticRegistered, StaticType, Store, Target, Tree,
-    Unknown, Unresolved, Variable as Located, part_of, path_spelling, source_of,
+    Unknown, Unresolved, Variable as Located, Visited, path_spelling, source_of,
 };
 use crate::symbols::{BinderSymbol, HeadRead, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
@@ -377,10 +377,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let spelling = path_spelling(node, self.scratch).map(|spelling| spelling.root);
         // A root written in place is typed where its path resolves, its own types first.
         if let Some(SpelledRoot::Inline(written)) = spelling {
-            let holds = |site: Site| match written {
-                ExpressionPart::Expression(node) => part_of(shape, node, site).is_some(),
-                _ => false,
-            };
+            let root = shape.site(written);
+            let holds = |site: Site| site != root && shape.within(root, site);
             // Its own types sit in its statement, so among its unit's, in program order. The paths
             // they spell resolve first, so each type is typed once.
             let unit = shape.holds(shape.unit_of_statement(spelled.statement as usize));
@@ -648,27 +646,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 let shape = self.chain[level].shape;
                 debug_assert_eq!(body, shape.segment(), "an inline root is its shape's own");
                 let statement = statement as usize;
-                let node = &shape.body()[statement];
-                match part_of(shape, node, site) {
-                    Some(part) => {
-                        let was = std::mem::replace(&mut self.chain[level].statement, statement);
-                        let typed = match self.part_type(level, site) {
-                            Some(typed) => typed,
-                            None => self.part(level, part)?,
-                        };
-                        let tree = self.tree(level, part)?;
-                        self.chain[level].statement = was;
-                        let at =
-                            (source_of(shape, node, site)).expect("the part lies in its statement");
-                        // An exact root over names resolves its paths by class, which a
-                        // binding substitutes, so reading it closed judges nothing.
-                        let held = judge::judged_point(self, types, self.scratch, typed)
-                            .then(|| judge::static_of(types, typed.upper))
-                            .flatten();
-                        (tree, held, None, site, Some(at))
-                    }
-                    None => (Tree::Leaf(Leaf::Unnamed(site)), None, None, site, None),
-                }
+                let (node, part) = (&shape.body()[statement], shape.part_at(site));
+                let was = std::mem::replace(&mut self.chain[level].statement, statement);
+                let typed = match self.part_type(level, site) {
+                    Some(typed) => typed,
+                    None => self.part(level, part)?,
+                };
+                let tree = self.tree(level, part)?;
+                self.chain[level].statement = was;
+                let at = (source_of(shape, node, site)).expect("the part lies in its statement");
+                // An exact root over names resolves its paths by class, which a
+                // binding substitutes, so reading it closed judges nothing.
+                let held = judge::judged_point(self, types, self.scratch, typed)
+                    .then(|| judge::static_of(types, typed.upper))
+                    .flatten();
+                (tree, held, None, site, Some(at))
             }
         };
         let tree = (self.applying().read_chain(root, entry.chain, site)?)
@@ -703,7 +695,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     // over a call returning a union — which no binding of names would close: the
                     // run binds the root at its statement, its carried module the path's.
                     let tree = match entry.root {
-                        Root::Binder(binder) if tree.identity() == Identity::Unnamed => {
+                        Root::Binder(binder) if matches!(tree.identity(), Identity::Unnamed(_)) => {
                             Tree::bound(binder, entry.chain, None)
                         }
                         Root::Binder(binder)
@@ -850,7 +842,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Hand `each` every name the paths of `class` read through: the binder a leaf class reads,
     /// or the names its tree reads through ([`leaf_names`](Self::leaf_names)). The unknowns a
     /// binding writes into the class's variable.
-    pub(super) fn class_binders(&self, class: PathClass, each: &mut dyn FnMut(Unknown)) {
+    pub(super) fn class_binders(
+        &self,
+        class: PathClass,
+        visited: &mut Visited<'_>,
+        each: &mut dyn FnMut(Unknown),
+    ) {
         if let Some(unknown) = self.class_binder(class) {
             return each(unknown);
         }
@@ -858,7 +855,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return;
         };
         let tree = of.resolution.tree;
-        self.leaf_names(tree, each);
+        self.leaf_names_past(tree, visited, each);
         // A tree no binding of those names gives whole is given by its root's, which a binding of
         // another holder of the root's tree gives alike.
         if !self.named_through(tree)
@@ -871,23 +868,28 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Hand `each` what decides each call leaf in `tree` ([`Leaf::Call`]): the binder holding it,
     /// which the run binds where no answer selects, and the unknowns the types its choice is
     /// judged over are written over, a binding of which may select.
-    pub(super) fn call_unknowns(&self, tree: &Tree<'o>, each: &mut dyn FnMut(Unknown)) {
-        if tree.closed() {
-            return;
-        }
-        if let Tree::Leaf(Leaf::Call { call, holder, .. }) = tree {
-            if let Some(holder) = holder {
-                each(holder.unknown());
+    pub(super) fn call_unknowns(
+        &self,
+        tree: &Tree<'o>,
+        visited: &mut Visited<'_>,
+        each: &mut dyn FnMut(Unknown),
+    ) {
+        tree.reach(|tree| {
+            if tree.closed() {
+                return Reach::Skip;
             }
-            for ask in call.selection.asks {
-                ask.each_type(&mut |ty| {
+            if let Tree::Leaf(Leaf::Call { call, holder, .. }) = tree {
+                if let Some(holder) = holder {
+                    each(holder.unknown());
+                }
+                call.selection.each_type(&mut |ty| {
                     for variable in judge::free_variables(self.types, self.scratch, ty) {
-                        self.each_unknown_of(call.at, variable, each);
+                        self.unknowns_of(call.at, variable, visited, each);
                     }
                 });
             }
-        }
-        tree.subtrees(&mut |subtree| self.call_unknowns(subtree, each));
+            Reach::Enter
+        });
     }
 
     /// The module binder the paths of `class` read through, where the class's tree is a leaf on
@@ -1451,6 +1453,40 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         entry
     }
 
+    /// Where the shape at `level` reads the variable of `class`, which a static type there names: a
+    /// path of the class whose root the shape reaches ([`witnessed`](Self::witnessed)); else the
+    /// path the chain spells it by, whose root is no module binder: a record, whose field holds
+    /// the module.
+    pub(super) fn located_class(&mut self, level: ChainLevel, class: PathClass) -> Located {
+        let root = self.chain_root_segment(level);
+        let (at, entry) = match self.reachable(level, class) {
+            Some(witness) => {
+                let entry = self.witnessed(level, witness);
+                (witness.coordinate, entry)
+            }
+            None => {
+                let table = &self.paths[self.table(level)];
+                let entry = (table.classes.get(&class))
+                    .expect("a path variable a static type names is one its chain reads")
+                    .entry;
+                if let Some((_, Some((_, tag)))) = table.at(entry.name) {
+                    self.gather(tag);
+                }
+                let at = match entry.root {
+                    Root::Binder(binder) => self.binder_coordinate(level, binder),
+                    Root::Inline { .. } => None,
+                };
+                (at, entry)
+            }
+        };
+        Located::Path {
+            class,
+            at,
+            root,
+            entry: entry.name,
+        }
+    }
+
     /// Whether the application `entry` is read through names no path variable, so a shape can
     /// locate what it names.
     fn locatable(&self, entry: PathEntry<'o>) -> bool {
@@ -1903,7 +1939,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> ClassFacts<'p, 'o>
     }
 
     fn viewed(&self, identity: Identity) -> Option<Option<Exposure<'o, 'p>>> {
-        self.views.get(&identity).map(|(viewed, _)| *viewed)
+        self.memos.view(identity)
     }
 
     /// The walk binds nothing, so it renames no class.

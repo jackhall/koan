@@ -279,7 +279,7 @@ fn a_head_over_a_piece_outranks_one_over_free_variables() {
 
 /// `count` nominal types and an overload of `PICK` at each, beside a `FOR ALL` use of `PICK` that
 /// keeps every one, called at the sixth.
-fn overloads(count: usize) -> String {
+pub(super) fn overloads(count: usize) -> String {
     let mut source = String::new();
     for at in 0..count {
         source.push_str(&format!("NEWTYPE Ty{at} = Number\n"));

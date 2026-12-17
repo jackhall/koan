@@ -162,6 +162,15 @@ application in a meet parenthesized, `(… WITH {Elt = Number}) & (… WITH {Elt
 and an expression shape's head quoted, `#(PURE _ :Elt)`. Every entry point takes the chain and the symbol interner,
 never a bundle — the lattice knows about types and symbols and nothing else.
 
+A message writes each part it repeats once. A repeated part whose text is
+longer than a threshold is a **label**, `@1`, at each use, defined in a legend
+after the message and its trace lines, `where @1 = :{a :@2 b :@2}`; a shorter
+part is written out at each use, and a type the message names is never itself
+a label. Labels are numbered after a union's members are sorted, so member
+order does not depend on them. So a message is linear in the distinct parts of
+the types it names, whatever their sharing. A program's own output (`PRINT` of
+a type value) writes every part in full.
+
 ## Open work
 
 - [Presizing a branch](../../../roadmap/performance/branch-presizing.md) — a

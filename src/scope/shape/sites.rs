@@ -1,17 +1,21 @@
-//! A body's **sites**: each part and node its statements hold, at any depth, numbered in program
-//! order. A [`Site`] is an index into its shape's table, plain data that crosses a park and
-//! resolves back to its part through the shape, so two builds of one text agree on every site
-//! however their parts are laid in memory. Sites of two shapes never compare.
+//! A body's **sites**: each of its own parts and nodes, numbered in program order. A [`Site`] is an
+//! index into its shape's table, plain data that crosses a park and resolves back to its part
+//! through the shape, so two builds of one text agree on every site however their parts are laid in
+//! memory. Sites of two shapes never compare.
 //!
-//! The table covers every part [`each_part_within`](super::each_part) reaches from the body's
-//! statements, nested bodies and quotes included, so a part an enclosing shape records of a nested
-//! one is found there too. A part reached twice — an operand the rewrite hoists stays where it is
-//! written — and a node and its first part, which may share an address, take one site.
+//! The table stops where the builder enters a nested body: a callable's or a module's, a `MATCH`
+//! arm's, a quote's code, and the block the pairwise rewrite hoists operands into. Such a body is
+//! one part here, and its own table numbers what it holds. What of it the enclosing body evaluates
+//! is that body's: a callable's body written as no quote, and the parts a composing quote owns. A
+//! part reached twice — an operand the rewrite hoists stays where it is written — and a
+//! node and its first part, which may share an address, take one site.
+
+use std::ops::Range;
 
 use crate::memory::{
     BumpAllocator, BumpBackedMap, BumpBackedSet, BumpVec, Lays, bump_set, bump_table, collect,
 };
-use crate::parse::{ExpressionPart, KExpression};
+use crate::parse::{ExpressionPart, KExpression, Role};
 
 use super::super::keyed::KeyedEntry;
 
@@ -58,13 +62,16 @@ impl<'graph> Sites<'graph> {
         starts: &[],
     };
 
-    /// The sites of `statements`, laid through `lay`.
-    pub(in crate::scope) fn of(
+    /// The sites of `statements`, laid through `lay`; `block` says which nodes are blocks the
+    /// pairwise rewrite built, each a body of its own.
+    pub(in crate::scope) fn of<'x>(
         lay: impl Lays<'graph>,
-        scratch: BumpAllocator<'_>,
+        scratch: BumpAllocator<'x>,
         statements: &'graph [KExpression<'graph>],
+        block: &'x dyn Fn(&KExpression<'graph>) -> bool,
     ) -> Self {
         let mut numbering = Numbering {
+            block,
             located: BumpVec::new_in(scratch),
             by_address: BumpVec::new_in(scratch),
             numbered: bump_table(scratch),
@@ -84,7 +91,7 @@ impl<'graph> Sites<'graph> {
         }
     }
 
-    /// The site of `part`, which this body's statements hold.
+    /// The site of `part`, one of this body's own.
     pub fn site(&self, part: &ExpressionPart<'_>) -> Site {
         self.at(std::ptr::from_ref(part).addr())
     }
@@ -94,12 +101,12 @@ impl<'graph> Sites<'graph> {
         self.at(node.parts.as_ptr().addr())
     }
 
-    /// The site of `part` where this body's statements hold it.
+    /// The site of `part` where it is this body's own.
     pub fn find(&self, part: &ExpressionPart<'_>) -> Option<Site> {
         self.find_at(std::ptr::from_ref(part).addr())
     }
 
-    /// The site of `node` where this body's statements hold it.
+    /// The site of `node` where it is this body's own.
     pub fn find_node(&self, node: &KExpression<'_>) -> Option<Site> {
         self.find_at(node.parts.as_ptr().addr())
     }
@@ -114,6 +121,18 @@ impl<'graph> Sites<'graph> {
     pub fn statement_of(&self, site: Site) -> usize {
         debug_assert!(site.index() < self.located.len(), "a site of this shape");
         self.starts.partition_point(|start| *start <= site) - 1
+    }
+
+    /// What each site of the statement `index` names, in program order.
+    pub fn of_statement(&self, index: usize) -> &'graph [Located<'graph>] {
+        let sites = self.run_of(index);
+        &self.located[sites.start.index()..sites.end.index()]
+    }
+
+    /// The sites of the statement `index`: from its first up to the next statement's first.
+    pub fn run_of(&self, index: usize) -> Range<Site> {
+        let end = Site(self.located.len() as u32);
+        self.starts[index]..self.starts.get(index + 1).copied().unwrap_or(end)
     }
 
     /// What `site` names.
@@ -158,6 +177,7 @@ impl<'graph> Sites<'graph> {
 
 /// [`Sites::of`]'s walk: what it has numbered, and what it has walked into.
 struct Numbering<'graph, 'x> {
+    block: &'x dyn Fn(&KExpression<'graph>) -> bool,
     located: BumpVec<'x, Located<'graph>>,
     by_address: BumpVec<'x, (usize, Site)>,
     numbered: BumpBackedMap<'x, usize, Site>,
@@ -176,51 +196,90 @@ impl<'graph> Numbering<'graph, '_> {
         }
     }
 
+    /// Number `node` and each part of it that is this body's own, by its form's roles.
     fn node(&mut self, node: &'graph KExpression<'graph>) {
         let address = node.parts.as_ptr().addr();
         if !self.nodes.insert(address) {
             return;
         }
         self.number(address, Located::Node(node));
-        for part in node.parts {
-            self.part(&part.value);
+        let slots = node.written_slots();
+        let mut roles = node.cache().builtin_shape().map(|form| form.roles());
+        for (index, part) in node.parts.iter().enumerate() {
+            let role = roles.as_mut().and_then(|roles| roles.next());
+            match (role, &part.value) {
+                (Some(Role::Body(kind)), body)
+                    if !kind.is_callable()
+                        || matches!(body, ExpressionPart::QuotedExpression(_)) =>
+                {
+                    self.alone(body);
+                }
+                (Some(Role::Branches(_)), arms @ ExpressionPart::DictLiteral(pairs)) => {
+                    self.alone(arms);
+                    for (guard, arm) in pairs.iter() {
+                        self.part(guard, true);
+                        self.alone(arm);
+                    }
+                }
+                (_, part) => self.part(part, slots.at(index)),
+            }
         }
     }
 
-    fn part(&mut self, part: &'graph ExpressionPart<'graph>) {
+    /// Number `part` alone: `false` where it was already.
+    fn alone(&mut self, part: &'graph ExpressionPart<'graph>) -> bool {
         let address = std::ptr::from_ref(part).addr();
         if !self.parts.insert(address) {
-            return;
+            return false;
         }
         // A node's first part may share the node's address: the part is what the site names.
-        if let Some(&site) = self.numbered.get(&address) {
-            self.located[site.index()] = Located::Part(part);
-        } else {
-            self.number(address, Located::Part(part));
+        match self.numbered.get(&address) {
+            Some(&site) => self.located[site.index()] = Located::Part(part),
+            None => self.number(address, Located::Part(part)),
+        }
+        true
+    }
+
+    /// Number `part` and what it holds of this body's own; `written` where a builtin reads its
+    /// quotes as syntax of the code around them.
+    fn part(&mut self, part: &'graph ExpressionPart<'graph>, written: bool) {
+        if !self.alone(part) {
+            return;
         }
         match part {
+            // A quote value's code is a body of its own, but one that composes holds no statement:
+            // its parts are read where it is written.
+            ExpressionPart::QuotedExpression(node) if !written => {
+                if node.composes() {
+                    self.number(node.parts.as_ptr().addr(), Located::Node(node));
+                    node.each_owned(&mut |owned| {
+                        self.alone(owned);
+                    });
+                }
+            }
+            ExpressionPart::Expression(node) if (self.block)(node) => {}
             ExpressionPart::Expression(node)
             | ExpressionPart::SigiledTypeExpr(node)
             | ExpressionPart::RecordType(node)
             | ExpressionPart::QuotedExpression(node)
             | ExpressionPart::MarkedUse(_, node)
             | ExpressionPart::FilledUse(_, _, node) => self.node(node),
-            ExpressionPart::ListLiteral(items) => {
-                items.iter().for_each(|item| self.part(item.part()))
-            }
+            ExpressionPart::ListLiteral(items) => items
+                .iter()
+                .for_each(|item| self.part(item.part(), written)),
             ExpressionPart::Template(template) => template
                 .slots
                 .iter()
-                .for_each(|slot| self.part(slot.part())),
+                .for_each(|slot| self.part(slot.part(), written)),
             ExpressionPart::DictLiteral(pairs) => {
                 for (key, value) in pairs.iter() {
-                    self.part(key);
-                    self.part(value);
+                    self.part(key, written);
+                    self.part(value, written);
                 }
             }
-            ExpressionPart::RecordLiteral(fields) => {
-                fields.iter().for_each(|(_, value)| self.part(value))
-            }
+            ExpressionPart::RecordLiteral(fields) => fields
+                .iter()
+                .for_each(|(_, value)| self.part(value, written)),
             ExpressionPart::Keyword(_)
             | ExpressionPart::Identifier(_)
             | ExpressionPart::Type(_)

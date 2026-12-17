@@ -252,6 +252,89 @@ fn lazily(unused: usize, calls: usize) -> (usize, usize) {
     )
 }
 
+/// A frame of composed code closes a path read off a view of a module the code builds: the types
+/// of the module's record, which the composition's own walk interned, are minted as it reads them.
+#[test]
+fn a_frame_under_a_composition_reads_a_path_off_a_view_it_builds() {
+    let body = |built: &str| {
+        format!(
+            "LET ones = [#(1)]\nLET q = #(\n  \
+             SIG Collection FOR ALL #[Set] = #[(VAL empty :Set)]\n  \
+             {built}\n  \
+             EXPR #(FRESH elem :Number) -> Str = #(\n    \
+             (LET made = (MAKE elem))\n    \
+             (LET kept :(made.Set) = made.empty)\n    \
+             (PRINT kept))\n  \
+             FRESH 7\n  $..ones\n)\nPRINT (EVAL (BUILD q) -> Number)"
+        )
+    };
+    let make = |result: &str| {
+        format!(
+            "EXPR #(MAKE elem :Number) -> Collection = #(\n    \
+             (MODULE built OVER #[elem] = (LET empty = elem))\n    ({result}))"
+        )
+    };
+    for (result, printed) in [("built :| Collection", "Set(7)\n1"), ("built", "7\n1")] {
+        let (output, tiers, _) = composed(&body(&make(result)));
+        assert_eq!(output, printed, "{result}");
+        assert_eq!(tiers.composed, 1);
+    }
+}
+
+/// What `statements`, the lines of a quote a `$..` splice makes code composed at run time, print
+/// under an `EVAL`, or the refusal they stop with, its trace left out.
+fn spliced(statements: &[&str]) -> String {
+    let (output, ..) = composed(&format!(
+        "LET ones = [#(1)]\nLET q = #(\n  {}\n  $..ones\n)\nEVAL (BUILD q) -> Number",
+        statements.join("\n  ")
+    ));
+    output
+}
+
+/// A quote composed code writes is refused at its own `EVAL`, as one the program writes is: its
+/// refusal is the code shape's, not the composition's.
+#[test]
+fn a_quote_composed_code_writes_is_refused_at_its_eval() {
+    let code = "LET code = #((PRINT \"inside\") (LET x :Number = \"s\"))";
+    let refused = spliced(&[code, "PRINT \"before\"", "EVAL code -> Str"]);
+    assert!(refused.starts_with("before\n"), "{refused}");
+    assert!(
+        refused.contains("this value is Str, which can never satisfy its annotation Number"),
+        "{refused}"
+    );
+    assert_eq!(
+        spliced(&[code, "PRINT (EVAL code -> Str EXCEPT #(it.kind))"]),
+        "Shape"
+    );
+}
+
+/// A quote composed code writes carries its code's type into each frame that reads it: one open at
+/// a `\` name, which no type expression of the code spells, is minted where the quote is born.
+#[test]
+fn a_quote_composed_code_writes_is_passed_at_its_own_type() {
+    let refused = spliced(&[
+        "LET y = 10",
+        "EXPR #(RUN code :Code) -> Number = #(EVAL code -> Number)",
+        "PRINT (RUN #(1 + \\y))",
+    ]);
+    assert!(refused.contains("unbound name 'y'"), "{refused}");
+}
+
+/// A name of the type a module binder carries has ends of its own, which a binding is written into:
+/// composed code passing a module's member to an `EVAL` mints them with the name.
+#[test]
+fn a_carried_names_ends_resolve_under_a_composition() {
+    assert_eq!(
+        spliced(&[
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]",
+            "MODULE ints = (LET zero = 7)",
+            "EXPR #(READ m :Counter) -> Number = #(EVAL #(LET go :Number = $m.zero) -> Number)",
+            "PRINT (READ ints)",
+        ]),
+        "7"
+    );
+}
+
 #[test]
 fn a_frame_under_a_composition_probes_no_term_it_does_not_read() {
     // A call's frame mints what its reads name and nothing else, so a composition naming eight

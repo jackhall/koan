@@ -3,7 +3,9 @@
 What the language can say and do. Each item here adds something a program
 writes: a dict's default, an effect named on a function's type, a
 family as a parameter, a stream produced one demand at a time, a second
-thread of one program sharing its frozen load. The runtime's layers are
+thread of one program sharing its frozen load, an operation that travels with
+its type, a library in a file of its own, a failure handed to a caller, a
+file read. The runtime's layers are
 settled — values on `memory`, scopes over values and types, callables and
 modules in the knot, the scheduler over the cell substrate and the program
 above them all — so each feature is designed against the layer it rests on,
@@ -22,6 +24,8 @@ hand.
 - [Agents](agents.md)
 - [Dict defaults](dict-defaults.md)
 - [Families as parameters](families-as-parameters.md)
+- [Libraries as modules](libraries.md)
+- [Operations that travel with a nominal type](operations-with-types.md)
 - [Yielding iterators](yielding-iterators.md)
 
 ## Unplanned work
@@ -33,6 +37,27 @@ as surprises, not scheduled.
   `LENGTH` ([reads](../../src/dispatch/README.md#what-a-node-is)) — and
   nothing reads one by byte. A type indexed by byte, over the same borrowed
   run, is unwritten.
+- **No foreign calls.** A program calls nothing written in another language:
+  no expression shape names a C function or a shared library. What a foreign
+  call is to the language, an operation of an effect or a builtin of its own,
+  and who frees what it returns, are unruled.
+- **No standard library, and no packages.** Every builtin is a native in
+  [the builtin table](../../src/dispatch/README.md#the-builtin-table), and no
+  koan text ships with the binary. Once [a library](libraries.md) is a file,
+  the library every program starts with could be written in koan, and a
+  program could name a library by a version.
+- **A type application reads as a function type.** `:(Number -> Wrap)`
+  applies the one-parameter constructor `Wrap` to `Number`, while a function
+  type is spelled `:(FN :{x :Number} -> Wrap)`
+  ([the surface reference](../../tutorial/reference.md)). A reader from
+  nearly any other language takes the first for a function type.
+- **The first refusals a newcomer meets say little.** With `MOVE _ TO _`
+  defined, `MOVE 1 ONTO 2` is refused as `` `MOVE _ ONTO _` has no overload
+  visible here ``, naming no visible key that shares its keywords. A glued
+  `1+2` is refused as `` `1+2` has no overload visible here ``, which
+  [the tutorial](../../tutorial/01-getting-started.md#spaces-separate-words)
+  calls a parse error, and the message does not say that an operator needs
+  spaces around it.
 - **Effect order rests on unit order, not on a rule about effects.** A body's
   units are performed in the order its shape numbers them
   ([units](../../src/scope/README.md#units)), which is the order they are

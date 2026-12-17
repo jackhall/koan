@@ -42,7 +42,9 @@ use super::component::Component;
 use super::digest::TypeDigest;
 use super::handle::{DeclaredType, Handle, Naming, Parametric, wrap};
 use super::kind::KKind;
-use super::node::{ContentKey, DerivedId, Group, PathClass, Step, TypeNode};
+use super::node::{
+    ContentKey, DerivedId, Group, PathClass, Spelling, SpellingPiece, Step, TypeNode,
+};
 use super::record::Record;
 use super::run::{Elements, Run};
 use super::schema::SigSchema;
@@ -225,8 +227,8 @@ pub enum Content<'run> {
         /// Only [`Flags::DEEP`] answers, folded from its two ends: every other is a variable's
         /// constant.
         flags: Flags,
-        /// Its term's digest and its name, laid together so the content fits its word budget.
-        named: &'run (DerivedId, TypeSymbol),
+        /// Its term's digest and its spelling, laid together so the content fits its word budget.
+        named: &'run (DerivedId, Spelling<'run>),
         lower: Linked<'run>,
         bound: Linked<'run>,
     },
@@ -439,13 +441,13 @@ impl<'run> StoredNode<'run> {
                 bound: C::read_bound(bound),
             },
             Content::Derived {
-                named: (term, name),
+                named: (term, spelling),
                 lower,
                 bound,
                 ..
             } => TypeNode::Derived {
                 term: *term,
-                name: *name,
+                spelling,
                 lower: C::read_bound(lower),
                 bound: C::read_bound(bound),
             },
@@ -721,12 +723,12 @@ impl<'run> Content<'run> {
             },
             TypeNode::Derived {
                 term,
-                name,
+                spelling,
                 lower,
                 bound,
             } => Content::Derived {
                 flags: flags.within(Flags::DEEP),
-                named: lay_one(lay, (term, name)),
+                named: lay_one(lay, (term, spelling)),
                 lower,
                 bound,
             },
@@ -914,7 +916,7 @@ impl<'run> Content<'run> {
                 bound,
             } => Content::Derived {
                 flags,
-                named: lay_one(lay, *named),
+                named: lay_one(lay, (named.0, spelled(lay, named.1, map))),
                 lower: map(lower),
                 bound: map(bound),
             },
@@ -1067,6 +1069,22 @@ pub(super) fn copied<'t, T: Copy>(lay: impl LaysRuns<'t>, items: &[T]) -> &'t [T
     } else {
         lay.lay(items.len(), |at| items[at])
     }
+}
+
+/// A derived name's `spelling` laid through `lay`, its text copied and each operand mapped
+/// through `map`, as a projection's lower end is.
+pub(super) fn spelled<'t, S: Copy>(
+    lay: impl LaysRuns<'t>,
+    spelling: &[SpellingPiece<'_, S>],
+    map: &mut impl FnMut(S) -> Linked<'t>,
+) -> Spelling<'t> {
+    if spelling.is_empty() {
+        return &[];
+    }
+    lay.lay(spelling.len(), |at| match spelling[at] {
+        SpellingPiece::Text(text) => SpellingPiece::Text(lay.text(text)),
+        SpellingPiece::Operand(operand) => SpellingPiece::Operand(map(operand)),
+    })
 }
 
 /// `nodes` laid through `lay`, each mapped through `map`.

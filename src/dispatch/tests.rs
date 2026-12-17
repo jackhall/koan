@@ -14,6 +14,7 @@ mod classes;
 mod compositions;
 mod constructions;
 mod contributions;
+mod dags;
 mod digests;
 mod door;
 mod faults;
@@ -32,12 +33,14 @@ mod literal_splices;
 mod loops;
 mod made;
 mod matching;
+mod messages;
 mod modules;
 mod named_code;
 mod narrowing;
 mod nominal;
 mod opaque;
 mod owners;
+mod pairs;
 mod passes;
 mod paths;
 #[cfg(feature = "perf")]
@@ -50,6 +53,7 @@ mod repeats;
 mod retypes;
 mod rules;
 mod selection;
+mod shared_trees;
 mod signatures;
 mod spellings;
 mod splicing;
@@ -64,6 +68,7 @@ mod type_parameters;
 mod types;
 mod under;
 mod views;
+mod wide;
 
 use std::cell::RefCell;
 
@@ -81,6 +86,7 @@ thread_local! {
 /// Sinks that keep what they are handed.
 fn output() -> Output {
     fn keep(text: &str) {
+        assert_holeless(text);
         WRITTEN.with(|written| written.borrow_mut().push(text.to_string()));
     }
     Output {
@@ -96,7 +102,11 @@ pub(super) fn run(source: &str) -> String {
     let mut substrate =
         match CellSubstrate::load::<Koan>(source, "<test>", 8, BuildBudget::default(), output()) {
             Ok(substrate) => substrate,
-            Err(error) => return format!("load: {error}"),
+            Err(error) => {
+                let error = format!("load: {error}");
+                assert_holeless(&error);
+                return error;
+            }
         };
     let outcome = substrate.with(|running| running.ran());
     let written = WRITTEN.with(|written| std::mem::take(&mut *written.borrow_mut()));
@@ -104,6 +114,14 @@ pub(super) fn run(source: &str) -> String {
         Ok(Ran::Completed | Ran::Uncaught) => written.join("\n"),
         Err(stalled) => format!("stalled: {stalled:?} after {written:?}"),
     }
+}
+
+/// Assert that no hole a message names a type by reached the program's output unfilled.
+fn assert_holeless(text: &str) {
+    assert!(
+        !text.contains('\u{FDD0}'),
+        "a type hole reached the output: {text:?}"
+    );
 }
 
 /// What the load counted loading `source`.

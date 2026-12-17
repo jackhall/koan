@@ -34,6 +34,24 @@ fn arms_of(source: &str, name: &str, check: impl FnOnce(Arms<'_>)) {
     });
 }
 
+/// An arm passing a module its `it` holds to a call reads the tree of its `MATCH`'s scrutinee,
+/// whether or not a group holds the `MATCH` alone.
+#[test]
+fn an_arm_of_a_grouped_match_passes_the_module_its_it_holds() {
+    for group in ["MATCH", "(MATCH", "((MATCH"] {
+        let closes = ")".repeat(group.matches('(').count());
+        let printed = run(&format!(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             MODULE ints = (LET zero = 0)\n\
+             EXPR #(SHOW m :Counter) -> Str = #(PRINT m.zero)\n\
+             LET g = (FN :{{m :Counter}} -> Str = #(\n  \
+             {group} m WITH #{{:Counter: (SHOW it), _: \"none\"}}{closes}))\n\
+             (g {{m = ints}})"
+        ));
+        assert_eq!(printed, "0", "{group}");
+    }
+}
+
 #[test]
 fn an_arms_it_is_retyped_to_its_guard() {
     // A field typed by a union is no name a binding closes: the arms' union is the load's alone.

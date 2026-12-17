@@ -143,10 +143,10 @@ pub fn lacks_through<U>(
 }
 
 /// The type a path binds to where it runs: through the module of signature `held` — its root's —
-/// walked through the value members `chain` names, the solution for `label` where the module fits
-/// `through`, and otherwise the module's own type member `label`; over a union of modules, the
-/// union of each one's. `None` where a step names no module member, or a module does not fit or
-/// names no such member.
+/// walked through the value members and record fields `chain` names, the solution for `label` where
+/// the module fits `through`, and otherwise the module's own type member `label`; over a union of
+/// modules, the union of each one's. `None` where a step names no module member, or a module does
+/// not fit or names no such member.
 pub fn path_binding(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -169,9 +169,9 @@ pub fn path_binding(
     }
 }
 
-/// The signature of the module a module of signature `signature` holds through the value members
-/// `chain` names, each step's read off the one before it. `None` where a step names no member at
-/// a type, or names a head parameter its application leaves unpinned.
+/// The signature of the module a value of type `signature` holds through the value members and
+/// record fields `chain` names, each step's read off the one before it. `None` where a step names
+/// no field or no member at a type, or names a head parameter its application leaves unpinned.
 pub fn member_module(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -180,7 +180,10 @@ pub fn member_module(
 ) -> Option<KType> {
     let mut held = signature;
     for step in chain {
-        held = member_type(types, scratch, held, BinderSymbol::Value(*step))?;
+        held = match judge::closed_type_node(types, held) {
+            TypeNode::Record { fields } => fields.get(step.symbol())?,
+            _ => member_type(types, scratch, held, BinderSymbol::Value(*step))?,
+        };
     }
     Some(held)
 }

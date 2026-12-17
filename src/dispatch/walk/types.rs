@@ -317,9 +317,18 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             self.deferred(level, body)?;
         }
         let shape = self.chain[level].shape;
-        let registration = (shape.registrations().iter()).find(|registration| {
-            (shape.births(registration.slot)).is_some_and(|born| born.segment() == body.segment())
-        });
+        // A combined form's every slot births the one body: its registration's is among them.
+        let registration = self
+            .shapes
+            .parent(body.segment())
+            .and_then(|(_, statement)| {
+                (shape.statement_slots(statement as usize).iter())
+                    .filter_map(|slot| shape.registration(*slot))
+                    .find(|registration| {
+                        (shape.births(registration.slot))
+                            .is_some_and(|born| born.segment() == body.segment())
+                    })
+            });
         let typed = self.typing(|pass| {
             elaborate::callable(pass, pass.tools(), pass.lay, shape, body, registration)
         })?;

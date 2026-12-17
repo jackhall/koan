@@ -235,11 +235,11 @@ use crate::scope::{
     Position, Resolution, Restamp, Retypes, Root, Route, Segment, ShapeError, ShapeKind, Shaped,
     Shapes, Site, Slot, Static, StaticInstance, StaticRegistered, StaticType, Store, Summary,
     SurfacedHead, Traced, Tree, Typed, UnitFacts, UnitId, UnitIndex, UnitRecord, UnitWork, Unknown,
-    UseStatics, Variable as Located, Within, follow, part_of, source_of, traced_quote,
+    UseStatics, Variable as Located, Within, follow, source_of, traced_quote,
 };
 use crate::scope::{
     Answer, AskRole, Asked, AskedBy, AskedCounter, Contributing, Holder, LexicalLevel,
-    ListPosition, MOST_KEPT, Payload, Posed, Question, Rule, Run, ScanSite, Selection,
+    ListPosition, MOST_KEPT, Payload, Posed, Question, Rule, Run, Runs, ScanSite, Selection,
     SelectionRefusal, SiteAnswer, SiteAsk, SiteLayout, SiteQuestion, WantedAt, answer, solve_read,
 };
 // The rules the walk's docs name, each decided at the site it lays.
@@ -264,6 +264,8 @@ mod indices;
 mod lookups;
 mod paths;
 mod reads;
+#[cfg(test)]
+pub(crate) use reads::LEAVES_FILLED;
 mod refusals;
 use reads::Part;
 mod trees;
@@ -278,6 +280,7 @@ use trees::Written;
 
 use super::builtins::Native;
 use super::evaluate::{Form, Wanted, of_node, of_part, slots};
+use super::graph::trees::TreeMemos;
 use super::one_name;
 use super::rules::{self, Given, Lackable, Lacks, member_read};
 use super::select;
@@ -329,9 +332,8 @@ pub(super) fn walk<'graph: 'o, 'tier: 'o, 'o, S: Store<'o>>(
         reached: std::cell::RefCell::new(bump_table(scratch)),
         binders: bump_table(scratch),
         shaped: trees::Shaped::NONE,
-        views: bump_table(scratch),
+        memos: TreeMemos::new(scratch),
         retyped_members: bump_table(scratch),
-        view_trees: bump_table(scratch),
         steps: bump_table(scratch),
         rebuilds: bump_table(scratch),
         modules: bump_table(scratch),
@@ -343,6 +345,7 @@ pub(super) fn walk<'graph: 'o, 'tier: 'o, 'o, S: Store<'o>>(
         open_path: None,
         components: BumpVec::new_in(scratch),
         leaf_binders: std::cell::RefCell::new(bump_table(scratch)),
+        term_leaves: std::cell::RefCell::new(bump_table(scratch)),
         carried: std::cell::RefCell::new(bump_table(scratch)),
     };
     pass.body(None, shapes.root())?;
@@ -580,7 +583,7 @@ enum Wrote {
     Retype(usize),
     Tree(usize),
     Picks(usize),
-    Giver(usize),
+    Giver(Address),
 }
 
 /// One shape on the chain, innermost last, with what the walk has fixed of it so far, each fact
@@ -649,7 +652,7 @@ struct Level<'p, 'o, 'graph> {
     picks: BumpVec<'p, (Site, &'o [Pick<'o>], RanUnit)>,
     /// Who gives each module binder its content, by address — a slot or a part held in place —
     /// and a `MODULE` or `GROUP` body's closed built value ([`Typed::givers`]).
-    givers: BumpVec<'p, (Address, Giver<'o>, RanUnit)>,
+    givers: BumpBackedMap<'p, Address, (Giver<'o>, RanUnit)>,
     /// A `MODULE` or `GROUP` body's signature, written over names, where the walk typed one: the
     /// decided name on whether every member is exact ([`Typed::signature`]).
     signature: Option<BodySignature>,
@@ -749,14 +752,12 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     binders: BumpBackedMap<'p, (ShapeAddress, Slot, Option<CapturesAddress>), (Tree<'o>, RanUnit)>,
     /// What shaped the binder tree being built besides the program's text.
     shaped: trees::Shaped,
-    /// What each view over a closed tree binds, by its identity: a chain of views reads each once.
-    views: BumpBackedMap<'p, Identity, (Option<Exposure<'o, 'p>>, RanUnit)>,
+    /// What tree application worked out, each entry beside the unit that did: a chain of views
+    /// reads each once.
+    memos: TreeMemos<'p, 'o, RanUnit>,
     /// Each module value member of a module retyped to a signature a holder holds, by the retyped
     /// tree's identity: the member's label beside its tree, as a read through the header reads it.
     retyped_members: BumpBackedMap<'p, Identity, &'o [(ValueSymbol, Tree<'o>)]>,
-    /// What each opaque view's fit solves, by its application and its source's identity, beside the
-    /// type its source carries: a `:|` fits its source, and reads that type, once.
-    view_trees: BumpBackedMap<'p, (KType, Identity), trees::Fitted>,
     /// What each read of a value a lay may reach twice yields, so a chain of views reads each
     /// member once.
     steps: BumpBackedMap<'p, (views::ViewIdentity, views::Step), Option<views::Carried<'o>>>,
@@ -786,6 +787,10 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     components: BumpVec<'p, (ChainLevel, &'graph [Slot])>,
     /// Each binder a leaf of an open tree reads in the run being typed, by the tree's identity.
     leaf_binders: std::cell::RefCell<BumpBackedMap<'p, Identity, &'p [Binder]>>,
+    /// What each derived name's term reads at its leaves, by the term's id
+    /// ([`term_leaves`](Pass::term_leaves)).
+    term_leaves:
+        std::cell::RefCell<BumpBackedMap<'p, crate::scope::DerivedId, &'p [reads::TermLeaf]>>,
     /// The term of the name of the type each module binder carries, by binder: minted once
     /// ([`carried`](Pass::carried)).
     carried: std::cell::RefCell<BumpBackedMap<'p, Unknown, crate::scope::CarriedTerm>>,
@@ -968,7 +973,7 @@ impl<'p, 'o> Built<'p, 'o> {
     ) -> Option<Answer> {
         match self.rigid {
             Some(rigid) => rigid[usize::from(index)],
-            None => answer(types, scratch, &self.selection.asks[usize::from(index)]),
+            None => answer(types, scratch, &self.selection.ask(index)),
         }
     }
 
@@ -984,16 +989,10 @@ impl<'p, 'o> Built<'p, 'o> {
         self.selection.decide(&mut asks)
     }
 
-    /// What the candidate at `at` does at its call as the load decides it: `None` where a binding
-    /// decides it.
-    fn runs(
-        &self,
-        types: &Chain<'_, '_, '_, '_>,
-        scratch: BumpAllocator<'_>,
-        at: Asked,
-    ) -> Option<Run> {
+    /// What each candidate does at its call as the load decides it.
+    fn runs(&self, types: &Chain<'_, '_, '_, '_>, scratch: BumpAllocator<'_>) -> Runs<Asked> {
         let mut asks = AskedBy(|index: u16| self.answer(types, scratch, index));
-        self.selection.runs(at, &mut asks)
+        self.selection.runs(&mut asks)
     }
 
     /// The refusal at the arm `arm` of a binding that refuses the use, worded by `refusing` at
@@ -1044,11 +1043,10 @@ impl<'p, 'o> Built<'p, 'o> {
     }
 }
 
-/// A unit's statements in program order, beside the callables, quotes' code and blocks they nest,
-/// each in program order: collected once per unit.
+/// The callables, quotes' code and blocks a unit's statements nest, each in program order:
+/// collected once per unit.
 #[derive(Clone, Copy)]
-struct UnitStatements<'p, 'graph> {
-    statements: &'p [usize],
+struct UnitNests<'p, 'graph> {
     callables: &'p [&'graph BodyShape<'graph>],
     codes: &'p [&'graph BodyShape<'graph>],
     blocks: &'p [&'graph BodyShape<'graph>],
@@ -1310,7 +1308,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             minted_within: false,
             trees: BumpVec::new_in(scratch),
             picks: BumpVec::new_in(scratch),
-            givers: BumpVec::new_in(scratch),
+            givers: bump_table(scratch),
             signature: None,
             statement: 0,
             captures: None,
@@ -1433,21 +1431,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 None => Entering::Plain,
             };
         }
-        let holding = &shape.body()[statement as usize];
         let surfaces = |node: &'graph KExpression<'graph>| {
             matches!(of_node(shape, node), Form::Using(_))
                 && (shape.site_of_body(node).and_then(|site| shape.nested(site)))
                     .is_some_and(|body| body.segment() == block.segment())
         };
-        let mut using = surfaces(holding).then_some(holding);
-        crate::scope::each_part(holding, |part| {
-            if let ExpressionPart::Expression(node) = part
-                && surfaces(node)
-            {
-                using = Some(node);
-            }
-        });
-        let Some(using) = using else {
+        let Some(using) = shape
+            .own_nodes(statement as usize)
+            .find(|node| surfaces(node))
+        else {
             return Entering::Plain;
         };
         let [_, operand, _, _] = using.parts else {
@@ -1482,7 +1474,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.unit(level, UnitIndex::ENTRY, |pass| pass.entry(level, entering))?;
         for (index, unit) in shape.units().iter().enumerate() {
             let at = UnitIndex::of_run(index);
-            let nests = self.unit_statements(shape, unit.work);
+            let nests = self.unit_nests(shape, at);
             self.unit(level, at, |pass| pass.steps(level, at, unit.work, nests))?;
             for born in nests.callables {
                 self.body(Some(level), born)?;
@@ -1491,32 +1483,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Ok(())
     }
 
-    /// The statements of `shape` the unit doing `work` runs, and what they nest.
-    fn unit_statements(
-        &self,
-        shape: &BodyShape<'graph>,
-        work: UnitWork,
-    ) -> UnitStatements<'p, 'graph> {
+    /// What the statements of the unit `index` of `shape` nest.
+    fn unit_nests(&self, shape: &BodyShape<'graph>, index: UnitIndex) -> UnitNests<'p, 'graph> {
         let scratch = self.scratch;
-        let mut statements = BumpVec::new_in(scratch);
-        match work {
-            UnitWork::Statement(index) => statements.push(index as usize),
-            UnitWork::Component(index) => {
-                statements.extend(
-                    (shape.components()[index.index()].members.iter())
-                        .filter_map(|member| shape.position_of(*member).statement_index()),
-                );
-                statements.sort_unstable();
-                statements.dedup();
-            }
-        }
         let (mut callables, mut codes, mut blocks) = (
             BumpVec::new_in(scratch),
             BumpVec::new_in(scratch),
             BumpVec::new_in(scratch),
         );
-        for index in statements.iter() {
-            for (_, nested) in shape.nested_in(*index) {
+        for statement in shape.holds(index).statements {
+            for (_, nested) in shape.nested_in(*statement as usize) {
                 match nested.kind() {
                     ShapeKind::Callable => callables.push(*nested),
                     ShapeKind::Code => codes.push(*nested),
@@ -1525,8 +1501,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
             }
         }
-        UnitStatements {
-            statements: statements.leak(),
+        UnitNests {
             callables: callables.leak(),
             codes: codes.leak(),
             blocks: blocks.leak(),
@@ -1837,8 +1812,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         picks.push((site, picked));
                     }
                 }
-                Wrote::Giver(index) => {
-                    let (address, giver, held) = at.givers[index];
+                Wrote::Giver(address) => {
+                    let (giver, held) = at.givers[&address];
                     if ours(held) {
                         givers.push((address, giver));
                     }
@@ -1851,7 +1826,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Keyed::from_sorted(collect(lay, sites.iter().copied()))
         };
         let (settled, minting) = (sites(&mut settled), sites(&mut minting));
-        newest(&mut givers);
         newest(&mut instances);
         newest(&mut named);
         newest(&mut routes);
@@ -1910,7 +1884,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// own tree `tree`, as the unit `tag` fixed it.
     fn hold_view(&mut self, segment: Segment, site: Site, tree: &'o Tree<'o>, tag: RanUnit) {
         let identity = tree.identity();
-        if identity == Identity::Unnamed {
+        if let Identity::Unnamed(_) = identity {
             return;
         }
         let identities = std::slice::from_ref(resident(self.lay, identity));
@@ -1932,7 +1906,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         pending.push(tree);
         while let Some(tree) = pending.pop() {
             let identity = tree.identity();
-            if identity == Identity::Unnamed || held.contains(&identity) {
+            if matches!(identity, Identity::Unnamed(_)) || held.contains(&identity) {
                 continue;
             }
             held.push(identity);
@@ -2194,14 +2168,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Run the unit `index` of the shape at `level`, doing `work`, in its five steps: the paths
     /// its statements spell, its declarations, its type expressions and registrations and the
-    /// callables it births, its value statics, and its binder facts beside them. `nests` is its
-    /// statements and what they nest.
+    /// callables it births, its value statics, and its binder facts beside them. `nests` is what
+    /// its statements nest.
     fn steps(
         &mut self,
         level: ChainLevel,
         index: UnitIndex,
         work: UnitWork,
-        nests: UnitStatements<'p, 'graph>,
+        nests: UnitNests<'p, 'graph>,
     ) -> Result<(), ShapeError<'o>> {
         let shape = self.chain[level].shape;
         let holds = shape.holds(index);
@@ -2262,9 +2236,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
         }
         // A statement no rule typed is at most `Any`.
-        for index in nests.statements {
-            if self.chain[level].statements[*index].is_none() {
-                self.set_statement(level, *index, unknown());
+        for statement in holds.statements.iter().map(|index| *index as usize) {
+            if self.chain[level].statements[statement].is_none() {
+                self.set_statement(level, statement, unknown());
             }
         }
         if !self.unfilled {
@@ -2488,7 +2462,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // The binder birthing `body`: the type it carries is the type where a member is inexact.
         let shape = self.chain[level].shape;
         let binder =
-            (shape.birthing(body.segment())).and_then(|slot| match shape.slot_name(slot) {
+            (self.birthing(level, body.segment())).and_then(|slot| match shape.slot_name(slot) {
                 BinderSymbol::Value(name) => Some((self.unknown_at(level, slot), name)),
                 _ => None,
             });
@@ -3340,52 +3314,31 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // Per member argument, whether it is declared at a type, then whether each pair of
         // candidates wants it at one type; then per quantified function, whether each pair takes
         // it at one instance, as `Selecting::plain` and `Selecting::agree` place them.
-        let agrees = questions.len() as u16;
-        if split.is_some() {
-            for argument in 0..plain.len() + schemes {
-                questions.extend(plain.get(argument).copied());
-                for a in 0..askings.len() {
-                    for b in a + 1..askings.len() {
-                        let (a, b) = (askings[a].wanted[argument], askings[b].wanted[argument]);
-                        questions.push(same(a.ty(), b.ty().into()));
-                    }
-                }
-            }
+        // A pair's ask is built from the two it pairs as it is read (`Selection::ask`).
+        let agrees = questions.len();
+        let (members, schemes) = match split {
+            Some(_) => (plain.len(), schemes),
+            None => (0, 0),
+        };
+        questions.extend(plain[..members].iter().copied());
+        let pairs = askings.len() * askings.len().saturating_sub(1) / 2;
+        let ranks = agrees + members * (1 + pairs) + schemes * pairs;
+        let mut taken = BumpVec::with_capacity_in((members + schemes) * askings.len(), scratch);
+        for argument in 0..members + schemes {
+            taken.extend(askings.iter().map(|asking| asking.wanted[argument].ty()));
         }
-        let ranks = questions.len() as u16;
         let mut shapes = BumpVec::with_capacity_in(ranked.len(), scratch);
         shapes.extend(ranked.iter().map(|shaped| shaped.ty));
         let classes = crate::scope::Table::classes(types, &shapes);
-        for class in 0..classes as u16 {
-            for (a, b) in (0..ranked.len()).flat_map(|a| (0..ranked.len()).map(move |b| (a, b))) {
-                if a != b {
-                    questions.push(Question::Outranks {
-                        a: ranked[a],
-                        b: ranked[b],
-                        class,
-                    });
-                }
-            }
-        }
         // An ask's index is a `u16`: a selection asking more is refused before any is read.
-        if questions.len() > usize::from(u16::MAX) {
+        let asks = ranks + classes * ranked.len() * ranked.len().saturating_sub(1);
+        if asks > usize::from(u16::MAX) {
             return Err(ShapeError::TooManyAsks {
                 key: refusing.key,
-                asks: questions.len(),
+                asks,
                 at: node.source,
             });
         }
-        // A question over closed types alone is answered alike at every binding.
-        let mut varies = false;
-        for question in questions.iter() {
-            question.each_type(&mut |ty| varies |= judge::static_declared(types, ty).is_none());
-        }
-        let rigid = varies.then(|| {
-            collect(
-                scratch,
-                (questions.iter()).map(|question| judge::rigid(self, types, scratch, question)),
-            )
-        });
         let layout = crate::scope::Selecting {
             listed: listed.len() as u16,
             single: matches!(listed, [Candidate::One(_)]),
@@ -3393,19 +3346,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             open: open.len() as u16,
             ranked: ranked.len() as u16,
             classes: classes as u16,
-            ranks,
+            ranks: ranks as u16,
             refusals,
             refused,
             dropped,
-            members: match split {
-                Some(_) => plain.len() as u16,
-                None => 0,
-            },
-            schemes: match split {
-                Some(_) => schemes as u16,
-                None => 0,
-            },
-            agrees,
+            members: members as u16,
+            schemes: schemes as u16,
+            agrees: agrees as u16,
             split,
             left: refusing.left,
             opaque,
@@ -3414,12 +3361,26 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             ambiguous,
             own: (own_from, next.get()),
         };
-        Ok(Built {
-            selection: Selection {
-                asks: collect(scratch, questions.iter().copied()),
-                layout,
-                candidates: collect(scratch, candidates.iter().copied()),
+        let selection = Selection {
+            asks: questions.leak(),
+            taken: taken.leak(),
+            ranked: match ranked.len() > 1 && classes > 0 {
+                true => ranked.leak(),
+                false => &[],
             },
+            layout,
+            candidates: candidates.leak(),
+        };
+        // A question over closed types alone is answered alike at every binding.
+        let mut varies = false;
+        selection.each_type(&mut |ty| varies |= judge::static_declared(types, ty).is_none());
+        let rigid = varies.then(|| {
+            scratch.fill(asks, |at| {
+                judge::rigid(self, types, scratch, &selection.ask(at as u16))
+            })
+        });
+        Ok(Built {
+            selection,
             rigid,
             own: own.leak(),
             laid: Cell::new(None),
@@ -3487,7 +3448,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             layout: SiteLayout::Selection(selection.layout),
             asks: lay.fill(rigid.len(), |at| SiteAsk {
                 posed: Posed {
-                    question: selection.asks[at],
+                    question: selection.ask(at as u16),
                     rigid: rigid[at],
                 },
                 role: AskRole::Placed,
@@ -3694,18 +3655,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 at,
             });
         }
-        // A path variable is read through a path of its class whose root this shape reaches, the
-        // application it is read through located beside it.
+        // A path variable is read through a path of its class, the application it is read through
+        // located beside it.
         for class in classes.iter().copied() {
-            let witness = (self.reachable(level, class))
-                .expect("a path variable a static type names has a root its shape reaches");
-            let entry = self.witnessed(level, witness);
-            located.push(Located::Path {
-                class,
-                at: witness.coordinate,
-                root: self.chain_root_segment(level),
-                entry: entry.name,
-            });
+            located.push(self.located_class(level, class));
         }
         collect(self.lay, located.iter().copied())
     }
@@ -4062,9 +4015,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if !self.unfilled {
             let solution = self.instance(level, solution, typed.upper, statement.source);
             self.fix_born_instance(body, InstanceRead::Solved(solution));
-            let mut nested = shape.nested_shapes().iter();
-            if let Some((site, _)) = nested.find(|(_, nested)| std::ptr::eq(*nested, body)) {
-                self.lay_instance(level, *site, question, solution);
+            if let Some(site) = shape.nesting(body.segment()) {
+                self.lay_instance(level, site, question, solution);
             }
         }
         Ok(Bound::Type(typed))
@@ -4247,21 +4199,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.chain[level].shape.site_of_node(node)
     }
 
-    /// The statement of the shape at `level` holding the part at `site`: the one the walk is
-    /// typing, where it holds the part, else the one a scan of the body finds.
+    /// The first slot of the shape at `level` whose binder births `body`, a body nested in it.
+    pub(super) fn birthing(&self, level: ChainLevel, body: Segment) -> Option<Slot> {
+        let (_, statement) = self.shapes.parent(body)?;
+        (self.chain[level].shape).birthing(statement as usize, body)
+    }
+
+    /// The statement of the shape at `level` holding the part at `site`.
     pub(super) fn statement_holding(&self, level: ChainLevel, site: Site) -> usize {
-        let at = &self.chain[level];
-        let body = at.shape.body();
-        if body
-            .get(at.statement)
-            .is_some_and(|node| part_of(at.shape, node, site).is_some())
-        {
-            return at.statement;
-        }
-        (body
-            .iter()
-            .position(|node| part_of(at.shape, node, site).is_some()))
-        .expect("a part lies in its shape's statements")
+        self.chain[level].shape.sites().statement_of(site)
     }
 
     /// Refuse the read `mention`, at `site` of the shape at `level`, of a binder holding a scheme
@@ -4443,8 +4389,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// walk holds it there.
     pub(super) fn held_type(&self, level: ChainLevel, site: Site) -> Option<Interval> {
         let at = &self.chain[level];
-        (at.givers.iter())
-            .any(|(held, _, _)| *held == Address::Held(site))
+        (at.givers.contains_key(&Address::Held(site)))
             .then(|| at.parts.get(&site).map(|(typed, _)| *typed))
             .flatten()
     }
@@ -5590,11 +5535,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The binder whose whole right-hand side the part `written` of the shape at `level` is.
     fn binding_whole(&self, level: ChainLevel, written: Written) -> Option<Slot> {
-        let shape = self.chain[level].shape;
         match written {
-            Written::Part(site) => (0..shape.slots() as u32)
-                .map(Slot)
-                .find(|slot| (shape.rhs(*slot)).is_some_and(|part| self.site(level, part) == site)),
+            Written::Part(site) => self.chain[level].shape.binding_whole(site),
             Written::Node(_) => None,
         }
     }
@@ -5921,8 +5863,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Whether a `LET` of the shape at `level` binds the ascription `node` whole.
     fn binds_whole(&self, level: ChainLevel, node: &'graph KExpression<'graph>) -> bool {
         let shape = self.chain[level].shape;
-        (0..shape.slots() as u32).map(Slot).any(|slot| {
-            (shape.rhs(slot)).is_some_and(|part| match of_part(shape, part) {
+        let statement = shape.sites().statement_of(shape.site_of_node(node));
+        shape.statement_slots(statement).iter().any(|slot| {
+            (shape.rhs(*slot)).is_some_and(|part| match of_part(shape, part) {
                 Form::Ascribe(bound, _) => std::ptr::eq(bound, node),
                 _ => false,
             })
@@ -6697,7 +6640,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<Parametric> {
-        let typed = self.type_cell(self.chain[level].shape, self.site(level, part));
+        self.declared_in(self.chain[level].shape, part)
+    }
+
+    /// The type the type expression `part` of `shape` names, as the walk typed it, whether or not
+    /// `shape` is on the chain. `None` where the walk has not typed it.
+    pub(super) fn declared_in(
+        &self,
+        shape: &BodyShape<'graph>,
+        part: &ExpressionPart<'graph>,
+    ) -> Option<Parametric> {
+        let typed = self.type_cell(shape, shape.site(part));
         match self.resolved_type(typed) {
             Static::Closed(handle) => Some(handle.into()),
             Static::Rigid { value: handle, .. } => Some(handle),
@@ -8622,8 +8575,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             BumpVec::with_capacity_in(arms.len(), scratch),
             BumpVec::with_capacity_in(arms.len(), scratch),
         );
+        let runs = built.runs(types, scratch);
         for ((candidate, _), arm) in built.selection.asked().zip(arms) {
-            let (lower, upper) = match built.runs(types, scratch, candidate) {
+            let (lower, upper) = match runs.of(candidate) {
                 Some(Run::Never) => (never, never),
                 Some(Run::May) => (never, arm.upper),
                 Some(Run::Selected) => (arm.lower, arm.upper),
@@ -8633,7 +8587,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         candidate,
                     };
                     let decided = |arms: &[Parametric], undecided| {
-                        judge::decided(self, types, scratch, (question, arms), undecided)
+                        judge::left_open(self, (question, arms), undecided)
                     };
                     (
                         decided(&[never, never, arm.lower], never),
@@ -8767,7 +8721,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Some((Some(keep), _)) => Some(keep.fits),
                 _ => None,
             };
-            let mut asks = AskedBy(|index: u16| match selection.asks[usize::from(index)] {
+            let mut asks = AskedBy(|index: u16| match selection.ask(index) {
                 Question::Fits { a, b } if Some(index) == fits => {
                     judge::fit_decided(self, types, scratch, a.ty, b).map(Answer::Bool)
                 }
@@ -9045,27 +8999,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// an unfolded call, reaches it too: the tree does not say the member read was the builtin's.
     fn reaches_minted(&mut self, level: ChainLevel, tree: &Tree<'o>) -> bool {
         let frame = self.frame_level(level);
-        let mut stack = BumpVec::new_in(self.scratch);
-        stack.push(*tree);
-        while let Some(tree) = stack.pop() {
-            match tree {
-                Tree::Digest(..) => {}
+        tree.reach(|tree| {
+            let reaches = match *tree {
+                Tree::Digest(..) => false,
                 // A type over names may name what the frame minted, by a path through it; over
                 // run-bound names the frame received alone, it names nothing minted.
-                Tree::TypeValue { named, .. } => {
-                    if !self.names_received(level, frame, named) {
-                        return true;
-                    }
-                }
-                Tree::Retyped { source, .. } => stack.push(*source),
+                Tree::TypeValue { named, .. } => !self.names_received(level, frame, named),
                 // A record value reaches what its fields do. A variant's head, or an arm's guard,
                 // may be a type the frame minted.
-                Tree::Building {
-                    built: crate::scope::Built::Record(fields),
+                Tree::Retyped { .. }
+                | Tree::Building {
+                    built: crate::scope::Built::Record(_),
                     ..
-                } => stack.extend(fields.iter().map(|(_, part)| part.tree)),
-                Tree::Building { .. } | Tree::Arm { .. } => return true,
-                Tree::Body { body, captures, .. } => {
+                } => return crate::scope::Reach::Enter,
+                Tree::Body { body, .. } => {
                     let shape = self.shape_at(body);
                     let mints = self.module_mints.get(&ShapeAddress::of(shape)).copied();
                     // A read of the program's top level is no capture the tree holds; it is the
@@ -9073,15 +9020,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     let reads_top = frame == ChainLevel::ROOT
                         && (0..self.capture_count(shape))
                             .any(|at| shape.top_capture(CaptureSlot(at as u32)).is_some());
-                    if mints != Some(false) || reads_top {
-                        return true;
+                    if mints == Some(false) && !reads_top {
+                        return crate::scope::Reach::Enter;
                     }
-                    stack.extend(captures.iter().map(|(_, at)| *at));
-                }
-                Tree::View { .. }
-                | Tree::Knot { .. }
-                | Tree::Leaf(Leaf::Unnamed(_) | Leaf::Call { .. }) => {
-                    return true;
+                    true
                 }
                 Tree::Leaf(Leaf::Bound {
                     binder,
@@ -9089,9 +9031,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     within,
                     ..
                 }) => {
-                    if !chain.is_empty() || matches!(within, Some(Within::Call(_))) {
-                        return true;
-                    }
                     let at = level
                         .down_to_root()
                         .find(|at| self.chain[*at].shape.segment() == binder.body);
@@ -9100,13 +9039,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         BinderAt::Slot(slot) => self.received_binder(at, slot, frame),
                         BinderAt::Held(_) => at < frame,
                     });
-                    if !received {
-                        return true;
-                    }
+                    !chain.is_empty() || matches!(within, Some(Within::Call(_))) || !received
                 }
+                Tree::Building { .. }
+                | Tree::Arm { .. }
+                | Tree::View { .. }
+                | Tree::Knot { .. }
+                | Tree::Leaf(Leaf::Unnamed(_) | Leaf::Call { .. }) => true,
+            };
+            match reaches {
+                true => crate::scope::Reach::Stop,
+                false => crate::scope::Reach::Skip,
             }
-        }
-        false
+        })
     }
 
     /// Whether `named`, a type value written over names read in the shape at `level`, holds only
@@ -9714,7 +9659,7 @@ fn open_ask(typed: Interval, second: bool) -> (DeclaredType<Parametric>, Declare
 
 /// Add to one of the load's counts.
 #[cfg(test)]
-fn count(bump: impl FnOnce(&mut LoadCounts)) {
+pub(super) fn count(bump: impl FnOnce(&mut LoadCounts)) {
     COUNTS.with(|counts| {
         let mut now = counts.get();
         bump(&mut now);

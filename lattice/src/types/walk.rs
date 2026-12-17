@@ -27,6 +27,13 @@
 //!   the context. Occurrence censuses and reference folds are this.
 //!
 //! Both drivers walk nodes by reference: a walk is handed nodes and never looks a handle up.
+//!
+//! Types are hash-consed DAGs, so a walk pays per distinct node, not per path, in one of two ways.
+//! A walk that seeks what a node's stored flags rule out (a variable, a carrier, a sibling) answers
+//! such a node at once: `Some(node)` in a rebuild, `Visit::Skip` in a visit. Beyond that, a
+//! rebuild keeps what it rebuilt each `(node, context)` to, so a **rebuild rule must be a function
+//! of the node and its context**; [`unary::visit_once`] does the same for an idempotent visit, and
+//! a rule that reads every occurrence is a plain [`unary::visit`].
 //! - A **binary walk** implements [`binary::Lockstep`]. The order, the meet and the unifier's
 //!   collector are its three instances.
 //!
@@ -38,7 +45,7 @@ pub mod unary;
 
 /// Which way a position is being filled. A callable's parameter position flips it: the value there
 /// must be *more general* than the position promises, its return *more specific*.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Variance {
     Co,
     Contra,

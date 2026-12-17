@@ -319,8 +319,8 @@ pub const fn is_value_name(text: &str) -> bool {
 }
 
 /// True iff `text` is a **type spelling**: a parenthesized rendering, holding a space, that names
-/// a type no token names — `(ELEMENT OF Elt)`, which [`TypeSymbol::spelled`] mints. No token holds
-/// a space, so a spelling is disjoint from every token class and no parse reads one.
+/// a type no token names — `(ELEMENT OF Elt)`, as a derived name renders. No token holds a space,
+/// so a spelling is disjoint from every token class and no parse reads one.
 pub const fn is_type_spelling(text: &str) -> bool {
     let bytes = text.as_bytes();
     let n = bytes.len();
@@ -460,18 +460,6 @@ classified_symbol!(
     is_keyword_token,
     "a keyword-class token"
 );
-
-impl TypeSymbol {
-    /// The **spelling door**: a type symbol over a type spelling ([`is_type_spelling`]), recorded for
-    /// rendering — the name of a lexical variable standing for a type no token names, spelled as
-    /// that type renders. `None` where `text` is no spelling. A parse never mints one: a token is
-    /// classified, and a spelling is no token.
-    pub fn spelled(text: &str, symbols: &SymbolInterner) -> Option<Self> {
-        let spelled = is_type_spelling(text).then(|| TypeSymbol(Symbol::of(text)))?;
-        symbols.record_text(spelled.symbol(), text);
-        Some(spelled)
-    }
-}
 
 /// What a head reads off one of its parameters ([`TypeSymbol::head_read`]): a type member,
 /// `elem.Carrier`, or the parameter's type, `TYPE OF elem`.

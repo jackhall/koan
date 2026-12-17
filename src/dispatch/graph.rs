@@ -54,11 +54,11 @@ use crate::build::lay::{
     AskId, ClosedKey, GraphAnswers, GraphFacts, GraphKept, GraphTerm, Instances, NameKind,
     NameVariable, TermId, TreeReading,
 };
-use crate::memory::{BumpAllocator, BumpVec, resident};
+use crate::memory::{BumpAllocator, BumpVec, DigestTable, resident};
 use crate::scope::{
-    Answer, Bare, Binds, CloseLaying, Closed, Closer, DerivedName, DerivedTerm, LoadFacts,
-    NameAddress, Payload, Question, Resolved, Segment, ShapeError, SiteAnswer, Spellings, Unknown,
-    answer, free_variables, rebound, rigid_answer, spelled_point,
+    Answer, Bare, Binds, CloseLaying, Closed, Closer, Decision, DerivedName, DerivedTerm,
+    LoadFacts, NameAddress, Payload, Question, Resolved, Segment, ShapeError, SiteAnswer,
+    Spellings, Unknown, answer, free_variables, rebound, rigid_answer, spelled_point,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -121,7 +121,7 @@ impl Hash for Content<'_> {
 
 /// One name a question or a term is over: the variable it is in their types, `None` for a module
 /// binder's content name, its address and declared bound, and its content, `None` where open.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Named<'c> {
     pub variable: Option<NameVariable>,
     pub address: NameAddress,
@@ -166,12 +166,115 @@ impl Naming<'_> {
 }
 
 /// A binding written in by name variable: each beside the type written for it, beside every name
-/// the binding gives content, which module substitution reads.
+/// the binding gives content, which module substitution reads. What it makes each path class and
+/// each derived name it meets is kept in `kept`, so a closing under it works each out once, however
+/// often a type shares it or a substitution re-enters it; a domain's asks under one binding share
+/// one ([`Bindings`]).
 struct Writes<'w, 'n, 'g> {
     written: &'w [(NameVariable, Parametric)],
     named: &'w [Named<'g>],
     modules: Option<Modules<'w, 'g>>,
     naming: Naming<'n>,
+    kept: &'w Kept<'w>,
+}
+
+/// What one binding makes each path class and each derived name, and how it decides each use's
+/// selection and each `MATCH`'s arms, laid in a scratch as it is worked out: what a [`Writes`]
+/// reads before working one out.
+struct Kept<'k> {
+    scratch: BumpAllocator<'k>,
+    classes: DigestTable<'k, (PathClass, Option<Resolved>)>,
+    derived: DigestTable<'k, (DerivedId, Option<Parametric>)>,
+    decisions: DigestTable<'k, (ContentDigest, Decision)>,
+}
+
+impl<'k> Kept<'k> {
+    fn new(scratch: BumpAllocator<'k>) -> Self {
+        Kept {
+            scratch,
+            classes: DigestTable::new(scratch),
+            derived: DigestTable::new(scratch),
+            decisions: DigestTable::new(scratch),
+        }
+    }
+}
+
+/// The value `table` keeps for `key`, homed at `word`.
+fn kept_at<K: Copy + Eq, V: Copy>(table: &DigestTable<'_, (K, V)>, word: u64, key: K) -> Option<V> {
+    table
+        .find(word, |(held, _)| *held == key)
+        .map(|(_, value)| *value)
+}
+
+/// Keeps `value` for `key` in `table`, homed at `word`, unless a re-entry kept one first.
+fn keep_at<'k, K: Copy + Eq, V: Copy>(
+    (table, scratch): (&DigestTable<'k, (K, V)>, BumpAllocator<'k>),
+    word: u64,
+    key: K,
+    value: V,
+) {
+    if kept_at(table, word, key).is_none() {
+        table.insert_at(scratch, word, resident(scratch, (key, value)));
+    }
+}
+
+/// The bindings one domain's asks are asked under, each beside what it keeps: two asks
+/// whose names hold the same contents, read in the same body, share their answers. What an ask
+/// writes for its names is a function of the names, in one domain, so it is no part of the key.
+/// Laid in the domain's scratch, they die with it.
+pub struct Bindings<'d> {
+    scratch: BumpAllocator<'d>,
+    held: DigestTable<'d, (BindingKey<'d>, Kept<'d>)>,
+}
+
+/// An ask's binding: the body it is read in, since a class reads it, and its names.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct BindingKey<'k> {
+    segment: Segment,
+    named: &'k [Named<'k>],
+}
+
+impl<'d> Bindings<'d> {
+    pub fn new(scratch: BumpAllocator<'d>) -> Self {
+        Bindings {
+            scratch,
+            held: DigestTable::new(scratch),
+        }
+    }
+
+    /// What the binding `named` holds, read in the body `segment`, keeps: found, or laid empty.
+    fn under(&self, segment: Segment, named: &'d [Named<'d>]) -> &'d Kept<'d> {
+        use std::hash::BuildHasher;
+        let key = BindingKey { segment, named };
+        let word =
+            std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(key);
+        if let Some((_, kept)) = self.held.find(word, |(held, _)| *held == key) {
+            return kept;
+        }
+        #[cfg(test)]
+        BINDINGS_LAID.with(|count| count.set(count.get() + 1));
+        let entry = resident(self.scratch, (key, Kept::new(self.scratch)));
+        self.held.insert_at(self.scratch, word, entry);
+        &entry.1
+    }
+}
+
+impl<'w, 'n, 'g> Writes<'w, 'n, 'g> {
+    /// The binding `written` and `named` hold, keeping its answers in `kept`.
+    fn new(
+        (written, named): (&'w [(NameVariable, Parametric)], &'w [Named<'g>]),
+        modules: Option<Modules<'w, 'g>>,
+        naming: Naming<'n>,
+        kept: &'w Kept<'w>,
+    ) -> Self {
+        Writes {
+            written,
+            named,
+            modules,
+            naming,
+            kept,
+        }
+    }
 }
 
 impl Writes<'_, '_, '_> {
@@ -210,6 +313,12 @@ impl Binds for Writes<'_, '_, '_> {
         class: PathClass,
     ) -> Option<Resolved> {
         let modules = self.modules?;
+        let kept = self.kept;
+        if let Some(resolved) = kept_at(&kept.classes, class.0[0], class) {
+            return resolved;
+        }
+        #[cfg(test)]
+        CLASSES_FRESH.with(|count| count.set(count.get() + 1));
         let facts = Substituting {
             writes: self,
             modules,
@@ -224,7 +333,38 @@ impl Binds for Writes<'_, '_, '_> {
             shapes: modules.load.shapes(),
             facts: &facts,
         };
-        classes.class_bound(modules.segment, class)
+        let resolved = classes.class_bound(modules.segment, class);
+        keep_at((&kept.classes, kept.scratch), class.0[0], class, resolved);
+        resolved
+    }
+
+    fn bound_kept(&self, id: DerivedId) -> Option<Option<Parametric>> {
+        kept_at(&self.kept.derived, id.0[0], id)
+    }
+
+    fn keep_bound(&self, id: DerivedId, bound: Option<Parametric>) {
+        #[cfg(test)]
+        DERIVED_FRESH.with(|count| count.set(count.get() + 1));
+        let kept = self.kept;
+        keep_at((&kept.derived, kept.scratch), id.0[0], id, bound);
+    }
+
+    fn rigid(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        question: &Question<'_>,
+    ) -> Option<Answer> {
+        let Some(key) = Decision::key(question) else {
+            return rigid_answer(types, scratch, &|_| None, question);
+        };
+        let (kept, word) = (self.kept, key.bits() as u64);
+        let decision = kept_at(&kept.decisions, word, key).or_else(|| {
+            let decision = Decision::of(types, scratch, question)?;
+            keep_at((&kept.decisions, kept.scratch), word, key, decision);
+            Some(decision)
+        })?;
+        decision.answer(question)
     }
 
     fn carried(&self, binder: Unknown) -> Option<KType> {
@@ -303,6 +443,20 @@ pub fn ask<'g>(
     question: &Question<'_>,
     names: &[Named<'g>],
 ) -> Option<Answer> {
+    let kept = &Kept::new(scratch);
+    asked_under(types, naming, modules, question, (names, kept))
+}
+
+/// [`ask`], keeping what the binding makes each class and derived name in `kept`, which a domain
+/// shares among its asks under one binding ([`Bindings`]).
+fn asked_under<'w, 'g>(
+    types: &Chain<'_, '_, '_, '_>,
+    naming: Naming<'_>,
+    modules: Option<Modules<'w, 'g>>,
+    question: &Question<'_>,
+    (names, kept): (&'w [Named<'g>], &'w Kept<'w>),
+) -> Option<Answer> {
+    let scratch = kept.scratch;
     let mut written = BumpVec::with_capacity_in(names.len(), scratch);
     for (position, named) in names.iter().enumerate() {
         let (Some(variable), Some(content)) = (named.variable, named.content) else {
@@ -312,12 +466,7 @@ pub fn ask<'g>(
             written.push((variable, freshened(types, scratch, naming, ty, position)));
         }
     }
-    let writes = Writes {
-        written: &written,
-        named: names,
-        modules,
-        naming,
-    };
+    let writes = Writes::new((written.leak(), names), modules, naming, kept);
     // A path's type member is declared where module substitution resolves it, and missing where
     // the module the binding gives declares none.
     if let Question::Declared { path, .. } = question
@@ -345,13 +494,14 @@ pub fn ask<'g>(
         };
     }
     let (asked, _) = question.substituted(types, scratch, &writes);
+    if let Question::Runs { .. } | Question::Arms { .. } = asked {
+        return writes.rigid(types, scratch, &asked);
+    }
     let terms = |id| (naming.names)(id).map(|name| name.term);
     rigid_answer(types, scratch, &terms, &asked).or_else(|| match asked {
-        // A verdict, a candidate's run and an arm's run hold an answer, *maybe* or *may*, that
-        // stands for every binding of the names left open.
-        Question::Verdict { .. } | Question::Runs { .. } | Question::Arms { .. } => {
-            answer(types, scratch, &asked)
-        }
+        // A verdict holds an answer, *maybe*, that stands for every binding of the names left
+        // open.
+        Question::Verdict { .. } => answer(types, scratch, &asked),
         _ => None,
     })
 }
@@ -386,12 +536,8 @@ pub fn apply<'g>(
             written.push((variable, ty));
         }
     }
-    let writes = Writes {
-        written: &written,
-        named: names,
-        modules: None,
-        naming,
-    };
+    let kept = &Kept::new(scratch);
+    let writes = Writes::new((&written, names), None, naming, kept);
     let applied = match rebound(types, scratch, term, &writes) {
         crate::scope::Closed::Same => term,
         crate::scope::Closed::Type(closed) => closed.into(),
@@ -502,8 +648,9 @@ impl<'x> Minted<'x> {
     }
 }
 
-/// Koan's **domain** over one base's graph, for one `instance` call: the names its fold laid,
-/// asked and applied through the load's chain and the names `naming` finds and mints.
+/// Koan's **domain** over one base's graph, for one `instance` call or the load's: the names its
+/// fold laid, asked and applied through the load's chain and the names `naming` finds and mints.
+/// Its asks work out each derived name and path class once per binding they are asked under.
 pub struct GraphDomain<'d, 'g, 'tier, 'pair, 'reg, 'door> {
     pub facts: &'d GraphFacts<'g>,
     pub load: &'d LoadFacts<'g>,
@@ -513,6 +660,8 @@ pub struct GraphDomain<'d, 'g, 'tier, 'pair, 'reg, 'door> {
     /// Where the load notes each name an ask reads, beside the body it is asked in: what words a
     /// refusal under the binding of the instance answering it. `None` at a frame's instance.
     pub noted: Option<&'d Noted<'d>>,
+    /// What each binding its asks are asked under keeps.
+    pub kept: &'d Bindings<'d>,
 }
 
 /// The names the asks of the question being answered read, each beside the body it is asked in,
@@ -568,17 +717,7 @@ impl<'d, 'g> GraphDomain<'d, 'g, '_, '_, '_, '_> {
     /// mints as it reads them. The program's load carries no terms, and every type it names rests
     /// in the frozen load.
     fn minting(&self, named: impl FnOnce(&mut dyn FnMut(DeclaredType<Parametric>))) {
-        let terms = self.load.base_layer().terms();
-        if terms.is_empty() {
-            return;
-        }
-        named(&mut |ty| {
-            if !self.types.resolves(ty)
-                && let Some((_, term)) = terms.get(ty.digest())
-            {
-                self.types.mint(term);
-            }
-        });
+        self.load.minting(self.types, named);
     }
 
     /// The name `name` of the graph, the variable `variable` in what reads it, bound to `content`.
@@ -641,13 +780,14 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
             load: self.load,
             segment: asked.segment,
         };
-        ask(
+        let names = names.leak();
+        let kept = self.kept.under(asked.segment, names);
+        asked_under(
             self.types,
-            self.scratch,
             self.naming,
             Some(modules),
             &asked.question,
-            &names,
+            (names, kept),
         )
     }
 
@@ -807,12 +947,8 @@ fn passed<'g>(
     declared: Option<KType>,
     named: &[Named<'g>],
 ) -> Passed<'g> {
-    let writes = Writes {
-        written: &[],
-        named,
-        modules: Some(modules),
-        naming,
-    };
+    let kept = &Kept::new(scratch);
+    let writes = Writes::new((&[], named), Some(modules), naming, kept);
     let (held, module) = match modules.passed(types, scratch, &writes, *tree, site) {
         Some(operand) => (operand.held, operand.digest.zip(operand.bare)),
         None => {
@@ -1056,16 +1192,13 @@ fn worded<'x>(
     written.extend(
         (named.iter()).filter_map(|named| Some((named.variable?, content_type(named.content?)?))),
     );
-    let writes = Writes {
-        written: &written,
-        named: &named,
-        modules: Some(Modules {
-            facts,
-            load,
-            segment,
-        }),
-        naming,
+    let modules = Modules {
+        facts,
+        load,
+        segment,
     };
+    let kept = &Kept::new(scratch);
+    let writes = Writes::new((&written, &named), Some(modules), naming, kept);
     refusal.closed_laying(&mut Wording {
         types,
         scratch,
@@ -1080,19 +1213,7 @@ fn minted_in<'a>(
     load: &LoadFacts<'_>,
     name: DerivedName<'a>,
 ) -> DerivedName<'a> {
-    let terms = load.base_layer().terms();
-    if terms.is_empty() {
-        return name;
-    }
-    let mut mint = |ty: DeclaredType<Parametric>| {
-        if !types.resolves(ty)
-            && let Some((_, term)) = terms.get(ty.digest())
-        {
-            types.mint(term);
-        }
-    };
-    mint(name.ty.into());
-    name.term.each_type(&mut mint);
+    load.minting(types, |each| name.each_type(each));
     name
 }
 
@@ -1122,6 +1243,7 @@ pub(super) fn instance<'graph>(
         spellings: instances.spellings,
         laid: &keep,
     };
+    let kept = &Bindings::new(scratch);
     let domain = GraphDomain {
         facts,
         load,
@@ -1129,6 +1251,7 @@ pub(super) fn instance<'graph>(
         scratch,
         naming,
         noted: None,
+        kept,
     };
     let mut binding = Binding::new();
     for (name, held) in bound.iter().copied() {
@@ -1231,16 +1354,18 @@ fn with_writes<'graph: 'g, 'g, R>(
             }
         }
     }
-    with(&Writes {
-        written: &written,
-        named: &named,
-        modules: Some(Modules {
-            facts: instances.binding.facts,
-            load,
-            segment,
-        }),
+    let modules = Modules {
+        facts: instances.binding.facts,
+        load,
+        segment,
+    };
+    let kept = &Kept::new(scratch);
+    with(&Writes::new(
+        (&written, &named),
+        Some(modules),
         naming,
-    })
+        kept,
+    ))
 }
 
 /// `ty`, a type a base record names, read in the body `segment`, with `binding` written in
@@ -1339,6 +1464,12 @@ thread_local! {
     /// How many types a frame's binding closed afresh, finding none kept: what a test reads to see
     /// a binding close a type once. Tests reset it.
     pub(crate) static CLOSED_FRESH: Cell<usize> = const { Cell::new(0) };
+    /// How many path classes a binding resolved afresh, finding none it kept ([`Writes`]).
+    pub(crate) static CLASSES_FRESH: Cell<usize> = const { Cell::new(0) };
+    /// How many derived names a binding worked out afresh, finding none it kept ([`Writes`]).
+    pub(crate) static DERIVED_FRESH: Cell<usize> = const { Cell::new(0) };
+    /// How many bindings a domain's asks were asked under ([`Bindings`]).
+    pub(crate) static BINDINGS_LAID: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Makes the root's instance of `bound`'x graph, binding nothing, and with it every instance it
@@ -1367,6 +1498,7 @@ where
         laid: &keep,
     };
     let noted = &Noted::new(scratch);
+    let kept = &Bindings::new(scratch);
     let domain = GraphDomain {
         facts,
         load,
@@ -1374,6 +1506,7 @@ where
         scratch,
         naming,
         noted: Some(noted),
+        kept,
     };
     let mut answers = Refusing {
         answers: GraphAnswers { facts },

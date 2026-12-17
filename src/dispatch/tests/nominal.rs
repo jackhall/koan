@@ -140,6 +140,33 @@ fn a_closed_building_node_s_identity_is_the_digest_its_value_computes() {
     );
 }
 
+/// A field a record value stores that the type it is held at hides is gone, at any depth: a later
+/// type naming it again reads `null`, at the load as at the run, whatever the hidden cell holds.
+#[test]
+fn a_field_a_record_hides_digests_as_null_where_a_later_type_names_it() {
+    for hidden in ["ints", "null"] {
+        super::trees::closed_member_identities_are_run_digests(
+            &format!(
+                "{COUNTER}MODULE held = (\n  \
+                 (LET r = {{a = ints, b = {hidden}, c = ints}})\n  \
+                 (LET s :{{a :Counter, c :Counter}} = r)\n  \
+                 (LET t :(:{{a :Counter, b :(Counter | Null)}} | \
+                 :{{a :Counter, c :Counter}}) = s)\n  \
+                 (LET nest = {{p = r, d = ints}})\n  \
+                 (LET x :{{p :{{a :Counter}}, d :Counter}} = nest)\n  \
+                 (LET y :(:{{p :{{a :Counter, b :(Counter | Null)}}}} | \
+                 :{{p :{{a :Counter}}, d :Counter}}) = x)\n  \
+                 (LET hides = {{part = s}})\n  \
+                 (LET shows = {{part = t}})\n  \
+                 (LET deep = {{part = y}})\n)\n\
+                 LET hides1 = held.hides\nLET shows1 = held.shows\nLET deep1 = held.deep\n\
+                 LET z1 = held.y\nPRINT z1.p\n"
+            ),
+            &[("hides", "hides1"), ("shows", "shows1"), ("deep", "deep1")],
+        );
+    }
+}
+
 /// A module whose body captures a building node through a local is closed at the call, and its
 /// identity is the digest its value computes.
 #[test]

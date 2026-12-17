@@ -17,7 +17,7 @@ use crate::memory::{Bump, BumpVec, Writer, collect, resident};
 use crate::parse::{KExpression, KeyElement, MAX_SYNTAX_DEPTH, copied as copied_node};
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, KeySymbol, Symbol, SymbolInterner};
-use crate::type_lattice::{DeclaredType, KType, Parametric, display_name};
+use crate::type_lattice::{DeclaredType, KType, Labels, Parametric, Segment, in_message, labelled};
 use crate::values::{
     Chain, ConstructionRefused, KeptCell, Key, KeyRejected, Knotted, SealRefused, Value,
 };
@@ -387,34 +387,42 @@ fn read_over<X: Knotted>(value: Value<'_, X>) -> KType {
         .map_or_else(|| value.concrete_ktype(), |owner| owner.handle())
 }
 
+/// The message its boundary writes: its holes filled and its labels defined after it
+/// ([`labelled`]).
 impl<X: Knotted> fmt::Display for FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&labelled(self.raw(), self.types, self.symbols))
+    }
+}
+
+impl<X: Knotted> FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>> {
+    /// The message with each type it names as a hole, for a message that holds it.
+    pub fn raw(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| self.holed(f))
+    }
+
+    fn holed(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (symbols, types) = (self.symbols, self.types);
-        let ktype = |handle: KType| display_name(handle, types, symbols);
-        let name = |handle: DeclaredType<KType>| display_name(handle, types, symbols);
+        let ktype = |handle: KType| in_message(handle);
+        let name = |handle: DeclaredType<KType>| in_message(handle);
         let carried = |value: Value<'_, X>| ktype(value.concrete_ktype());
         let shown = |value: Value<'_, X>| name(value.ktype());
         match *self.fault {
             Fault::NoOverload { key, types: at, .. } => {
-                selection_refused(f, key, at, None, symbols, types)
+                selection_refused(f, key, at, None, symbols)
             }
             Fault::AmbiguousOverloads {
                 key,
                 types: at,
                 count,
                 ..
-            } => selection_refused(f, key, at, Some(count), symbols, types),
+            } => selection_refused(f, key, at, Some(count), symbols),
             Fault::NoArm { scrutinee, union } => {
-                arm_refused(f, scrutinee.concrete_ktype(), union, None, symbols, types)
+                arm_refused(f, scrutinee.concrete_ktype(), union, None)
             }
-            Fault::AmbiguousArms { scrutinee, count } => arm_refused(
-                f,
-                scrutinee.concrete_ktype(),
-                None,
-                Some(count),
-                symbols,
-                types,
-            ),
+            Fault::AmbiguousArms { scrutinee, count } => {
+                arm_refused(f, scrutinee.concrete_ktype(), None, Some(count))
+            }
             Fault::NoField { of, field } => {
                 let field = symbols.display(field);
                 write!(f, "{} has no field {field}", ktype(read_over(of)))
@@ -433,14 +441,11 @@ impl<X: Knotted> fmt::Display for FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>>
             }
             Fault::NotAModule { value } => {
                 let refused = ViewRefused::NotAModule(value.concrete_ktype().into());
-                view_refused(f, refused, symbols, types)
+                view_refused(f, refused)
             }
-            Fault::NotASignature { ascribed } => view_refused(
-                f,
-                ViewRefused::NotASignature(ascribed.into()),
-                symbols,
-                types,
-            ),
+            Fault::NotASignature { ascribed } => {
+                view_refused(f, ViewRefused::NotASignature(ascribed.into()))
+            }
             Fault::ViewReveals { member, .. } => write!(
                 f,
                 "this view shows `{}` where its source hides it: a view of a view must hide again \
@@ -451,7 +456,7 @@ impl<X: Knotted> fmt::Display for FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>>
                 f,
                 "member {} cannot take its view's type: {}",
                 symbols.display(name),
-                refused.display(types, symbols)
+                refused.display()
             ),
             Fault::QuantifiedMember { name } => write!(
                 f,
@@ -489,7 +494,7 @@ impl<X: Knotted> fmt::Display for FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>>
             Fault::Unfilled(refused) => write!(f, "{}", refused.display(symbols)),
             Fault::NotAKey { key } => {
                 let rejected = Key::admits(&key).expect_err("a key no dict takes");
-                key_rejected(f, rejected, symbols, types)
+                key_rejected(f, rejected)
             }
             Fault::NotAList { value } => {
                 write!(f, "`..` spreads a list, and {} is none", carried(value))
@@ -526,7 +531,7 @@ impl<X: Knotted> fmt::Display for FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>>
                     shown(arguments)
                 )?;
                 match refused {
-                    Some(refused) => write!(f, ": {}", refused.display(types, symbols)),
+                    Some(refused) => write!(f, ": {}", refused.display()),
                     None => Ok(()),
                 }
             }
@@ -570,15 +575,15 @@ impl<X: Knotted> fmt::Display for FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>>
             Fault::CrossedOut(refused) => write!(
                 f,
                 "a value returned through a view cannot take its type: {}",
-                refused.display(types, symbols)
+                refused.display()
             ),
             Fault::Unrunnable(refused) => write!(f, "{}", refused.display(symbols)),
-            Fault::Untied(error) => write!(f, "{}", error.display(symbols, types)),
+            Fault::Untied(error) => write!(f, "{}", error.display(symbols, types).raw()),
             Fault::Unconstructible(refused) => {
-                write!(f, "{}", refused_construction(&refused, symbols, types))
+                write!(f, "{}", refused_construction(&refused))
             }
-            Fault::Unelaborated(error) => write!(f, "{}", error.display(symbols, types)),
-            Fault::Refused { error } => write!(f, "{}", error.display(symbols, types)),
+            Fault::Unelaborated(error) => write!(f, "{}", error.display(symbols, types).raw()),
+            Fault::Refused { error } => write!(f, "{}", error.display(symbols, types).raw()),
         }
     }
 }
@@ -780,25 +785,26 @@ impl<'cell> Line<'cell> {
     }
 }
 
-/// An uncaught fault's diagnostic, gathered in a scratch bump as its links are walked outermost
-/// first, region by region: its message, worded from the fault, and its trace lines, each callee
-/// named through the chain of the region its line lies in. Its display prints `error: ` and the
-/// message, then the lines innermost first, adjacent lines at one callee and call merged and their
-/// counts summed.
+/// An uncaught fault's diagnostic, gathered as its links are walked outermost first, region by
+/// region: its message, worded from the fault, and its trace lines, each callee named through the
+/// chain of the region its line lies in. Every type they name is laid in one [`Labels`] as it is
+/// read, while its chain lives, so the message and the lines share one legend. Its display prints
+/// `error: ` and the message, then the lines innermost first, adjacent lines at one callee and call
+/// merged and their counts summed, then the legend.
 pub struct Trace<'x> {
     scratch: &'x Bump,
     /// Every line, outermost first: each frame's folded table, least recently reached first.
     lines: BumpVec<'x, Traced>,
-    /// The message, then each line's callee as named, each a run of `text`.
-    text: BumpVec<'x, u8>,
-    message: Option<(usize, usize)>,
+    /// The parts the message and the lines name.
+    labels: Labels,
+    message: Option<Segment>,
 }
 
 /// One gathered trace line: where it was reached and how many frames, and its callee as named.
 #[derive(Clone, Copy)]
 struct Traced {
     hop: Hop,
-    named: (usize, usize),
+    named: Segment,
 }
 
 impl<'x> Trace<'x> {
@@ -807,7 +813,7 @@ impl<'x> Trace<'x> {
         Trace {
             scratch,
             lines: BumpVec::new_in(scratch),
-            text: BumpVec::new_in(scratch),
+            labels: Labels::new(),
             message: None,
         }
     }
@@ -823,9 +829,8 @@ impl<'x> Trace<'x> {
         match inner.walked(|line| self.line(line, symbols, types)) {
             Bottom::Below(kept) => Some(kept),
             Bottom::Fault(fault) => {
-                let start = self.text.len();
-                self.write(format_args!("{}", fault.display(symbols, types)));
-                self.message = Some((start, self.text.len()));
+                let message = self.text(format_args!("{}", fault.display(symbols, types).raw()));
+                self.message = Some(self.labels.read(message, types, symbols));
                 None
             }
         }
@@ -838,33 +843,25 @@ impl<'x> Trace<'x> {
 
     fn line(&mut self, line: &Line<'_>, symbols: &SymbolInterner, types: &Chain<'_, '_, '_, '_>) {
         for hop in line.hops() {
-            let start = self.text.len();
-            match hop.callee {
-                Some(callee) => {
-                    self.write(format_args!("{}", display_name(callee, types, symbols)))
-                }
-                None => self.write(format_args!("`EVAL`")),
-            }
-            self.lines.push(Traced {
-                hop,
-                named: (start, self.text.len()),
-            });
+            let named = match hop.callee {
+                Some(callee) => self.text(format_args!("{}", in_message(callee))),
+                None => "`EVAL`",
+            };
+            let named = self.labels.read(named, types, symbols);
+            self.lines.push(Traced { hop, named });
         }
+    }
+
+    /// `text` written once into the scratch bump.
+    fn text(&self, text: fmt::Arguments<'_>) -> &'x str {
+        let mut out = BumpVec::new_in(self.scratch);
+        written(&mut out, text);
+        std::str::from_utf8(out.leak()).expect("written as UTF-8")
     }
 
     /// The whole diagnostic, written once into the scratch bump.
     pub fn rendered(&self) -> &'x str {
-        let mut out = BumpVec::new_in(self.scratch);
-        written(&mut out, format_args!("{self}"));
-        std::str::from_utf8(out.leak()).expect("written as UTF-8")
-    }
-
-    fn write(&mut self, text: fmt::Arguments<'_>) {
-        written(&mut self.text, text);
-    }
-
-    fn text(&self, (start, end): (usize, usize)) -> &str {
-        std::str::from_utf8(&self.text[start..end]).expect("written as UTF-8")
+        self.text(format_args!("{self}"))
     }
 }
 
@@ -909,21 +906,33 @@ pub fn ungrouped(text: &str) -> &str {
 impl fmt::Display for Trace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = self.message.expect("a walk ends at its fault");
-        write!(f, "error: {}", self.text(message))?;
+        // The lines written, innermost first, adjacent ones at one callee and call merged.
+        let mut merged = BumpVec::new_in(self.scratch);
         let mut lines = self.lines.iter().rev().peekable();
         while let Some(line) = lines.next() {
             let mut count = line.hop.count;
             while let Some(next) = lines.next_if(|next| line.hop.merges(&next.hop)) {
                 count = count.saturating_add(next.hop.count);
             }
-            let (named, call) = (self.text(line.named), line.hop.call);
+            merged.push((*line, count));
+        }
+        let mut segments = BumpVec::with_capacity_in(merged.len() + 1, self.scratch);
+        segments.push(message);
+        segments.extend(merged.iter().map(|(line, _): &(Traced, u32)| line.named));
+        let mut writing = self.labels.writing(&segments);
+        f.write_str("error: ")?;
+        writing.segment(message, f)?;
+        for (line, count) in merged.iter().copied() {
+            let call = line.hop.call;
             let text = call.text();
-            write!(f, "\n  in {named} ({}) at {call}", ungrouped(&text))?;
+            f.write_str("\n  in ")?;
+            writing.segment(line.named, f)?;
+            write!(f, " ({}) at {call}", ungrouped(&text))?;
             if count > 1 {
                 write!(f, " ×{count}")?;
             }
         }
-        Ok(())
+        writing.legend(f)
     }
 }
 
@@ -951,17 +960,9 @@ pub enum CoercionRefused {
 }
 
 impl CoercionRefused {
-    /// The refusal worded for a message, its types rendered through `types` and `symbols`.
-    pub fn display<'a>(
-        self,
-        types: &'a Chain<'_, '_, '_, '_>,
-        symbols: &'a SymbolInterner,
-    ) -> impl fmt::Display + 'a {
-        CoercionRefusedDisplay {
-            refused: self,
-            types,
-            symbols,
-        }
+    /// The refusal worded for a message, its types named as a message names them.
+    pub fn display(self) -> impl fmt::Display {
+        CoercionRefusedDisplay { refused: self }
     }
 }
 
@@ -984,16 +985,14 @@ impl Named for CoercionRefused {
     }
 }
 
-/// A [`CoercionRefused`] beside the registry and interner it renders through.
-struct CoercionRefusedDisplay<'a, 'run, 'p, 'reg> {
+/// [`CoercionRefused::display`]'s view.
+struct CoercionRefusedDisplay {
     refused: CoercionRefused,
-    types: &'a Chain<'run, 'p, 'reg, 'a>,
-    symbols: &'a SymbolInterner,
 }
 
-impl fmt::Display for CoercionRefusedDisplay<'_, '_, '_, '_> {
+impl fmt::Display for CoercionRefusedDisplay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = |handle: KType| display_name(handle, self.types, self.symbols);
+        let name = |handle: KType| in_message(handle);
         match self.refused {
             CoercionRefused::Seal(SealRefused::NotACarrier(identity)) => {
                 write!(f, "{} is no carrier", name(identity))
@@ -1328,24 +1327,37 @@ pub struct UntieableDisplay<'d, 'x, 'run, 'p, 'reg> {
     types: &'d Chain<'run, 'p, 'reg, 'd>,
 }
 
+/// The message its boundary writes: its holes filled and its labels defined after it
+/// ([`labelled`]).
 impl fmt::Display for UntieableDisplay<'_, '_, '_, '_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&labelled(self.raw(), self.types, self.symbols))
+    }
+}
+
+impl UntieableDisplay<'_, '_, '_, '_, '_> {
+    /// The message with each type it names as a hole, for a message that holds it.
+    pub fn raw(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |f| self.holed(f))
+    }
+
+    fn holed(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = |name: &BinderSymbol| self.symbols.display(name.symbol());
-        let ktype = |handle: &KType| display_name(*handle, self.types, self.symbols);
+        let ktype = |handle: &KType| in_message(*handle);
         match self.error {
-            Untieable::Type(error) => write!(f, "{}", error.display(self.symbols, self.types)),
+            Untieable::Type(error) => {
+                write!(f, "{}", error.display(self.symbols, self.types).raw())
+            }
             Untieable::Opaque { name: member } => {
                 write!(f, "`{}` is bound to nothing a knot holds", name(member))
             }
             Untieable::Eager { name: member, .. } => {
                 write!(f, "`{}` needs a part evaluated first", name(member))
             }
-            Untieable::Key { rejected, .. } => key_rejected(f, *rejected, self.symbols, self.types),
-            Untieable::Construction { refused, .. } => write!(
-                f,
-                "{}",
-                refused_construction(refused, self.symbols, self.types)
-            ),
+            Untieable::Key { rejected, .. } => key_rejected(f, *rejected),
+            Untieable::Construction { refused, .. } => {
+                write!(f, "{}", refused_construction(refused))
+            }
             Untieable::NotCode { value } => write!(
                 f,
                 "this body is {}, which is not code for a callable to run",
@@ -1366,19 +1378,10 @@ impl fmt::Display for UntieableDisplay<'_, '_, '_, '_, '_> {
 }
 
 /// A key no dict takes, worded: what a dict literal and a tie of a data member both report.
-fn key_rejected(
-    f: &mut fmt::Formatter<'_>,
-    rejected: KeyRejected,
-    symbols: &SymbolInterner,
-    types: &Chain<'_, '_, '_, '_>,
-) -> fmt::Result {
+fn key_rejected(f: &mut fmt::Formatter<'_>, rejected: KeyRejected) -> fmt::Result {
     match rejected {
         KeyRejected::NotAScalar(handle) => {
-            write!(
-                f,
-                "{} cannot be a dict key",
-                display_name(handle, types, symbols)
-            )
+            write!(f, "{} cannot be a dict key", in_message(handle))
         }
         KeyRejected::NaN => f.write_str("NaN cannot be a dict key"),
     }
@@ -1406,28 +1409,18 @@ fn construction_types(refused: ConstructionRefused, each: &mut Each<'_>) {
 
 /// A construction the construction rule refused, worded: what a tie of a data member and an
 /// evaluated construction both report.
-pub fn refused_construction<'d, 'run, 'p, 'reg>(
-    refused: &'d ConstructionRefused,
-    symbols: &'d SymbolInterner,
-    types: &'d Chain<'run, 'p, 'reg, '_>,
-) -> RefusedConstruction<'d, 'run, 'p, 'reg> {
-    RefusedConstruction {
-        refused,
-        symbols,
-        types,
-    }
+pub fn refused_construction(refused: &ConstructionRefused) -> RefusedConstruction<'_> {
+    RefusedConstruction { refused }
 }
 
-/// A [`ConstructionRefused`] beside the interner and registry it renders through.
-pub struct RefusedConstruction<'d, 'run, 'p, 'reg> {
+/// [`refused_construction`]'s view.
+pub struct RefusedConstruction<'d> {
     refused: &'d ConstructionRefused,
-    symbols: &'d SymbolInterner,
-    types: &'d Chain<'run, 'p, 'reg, 'd>,
 }
 
-impl fmt::Display for RefusedConstruction<'_, '_, '_, '_> {
+impl fmt::Display for RefusedConstruction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ktype = |handle: &KType| display_name(*handle, self.types, self.symbols);
+        let ktype = |handle: &KType| in_message(*handle);
         match self.refused {
             ConstructionRefused::NotConstructible(head) => {
                 write!(f, "{} is not callable", ktype(head))

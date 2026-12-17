@@ -14,7 +14,7 @@ use crate::scope::{
     Activation, Address, Binder, BodyShape, Builtins, Candidate, CaptureSlot, CaptureSource,
     ClosureBindings, Code, Coordinate, Facts, Lands as ScopeLands, LoadFacts, MentionClass, PathId,
     Position, Root, Segment, ShapeError, ShapeKind, Shapes, Site, Slot, Target, UnitIndex,
-    UnitWork, Unknown, each_part, part_of,
+    UnitWork, Unknown, each_part,
 };
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, SymbolInterner, TypeSymbol, ValueSymbol};
@@ -846,14 +846,8 @@ proptest! {
                             .position(|placed| placed.read.lands == Lands::Nowhere)
                             .expect("the refused read is placed");
                         assert!(covers(at, rendering.reads[read].offset), "`{source}`");
-                        // A refused program has no shape to number the read's site in: its
-                        // location pins the read.
-                        let ShapeError::Unbound { site, .. } = error else {
-                            panic!("`{source}` is refused with {refusal:?}, not {error:?}");
-                        };
                         ShapeError::Unbound {
                             name: name.symbol(symbols),
-                            site,
                             at: NOWHERE,
                         }
                     }
@@ -943,14 +937,19 @@ fn shaped_twice<R>(
     })
 }
 
-/// Every part `shape`'s statements hold, in written order, and each statement's root node.
+/// Every part and expression node of `shape`'s own, in written order, and each statement's root
+/// node.
 fn written_parts<'g>(shape: &BodyShape<'g>) -> Vec<Written<'g>> {
     let mut parts = Vec::new();
     for statement in shape.body() {
         parts.push(Written::Node(statement));
         each_part(statement, |part| {
-            parts.push(Written::Part(part));
-            if let ExpressionPart::Expression(node) = part {
+            if shape.sites().find(part).is_some() {
+                parts.push(Written::Part(part));
+            }
+            if let ExpressionPart::Expression(node) = part
+                && shape.sites().find_node(node).is_some()
+            {
                 parts.push(Written::Node(node));
             }
         });
@@ -1124,13 +1123,6 @@ fn crosses_callable(shapes: &Shapes<'_>, mut segment: Segment, ancestor: Segment
     false
 }
 
-/// The statement of `shape` holding the part at `site`.
-fn statement_holding(shape: &BodyShape<'_>, site: Site) -> u32 {
-    (shape.body().iter())
-        .position(|node| part_of(shape, node, site).is_some() || shape.site_of_node(node) == site)
-        .expect("a mention sits in a statement") as u32
-}
-
 /// Each mention of `shapes` that lands at a binder, beside its body, the binder's body and the
 /// statement of that body the mention is read in.
 fn binder_reads<'g>(
@@ -1144,7 +1136,7 @@ fn binder_reads<'g>(
                 continue;
             };
             let statement = match home == segment {
-                true => statement_holding(shape, mention.site),
+                true => shape.sites().statement_of(mention.site) as u32,
                 false => {
                     statement_around(shapes, segment, home).expect("a landing encloses its reader")
                 }

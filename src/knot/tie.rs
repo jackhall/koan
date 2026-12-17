@@ -203,6 +203,7 @@ where
             written.quote(activation.segment(), site),
             shape,
             activation,
+            types,
             scratch,
             |index| {
                 plan.edge(index)

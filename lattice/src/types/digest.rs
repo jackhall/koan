@@ -34,7 +34,9 @@ use super::handle::{KType, Naming};
 use super::kind::KKind;
 #[cfg(any(test, feature = "generator"))]
 use super::node::TypeNode;
-use super::node::{Binding, ContentKey, DerivedId, NodeSchema, PathClass, PieceStep, Step};
+use super::node::{
+    Binding, ContentKey, DerivedId, NodeSchema, PathClass, PieceStep, SpellingPiece, Step,
+};
 use super::schema::{SigOrigin, SigSchema};
 use super::shape::{DeferredReturnSurface, DispatchTokenElement};
 
@@ -286,10 +288,10 @@ pub(super) fn node_digest<'run, C: Naming<'run>>(
         TypeNode::Path { class, name, bound } => path_digest(*class, *name, bound.digest()),
         TypeNode::Derived {
             term,
-            name,
+            spelling,
             lower,
             bound,
-        } => derived_digest(*term, *name, lower.digest(), bound.digest()),
+        } => derived_digest(*term, spelling, lower.digest(), bound.digest()),
         TypeNode::Projection { base, step, .. } => projection_digest(base.digest(), *step),
         TypeNode::Union { members } => union_digest(scratch, members.raw()),
         TypeNode::ConstructorApply {
@@ -526,20 +528,25 @@ pub(super) fn path_digest(class: PathClass, name: TypeSymbol, bound: TypeDigest)
         .finish()
 }
 
-/// A derived name: its term's digest, its name and its two ends.
-pub(super) fn derived_digest(
+/// A derived name: its term's digest, its spelling — each run of text, and each operand's digest —
+/// and its two ends.
+pub(super) fn derived_digest<'a, H: Naming<'a>>(
     term: DerivedId,
-    name: TypeSymbol,
+    spelling: &[SpellingPiece<'_, H>],
     lower: TypeDigest,
     bound: TypeDigest,
 ) -> TypeDigest {
-    DigestHasher::new(TAG_DERIVED)
-        .count(term.0[0] as usize)
+    let mut h = DigestHasher::new(TAG_DERIVED);
+    h.count(term.0[0] as usize)
         .count(term.0[1] as usize)
-        .symbol(name.symbol())
-        .digest(lower)
-        .digest(bound)
-        .finish()
+        .count(spelling.len());
+    for piece in spelling {
+        match piece {
+            SpellingPiece::Text(text) => h.byte(0).string(text),
+            SpellingPiece::Operand(operand) => h.byte(1).digest(operand.digest()),
+        };
+    }
+    h.digest(lower).digest(bound).finish()
 }
 
 /// A projection: its base and its step. Its two ends are a function of its base, so they feed

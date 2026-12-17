@@ -71,52 +71,8 @@ fn within_part(part: &ExpressionPart<'_>, here: SourceRef, address: usize) -> Op
     }
 }
 
-/// The part at `address` within `node`, at any depth. `None` when `node` does not hold
-/// it.
-pub(in crate::scope) fn part_within<'a>(
-    node: &'a KExpression<'a>,
-    address: usize,
-) -> Option<&'a ExpressionPart<'a>> {
-    node.parts
-        .iter()
-        .find_map(|part| part_in(&part.value, address))
-}
-
-/// [`part_within`] for one part.
-fn part_in<'a>(part: &'a ExpressionPart<'a>, address: usize) -> Option<&'a ExpressionPart<'a>> {
-    if std::ptr::from_ref(part).addr() == address {
-        return Some(part);
-    }
-    match part {
-        ExpressionPart::Expression(node)
-        | ExpressionPart::SigiledTypeExpr(node)
-        | ExpressionPart::RecordType(node)
-        | ExpressionPart::QuotedExpression(node)
-        | ExpressionPart::MarkedUse(_, node)
-        | ExpressionPart::FilledUse(_, _, node) => part_within(node, address),
-        ExpressionPart::ListLiteral(items) => {
-            (items.iter()).find_map(|item| part_in(item.part(), address))
-        }
-        ExpressionPart::Template(template) => {
-            (template.slots.iter()).find_map(|slot| part_in(slot.part(), address))
-        }
-        ExpressionPart::DictLiteral(pairs) => pairs
-            .iter()
-            .find_map(|(key, value)| part_in(key, address).or_else(|| part_in(value, address))),
-        ExpressionPart::RecordLiteral(fields) => {
-            fields.iter().find_map(|(_, value)| part_in(value, address))
-        }
-        ExpressionPart::Keyword(_)
-        | ExpressionPart::Identifier(_)
-        | ExpressionPart::Type(_)
-        | ExpressionPart::MarkedName(..)
-        | ExpressionPart::Splice(_)
-        | ExpressionPart::Literal(_) => None,
-    }
-}
-
-/// Call `visit` on every part within `node`, at any depth, in written order: the parts
-/// [`part_within`] searches.
+/// Call `visit` on every part within `node`, at any depth, in written order.
+#[cfg(test)]
 pub(in crate::scope) fn each_part_within<'a>(
     node: &'a KExpression<'a>,
     visit: &mut impl FnMut(&'a ExpressionPart<'a>),
@@ -127,6 +83,7 @@ pub(in crate::scope) fn each_part_within<'a>(
 }
 
 /// [`each_part_within`] for one part.
+#[cfg(test)]
 fn each_part_in<'a>(part: &'a ExpressionPart<'a>, visit: &mut impl FnMut(&'a ExpressionPart<'a>)) {
     visit(part);
     match part {

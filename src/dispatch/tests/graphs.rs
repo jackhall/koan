@@ -14,7 +14,7 @@ use crate::type_lattice::KType;
 use crate::values::tests::reading;
 use crate::values::{BuildBudget, Chain};
 
-use super::super::graph::{Content, GraphDomain, Minted, Naming};
+use super::super::graph::{Bindings, Content, GraphDomain, Minted, Naming};
 use super::{Koan, output};
 
 /// Each `BindingNode` of `source`'s graph, by its site, beside the stored rules it owns.
@@ -220,6 +220,7 @@ fn answers_under_the_module(
                 laid: &keep,
             },
             noted: None,
+            kept: &Bindings::new(&bump),
         };
         let owned: Vec<QuestionId> = (graph.node(node).owns().iter())
             .copied()
@@ -416,6 +417,7 @@ fn answered_after_the_load(
                 laid: &keep,
             },
             noted: None,
+            kept: &Bindings::new(&bump),
         };
         let lend = Bump::new();
         let resting = Resting::new(&lend, None);

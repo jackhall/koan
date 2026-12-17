@@ -17,8 +17,8 @@
 //! the binding graph to answer the questions laid over it.
 
 use crate::elaborate::judge::{self, Derives, Marks, free_variables};
-use crate::memory::BumpVec;
 use crate::memory::Lays;
+use crate::memory::{BumpVec, bump_set};
 use crate::scope::KeyedEntry;
 use crate::scope::Summary;
 use crate::scope::{
@@ -26,16 +26,32 @@ use crate::scope::{
     Frontier, Giver, Identity, InstanceRead, LexicalLevel, Mark, Narrowing, Noted, OpenKind,
     OpenMark, Pick, Points, Posed, Question, Restamp, Route, Segment, ShapeKind, Site,
     SiteQuestion, Slot, Static, StaticCallable, StaticRegistered, StaticType, Store, Traced, Tree,
-    Typed, UnitFacts, UnitId, Unknown, UseStatics, in_body_of,
+    Typed, UnitFacts, UnitId, Unknown, UseStatics, Visit, Visited, in_body_of,
 };
 use crate::symbols::{BinderSymbol, Symbol};
 use crate::type_lattice::{
-    DeclaredType, Interval, KType, Parametric, Record, Side, TypeNode, Variable,
+    DeclaredType, Interval, KType, Parametric, PathClass, Record, Side, TypeNode, Variable,
 };
 
 use super::indices::ChainLevel;
 use super::indices::Tag;
 use super::{Bound, Pass, Phase, RanUnit, Wrote};
+
+#[cfg(test)]
+thread_local! {
+    /// `test`-only: how many terms' leaves the walk has worked out.
+    pub(crate) static LEAVES_FILLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What a derived name's term reads at a leaf, through the derived names it reads in turn
+/// ([`Pass::term_leaves`]): a lexical variable's level, the module binder whose carried type a
+/// name is, or a path class. Read from a segment, each stands for unknowns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TermLeaf {
+    Level(LexicalLevel),
+    Carried(Unknown),
+    Class(PathClass),
+}
 
 /// Which part of a callable's function type a read takes: what the read gathers is the names
 /// that part names.
@@ -135,45 +151,123 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Hand `each` the unknowns `variable` is, read from `segment`: for a lexical variable the
-    /// one homing its level, and for a
-    /// [derived name](crate::scope::DerivedName) those of every variable its term reads,
-    /// transitively, or the `:Module` binder whose carried type it is. A mark on a derived name is a mark on each name its term reads, and one on a
-    /// path class's variable a mark on the module binder its paths read through.
+    /// one homing its level, and for a [derived name](crate::scope::DerivedName) those of every
+    /// variable its term reads, transitively, or the `:Module` binder whose carried type it is. A
+    /// mark on a derived name is a mark on each name its term reads, and one on a path class's
+    /// variable a mark on the module binder its paths read through. The read follows each derived
+    /// name and class once ([`Visit`]).
     pub(super) fn each_unknown_of(
         &self,
         segment: Segment,
         variable: Variable,
         each: &mut dyn FnMut(Unknown),
     ) {
+        self.unknowns_of(segment, variable, &mut bump_set(self.scratch), each);
+    }
+
+    /// [`each_unknown_of`](Self::each_unknown_of), past what `visited` holds. A derived name is
+    /// read through its term's leaves ([`term_leaves`](Self::term_leaves)), each read from
+    /// `segment` as the variable it stands for.
+    pub(super) fn unknowns_of(
+        &self,
+        segment: Segment,
+        variable: Variable,
+        visited: &mut Visited<'_>,
+        each: &mut dyn FnMut(Unknown),
+    ) {
         match variable {
             Variable::Lexical { level, .. } => {
-                let level = LexicalLevel::of_node(level);
+                self.leaf_unknowns(
+                    segment,
+                    TermLeaf::Level(LexicalLevel::of_node(level)),
+                    visited,
+                    each,
+                );
+            }
+            Variable::Derived { term, .. } if visited.insert(Visit::Derived(segment, term)) => {
+                for leaf in self.term_leaves(term).unwrap_or(&[]) {
+                    self.leaf_unknowns(segment, *leaf, visited, each);
+                }
+            }
+            Variable::Path { class, .. } => {
+                self.leaf_unknowns(segment, TermLeaf::Class(class), visited, each);
+            }
+            _ => {}
+        }
+    }
+
+    /// Hand `each` the unknowns `leaf`, read from `segment`, stands for: the one homing a level,
+    /// a module binder and each source it crosses from, or the binders a class reads through.
+    fn leaf_unknowns(
+        &self,
+        segment: Segment,
+        leaf: TermLeaf,
+        visited: &mut Visited<'_>,
+        each: &mut dyn FnMut(Unknown),
+    ) {
+        match leaf {
+            TermLeaf::Level(level) => {
                 if let Some(unknown) = self.shapes.unknown_of_level(segment, level) {
                     each(unknown);
                 }
             }
-            Variable::Derived { term, .. } => {
-                let Some(name) = self.store.derived_name(term) else {
-                    return;
-                };
-                if let DerivedTerm::Carried(carried) = name.term {
-                    // A capture crossing into code is its source wherever a binding binds that.
-                    let mut binder = Some(carried.binder());
-                    while let Some(unknown) = binder {
-                        each(unknown);
-                        binder = self.shapes.crossed(unknown);
-                    }
-                    return;
+            // A capture crossing into code is its source wherever a binding binds that.
+            TermLeaf::Carried(binder) => {
+                let mut binder = Some(binder);
+                while let Some(unknown) = binder {
+                    each(unknown);
+                    binder = self.shapes.crossed(unknown);
                 }
-                name.term.each_type(&mut |ty| {
-                    for variable in free_variables(self.types, self.scratch, ty) {
-                        self.each_unknown_of(segment, variable, each);
-                    }
-                });
             }
-            Variable::Path { class, .. } => self.class_binders(class, each),
-            _ => {}
+            TermLeaf::Class(class) => {
+                if visited.insert(Visit::Class(segment, class)) {
+                    self.class_binders(class, visited, each);
+                }
+            }
         }
+    }
+
+    /// What the term of the derived name `term` reads at its leaves, through the derived names it
+    /// reads in turn, once each, memoized by id: what a term reads is the same wherever it is
+    /// read, and terms share the terms they read. A carried name's leaf is its module binder.
+    /// `None` where the store holds no such name; a term reading one is not kept, so a name laid
+    /// later is read then.
+    pub(super) fn term_leaves(&self, term: DerivedId) -> Option<&'p [TermLeaf]> {
+        if let Some(leaves) = self.term_leaves.borrow().get(&term) {
+            return Some(leaves);
+        }
+        let name = self.store.derived_name(term)?;
+        #[cfg(test)]
+        LEAVES_FILLED.with(|filled| filled.set(filled.get() + 1));
+        let (mut leaves, mut whole) = (BumpVec::new_in(self.scratch), true);
+        let mut push = |leaf| {
+            if !leaves.contains(&leaf) {
+                leaves.push(leaf);
+            }
+        };
+        match name.term {
+            DerivedTerm::Carried(carried) => push(TermLeaf::Carried(carried.binder())),
+            _ => name.term.each_type(&mut |ty| {
+                for variable in free_variables(self.types, self.scratch, ty) {
+                    match variable {
+                        Variable::Lexical { level, .. } => {
+                            push(TermLeaf::Level(LexicalLevel::of_node(level)));
+                        }
+                        Variable::Path { class, .. } => push(TermLeaf::Class(class)),
+                        Variable::Derived { term, .. } => match self.term_leaves(term) {
+                            Some(read) => read.iter().for_each(|leaf| push(*leaf)),
+                            None => whole = false,
+                        },
+                        _ => {}
+                    }
+                }
+            }),
+        }
+        let leaves: &'p [TermLeaf] = crate::memory::collect(self.scratch, leaves.iter().copied());
+        if whole {
+            self.term_leaves.borrow_mut().insert(term, leaves);
+        }
+        Some(leaves)
     }
 
     /// How far the walk has gathered: how many gatherings are open, and how much the innermost
@@ -414,12 +508,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// walk holds no part there.
     pub(super) fn held_holding(&self, level: ChainLevel, site: Site) -> Bound<'o> {
         let at = &self.chain[level];
-        let held = (at
-            .givers
-            .iter()
-            .any(|(each, _, _)| *each == Address::Held(site)))
-        .then(|| at.parts.get(&site).copied())
-        .flatten();
+        let held = (at.givers.contains_key(&Address::Held(site)))
+            .then(|| at.parts.get(&site).copied())
+            .flatten();
         let Some((typed, tag)) = held else {
             return Bound::Type(crate::values::unknown());
         };
@@ -505,12 +596,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// binder of the chain a leaf is on, and what decides each call leaf
     /// ([`call_unknowns`](Self::call_unknowns)). Nothing for a closed tree.
     pub(super) fn leaf_names(&self, tree: Tree<'o>, each: &mut dyn FnMut(Unknown)) {
+        self.leaf_names_past(tree, &mut bump_set(self.scratch), each);
+    }
+
+    /// [`leaf_names`](Self::leaf_names), past what `visited` holds.
+    pub(super) fn leaf_names_past(
+        &self,
+        tree: Tree<'o>,
+        visited: &mut Visited<'_>,
+        each: &mut dyn FnMut(Unknown),
+    ) {
         for binder in self.leaf_binders(tree) {
             if let Some(unknown) = self.chain_module(*binder) {
                 each(unknown);
             }
         }
-        self.call_unknowns(&tree, each);
+        self.call_unknowns(&tree, visited, each);
     }
 
     /// Whether `unknown` is a module binder of the chain.
@@ -552,27 +653,20 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Whether every leaf of `tree` is one [`leaf_names`](Self::leaf_names) names.
     fn leaves_named(&self, tree: Tree<'o>) -> bool {
-        use crate::scope::Leaf;
-        if tree.closed() {
-            return true;
-        }
-        let own = match tree {
+        use crate::scope::{Leaf, Reach};
+        !tree.reach(|tree| match *tree {
+            _ if tree.closed() => Reach::Skip,
             Tree::Leaf(Leaf::Bound {
                 binder,
                 within: None,
                 ..
-            }) => self.chain_module(binder).is_some(),
-            Tree::Leaf(
-                Leaf::Bound {
-                    within: Some(_), ..
-                }
-                | Leaf::Unnamed(_),
-            ) => false,
-            _ => true,
-        };
-        let mut named = own;
-        tree.subtrees(&mut |subtree| named = named && self.leaves_named(*subtree));
-        named
+            }) => match self.chain_module(binder) {
+                Some(_) => Reach::Skip,
+                None => Reach::Stop,
+            },
+            Tree::Leaf(Leaf::Bound { .. } | Leaf::Unnamed(_)) => Reach::Stop,
+            _ => Reach::Enter,
+        })
     }
 
     /// Each binder a leaf of `tree` reads in the run being typed, once, memoized by identity: a
@@ -603,9 +697,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         });
         let binders: &'p [crate::scope::Binder] =
             crate::memory::collect(self.scratch, binders.iter().copied());
-        if identity != Identity::Unnamed {
-            self.leaf_binders.borrow_mut().insert(identity, binders);
-        }
+        self.leaf_binders.borrow_mut().insert(identity, binders);
         binders
     }
 
@@ -812,9 +904,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         giver: Giver<'o>,
         tag: RanUnit,
     ) {
-        let index = self.chain[level].givers.len();
-        self.chain[level].givers.push((address, giver, tag));
-        self.wrote(level, tag, Wrote::Giver(index));
+        let earlier = self.chain[level].givers.insert(address, (giver, tag));
+        debug_assert!(earlier.is_none(), "one unit gives a binder its content");
+        self.wrote(level, tag, Wrote::Giver(address));
     }
 
     /// Record that the ascription or annotated binder's type part at `site` is settled.

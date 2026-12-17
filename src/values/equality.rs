@@ -14,8 +14,10 @@
 //! identity — its body's code and type — and its closure bindings; a quote's code by its
 //! syntax, marks included, and the values its `$` names and its filled marks bind.
 //!
-//! Two knot members compare as a bisimulation: a member pair, each beside the type it is seen at,
-//! is recorded before what it holds is compared, and a recorded pair met again counts as equal. See
+//! Values that share parts or hold themselves compare as a bisimulation: a pair of knot members,
+//! containers or tagged values, each beside the type it is seen at, is recorded before what it holds
+//! is compared, and a recorded pair met again counts as equal. So a comparison takes a step per pair
+//! of parts met together, not one per path to it. See
 //! [README.md § Equality and rendering](README.md#equality-and-rendering) for why that is sound.
 //!
 //! The comparison runs over an explicit stack of pending pairs, so the stack it uses does not grow
@@ -41,9 +43,28 @@ pub struct Incomparable;
 /// The pairs a comparison has yet to compare, each value beside the type it is seen at.
 type Pending<'x, 'left, 'right, X, Y> = BumpVec<'x, (Seen<'left, X>, Seen<'right, Y>)>;
 
-/// The member pairs a comparison has entered, each member beside the type it is seen at: one node
-/// seen at two types shows two surfaces.
-type Entered<'x, X, Y> = BumpBackedSet<'x, ((X, DeclaredType<KType>), (Y, DeclaredType<KType>))>;
+/// What one side of a recorded pair is known by: a knot member, or where a plain container or tagged
+/// value is laid.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Met<X> {
+    Member(X),
+    Laid(*const ()),
+}
+
+impl<X: Knotted> Met<X> {
+    /// The part `surface`, of `value`, shows.
+    fn of(value: Value<'_, X>, surface: &Surface<'_, '_, X>) -> Option<Met<X>> {
+        match surface.node() {
+            Some(node) => Some(Met::Member(node)),
+            None => value.laid().map(Met::Laid),
+        }
+    }
+}
+
+/// The pairs a comparison has entered, each part beside the type it is seen at: one part seen at two
+/// types shows two surfaces.
+type Entered<'x, X, Y> =
+    BumpBackedSet<'x, ((Met<X>, DeclaredType<KType>), (Met<Y>, DeclaredType<KType>))>;
 
 impl<'left, X: Knotted> Value<'left, X> {
     /// Whether two values are equal. Numbers follow IEEE (`NaN != NaN`, `-0 == 0`); a tagged value
@@ -56,8 +77,8 @@ impl<'left, X: Knotted> Value<'left, X> {
     /// tagged value's payload at its representation. The two sides may live at unrelated
     /// lifetimes. A module or a barrier on either side is [`Incomparable`], and so is a pair whose
     /// contents reach one; a container pair with unrelated types is unequal without descending,
-    /// whatever it holds. The pending pairs and the member pairs a comparison has entered are
-    /// staged over `scratch`.
+    /// whatever it holds. The pending pairs and the pairs a comparison has entered are staged over
+    /// `scratch`.
     pub fn equals<'right, Y: Knotted>(
         &self,
         other: &Value<'right, Y>,
@@ -76,8 +97,8 @@ impl<'left, X: Knotted> Value<'left, X> {
 }
 
 /// One pair's own answer — its gate or its leaf — with the children a passed gate pushes onto
-/// `pending`. A pair of knot members already entered at the same seen types answers `true` and
-/// pushes nothing.
+/// `pending`. A pair of parts already entered at the same seen types answers `true` and pushes
+/// nothing.
 fn pair_equal<'left, 'right, X: Knotted, Y: Knotted>(
     this: Seen<'left, X>,
     that: Seen<'right, Y>,
@@ -86,11 +107,16 @@ fn pair_equal<'left, 'right, X: Knotted, Y: Knotted>(
     seen: &mut Entered<'_, X, Y>,
     pending: &mut Pending<'_, 'left, 'right, X, Y>,
 ) -> Result<bool, Incomparable> {
+    #[cfg(test)]
+    super::WALK_STEPS.with(|steps| steps.set(steps.get() + 1));
     if this.value().as_opaque().is_some() || that.value().as_opaque().is_some() {
         return Err(Incomparable);
     }
     if let (Some(left), Some(right)) = (this.value().knot_member(), that.value().knot_member()) {
-        let entered = ((left, this.ktype()), (right, that.ktype()));
+        let entered = (
+            (Met::Member(left), this.ktype()),
+            (Met::Member(right), that.ktype()),
+        );
         match (left.resolve(), right.resolve()) {
             (
                 Resolved::Function {
@@ -148,11 +174,9 @@ fn pair_equal<'left, 'right, X: Knotted, Y: Knotted>(
     Ok(
         match (this.surface(types, scratch), that.surface(types, scratch)) {
             (Some(left), Some(right)) => {
-                if let (Some(left_node), Some(right_node)) = (left.node(), right.node())
-                    && !seen.insert((
-                        (left_node, left.ktype().into()),
-                        (right_node, right.ktype().into()),
-                    ))
+                if let (Some(this), Some(that)) =
+                    (Met::of(this.value(), &left), Met::of(that.value(), &right))
+                    && !seen.insert(((this, left.ktype().into()), (that, right.ktype().into())))
                 {
                     return Ok(true);
                 }

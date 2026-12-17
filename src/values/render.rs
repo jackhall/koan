@@ -17,7 +17,7 @@ use std::fmt;
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpBackedSet, BumpVec, bump_set, bump_table};
 use crate::memory::{Writer, program_storage};
 use crate::symbols::{Symbol, SymbolInterner};
-use crate::type_lattice::{KType, display_name};
+use crate::type_lattice::{KType, display_name_whole};
 
 use super::circular::Resolved;
 use super::surface::Parts;
@@ -184,7 +184,11 @@ impl<'x, O: fmt::Write, X: Knotted> Render<'_, '_, '_, '_, 'x, '_, O, X> {
                     return write!(self.out, "{}", code.body.summary(symbols));
                 }
                 Resolved::Function { .. } | Resolved::Module | Resolved::Barrier => {
-                    return write!(self.out, "{}", display_name(seen.ktype(), types, symbols));
+                    return write!(
+                        self.out,
+                        "{}",
+                        display_name_whole(seen.ktype(), types, symbols)
+                    );
                 }
                 Resolved::Circular(_) => {}
             }
@@ -212,7 +216,11 @@ impl<'x, O: fmt::Write, X: Knotted> Render<'_, '_, '_, '_, 'x, '_, O, X> {
             Value::Str(text) => self.out.write_str(text),
             Value::StrView(view) => write!(self.out, "{}", view.text()),
             Value::Type(value) => {
-                write!(self.out, "{}", display_name(value.handle(), types, symbols))
+                write!(
+                    self.out,
+                    "{}",
+                    display_name_whole(value.handle(), types, symbols)
+                )
             }
             Value::List(_)
             | Value::Dict(_)
@@ -274,7 +282,7 @@ impl<'x, O: fmt::Write, X: Knotted> Render<'_, '_, '_, '_, 'x, '_, O, X> {
                 write!(
                     self.out,
                     "{}(",
-                    display_name(surface.ktype(), types, symbols)
+                    display_name_whole(surface.ktype(), types, symbols)
                 )?;
                 pieces.push(Piece::Text(")"));
                 pieces.push(child(0));
