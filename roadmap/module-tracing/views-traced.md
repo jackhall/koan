@@ -87,8 +87,18 @@ It faults alike with the view held by a `LET`, and over a view of a view.
 
 ## Dependencies
 
+The edge below is for a decision that item makes: whether a tree that tree
+application derives under a binding is answered by an evaluation or stays the
+domain's
+([what the tracing items wait on](README.md#what-the-tracing-items-wait-on)).
+The view tree node and its application to a binding are written in the shape
+that decision gives. Where a derived tree stays the domain's, this item needs
+the ruling alone and the edge goes.
+
 **Requires:**
 
+- [Every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md)
+  — rules whether a derived tree is answered by an evaluation.
 
 **Unblocks:**
 

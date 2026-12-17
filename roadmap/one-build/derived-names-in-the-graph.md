@@ -127,3 +127,9 @@ can ship ahead of them.
 
 - [Every path class is a name of the graph](path-classes-in-the-graph.md) —
   a derived name written over a path class.
+- [A module passed through a view](../module-tracing/views-traced.md) — the
+  shape a view tree node's application takes.
+- [A module passed through a member of a view or of a body that captures](../module-tracing/view-members-traced.md)
+  — whether a member's captures are written into a tree.
+- [A module read out of a nominal parameter](../module-tracing/nominal-parameters-traced.md)
+  — what a building node's name is bound to.

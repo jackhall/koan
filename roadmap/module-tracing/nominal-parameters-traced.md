@@ -112,8 +112,17 @@ assertions panics. With `(LET i = rr.c)` first, `ECHO i` prints `0` and
 
 ## Dependencies
 
+The edge below is for a decision that item makes: what a building node's name
+is bound to, ruled with whether a derived tree is answered by an evaluation
+([what the tracing items wait on](README.md#what-the-tracing-items-wait-on)).
+What the parameter binds is that question asked of the same record value.
+Where a derived tree stays the domain's, this item needs the ruling alone and
+the edge goes.
+
 **Requires:**
 
+- [Every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md)
+  — rules whether a derived tree is answered by an evaluation.
 
 **Unblocks:**
 

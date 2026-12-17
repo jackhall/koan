@@ -88,8 +88,18 @@ second.
 
 ## Dependencies
 
+The edge below is for a decision that item makes: whether a tree that tree
+application derives under a binding is answered by an evaluation or stays the
+domain's
+([what the tracing items wait on](README.md#what-the-tracing-items-wait-on)).
+Both options of the open direction write captures into a tree, and under an
+evaluation neither is written. Where a derived tree stays the domain's, this
+item needs the ruling alone and the edge goes.
+
 **Requires:**
 
+- [Every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md)
+  — rules whether a derived tree is answered by an evaluation.
 
 **Unblocks:**
 
