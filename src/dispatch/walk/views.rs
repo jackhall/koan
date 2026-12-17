@@ -4,14 +4,11 @@
 //! own.
 //!
 //! A view's members are its underlying's, so the lay reads what each cell carries, a [`Carried`],
-//! off the underlying's tree: a module body's exact signature, which the pass keeps by body; a
-//! view's, computed over its source's operand as the run computes it; a header's, which the load
-//! computed, each member read through it at the type it declares, as a member read retypes it;
-//! and a cell an opaque view rebuilt, as the coercion walk rebuilds it. Each step follows a view
-//! to its underlying or a slot into its declared type, so the lay ends at any depth. A view over a
-//! closed tree is read once, by its identity, and an open one reads nothing, so a chain of k
-//! views, open or closed, costs the load O(k) view reads; every read of a member of such a view or
-//! of a rebuilt value is memoized on the pass too ([`ViewIdentity`]).
+//! off the underlying's tree: a module body, whose exact signature the pass keeps by body. A view is
+//! built over the module under its source's views and header ([`underlying_tree`]), so the lay never
+//! reads a member of a view or through a header. Each step follows a slot into its declared type, so
+//! the lay ends at any depth. Each member read of a closed body is memoized on the pass by the
+//! body's identity.
 //!
 //! What a `:|` reads of its operand is an [`Operand`](crate::knot::module::view::Operand)
 //! ([`operand_of`](super::super::graph::trees::Apply::operand_of), in tree application): the
@@ -28,11 +25,13 @@
 //!
 //! See [the module design](../../../design/modules.md#the-load-and-the-run).
 
+use std::convert::Infallible;
+
 use crate::elaborate::judge;
 use crate::elaborate::signature_member;
 use crate::knot::module::coerce::Substitution;
 use crate::knot::module::view::{self, Exposure};
-use crate::memory::{BumpAllocator, BumpVec, collect, resident};
+use crate::memory::{BumpAllocator, BumpVec, collect};
 use crate::scope::{Identity, ShapeError, Site, Store, Tree};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
@@ -42,33 +41,18 @@ use crate::type_lattice::{
 use crate::values::{Chain, applications};
 
 use super::super::graph::trees::underlying_tree;
-use super::Pass;
 use super::trees::Scope;
+use super::{Missed, Pass};
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
 
 /// What a value carries, as the load knows it.
 #[derive(Clone, Copy)]
 pub(super) enum Carried<'o> {
-    /// A module whose content the load sees: a body, or a view over one.
+    /// A module whose content the load sees.
     Tree(Tree<'o>),
     /// A value known by its exact type alone.
     Typed(KType),
-    /// A value a view rebuilt.
-    Across(&'o Across<'o>),
-}
-
-/// `source` as a view rebuilt it, as the coercion walk does: at `declared`, read across `sides`,
-/// the two apart.
-pub(super) struct Across<'o> {
-    declared: DeclaredType<Parametric>,
-    sides: Sided<'o>,
-    source: Carried<'o>,
-    /// The type the rebuilt value carries, where the load knows it.
-    held: Option<KType>,
-    /// What a nested module was viewed at: its members are rebuilt across its sides in turn, from
-    /// its underlying's, which `source` then carries.
-    nested: Option<(SigSchema<'o>, Sided<'o>)>,
 }
 
 /// The two sides a view rebuilds a member across — `from*` on its underlying's, `to` on its own —
@@ -81,30 +65,12 @@ pub(super) struct Sided<'o> {
 }
 
 /// What a container holds: a list's elements, a dict's values, or a record's field.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Inside {
+#[derive(Clone, Copy)]
+enum Inside {
     Element,
     Value,
     Field(Symbol),
 }
-
-/// A value the load reads twice, wherever it is reached from: a view over a closed tree, by its
-/// identity, or a value a view rebuilt, by its address. What each yields is memoized on it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ViewIdentity {
-    Tree(Identity),
-    Across(usize),
-}
-
-/// One read of a value's content: a module's member, or what a container holds.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Step {
-    Member(ValueSymbol),
-    Inside(Inside),
-}
-
-/// A value rebuilt by a view: its declared type, the two sides' handles, and the source.
-pub(super) type Rebuild = (DeclaredType<Parametric>, KType, KType, ViewIdentity);
 
 /// The modules a value may be: itself, or each cell of a union of cells' signatures.
 #[derive(Clone, Copy)]
@@ -122,27 +88,15 @@ impl<'o> Modules<'_, 'o> {
     }
 }
 
-/// What `carried` is known by, where a read of it is worth keeping.
-fn identity(carried: Carried<'_>) -> Option<ViewIdentity> {
+/// What `carried` is known by, where a read of it is worth keeping: a closed tree's identity.
+fn identity(carried: Carried<'_>) -> Option<Identity> {
     match carried {
         Carried::Tree(tree) => match tree.identity() {
-            identity @ Identity::Closed(_) => Some(ViewIdentity::Tree(identity)),
+            identity @ Identity::Closed(_) => Some(identity),
             _ => None,
         },
-        Carried::Across(across) => Some(ViewIdentity::Across(std::ptr::from_ref(across).addr())),
         Carried::Typed(_) => None,
     }
-}
-
-/// A declared type read either side of a view.
-#[derive(Clone, Copy)]
-pub(super) enum Sides {
-    /// Both read alike: the coercion walk carries the value as it is.
-    Alike,
-    /// The two sides, each concrete.
-    Apart(KType, KType),
-    /// A side still names a variable, and the walk rebuilds nothing.
-    Open,
 }
 
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
@@ -269,35 +223,33 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         site: Site,
     ) -> Read<'o, ()> {
         let types = self.types;
-        let Sides::Apart(src, dst) = self.sides(declared, sides) else {
+        let Some((src, dst)) = self.sides(declared, sides) else {
             return Ok(());
         };
         match declared.view(types).body {
             TypeNode::Signature { .. } | TypeNode::SignatureApply { .. } => {
-                let modules = self.modules(cell, site)?;
+                let modules = self.modules(cell);
                 for module in modules.as_slice().iter().copied() {
-                    if let Some((sig, nested, _)) =
-                        self.nested_view(module, src, dst, sides, site)?
-                    {
+                    if let Some((sig, nested)) = self.nested_view(module, src, dst, sides, site)? {
                         let underlying = self.underlying_carried(module);
                         self.lay_sided(sig, nested, underlying, site)?;
                     }
                 }
             }
             TypeNode::List { element } => {
-                if let Some(cell) = self.inside(cell, Inside::Element, site)? {
+                if let Some(cell) = self.held_by(cell, Inside::Element) {
                     self.lay_nested(sides, element.into(), cell, site)?;
                 }
             }
             TypeNode::Dict { value, .. } => {
-                if let Some(cell) = self.inside(cell, Inside::Value, site)? {
+                if let Some(cell) = self.held_by(cell, Inside::Value) {
                     self.lay_nested(sides, value.into(), cell, site)?;
                 }
             }
             TypeNode::Record { fields } => {
                 for (binder, field) in fields.iter() {
                     let inside = Inside::Field(binder.symbol());
-                    if let Some(cell) = self.inside(cell, inside, site)? {
+                    if let Some(cell) = self.held_by(cell, inside) {
                         self.lay_nested(sides, field.into(), cell, site)?;
                     }
                 }
@@ -308,12 +260,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The view of a nested module carrying `module` at a slot reading `src` on the underlying's
-    /// side and `dst` on the view's, under the enclosing view's `sides` — its schema, the sides it
-    /// rebuilds its members across and its own signature — where the load knows what the run
-    /// builds: over a module whose content tree it sees, closed; over any other, where the slot
-    /// pins every parameter, from types alone ([`pinned_view`](view::pinned_view)). A module known
-    /// by its type alone, at a slot leaving a parameter unpinned, is viewed at run, its carrier
-    /// keyed on content the load does not see.
+    /// side and `dst` on the view's, under the enclosing view's `sides` — its schema and the sides
+    /// it rebuilds its members across — where the load knows what the run builds: over a module
+    /// whose content tree it sees, closed; over any other, where the slot pins every parameter, from
+    /// types alone ([`pinned_view`](view::pinned_view)). A module known by its type alone, at a slot
+    /// leaving a parameter unpinned, is viewed at run, its carrier keyed on content the load does
+    /// not see.
     fn nested_view(
         &mut self,
         module: Carried<'o>,
@@ -321,17 +273,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         dst: KType,
         sides: Sided<'o>,
         site: Site,
-    ) -> Read<'o, Option<(SigSchema<'o>, Sided<'o>, KType)>> {
+    ) -> Read<'o, Option<(SigSchema<'o>, Sided<'o>)>> {
         let (types, scratch) = (self.types, self.scratch);
         if let Carried::Tree(tree) = module {
             let mut applying = self.applying();
             let viewed = applying.nested_view_tree((dst, src), sides.hidden, tree, site)?;
             let nested = applying.view_of(viewed, site)?;
-            if let Some(nested) = nested
-                && let Some(built) = nested.built
-                && let Some((sig, sided)) = self.sided(&nested)
-            {
-                return Ok(Some((sig, sided, built.view)));
+            if let Some(sided) = nested.and_then(|nested| self.sided(&nested)) {
+                return Ok(Some(sided));
             }
         }
         let pinned = view::pinned_view(dst, src, sides.hidden, types, scratch);
@@ -341,7 +290,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 to: pinned.to,
                 hidden: collect(self.lay, pinned.hidden.iter().copied()),
             };
-            (pinned.sig, sides, pinned.view)
+            (pinned.sig, sides)
         }))
     }
 
@@ -354,105 +303,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
     }
 
-    /// The type a value carrying `carried` carries, where the load knows it exactly.
-    pub(super) fn carried_type(
-        &mut self,
-        carried: Carried<'o>,
-        site: Site,
-    ) -> Read<'o, Option<KType>> {
-        Ok(match carried {
-            Carried::Typed(held) => Some(held),
-            Carried::Tree(tree) => self.applying().carried(tree, site)?,
-            Carried::Across(across) => across.held,
-        })
-    }
-
-    /// `source` rebuilt by a view at `declared`, read across `sides`: carried as it is where the
-    /// two agree.
-    fn across(
-        &mut self,
-        declared: DeclaredType<Parametric>,
-        sides: Sided<'o>,
-        source: Carried<'o>,
-        site: Site,
-    ) -> Read<'o, Carried<'o>> {
-        let types = self.types;
-        let key =
-            identity(source).map(|source| (declared, sides.from.handle, sides.to.handle, source));
-        if let Some(rebuilt) = key.and_then(|key| self.rebuilds.get(&key)) {
-            return Ok(*rebuilt);
-        }
-        let (held, nested, source) = match self.sides(declared, sides) {
-            Sides::Alike => return Ok(source),
-            Sides::Open => (None, None, source),
-            Sides::Apart(src, dst) => match declared.view(types).body {
-                TypeNode::Signature { .. } | TypeNode::SignatureApply { .. } => {
-                    // A union of cells' signatures is viewed cell by cell (`modules`), and a
-                    // nested view's members are read from its underlying's.
-                    let nested = self.nested_view(source, src, dst, sides, site)?;
-                    let held = nested.map(|(_, _, view)| view);
-                    let nested = nested.map(|(sig, sided, _)| (sig, sided));
-                    (held, nested, self.underlying_carried(source))
-                }
-                // A rebuilt container is laid at its slot's type.
-                _ => (Some(dst), None, source),
-            },
-        };
-        let rebuilt = Carried::Across(resident(
-            self.lay,
-            Across {
-                declared,
-                sides,
-                source,
-                held,
-                nested,
-            },
-        ));
-        if let Some(key) = key {
-            self.rebuilds.insert(key, rebuilt);
-        }
-        Ok(rebuilt)
-    }
-
-    /// What `step` reads of `carried`, memoized where `carried` has an [`ViewIdentity`].
-    fn step(
-        &mut self,
-        carried: Carried<'o>,
-        step: Step,
-        site: Site,
-    ) -> Read<'o, Option<Carried<'o>>> {
-        let key = identity(carried).map(|identity| (identity, step));
-        if let Some(read) = key.and_then(|key| self.steps.get(&key)) {
-            return Ok(*read);
-        }
-        let read = match step {
-            Step::Member(name) => self.member(carried, name, site)?,
-            Step::Inside(inside) => self.held_by(carried, inside, site)?,
-        };
-        if let Some(key) = key {
-            self.steps.insert(key, read);
-        }
-        Ok(read)
-    }
-
-    /// What value member `name` of a module carrying `carried` carries.
+    /// What value member `name` of a module carrying `carried` carries, memoized where `carried` has
+    /// an [`identity`].
     fn cell(
         &mut self,
         carried: Carried<'o>,
         name: ValueSymbol,
         site: Site,
     ) -> Read<'o, Option<Carried<'o>>> {
-        self.step(carried, Step::Member(name), site)
-    }
-
-    /// What a container carrying `carried` holds `inside`.
-    fn inside(
-        &mut self,
-        carried: Carried<'o>,
-        inside: Inside,
-        site: Site,
-    ) -> Read<'o, Option<Carried<'o>>> {
-        self.step(carried, Step::Inside(inside), site)
+        let Some(identity) = identity(carried) else {
+            return self.member(carried, name, site);
+        };
+        self.memoized(
+            |pass| &pass.steps,
+            (identity, name),
+            |pass| pass.member(carried, name, site).map(Missed::Keep),
+        )
     }
 
     /// [`cell`](Self::cell), unmemoized.
@@ -473,7 +339,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 let tree = self.slot_tree(Scope::Body { shape, captures }, slot, site)?;
                 // A module the load sees the content of; anything else by the body's type for it.
                 let seen = matches!(tree, Tree::Body { .. } | Tree::View { .. })
-                    && self.carried_type(Carried::Tree(tree), site)?.is_some();
+                    && self.applying().carried(tree, site)?.is_some();
                 if seen {
                     Some(Carried::Tree(tree))
                 } else {
@@ -482,163 +348,68 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         .map(Carried::Typed)
                 }
             }
-            // A view's member is its underlying's, rebuilt.
-            Carried::Tree(tree @ Tree::View { underlying, .. }) => {
-                let inner = self.cell(Carried::Tree(*underlying), name, site)?;
-                let viewed = self.applying().view_of(tree, site)?;
-                let viewed = viewed.and_then(|viewed| self.sided(&viewed));
-                self.rebuilt(viewed, name, inner, site)?
-            }
-            // Through a header, the member retyped to the type its carried application declares:
-            // a module's tree under a header of its own, anything else by that type where the
-            // retype makes it exact.
-            Carried::Tree(
-                tree @ Tree::Retyped {
-                    carried, source, ..
-                },
-            ) if tree.closed() => {
-                // A closed tree's carried type is closed ([`Tree::retyped`]).
-                let Some(carried) = judge::static_of(types, carried) else {
-                    return Ok(None);
-                };
-                let Some(declared) = slot_type(carried, name, types, scratch) else {
-                    return Ok(None);
-                };
-                match self.cell(Carried::Tree(*source), name, site)? {
-                    Some(Carried::Tree(
-                        inner @ (Tree::Body { .. } | Tree::View { .. } | Tree::Retyped { .. }),
-                    )) => {
-                        let retyped = self.applying().retyped_tree(inner, declared.into(), site)?;
-                        Some(Carried::Tree(retyped))
-                    }
-                    _ => {
-                        let retyped = judge::retyped(self, types, scratch, declared.into());
-                        judge::judged_point(self, types, scratch, retyped)
-                            .then_some(Carried::Typed(declared))
-                    }
-                }
-            }
+            // A view is built over the module under its source's views and header
+            // ([`underlying_tree`]), and any other tree shows no member.
             Carried::Tree(_) => None,
-            Carried::Across(across) => {
-                let inner = self.cell(across.source, name, site)?;
-                self.rebuilt(across.nested, name, inner, site)?
-            }
         })
     }
 
-    /// Member `name` of a module a view of schema and sides `viewed` rebuilt, its underlying's
-    /// member carrying `inner`.
-    fn rebuilt(
-        &mut self,
-        viewed: Option<(SigSchema<'o>, Sided<'o>)>,
-        name: ValueSymbol,
-        inner: Option<Carried<'o>>,
-        site: Site,
-    ) -> Read<'o, Option<Carried<'o>>> {
-        let Some((sig, sides)) = viewed else {
-            return Ok(None);
-        };
-        let declared = sig.value_slots.iter().find(|(slot, _)| *slot == name);
-        match (declared, inner) {
-            (Some((_, declared)), Some(inner)) => {
-                Ok(Some(self.across(*declared, sides, inner, site)?))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// [`inside`](Self::inside), unmemoized.
-    fn held_by(
-        &mut self,
-        carried: Carried<'o>,
-        inside: Inside,
-        site: Site,
-    ) -> Read<'o, Option<Carried<'o>>> {
-        let types = self.types;
-        Ok(match carried {
+    /// What a container carrying `carried` holds `inside`: known by its type alone.
+    fn held_by(&self, carried: Carried<'o>, inside: Inside) -> Option<Carried<'o>> {
+        match carried {
             Carried::Typed(held) => {
-                held_inside(judge::closed_type_node(types, held), inside).map(Carried::Typed)
+                held_inside(judge::closed_type_node(self.types, held), inside).map(Carried::Typed)
             }
             Carried::Tree(_) => None,
-            Carried::Across(across) => {
-                let declared =
-                    held_inside(across.declared.view(types).body, inside).map(DeclaredType::from);
-                match (declared, self.inside(across.source, inside, site)?) {
-                    (Some(declared), Some(inner)) => {
-                        Some(self.across(declared, across.sides, inner, site)?)
-                    }
-                    _ => None,
-                }
-            }
-        })
+        }
     }
 
     /// The modules a value carrying `carried` may be: a list's cells of several signatures carry
-    /// their union, each member one cell's. Only a union's cells are laid, in scratch, and a
-    /// rebuilt union's are memoized.
-    fn modules(&mut self, carried: Carried<'o>, site: Site) -> Read<'o, Modules<'p, 'o>> {
-        let (types, scratch) = (self.types, self.scratch);
-        let across = match carried {
-            Carried::Typed(held) => {
-                return Ok(match judge::closed_type_node(types, held) {
-                    TypeNode::Union { members } => {
-                        Modules::Cells(collect(scratch, members.iter().map(Carried::Typed)))
-                    }
-                    _ => Modules::One(carried),
-                });
-            }
-            // A rebuilt module whose type the load knows is one module.
-            Carried::Across(across) if across.held.is_none() => across,
-            _ => return Ok(Modules::One(carried)),
-        };
-        let key = ViewIdentity::Across(std::ptr::from_ref(across).addr());
-        if let Some(modules) = self.modules.get(&key) {
-            return Ok(Modules::Cells(modules));
+    /// their union, each member one cell's.
+    fn modules(&self, carried: Carried<'o>) -> Modules<'p, 'o> {
+        if let Carried::Typed(held) = carried
+            && let TypeNode::Union { members } = judge::closed_type_node(self.types, held)
+        {
+            let cells = collect(self.scratch, members.iter().map(Carried::Typed));
+            return Modules::Cells(cells);
         }
-        let sources = self.modules(across.source, site)?;
-        let mut modules = BumpVec::with_capacity_in(sources.as_slice().len(), scratch);
-        for module in sources.as_slice().iter().copied() {
-            modules.push(self.across(across.declared, across.sides, module, site)?);
-        }
-        let modules: &'p [Carried<'o>] = modules.leak();
-        self.modules.insert(key, modules);
-        Ok(Modules::Cells(modules))
+        Modules::One(carried)
     }
 
-    /// `declared` read either side of a view, memoized: a lay reads a member's sides, and then
-    /// rebuilds it across them. A view's carriers are a function of its `to`, so the two handles
-    /// key the read.
-    fn sides(&mut self, declared: DeclaredType<Parametric>, sides: Sided<'o>) -> Sides {
+    /// `declared` read either side of a view, where a nested module under it may be viewed: `None`
+    /// where the coercion walk carries the value as it is, both sides alike, and where a side still
+    /// names a variable, so the walk rebuilds nothing. The two reads are memoized: a view's carriers
+    /// are a function of its `to`, so the two handles key them.
+    fn sides(
+        &self,
+        declared: DeclaredType<Parametric>,
+        sides: Sided<'o>,
+    ) -> Option<(KType, KType)> {
+        let (types, scratch) = (self.types, self.scratch);
         let key = (declared, sides.from.handle, sides.to.handle);
-        let types = self.types;
-        let judged = |pass: &Self, src: DeclaredType<Parametric>, dst: DeclaredType<Parametric>| {
-            // A slot that can hand out a module at a signature leaving a parameter of its own
-            // unpinned is viewed, as the coercion walk views it, though its sides read alike.
-            let alike = judge::same(pass, types, pass.scratch, src, dst);
-            if view::carries(types, pass.scratch, alike, dst, true) {
-                return Sides::Alike;
-            }
-            // A view is laid over a closed tree at a closed application, so its sides hold head
-            // parameters and quantifiers, never a run-bound name: reading them closed judges
-            // nothing a binding changes.
-            match (
-                src.as_type().and_then(|src| judge::static_of(types, src)),
-                dst.as_type().and_then(|dst| judge::static_of(types, dst)),
-            ) {
-                (Some(src), Some(dst)) => Sides::Apart(src, dst),
-                _ => Sides::Open,
-            }
-        };
-        if let Some((_, src, dst)) = self.sides.get(&key).copied() {
-            return judged(self, src, dst);
-        }
-        let (src, dst) = (
-            self.read_side(declared, sides, true),
-            self.read_side(declared, sides, false),
+        let Ok((src, dst)) = self.memoized_ref(
+            |pass| &pass.sides,
+            key,
+            |pass| {
+                Ok::<_, Infallible>(Missed::Keep((
+                    pass.read_side(declared, sides, true),
+                    pass.read_side(declared, sides, false),
+                )))
+            },
         );
-        let sides = judged(self, src, dst);
-        self.sides.insert(key, (sides, src, dst));
-        sides
+        // A slot that can hand out a module at a signature leaving a parameter of its own unpinned
+        // is viewed, as the coercion walk views it, though its sides read alike.
+        let alike = judge::same(self, types, scratch, src, dst);
+        if view::carries(types, scratch, alike, dst, true) {
+            return None;
+        }
+        // A view is laid over a closed tree at a closed application, so its sides hold head
+        // parameters and quantifiers, never a run-bound name: reading them closed judges nothing a
+        // binding changes.
+        let closed = |side: DeclaredType<Parametric>| {
+            (side.as_type()).and_then(|side| judge::static_of(types, side))
+        };
+        Some((closed(src)?, closed(dst)?))
     }
 }
 

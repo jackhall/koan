@@ -159,13 +159,14 @@ and a read of an
 ended unit record or closing adds one read of its frontier, cut to the
 reader's chain ([the cut](#frontiers-and-seams)); only an unknown declared on
 the reader's chain is gathered. A read the walk memoizes keeps what its miss
-gathered beside its value, and each hit gathers that again, so what a unit
-waits on never turns on which unit read first. A unit's **frontier** is its gathering when it
-ends: its own unknowns, each beside its mark ([stored
-questions](#stored-questions)), sorted and deduplicated, a named mark dropped
-where the same unknown holds an open one, beside each frontier it read, once
-at its widest cut and in the order first read
-([`Frontier`](../scope/facts.rs)). The unknowns it depends on, transitively,
+gathered beside its value, laid as a frontier of its own, and each hit gathers
+that again as one read, so what a unit waits on never turns on which unit
+filled a memo. The questions the miss posed stay in the record of the unit it
+ran in. A unit's **frontier** is its gathering when it ends: its own unknowns, each
+beside its mark ([stored questions](#stored-questions)), sorted and
+deduplicated, a named mark dropped where the same unknown holds an open one,
+beside each frontier it read, once at its widest cut and in the order first
+read ([`Frontier`](../scope/facts.rs)). The unknowns it depends on, transitively,
 are its own and each read's past its cut. A read whose cut keeps none of its
 frontier's unknowns is dropped, so a frontier is empty exactly where it holds
 no unknown. Nothing lays them flat, so a read costs one entry however many
@@ -634,7 +635,8 @@ oracle.
   filed before a step changes the step's answers.
 - **A memo changes no frontier.** A unit typed with every memo of the walk
   cleared has the frontier it has with them warm, over the tutorial's
-  programs, the example programs and generated ones.
+  programs, the example programs and generated ones
+  ([memos](../dispatch/tests/memos.rs)).
 - **No unit is typed after the load.** The load types each unit it reaches
   once, and a run types none of the program's: only a composition's own load
   types units, of its own shapes ([graphs](../dispatch/tests/graphs.rs)).
@@ -692,8 +694,6 @@ its door and no more.
   — each derived name answered by the crate's evaluation.
 - [Every path class is a name of the graph](../../roadmap/one-build/path-classes-in-the-graph.md)
   — each path class's variable answered the same way.
-- [Reads that gather](../../roadmap/module-tracing/gathering-read-doors.md) — a
-  fact read through a door that gathers its unit.
 - [A module passed through a view](../../roadmap/module-tracing/views-traced.md)
   — the view tree node in a call's mapping.
 - [A module passed through a member of a view or of a body that captures](../../roadmap/module-tracing/view-members-traced.md)

@@ -25,6 +25,7 @@
 //! a closed building re-stamped — is kept in one [`TreeMemos`], which every caller owns, keyed on
 //! identity: a tree shares its parts, so one worked out at each path to it would cost the paths.
 
+use super::super::memo::{Memo, MemoName};
 use crate::elaborate::judge::{self, Derives};
 use crate::elaborate::signature_member;
 use crate::knot::module::view::{self, Exposure, Operand, Unascribable};
@@ -78,26 +79,31 @@ pub type Fit = (Option<KType>, Option<KType>, Option<Revealed>);
 /// ([`TreeFacts::Filed`]).
 pub struct TreeMemos<'p, 'o, T> {
     /// The fit of each `:|` over closed types, by its application and its source's identity.
-    fits: BumpBackedMap<'p, (KType, Identity), (Fit, T)>,
+    fits: Memo<'p, (KType, Identity), Fit, T>,
     /// What each closed view binds, by its identity.
-    views: BumpBackedMap<'p, Identity, (Option<Exposure<'o, 'p>>, T)>,
+    pub views: Memo<'p, Identity, Option<Exposure<'o, 'p>>, T>,
     /// Each closed building re-stamped, by its identity and the type it is seen at then: every field
     /// it hides is gone from what it is re-stamped to, so its identity says all that is read.
-    restamps: BumpBackedMap<'p, (Identity, KType), (Tree<'o>, T)>,
+    restamps: Memo<'p, (Identity, KType), Tree<'o>, T>,
 }
 
 impl<'p, 'o, T: Copy> TreeMemos<'p, 'o, T> {
+    /// The domain's, which no cold load clears.
     pub fn new(scratch: BumpAllocator<'p>) -> Self {
         TreeMemos {
-            fits: bump_table(scratch),
-            views: bump_table(scratch),
-            restamps: bump_table(scratch),
+            fits: Memo::new(scratch),
+            views: Memo::new(scratch),
+            restamps: Memo::new(scratch),
         }
     }
 
-    /// What the closed view of `identity` binds, where it is worked out.
-    pub fn view(&self, identity: Identity) -> Option<Option<Exposure<'o, 'p>>> {
-        self.views.get(&identity).map(|(viewed, _)| *viewed)
+    /// The walk's, each a table a cold load clears.
+    pub fn named(scratch: BumpAllocator<'p>) -> Self {
+        TreeMemos {
+            fits: Memo::named(scratch, MemoName::Fits),
+            views: Memo::named(scratch, MemoName::Views),
+            restamps: Memo::named(scratch, MemoName::Restamps),
+        }
     }
 }
 
@@ -164,13 +170,16 @@ pub trait TreeFacts<'p, 'o>: Derives {
     fn rebind(&self, segment: Segment, ty: DeclaredType<Parametric>) -> Closed;
 
     /// What the facts file beside each entry of [`memos`](Self::memos): what a read of it must
-    /// gather as the work it stands for did.
+    /// gather as its miss did.
     type Filed: Copy;
 
-    fn memos(&mut self) -> &mut TreeMemos<'p, 'o, Self::Filed>;
+    fn memos(&self) -> &TreeMemos<'p, 'o, Self::Filed>;
 
-    /// What to file beside an entry worked out now.
-    fn filing(&self) -> Self::Filed;
+    /// Begin an entry's miss.
+    fn open_entry(&mut self);
+
+    /// End the entry's miss begun last, whatever it came to: what to file beside the entry.
+    fn close_entry(&mut self) -> Self::Filed;
 
     /// Gather what reading an entry filed beside `filed` reads.
     fn refiled(&mut self, filed: Self::Filed);
@@ -509,14 +518,18 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
                 Some(target) if target == seen => Ok(tree),
                 Some(target) => {
                     let key = (tree.identity(), target);
-                    let memoized = self.facts.memos().restamps.get(&key).copied();
+                    let memoized = self.facts.memos().restamps.hit(&key);
                     if let Some(restamped) = self.read_entry(memoized) {
                         return Ok(restamped);
                     }
-                    let shown = resident(self.lay, self.shown(built, seen, site)?);
-                    let restamped = self.building_at(shown, target, site)?;
-                    let filed = self.facts.filing();
-                    (self.facts.memos().restamps).insert(key, (restamped, filed));
+                    self.facts.open_entry();
+                    let restamped = self.shown(built, seen, site).and_then(|shown| {
+                        let shown = resident(self.lay, shown);
+                        self.building_at(shown, target, site)
+                    });
+                    let filed = self.facts.close_entry();
+                    let restamped = restamped?;
+                    self.facts.memos().restamps.file(key, restamped, filed);
                     Ok(restamped)
                 }
                 None => Ok(unnamed),
@@ -655,27 +668,29 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         let key = (application, source.identity());
         let memoized = admitted == application && context.is_empty();
         let fitted = match memoized {
-            true => self.facts.memos().fits.get(&key).copied(),
+            true => self.facts.memos().fits.hit(&key),
             false => None,
         };
         let (from, held, revealed, seed) = match self.read_entry(fitted) {
             Some((from, held, revealed)) => (from, held, revealed, None),
             None => {
                 Note::Fit.counted();
-                let operand = self.operand_of(source, site)?;
+                self.facts.open_entry();
+                let operand = self.operand_of(source, site);
+                let filed = self.facts.close_entry();
+                let operand = operand?;
                 let (exposure, revealed) =
                     match view::exposure(operand, application, admitted, context, types, scratch) {
-                        Ok(exposure) => (Some(exposure), None),
+                        Ok(exposure) => (Some((exposure, filed)), None),
                         Err(Unascribable::Reveals { member }) => (None, Some(member)),
                         Err(_) => (None, None),
                     };
                 let from = exposure
-                    .and_then(|exposure| exposure.from)
+                    .and_then(|(exposure, _)| exposure.from)
                     .map(|from| from.handle);
                 if memoized {
                     let fit = (from, operand.held, revealed);
-                    let filed = self.facts.filing();
-                    self.facts.memos().fits.insert(key, (fit, filed));
+                    self.facts.memos().fits.file(key, fit, filed);
                 }
                 (from, operand.held, revealed, exposure)
             }
@@ -691,8 +706,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
             from,
         );
         // A closed view's underlying is closed, so its fit read what the view binds too.
-        if let (identity @ Identity::Closed(_), Some(viewed)) = (tree.identity(), seed) {
-            self.file_view(identity, Some(viewed));
+        if let (identity @ Identity::Closed(_), Some((viewed, filed))) = (tree.identity(), seed) {
+            (self.facts.memos().views).file(identity, Some(viewed), filed);
         }
         Ok((tree, held, revealed))
     }
@@ -1022,7 +1037,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         let Identity::Closed(_) = identity else {
             return Ok(None);
         };
-        let memoized = self.facts.memos().views.get(&identity).copied();
+        let memoized = self.facts.memos().views.hit(&identity);
         if let Some(viewed) = self.read_entry(memoized) {
             return Ok(viewed);
         }
@@ -1035,18 +1050,14 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
             return Ok(None);
         };
         Note::Fit.counted();
-        let operand = self.operand_of(*source, site)?;
+        self.facts.open_entry();
+        let operand = self.operand_of(*source, site);
+        let filed = self.facts.close_entry();
+        let operand = operand?;
         let (types, scratch) = (self.types, self.scratch);
         let viewed = view::exposure(operand, application, admitted, context, types, scratch).ok();
-        self.file_view(identity, viewed);
+        self.facts.memos().views.file(identity, viewed, filed);
         Ok(viewed)
-    }
-
-    /// Keep what the closed view of `identity` binds, where nothing is kept yet.
-    fn file_view(&mut self, identity: Identity, viewed: Option<Exposure<'o, 'p>>) {
-        let filed = self.facts.filing();
-        let views = &mut self.facts.memos().views;
-        views.entry(identity).or_insert((viewed, filed));
     }
 
     /// What a memo `entry` holds, what it was filed beside gathered.

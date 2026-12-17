@@ -69,9 +69,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, '
             return Some(held);
         }
         // A module binder whose static type is not one point carries a name beside it, which
-        // every binding of it answers.
-        let carried = (self.landed_slot(level, coordinate))
-            .and_then(|(at, slot)| self.giver(self.unknown_at(at, slot)))
+        // every binding of it answers. `read_declared` noted what the read crossed.
+        let carried = (self.landed_slot_ungathered(level, coordinate))
+            .and_then(|(at, slot)| self.giver_ungathered(self.unknown_at(at, slot)))
             .and_then(|giver| giver.carried());
         Some(match carried {
             Some(carried) => Bound::Type(Interval::point(carried.ty())),

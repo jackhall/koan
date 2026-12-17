@@ -1196,13 +1196,40 @@ reads ([the store](../build/README.md#the-store)): a lexical variable's home,
 a type binder the type half left unknown, and a module binder whose content
 tree a fact reads — through a view, a path rooted at it or an unfold over it —
 each beside a read of the frontier of every unit or closing record the unit
-read, cut to its chain. A memoized read's hit gathers what its miss gathered. Every rule that reads a variable through its ends — a verdict, a
-*fits*, a solve, an end read, a piece read through a bound, two parametric
-types compared, a retype of the bare name — reads it through one of the
-walk's judgement doors, which marks the unknowns of what it judged open,
-beside the judgement's kind, the slot and the judged type, unless its answer
-holds at every binding within their ends, and lays the rule whole as a stored
-site question beside its rigid answer
+read, cut to its chain. While a shape is on the chain, the facts the walk fixed
+of it rest in tables private to one file ([`level`](walk/level.rs)), whose read
+doors gather the unit that fixed each fact; a read that gathers nothing is a
+door named for it, with its reason. A memoized read's hit gathers what its miss
+gathered. A read that crosses a capture into a quote's code notes the capture
+as its giver says, and a hole it reads
+([the giver](../../design/binding-graph.md#which-bind-site-owns-a-question)).
+
+Each fact the walk keeps rests beside the unit that fixed it, save three kinds:
+
+- A body's class and its mint counts are load facts no frontier tracks.
+- The table of path classes ([`paths`](walk/paths.rs)) keeps one path of each
+  class beside its resolution, and no unit. Each path's reader gathers the unit
+  that resolved its own path, and gathering the kept path's as well would make
+  it wait on names it does not read. The class's content fixes what its tree
+  reads; the kept path's root, and the `LET` binder holding its call, are that
+  path's own, and a reader takes them into its frontier as names. So the table
+  rests on a condition: the holders, and the roots, of one class's paths are
+  interchangeable givers of its content, as two `LET` binders holding one call
+  hold one tree and a binding of either
+  [gives both that content](../build/README.md#derived-names).
+- The type captures each body composes (`composed` in [`walk`](walk.rs)) are
+  kept beside no unit. Several statements may compose one capture, and gathering
+  the first to do so would have a reader's marks turn on the order the
+  statements are written in. That a reader misses no name by this is observed,
+  and no law holds it.
+
+Every rule that reads a variable through its ends — a verdict, a *fits*, a
+solve, an end read, a piece read through a bound, two parametric types
+compared, a retype of the bare name — reads it through one of the walk's
+judgement doors, which marks the unknowns of what it judged open, beside the
+judgement's kind, the slot and the judged type, unless its answer holds at
+every binding within their ends, and lays the rule whole as a stored site
+question beside its rigid answer
 ([stored questions](../build/README.md#stored-questions)); the elaborator
 marks through its type context. [`tests::boundary`](tests/boundary.rs) holds the walk and the
 elaborator to reaching no lattice judgement but through a door
@@ -1535,10 +1562,10 @@ retype's, the type the load computed for it; and a module a frame binds, by the
 signature its frame recorded beside its digest. A list's or dict's cells of
 several signatures are read one by one. A view is built over a module that is no
 view itself, so the load never reads a member a view rebuilt. The walk keeps
-each member read of a closed body by the body's print, and a view over an open
-tree reads nothing, since its source or its fit is unknown and it binds nothing
-the load knows, so a chain of views, open or closed, reads each link once. A
-`:|` fits its source once: the walk keeps what each fit solves by the view's
+each member read of a closed body by the body's print, and lays nothing for a
+view over an open tree, since its source or its fit is unknown and it binds
+nothing the load knows, so a chain of views, open or closed, reads each link
+once. A `:|` fits its source once: the walk keeps what each fit solves by the view's
 application and its source's print, beside the type the source carries, and
 builds each view's tree over its own source, so two sources of one content
 share a fit but not a tree. The one fit that keys the tree also gives what a
@@ -1906,8 +1933,9 @@ Outside `#[cfg(test)]` this module names `crate::builtin_image`,
 `crate::program`, `crate::scheduler`,
 `crate::scope`, `crate::symbols`, `crate::type_lattice` and `crate::values`;
 [`tests::boundary`](tests/boundary.rs) reads the source to hold it there,
-and holds the walk's rules to reaching every load-time fact through its
-façade, [`walk/reads.rs`](walk/reads.rs).
+and holds the walk's rules to reaching the store only through its façade,
+[`walk/reads.rs`](walk/reads.rs). A level's tables are private to
+[`walk/level.rs`](walk/level.rs), so the compiler holds the rules to its doors.
 
 ## Testing
 
@@ -2083,10 +2111,16 @@ fact in an inner body over an outer name, an `EVAL`'s declared type fixed
 however wide, a knot's fellow read at its seed, a `$` name in a quote waiting
 on its outer binder's type, a name `USING` surfaces from a parameter waiting on
 the parameter, and a callable born in a `USING` block waiting on the name it
-surfaces; and where each unit seams — at its body's entry for its own
-`FOR ALL` name, at the unit binding an unknown type binder or a local module,
-an inner body's where its last member binds, a quote's hole and `\` mark at
-its code's entry;
+surfaces; a read of a path class waiting on no name only another path's reader
+reads, and a module holding a callable waiting alike, name and mark, whichever
+of two statements composing one type capture is written first; and where each
+unit seams — at its body's entry for its own `FOR ALL` name, at the unit
+binding an unknown type binder or a local module, an inner body's where its
+last member binds, a quote's hole and `\` mark at its code's entry;
+[memos](tests/memos.rs) — the cold law, each program's frontiers alike with
+every memo of the walk cleared and with them warm, over the tutorial's
+programs, the caching programs, a named corpus and generated ones, and that
+corpus reading each memo from a unit other than the one that filled it;
 [repeats](tests/repeats.rs) — the load reading each candidate of a keyworded
 use once, its registered shape and its solving slots alike, and peeking each
 member read's operand of a chain once;
@@ -2299,7 +2333,9 @@ tutorial snippet is checked against its shown output by
 - [An unfilled typing that writes nothing](../../roadmap/module-tracing/unfilled-typing-writes.md)
   — a write handle only a filled typing holds.
 - [One owner per group of the walk's tables](../../roadmap/module-tracing/walk-state-owners.md)
-  — the walk's state as owner types with private fields.
+  — the walk's state as owner types with private fields, frontiers alike in
+  whatever order a body's independent statements are written, and the givers of
+  one path class held interchangeable at run.
 - [An `EVAL` types its code before it runs](../../roadmap/one-build/eval-typed-at-entry.md)
   — a typing refusal made at the frame's entry, where `EXCEPT` takes it.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a

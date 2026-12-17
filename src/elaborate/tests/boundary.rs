@@ -42,8 +42,8 @@ fn the_type_half_reads_every_fact_through_its_context() {
     let code = strip_comments_and_strings(&std::fs::read_to_string(&source).unwrap());
     // The scan bites on a read off the shape, and passes a read through the context.
     let reads = "shape.declared_type(slot)\ncontext.declared(binder)";
-    assert_eq!(store_bypasses(reads, ACCESSORS, &[]).len(), 1);
-    let mut offenders = store_bypasses(&code, ACCESSORS, &[]);
+    assert_eq!(store_bypasses(reads, ACCESSORS).len(), 1);
+    let mut offenders = store_bypasses(&code, ACCESSORS);
     offenders.extend(mode_branches(&code));
     assert!(
         offenders.is_empty(),

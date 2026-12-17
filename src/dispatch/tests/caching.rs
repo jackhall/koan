@@ -1072,7 +1072,7 @@ EXPR #(FRESH elem :Ordered) -> Collection = #(
 ";
 
 /// Every program above, named, over [`CARRIER`]: what the measurement runs beside the tutorial.
-fn fixtures() -> Vec<(String, String)> {
+pub(super) fn fixtures() -> Vec<(String, String)> {
     let sources = [
         format!("{BOTH}PRINT (BOTH 1 AND 2)"),
         "PRINT (CARRIER ints)\nPRINT (CARRIER (ints :| Counter))".to_owned(),

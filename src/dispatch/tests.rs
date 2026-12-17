@@ -33,6 +33,7 @@ mod literal_splices;
 mod loops;
 mod made;
 mod matching;
+mod memos;
 mod messages;
 mod modules;
 mod named_code;

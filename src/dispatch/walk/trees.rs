@@ -84,7 +84,7 @@ use super::super::graph::trees::{
     self as graph, Apply, TreeFacts, TreeMemos, named_type, type_tree,
 };
 use super::indices::{CapturesAddress, ChainLevel, ShapeAddress};
-use super::{Landing, Pass};
+use super::{Landing, MemoKept, Missed, Pass};
 use crate::knot::module::view::Ascription;
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
@@ -266,29 +266,36 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         written: Written,
         named: Option<BinderAt>,
     ) -> Read<'o, Tree<'o>> {
-        let shape = self.scope_shape(scope);
-        if let Scope::Chain(_) = scope
-            && let Some((tree, tag)) = self.trees.get(&(ShapeAddress::of(shape), written)).copied()
-        {
-            self.gather(tag);
+        let key = (ShapeAddress::of(self.scope_shape(scope)), written);
+        if let Scope::Body { .. } = scope {
+            return Ok(match self.tree_read(scope, form, written, named)? {
+                Built::Settled(tree) => tree,
+                // The binder tree it stands in is then not memoized.
+                Built::Provisional(tree) => {
+                    self.shaped.provisional = true;
+                    tree
+                }
+            });
+        }
+        // A provisional tree is frozen per site at its first read: state, which a load that clears
+        // the memos reads too.
+        #[cfg(test)]
+        if let Some(((tree, true), kept)) = self.trees.held(&key) {
+            self.replay(kept);
             return Ok(tree);
         }
-        let tree = match self.tree_read(scope, form, written, named)? {
-            Built::Settled(tree) => tree,
-            // Through a body's tree, the binder tree it stands in is then not memoized; on the
-            // chain, `trees` freezes it per site already.
-            Built::Provisional(tree) => {
-                if let Scope::Body { .. } = scope {
-                    self.shaped.provisional = true;
-                }
-                tree
-            }
-        };
-        if let Scope::Chain(_) = scope {
-            let tag = self.innermost();
-            self.trees
-                .insert((ShapeAddress::of(shape), written), (tree, tag));
-        }
+        let (tree, _) = self.memoized(
+            |pass| &pass.trees,
+            key,
+            |pass| {
+                Ok(Missed::Keep(
+                    match pass.tree_read(scope, form, written, named)? {
+                        Built::Settled(tree) => (tree, false),
+                        Built::Provisional(tree) => (tree, true),
+                    },
+                ))
+            },
+        )?;
         Ok(tree)
     }
 
@@ -400,7 +407,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Read<'o, Tree<'o>> {
         let unnamed = Tree::Leaf(Leaf::Unnamed(site));
         Ok(match scope {
-            Scope::Chain(level) => match self.follow(level, coordinate).landing {
+            Scope::Chain(level) => match self.read_follow(level, coordinate).landing {
                 Landing::Slot { level, slot } => self.slot_tree(Scope::Chain(level), slot, site)?,
                 Landing::Builtin(_) | Landing::Open { .. } => unnamed,
             },
@@ -438,13 +445,25 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Scope::Chain(_) => None,
             Scope::Body { captures, .. } => Some(CapturesAddress::of(captures)),
         };
-        if let Some((tree, tag)) = self.binders.get(&(key.0, slot, under)).copied() {
-            self.gather(tag);
-            return Ok(tree);
-        }
+        self.memoized(
+            |pass| &pass.binders,
+            (key.0, slot, under),
+            |pass| pass.read_slot_tree(scope, key, site),
+        )
+    }
+
+    /// [`slot_tree`](Self::slot_tree) of the binder `key`, worked out: a leaf where it is already
+    /// being read.
+    fn read_slot_tree(
+        &mut self,
+        scope: Scope<'o, 'graph>,
+        key: (ShapeAddress, Slot),
+        site: Site,
+    ) -> Read<'o, Missed<Tree<'o>>> {
+        let (_, slot) = key;
         if let Some(at) = self.reading.iter().position(|reading| *reading == key) {
             self.shaped.cut = self.shaped.cut.min(at);
-            return self.leaf_on(scope, BinderAt::Slot(slot));
+            return (self.leaf_on(scope, BinderAt::Slot(slot))).map(Missed::Pass);
         }
         let depth = self.reading.len();
         self.reading.push(key);
@@ -461,14 +480,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         self.reading.pop();
         // A cut on this binder itself reads alike wherever the binder is read from.
-        if let Ok(tree) = tree
-            && !provisional
-            && cut >= depth
-        {
-            let tag = self.innermost();
-            self.binders.insert((key.0, slot, under), (tree, tag));
-        }
-        tree
+        Ok(match !provisional && cut >= depth {
+            true => Missed::Keep(tree?),
+            false => Missed::Pass(tree?),
+        })
     }
 
     /// The lexical variable the run-bound type name `name` at `slot` of `shape` is, as a written
@@ -504,7 +519,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         ))
     }
 
-    /// [`slot_tree`](Self::slot_tree) unmemoized.
+    /// The tree the binder at `slot` of `scope`'s shape is built as, read at the part at `site`.
     fn binder_tree(
         &mut self,
         scope: Scope<'o, 'graph>,
@@ -780,26 +795,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 debug_assert!(captures.is_sorted_by_key(|(at, _)| *at));
                 &captures[..captures.partition_point(|(at, _)| (*at as usize) < builder)]
             }
-            Scope::Chain(level) => match self.chain[level].captures {
-                Some(captures) => captures,
-                None => {
+            Scope::Chain(level) => self.memoized(
+                |pass| &pass.chain[level].captures,
+                (),
+                |pass| {
                     // A body with no statement reads nothing, so captures nothing.
-                    let captures = match shape.body().first() {
-                        Some(first) => self.builder_captures(
-                            Scope::Chain(
-                                level
-                                    .outer()
-                                    .expect("a body with captures is nested in a shape"),
-                            ),
-                            shape,
-                            shape.site_of_node(first),
-                        )?,
-                        None => &[][..],
+                    let Some(first) = shape.body().first() else {
+                        return Ok(Missed::Keep(&[][..]));
                     };
-                    self.chain[level].captures = Some(captures);
-                    captures
-                }
-            },
+                    let outer = level
+                        .outer()
+                        .expect("a body with captures is nested in a shape");
+                    let site = shape.site_of_node(first);
+                    (pass.builder_captures(Scope::Chain(outer), shape, site)).map(Missed::Keep)
+                },
+            )?,
         };
         // A leaf on a module binder the binding leaves unbound is a read of its content, which a
         // binding gives.
@@ -1540,13 +1550,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         part: &'graph ExpressionPart<'graph>,
     ) -> Read<'o, Tree<'o>> {
         let at = self.chain[level].shape.site(part);
-        let held = (self.chain[level].givers.get(&Address::Held(at)))
-            .and_then(|(giver, tag)| Some((giver.tree()?, *tag)));
-        match held {
-            Some((tree, tag)) => {
-                self.gather(tag);
-                Ok(tree)
-            }
+        let held = self.chain[level].tables.giver(Address::Held(at), self);
+        match held.and_then(|giver| giver.tree()) {
+            Some(tree) => Ok(tree),
             None => self.tree(level, part),
         }
     }
@@ -1805,19 +1811,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
         crate::scope::Closed::Same
     }
 
-    /// The unit that worked an entry out: a read of it reads what the unit did.
-    type Filed = super::RanUnit;
+    /// What the entry's miss gathered: a read of it gathers the same.
+    type Filed = MemoKept<'p, 'o>;
 
-    fn memos(&mut self) -> &mut TreeMemos<'p, 'o, super::RanUnit> {
-        &mut self.memos
+    fn memos(&self) -> &TreeMemos<'p, 'o, MemoKept<'p, 'o>> {
+        &self.tree_memos
     }
 
-    fn filing(&self) -> super::RanUnit {
-        self.innermost()
+    fn open_entry(&mut self) {
+        self.open_miss();
     }
 
-    fn refiled(&mut self, filed: super::RanUnit) {
-        self.gather(filed);
+    fn close_entry(&mut self) -> MemoKept<'p, 'o> {
+        self.close_miss()
+    }
+
+    fn refiled(&mut self, filed: MemoKept<'p, 'o>) {
+        self.replay(filed);
     }
 }
 

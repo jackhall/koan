@@ -512,3 +512,65 @@ fn a_call_reads_its_callee_s_closing_cut_to_the_caller_s_chain() {
         }
     });
 }
+
+/// Two statements each read a path of one class, through a record and its alias: the second does
+/// not wait on `k`, which the first alone reads, since a read of a class gathers no unit that
+/// resolved another of its paths.
+#[test]
+fn a_class_read_waits_on_no_other_path_s_reader() {
+    let source = format!(
+        "{COUNTER}EXPR FOR ALL #[Elt Other] #(FIRST a :Elt AND b :Other) -> Elt = #(a)\n\
+         LET step = (FN :{{mk :(FN :{{}} -> :{{a :Counter}}) k :Counter}} -> Number = #(\n  \
+         LET r = (mk {{}})\n  LET s = r\n  LET x = (FIRST r.a.zero AND k.zero)\n  \
+         LET y = (FIRST s.a.zero AND 1)\n  1\n))"
+    );
+    loaded(&source, |program| {
+        let step = body(program, program.shape(), "step");
+        let k = unknown(program, step, "k");
+        assert!(frontier(program, unit_of(program, step, "x")).contains(&k));
+        assert!(!frontier(program, unit_of(program, step, "y")).contains(&k));
+    });
+}
+
+/// Two statements of a callable each compose its type capture of `Elt`, one reading the captured
+/// `z` beside it: a module holding the callable waits alike, name and mark, whichever is written
+/// first.
+#[test]
+fn a_type_capture_two_statements_compose_is_waited_on_alike_in_either_order() {
+    let reads = "    LET p = (BOTH x AND z)\n";
+    let skips = "    LET q = (BOTH x AND 1)\n";
+    let [written, swapped] = [[reads, skips], [skips, reads]].map(|statements| {
+        let source = format!(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             SIG Holds = #[(VAL g :(FN :{{n :Number}} -> Number))]\n\
+             EXPR FOR ALL #[Elt Other] #(BOTH a :Elt AND b :Other) -> Elt = #(a)\n\
+             EXPR FOR ALL #[Elt] #(SUBJECT x :Elt WITHIN k :Counter) -> Str = #(\n  \
+             LET z = k.zero\n  LET f = (FN :{{n :Number}} -> Number = #(\n{}    1\n  ))\n  \
+             MODULE m OVER #[f] = (LET g = f)\n  LET v = (m :! Holds)\n  \"done\"\n)",
+            statements.concat()
+        );
+        loaded(&source, |program| {
+            let subject = (program.shape().nested_shapes().iter())
+                .map(|(_, nested)| *nested)
+                .find(|nested| {
+                    (0..nested.slots()).any(|at| {
+                        let name = nested.slot_name(Slot(at as u32)).symbol();
+                        program.symbols().display(name).to_string() == "v"
+                    })
+                })
+                .expect("`SUBJECT`'s body");
+            ["m", "v"].map(|name| {
+                let (_, held) = (program.facts().unit(unit_of(program, subject, name)))
+                    .expect("the load ran the unit");
+                let mut marks: Vec<_> = (held.marks().iter())
+                    .map(|noted| (noted.unknown, noted.is_open()))
+                    .collect();
+                marks.sort_unstable();
+                marks.dedup();
+                assert!(!marks.is_empty(), "`{name}` waits on `k`");
+                marks
+            })
+        })
+    });
+    assert_eq!(written, swapped);
+}

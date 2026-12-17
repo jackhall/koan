@@ -195,7 +195,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         slot: Slot,
     ) -> Option<(Interval, Option<KType>)> {
-        let Bound::Type(source) = self.binder_fact(level, slot) else {
+        let Bound::Type(source) = self.chain[level].tables.binder_ungathered(slot) else {
             return None;
         };
         self.module_unknown(level, slot, Bound::Type(source))?;
@@ -242,11 +242,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Who gives `unknown`, a binder of a shape on the chain, its content, as the walk settled it:
-    /// `None` where its unit has not settled it, or it holds no module. Read without gathering:
-    /// every reader gathers the binder's static type, which the settling unit fixed.
+    /// `None` where its unit has not settled it, or it holds no module.
     pub(super) fn giver(&self, unknown: Unknown) -> Option<Giver<'o>> {
         let level = self.level_of(unknown.segment)?;
-        (self.chain[level].givers.get(&unknown.at)).map(|(giver, _)| *giver)
+        self.chain[level].tables.giver(unknown.at, self)
+    }
+
+    /// [`giver`](Self::giver), gathering nothing: every reader gathers the binder's static type,
+    /// which the settling unit fixed.
+    pub(super) fn giver_ungathered(&self, unknown: Unknown) -> Option<Giver<'o>> {
+        let level = self.level_of(unknown.segment)?;
+        self.chain[level].tables.giver_ungathered(unknown.at)
     }
 
     /// Whether `typed`, the static type of the module binder `unknown`, is one point written over

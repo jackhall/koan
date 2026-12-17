@@ -25,6 +25,43 @@ of them, so tables that must agree agree by how their writers are written:
   side's tree is provisional
   ([`trees.rs`](../../src/dispatch/walk/trees.rs)). A call leaf holding a
   candidate the load could not resolve is settled.
+- **The path kept of a class.** `classes`
+  ([`paths.rs`](../../src/dispatch/walk/paths.rs)) keeps the first path
+  resolved of each path class, and `class_binders`, `reach` and `witnessed`
+  hand its root binder, and the `LET` binder holding its call, into
+  [frontiers](../../src/build/README.md#frontiers-and-seams). Both are that
+  path's own, so a frontier turns on the order of statements that read nothing
+  of each other. Where `MKU` has two overloads, returning
+  `(Zeroed WITH {Zero = Number})` and `(Zeroed WITH {Zero = Str})`, in
+
+  ```koan
+  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(
+    LET a = (MKU x)
+    LET b = (MKU x)
+    LET p :(a.Zero) = a.zero
+    LET q :(b.Zero) = b.zero
+    "done"
+  )
+  ```
+
+  `p` waits on `a` and `Elt`, and `q` on `b`, `a` and `Elt`. With `q` written
+  first, `p` waits on `b`, `a` and `Elt`, and `q` on `b` and `Elt`. A record
+  and its alias do the same: where `mk` is a parameter returning
+  `:{a :Counter}`, `k` is a `Counter` and `FIRST` takes two operands, in
+
+  ```koan
+  LET r = (mk {})
+  LET s = r
+  LET x = (FIRST r.a.zero AND k.zero)
+  LET y = (FIRST s.a.zero AND 1)
+  ```
+
+  `x` waits on `r` and `k`, and on `s` too where `y` is written first.
+
+  `reordering_independent_statements_of_a_body_changes_no_fact`
+  (`dispatch/tests/statics.rs`) compares no frontier. The build's lay
+  ([`lay.rs`](../../src/build/lay.rs)) keeps a first path of each class for
+  itself, and nothing holds it to the walk's.
 - **Fields as channels.** `ahead` is a stack some pushes never pop; a level's
   statement cursor is swapped and restored around two early returns
   ([`paths.rs`](../../src/dispatch/walk/paths.rs)); `open_path` carries a
@@ -49,6 +86,13 @@ of them, so tables that must agree agree by how their writers are written:
   built tree and a module's retyped members and finds the next reach fresh.
 - A unit's count of closed views is the number of its minting sites that are
   one.
+- Reordering independent statements of a body changes no frontier, its names
+  and its marks alike: a property test holds it, over draws that read two paths
+  of one class.
+- Each `LET` binder holding a class's call, and each root of a class's paths,
+  that a frontier names in another's place gives that other's content at run: a
+  test binds either and finds the reader's answers alike. Where one does not,
+  the frontier names the reader's own.
 - No field of the walk carries a result out of a call or a cursor across one.
 - A capture's place in its body's frame is computed by one function.
 - The `modgraph` score of `src/dispatch` falls.
@@ -56,14 +100,18 @@ of them, so tables that must agree agree by how their writers are written:
 **Directions.**
 
 - *The grouping — open.* The six owners above, or what
-  [`modgraph`](../../tools/modgraph) scores best once the items this requires
-  have moved their tables. Recommended: score candidate groupings first.
+  [`modgraph`](../../tools/modgraph) scores best once the item this requires
+  has moved its tables. Recommended: score candidate groupings first.
+- *What a class's reader names — open.* The path of the class its own statement
+  reads, or one path the class's text picks whatever order the walk resolves
+  them in. Keeping the last path resolved in place of the first cures the
+  `MKU` program and not the aliased record. Gathering the kept path's unit adds
+  waits on names the reader does not read.
 
 ## Dependencies
 
 **Requires:**
 
-- [Reads that gather](gathering-read-doors.md) — a level's tables behind their doors.
 - [An unfilled typing that writes nothing](unfilled-typing-writes.md) — which tables a typing may write.
 
 **Unblocks:** none — a leaf.

@@ -348,8 +348,10 @@ src/
     ├── lookup.rs         a read: a list, a dict or a string applied to an index, a slice record or a key, and code applied to one or to a slice record naming a path, answering a Result
     ├── select.rs         admission and selection over a candidate list — the one tie rule and first-class elimination the load reads too — a keyworded call's argument record, and the arm a MATCH runs
     ├── check.rs          the overlap check: a user overload taking operands a builtin overload at its key already takes
+    ├── memo.rs           Memo — the one memo table of the walk and of tree application, each entry beside what its owner files with it: the walk's, what working it out gathered
     ├── walk.rs           the load's one walk: its driver over bodies and units, the demand stack's components, and its value half — a static type for every value expression and binder, each keyworded use's candidates narrowed and chosen by them, and the return, ascription, view and EVAL checks
-    ├── walk/reads.rs     the walk's façade: every read and write of a fact through the store, each unit's frontier gathered
+    ├── walk/reads.rs     the walk's façade: every read and write of a fact through the store, each unit's frontier gathered, and a memo's hit gathering what its miss did
+    ├── walk/level.rs     the facts the walk fixed of a shape on its chain, private to the file: the read doors that gather the unit that fixed each, the named ones that gather nothing, and the write doors
     ├── walk/binders.rs   the binder door: settle_binder and settle_captures decide and write each module binder's giver, holds_module is the one test that a binder holds a module, and carried mints a binder's one carried name
     ├── walk/arms.rs      a MATCH at load: each arm's it, the arms a run can take and the one the load chooses, and the MATCH's static type; under a bare family clause, each arm's it read off the scrutinee's static type
     ├── walk/catching.rs  an EVAL … EXCEPT at load: the EVAL's static type spanned with its block's, the block entered with its it exactly Fault

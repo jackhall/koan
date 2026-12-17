@@ -39,6 +39,7 @@ mod evaluate;
 #[allow(dead_code)]
 mod graph;
 mod lookup;
+mod memo;
 mod rules;
 mod select;
 mod walk;

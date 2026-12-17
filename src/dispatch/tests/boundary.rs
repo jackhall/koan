@@ -28,31 +28,17 @@ const PREFIXES: &[&str] = &[
 
 #[test]
 fn dispatch_names_only_the_layers_below_it() {
-    crate::tests::boundary::holds("dispatch", PREFIXES, &[]);
+    // A memo table's cell is over a map in its owner's scratch, so it owns no heap.
+    let allowed = &[
+        ("dispatch/memo.rs", "use std::cell::RefCell;"),
+        ("dispatch/memo.rs", "RefCell<BumpBackedMap<"),
+        ("dispatch/memo.rs", "RefCell::new(bump_table(scratch))"),
+    ];
+    crate::tests::boundary::holds("dispatch", PREFIXES, allowed);
 }
 
 /// The store's doors, which the walk's rules reach only through its façade, `walk/reads.rs`.
 const ACCESSORS: &[&str] = &["binding", "fact", "close", "wakes", "write", "write_close"];
-
-/// The fields of a level holding the facts the walk fixed, which its rules read and write only
-/// through the façade.
-const FIELDS: &[&str] = &[
-    "declared",
-    "registered",
-    "expressions",
-    "reads",
-    "parts",
-    "statements",
-    "binders",
-    "uses",
-    "selections",
-    "settled",
-    "instances",
-    "named",
-    "trees",
-    "minting",
-    "signature",
-];
 
 /// The walk's rule files: every file of `walk/` but the façade. `walk.rs` itself is the driver,
 /// which enters and leaves the units and lays their records.
@@ -67,15 +53,14 @@ fn rules() -> Vec<std::path::PathBuf> {
 #[test]
 fn the_walk_s_rules_reach_every_fact_through_its_facade() {
     use crate::tests::boundary::{store_bypasses, strip_comments_and_strings};
-    // The scan bites on a store door and on a level's field.
+    // The scan bites on a store door, and the compiler on a level's tables, private to their file.
     let bypasses = "self.store.close(segment)
-self.chain[level].binders
 self.closed(segment)";
-    assert_eq!(store_bypasses(bypasses, ACCESSORS, FIELDS).len(), 2);
+    assert_eq!(store_bypasses(bypasses, ACCESSORS).len(), 1);
     let mut offenders = Vec::new();
     for source in rules() {
         let code = strip_comments_and_strings(&std::fs::read_to_string(&source).unwrap());
-        for found in store_bypasses(&code, ACCESSORS, FIELDS) {
+        for found in store_bypasses(&code, ACCESSORS) {
             offenders.push(format!("{}:{found}", source.display()));
         }
     }

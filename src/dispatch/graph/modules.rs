@@ -401,11 +401,13 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
     /// A binding's application reads laid records alone, so an entry stands for nothing to gather.
     type Filed = ();
 
-    fn memos(&mut self) -> &mut TreeMemos<'x, 'x, ()> {
-        &mut self.memos
+    fn memos(&self) -> &TreeMemos<'x, 'x, ()> {
+        &self.memos
     }
 
-    fn filing(&self) {}
+    fn open_entry(&mut self) {}
+
+    fn close_entry(&mut self) {}
 
     fn refiled(&mut self, (): ()) {}
 }

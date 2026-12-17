@@ -41,7 +41,6 @@ subdirectory's README carries its own slice.
 - [Operations that travel with a nominal type](features/operations-with-types.md)
 - [Yielding iterators](features/yielding-iterators.md)
 - [A callee read by a member path or a call's result](module-tracing/callees-read-by-path.md)
-- [Reads that gather](module-tracing/gathering-read-doors.md)
 - [An opaque value a module holds](module-tracing/opaque-module-members.md)
 - [An opaque view nested in a module, laid at load](module-tracing/opaque-views-nested-at-load.md)
 - [An unfilled typing that writes nothing](module-tracing/unfilled-typing-writes.md)

@@ -194,9 +194,8 @@ pub(crate) fn mode_branches(code: &str) -> Vec<String> {
 }
 
 /// Each place `code` reaches a fact past its pass's store, as `line: text`: a call of one of
-/// `accessors` on any receiver but `self` — the store's own methods share their names — and a read
-/// of one of `fields` through an index into `chain` or a level named `at`, `popped` or `inner`.
-pub(crate) fn store_bypasses(code: &str, accessors: &[&str], fields: &[&str]) -> Vec<String> {
+/// `accessors` on any receiver but `self`, since the store's own methods share their names.
+pub(crate) fn store_bypasses(code: &str, accessors: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
     let lines: Vec<&str> = code.lines().collect();
     let line_of = |at: usize| code[..at].matches('\n').count();
@@ -207,28 +206,6 @@ pub(crate) fn store_bypasses(code: &str, accessors: &[&str], fields: &[&str]) ->
     for (at, accessor) in calls(code, accessors) {
         if receiver(&code[..at]) != "self" {
             flag(at, accessor);
-        }
-    }
-    for field in fields {
-        let read = format!(".{field}");
-        for (at, _) in code.match_indices(&read) {
-            let after = code[at + read.len()..].chars().next();
-            if after.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '(') {
-                continue;
-            }
-            let before = &code[..at];
-            let indexed = before.ends_with(']')
-                && before
-                    .rfind('[')
-                    .is_some_and(|open| before[..open].ends_with("chain"));
-            let named = ["at", "popped", "inner"].iter().any(|name| {
-                before.ends_with(name)
-                    && !before[..before.len() - name.len()]
-                        .ends_with(|ch: char| ch.is_alphanumeric() || ch == '_')
-            });
-            if indexed || named {
-                flag(at, field);
-            }
         }
     }
     found
