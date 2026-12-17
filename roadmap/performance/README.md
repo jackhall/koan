@@ -30,10 +30,11 @@ as surprises, not scheduled.
   node at a time
   ([what a node is](../../src/dispatch/README.md#what-a-node-is)), and nothing
   compiles a body to machine code. A Cranelift backend is the intended route
-  to a compiled program. What it compiles is undecided: a body, or an
+  to a compiled program. What it compiles is an
   [instance](../../design/binding-graph.md#instances) of the binding graph,
-  which already fixes the types a body runs at. So is whether
-  [the build image](../one-build/build-image.md) holds the code.
+  which already fixes the types a body runs at, and never a body alone.
+  Whether [the build image](../one-build/build-image.md) holds the code is
+  undecided.
 - **Binding a knot's members walks the knot per member.**
   [`Knotted::of`](../../src/knot/tie.rs) resolves member `index` through
   `knot.members().nth(index)`, O(n) per call, so binding a component's k

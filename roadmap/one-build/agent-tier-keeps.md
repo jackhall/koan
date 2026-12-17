@@ -77,3 +77,5 @@ slot holds no type
 
 - [The build image](build-image.md) — which of the tier's content is the
   cold layer's and which the warm's.
+- [Every derived name is a name of the graph](derived-names-in-the-graph.md)
+  — where a type a frame closes stays warm.

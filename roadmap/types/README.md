@@ -28,6 +28,7 @@ hand.
 - [A nested projection](nested-projection.md)
 - [A scheme inside a type over an encloser's names](schemes-inside-types.md)
 - [Types held in record values](types-in-records.md)
+- [A module member is born at its static union](union-members-born-at-static-type.md)
 
 ## Unplanned work
 

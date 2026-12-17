@@ -688,6 +688,10 @@ its door and no more.
   — where a type a frame closes stays warm across hops.
 - [An exhaustive check](../../roadmap/one-build/exhaustive-check.md) — an
   opt-in load that also starts from every entry, keeping only refusals.
+- [Every derived name is a name of the graph](../../roadmap/one-build/derived-names-in-the-graph.md)
+  — each derived name answered by the crate's evaluation.
+- [Every path class is a name of the graph](../../roadmap/one-build/path-classes-in-the-graph.md)
+  — each path class's variable answered the same way.
 - [Reads that gather](../../roadmap/module-tracing/gathering-read-doors.md) — a
   fact read through a door that gathers its unit.
 - [A module passed through a view](../../roadmap/module-tracing/views-traced.md)

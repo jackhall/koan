@@ -118,3 +118,5 @@ assertions panics. With `(LET i = rr.c)` first, `ECHO i` prints `0` and
 **Unblocks:**
 
 - [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.
+- [Every path class is a name of the graph](../one-build/path-classes-in-the-graph.md)
+  — what a nominal parameter binds.

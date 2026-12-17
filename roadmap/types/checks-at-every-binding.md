@@ -156,6 +156,8 @@ a member is unhandled from the run that meets it.
   and the call picks the candidate.
 - An ascription that narrows a union, `v :! Number` over `v :(Number | Str)`,
   is refused at load.
+- A check over a value whose static type is unknown is refused at load, a
+  `MATCH … UNDER` scrutinee among them.
 - A check only a wider value would pass is refused at load: `v :{x :Number}`
   handed to a slot `:{x :Number, y :Number}`, which `v` satisfies only where
   it carries a `y`.
@@ -187,10 +189,11 @@ a member is unhandled from the run that meets it.
   that no check is left to a value: `v :{x :Number}` handed to a slot
   `:{x :Number, y :Number}` is decided by the value with no union in sight,
   since `v` may carry a `y`.
-- *A value the load knows nothing of — open.* A scrutinee of `MATCH … UNDER`
-  or a check's operand whose static type is unknown: refused, a
-  `MATCH … WITH` guard being what tells the load its type, or left to the
-  run. Recommended: refused.
+- *A value the load knows nothing of — decided.* Refused: a scrutinee of
+  `MATCH … UNDER` or a check's operand whose static type is unknown, a
+  `MATCH … WITH` guard being what tells the load its type. The one typing
+  made as the program runs is an `EVAL`'s, of its code at its frame's entry
+  ([an `EVAL` types its code before it runs](../one-build/eval-typed-at-entry.md)).
 - *A `:Type` parameter's check over a union — decided.* Judged where `Ty` is
   bound, on every member, and never left to the value there. `CAST` above
   checks `y :(Number | Str)` against `Ty`: at `Ty = Number` it holds on one

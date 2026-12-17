@@ -61,4 +61,5 @@ subdirectory's README carries its own slice.
 - [A nested projection](types/nested-projection.md)
 - [A scheme inside a type over an encloser's names](types/schemes-inside-types.md)
 - [Types held in record values](types/types-in-records.md)
+- [A module member is born at its static union](types/union-members-born-at-static-type.md)
 

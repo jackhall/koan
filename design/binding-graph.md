@@ -613,3 +613,7 @@ is a reference that evaluates the same graph from scratch.
   — a `FOR ALL` bound inside a type that names an encloser's name.
 - [Partial evaluation of the top level](../roadmap/one-build/partial-evaluation.md)
   — values decided at build, over this graph.
+- [Every derived name is a name of the graph](../roadmap/one-build/derived-names-in-the-graph.md)
+  — each derived name answered by the crate's evaluation.
+- [Every path class is a name of the graph](../roadmap/one-build/path-classes-in-the-graph.md)
+  — each path class's variable answered the same way.
