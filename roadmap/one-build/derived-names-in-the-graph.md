@@ -19,9 +19,18 @@ beside the crate's, with its own store: a term n readers share is reached
 along every path to it, so the domain keeps a memo of derived names for each
 binding it is asked under
 ([the domain](../../src/dispatch/graph/README.md#the-domain)), and tree
-application keeps another for the views and restamps of a content tree. Each
-structure shared this way needs a memo of its own, and one without it is
-walked once per path.
+application keeps another for the views and restamps of a content tree. A
+third holds each use's selection and each `MATCH`'s arms decided whole, which
+each of its questions reads one member of (`Decision` in
+[`question.rs`](../../src/scope/question.rs)). Each structure shared this way
+needs a memo of its own, and one without it is walked once per path.
+
+A call passing a module maps its callee's carried and content names by two
+terms over the one content tree, and each term applies the tree again
+(`GraphDomain::apply`'s `GraphTerm::Tree` arm in
+[`graph.rs`](../../src/dispatch/graph.rs) calls `passed` once per term). So
+each time a run cell makes an instance, the domain substitutes the tree and
+reads its operand twice, keeping one half each time.
 
 A frame pays again. A frame making an instance, and a frame closing a record
 type under what it has written (`instance` and `with_writes` in
@@ -78,9 +87,29 @@ so made are rigid or open names, each fixed by its address in the text.
 - *A rigid or an open name — open.* Laid with the graph, one per name, since
   each is named by its address; or named per call as today. Recommended:
   laid with the graph.
-- *A term tree application derives under a binding — open.* It does not
-  exist when the text is laid. It stays the domain's, worked out once per
-  application; or a content tree's parts become names of the graph.
+- *A content tree's parts — decided.* They become names of the graph, each
+  answered by the crate's evaluation, rather than trees interned as type
+  nodes are.
+- *A tree that tree application derives under a binding — open.* It does not
+  exist when the text is laid, and a laid graph takes no name. Tree
+  application becomes an evaluation: a callee's summary's parts are names of
+  the callee's body, answered under the view a call passes, and an arm node
+  is a question with an edge on each arm; or a derived tree stays the
+  domain's, worked out once per application.
+- *What a building node's name is bound to — open.* A record value or a
+  variant over its parts is no module. Its digest alone, a content beside the
+  three a binding gives
+  ([names and content](../../src/dispatch/graph/README.md#names-and-content));
+  or a building node is no name, and stays a part of the name that holds it.
+- *A quote in a tree — open.* A knot holding a quote is a leaf
+  ([the load and the run](../../design/modules.md#the-load-and-the-run)), and
+  a code value's digest covers the values its `$` names bind, so a name bound
+  to one reads plain values. It stays a leaf; or code becomes load content,
+  with [code traced through a parameter](README.md#unplanned-work).
+  Recommended: it stays a leaf.
+- *A selection or a `MATCH`'s arms decided whole — open.* The domain's memo
+  of them stays, one per binding; or the graph lays each decision once, for
+  each member's question to read.
 
 ## Dependencies
 

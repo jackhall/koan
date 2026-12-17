@@ -35,6 +35,26 @@ LET code = #($..parts)
 EVAL code -> Number
 ```
 
+A use over a `$` name is decided by the type its value carries, in a written
+quote's code and in composed code alike. This prints `2`, then faults inside
+the `EVAL`:
+
+```koan
+EXPR #(RUN v :(Number | Str)) -> Number = #(
+  LET parts = [#($v + 1)]
+  LET code = #($..parts)
+  EVAL code -> Number)
+PRINT (RUN 1)
+PRINT (RUN "a")
+```
+
+```text
+2
+error: no overload of `_ + _` admits (Str, Number)
+  in `EVAL` (EVAL code -> Number) at <input>:4:3
+  in :(FN :{v :(Number | Str)} -> Number) (RUN "a") at <input>:6:7
+```
+
 The load checks a written quote's declared result at the `EVAL`, outside the
 code. Where the last statement's type is written over a name only the code's
 frame binds, no bind site owns that check
@@ -137,6 +157,21 @@ PRINT (RETRY #(missing) TIMES 1000)
   the value where the `EVAL` is written, so one typing serves every run of
   that `EVAL`, and the load can make the same typing where it traces the code
   to a written quote.
+- *What type a `$` name has at the entry — decided.* The static type its
+  name has where the quote is written, in a written quote's code and in
+  composed code alike, and never the type its value carries. In `RUN` above
+  `$v` is typed `Number | Str` at the entry of every call, so `(RUN 1)` and
+  `(RUN "a")` share one typing of `code`, and `$v + 1` is judged as the same
+  use over the parameter `v` is.
+- *What carries a `$` name's type to the entry — open.* The code value,
+  beside the name's binding, closed under the binding the quote is born
+  under, as a written quote's code carries the type value of each run-bound
+  name around it ([`code.rs`](../../src/knot/code.rs)); or the composition's
+  key, widened from the code's syntax digest to the types its `$` names were
+  written at. Composed code carries a value for each `$` name and no type.
+- *A hole a `USING` fills — open.* Typed at the static type its field or
+  member has where the `USING` is written, as a `$` name is; or by the value
+  the fill binds.
 - *A written quote the load traces to its `EVAL` — open.* Typed where the
   program loads, its refusal refusing the load as a declared result's miss
   already does; or typed at the entry like composed code, so that only an
