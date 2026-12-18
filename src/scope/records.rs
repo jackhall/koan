@@ -379,7 +379,7 @@ impl Restamp {
 pub struct Folds<'a> {
     pub caching: Option<&'a Caching>,
     /// A callable's or a block's parameters, or a quote's code's captures, that some unit beneath
-    /// it waits on with its entry as its seam: what its frame's entry binds.
+    /// it waits on, whatever its seam: what its frame's entry binds.
     pub waits: &'a [Address],
     /// A body's slots bound at a statement that some unit's frontier holds and the run binds,
     /// sorted, each beside why: where the frame running it binds again once the statement binds
@@ -2736,7 +2736,7 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     }
 
     /// The parameters of the callable or block `shape`, or the captures of the quote's code
-    /// `shape`, some unit beneath it waits on with its entry as its seam.
+    /// `shape`, some unit beneath it waits on, whatever its seam.
     pub fn entry_waits(&self, shape: &BodyShape<'_>) -> &'a [Address] {
         self.0
             .folds(shape.segment())

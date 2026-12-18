@@ -84,6 +84,39 @@ fn a_path_through_a_parameters_member_closes_under_the_frames_binding() {
     assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
 }
 
+/// `MODULE strs`, which fits `Counter` at `Str`, and `SUBJECT m WITH k`, whose body reads `k`'s
+/// member beside a member of a holder `holder` binds over `m`, in `read`.
+fn beside_a_holder(holder: &str, read: &str) -> String {
+    format!(
+        "{COUNTER}MODULE strs = ((LET zero = \"o\") (LET succ = (FN :{{x :Str}} -> Str = #(x))))\n\
+         EXPR FOR ALL #[Elt Other] #(FIRST a :Elt AND b :Other) -> Elt = #(a)\n\
+         EXPR #(WRAP p :Counter) -> Counter = \
+         #((MODULE built OVER #[p] = ((LET zero = p.zero) (LET succ = p.succ))) (built :| Counter))\n\
+         EXPR #(SUBJECT m :Counter WITH k :Counter) -> Str = #(\n  \
+         LET c = {holder}\n  LET x = {read}\n  PRINT x\n)\n\
+         (SUBJECT ints WITH strs)"
+    )
+}
+
+/// A unit reading a module parameter beside a holder bound later seams at the holder, and the
+/// frame binds the parameter at its entry all the same: its path closes under the frame's binding,
+/// so no rigid contribution reaches the run.
+#[test]
+fn a_parameter_read_beside_a_later_holder_closes_under_the_frames_binding() {
+    crate::scope::RIGID_AT_RUN.with(|count| count.set(0));
+    let view = beside_a_holder("(m :| Counter)", "(FIRST k.zero AND c.zero)");
+    assert_eq!(run(&view), "o");
+    assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
+    let call = beside_a_holder("(WRAP m)", "(SAME k.zero AND c.zero)");
+    let refused = run(&call);
+    assert_eq!(
+        refused.lines().next(),
+        Some("error: no overload of `SAME _ AND _` admits (Str, Carrier)"),
+        "{refused}"
+    );
+    assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
+}
+
 /// The frame's binding closes every type a layer's table closes, as the table closes it: a view
 /// read at the top level over a module a statement seam binds, a view over a module whose tree
 /// another bound binder holds, and a view over a module capturing a parameter the frame binds

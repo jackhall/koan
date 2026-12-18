@@ -435,7 +435,8 @@ type:
   ([where each body interns](../../design/type-tiers.md#where-each-body-interns)).
 - **Entry and seams.** The parameters a callable's, a block's or a quote's
   code's entry binds are those some unit beneath it holds in its frontier, its
-  entry aside, whose seam is that entry; the slots any body binds at a
+  entry aside, whatever that unit's seam, since no later seam binds a
+  parameter; the slots any body binds at a
   statement that any frontier holds and the run binds are its statement seams,
   each of one kind: a binder whose giver is its statement
   ([which binders are names](../../design/binding-graph.md#which-bind-site-owns-a-question)),

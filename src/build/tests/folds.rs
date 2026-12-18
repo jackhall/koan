@@ -19,9 +19,8 @@ const SOURCE: &str = "LET f = (FN :{x :Number, n :Number} -> :(FN :{y :Number} -
                       LET k = (FN :{w :Number} -> Number = #(w))\n\
                       LET z = 2\n1 < (z) <= 3";
 
-/// `keyed_names` as it read a frontier flat: the seam the latest bind site among its unknowns,
-/// the unit's own aside, and the names each keyable callable parameter among them a body around
-/// the unit declares.
+/// `keyed_names` as it read a frontier flat: the names of each keyable parameter among its
+/// unknowns that a body around the unit declares.
 fn keyed_flat(
     shapes: &Shapes<'_>,
     frontiers: &[(Segment, UnitIndex, Frontier<'_>)],
@@ -33,19 +32,7 @@ fn keyed_flat(
         if *unit == UnitIndex::ENTRY && entered.contains(&shapes.shape_at(*segment).kind()) {
             continue;
         }
-        let unknowns = frontier.unknowns();
-        let Some(seam) = (unknowns.iter())
-            .map(|unknown| shapes.bind_site(*unknown))
-            .filter(|site| (site.segment, site.unit) != (*segment, *unit))
-            .max()
-        else {
-            continue;
-        };
-        if seam.unit != UnitIndex::ENTRY || !entered.contains(&shapes.shape_at(seam.segment).kind())
-        {
-            continue;
-        }
-        for unknown in unknowns {
+        for unknown in frontier.unknowns() {
             if entered.contains(&shapes.shape_at(unknown.segment).kind())
                 && shapes.encloses(unknown.segment, *segment)
                 && keyable(unknown.segment, unknown.at)
