@@ -364,7 +364,8 @@ call — its candidates and its arguments' trees — so two writes of one call a
 one tree at load and under every binding, and a binding that selects one
 overload unfolds it there as a load with that binding declared does. Two
 `LET` binders holding the call hold one tree, so a binding of either gives
-both that content. Any
+both that content: a path read through one is answered by whichever of the two
+the run has bound. Any
 other call that does not unfold is a leaf too: one of a function a parameter
 holds, one of a recursive function, or one whose result is chosen by a `MATCH`
 or read out of a list or a dictionary. Bound by a `LET`, it is keyed on that

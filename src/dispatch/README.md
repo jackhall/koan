@@ -571,16 +571,15 @@ fixed:
   value to it, and at most `<Type>` otherwise. An operand whose static type is
   `Never` never arrives, and the `EVAL` is `Never`; a type the load leaves
   unknown makes it at most `Any`. An erasing type or `Module` written as the
-  declared result refuses the load ([erasing types](#erasing-types)). Where the load traces the code
-  to a written quote — its operand, or a name `LET` binds to one — it types the
-  code's last statement as the code runs there, written over the names of the
-  chain the code lies on, its encloser's, and checks that type against the
-  declared return as the return check below checks a body's. An `EVAL` fills only the code's
-  `\` keys, so an unmarked keyworded use's hole holds nothing as the traced code
-  runs, and the load types the code a second time that way: after
-  `LET q = #(1 + 2)`, the code `EVAL q -> Number` runs is `Number`, while the
-  code's own unit records keep the hole, which a `USING` may fill, as a
-  candidate the load cannot read and type `1 + 2` at most `Any`.
+  declared result refuses the load ([erasing types](#erasing-types)). The code
+  checks its own result against the declared return, as the return check below
+  checks a body's. A quote's code is
+  typed once, and an unmarked keyworded use's hole holds nothing in it, since
+  no frame fills one: a `USING` composes new code, whose fills its own entry
+  binds. So after `LET q = #(1 + 2)` the code's unit records type `1 + 2` at
+  `Number`, and where the load traces the `EVAL` to a written quote — its
+  operand, or a name `LET` binds to one — the `EVAL` passes its declared return
+  to the code's entry.
 
 **Pinned at its paths.** Wherever the run
 retypes a value by its fit to a signature type leaving a head parameter
@@ -644,8 +643,7 @@ this value is Some, which can never satisfy its annotation None
 ```
 
 A `MATCH` arm the same test judges *never* is dropped rather than refused
-([matching](#matching)), and a traced `EVAL`'s code, which the load knows only
-at most, is read at its upper end alone.
+([matching](#matching)).
 
 A static type's ends are
 [parametric](../../lattice/src/types/identity.md#typed-handles), since they may hold
@@ -1070,8 +1068,11 @@ callable declared to return `Never` is checked like any other, so its body must
 itself be `Never`-typed — every other body meets `Never` at `Never`, and refuses
 the load. The check is `never_satisfies`, not an order: a body whose static
 type is at most `Any` loads, and the run holds what it returns to the contract.
-An `EVAL`'s traced code is checked against its declared return the same way,
-both read through `bound_above`, and refuses the load at the `EVAL`
+A quote's code is checked against the declared return of the `EVAL` running it
+the same way, as its own return check: the declared return is a type name the
+code's entry binds, so the check is owned by a bind site of the code and reads
+names only the code binds. Where the load traces the `EVAL` to a written quote
+and the `EVAL` has no `EXCEPT`, the check refuses the load
 (`ShapeError::EvalNeverSatisfied`): after `LET q = #("a")`, `EVAL q -> Number`
 is refused with
 
@@ -1199,24 +1200,27 @@ each beside a read of the frontier of every unit or closing record the unit
 read, cut to its chain. While a shape is on the chain, the facts the walk fixed
 of it rest in tables private to one file ([`level`](walk/level.rs)), whose read
 doors gather the unit that fixed each fact; a read that gathers nothing is a
-door named for it, with its reason. A memoized read's hit gathers what its miss
+door named for it, with its reason. The walk's other tables rest the same way,
+each group in an owner type with private fields and a file of its own: the
+units and their gatherings, the holders of module trees, the built trees, the
+views read, the demand bookkeeping, and the path tables. Tables that must
+agree are written through one door of their owner, and only the walk's façade
+names an owner's type. A memoized read's hit gathers what its miss
 gathered. A read that crosses a capture into a quote's code notes the capture
 as its giver says, and a hole it reads
 ([the giver](../../design/binding-graph.md#which-bind-site-owns-a-question)).
 
 Each fact the walk keeps rests beside the unit that fixed it, save three kinds:
 
-- A body's class and its mint counts are load facts no frontier tracks.
+- A body's class is a load fact no frontier tracks, read off its minting
+  sites: each kept once, beside whether it is a view over a closed tree.
 - The table of path classes ([`paths`](walk/paths.rs)) keeps one path of each
-  class beside its resolution, and no unit. Each path's reader gathers the unit
-  that resolved its own path, and gathering the kept path's as well would make
-  it wait on names it does not read. The class's content fixes what its tree
-  reads; the kept path's root, and the `LET` binder holding its call, are that
-  path's own, and a reader takes them into its frontier as names. So the table
-  rests on a condition: the holders, and the roots, of one class's paths are
-  interchangeable givers of its content, as two `LET` binders holding one call
-  hold one tree and a binding of either
-  [gives both that content](../build/README.md#derived-names).
+  class, its recipe, and no unit. A path's resolution is kept beside what
+  resolving it gathered, and each reader of the path gathers that again, never
+  the unit that resolved it first. A class gives its reader the names its
+  content reads alone; the reader's own path names its root, and the `LET`
+  binder holding its call. So no frontier names another path's root or holder,
+  and reordering a body's independent statements changes none.
 - The type captures each body composes (`composed` in [`walk`](walk.rs)) are
   kept beside no unit. Several statements may compose one capture, and gathering
   the first to do so would have a reader's marks turn on the order the
@@ -1452,10 +1456,17 @@ memoized per shape and site on the chain, a binder read through itself
 reading as a leaf. Each binder's tree is built once per binding, wherever it
 is read: on the chain, and through a body's tree once per that tree's
 captures. So a module binder read from many sites, by name or through the
-module around it, lays its body's captures once. A binder's tree is rebuilt
-per read only where something besides the text shaped it: a cycle cut on an
-outer binder, or a fallback the walk's progress could still sharpen (a module
-body not yet walked, a closure not yet typed, a type not yet closed).
+module around it, lays its body's captures once. A tree something besides the
+text shaped is kept only while that stands: one a cycle cut on an outer binder
+shaped, while that binder's read runs; one a fallback the walk's progress could
+still sharpen shaped, until the walk next finishes a body. Such a fallback is a
+module body not yet walked, a closure not yet typed, a type not yet closed, or a
+call leaf whose candidate's registration is not typed yet; a candidate across a
+frame boundary, or no callable, is settled. So no memo freezes a tree a later
+body could sharpen, and a chain of reads through such a tree reads each step
+once. A part held in place reads as one tree whoever reads it first: its holder
+is read off the text — the `LET` binder binding it whole, else the part itself —
+and the part is marked held before its tree is first read.
 A call **unfolds** where the load knows its callee: a keyworded use selected at
 one registration whose `FOR ALL` variables solve to closed points, or a call by
 name of an unquantified closure over a record literal. Its tree is the callee's
@@ -1489,7 +1500,10 @@ the frame's binding ([instances at run](../build/README.md#instances-at-run)).
 A class's **recipe** is the path of the class that its own application and
 tree name; a path reading the class off a pin of its root's application is an
 alias of it, whose application may name the class itself, and is never its
-recipe. Module substitution closes a class off the module the recipe's tree
+recipe. Module substitution reads the recipe's root where the binding binds it,
+else any binder the binding binds whose content tree is the class's tree, read
+at an empty chain: holders of one open tree are one module. So which path of a
+class the lay keeps as its recipe changes no answer. Module substitution closes a class off the module the recipe's tree
 shows: a bound leaf's module by the type its binder carries under the binding,
 read through the leaf's chain; a retype's restamp target over what its source
 shows, so a header hiding a pin, `(mb :! Outer)` under
@@ -1532,11 +1546,11 @@ around it, then what that one captures, so what a callable reaches is fixed by
 its text. Each is found by the class's identity, never by a scan of a body's
 slots: a module binder's unit record lists the identity of each module it
 holds, its own and its members', and a level's binders are indexed by them in
-the walk, and the search stops at the first holder that witnesses the class. The walk keeps each shape's answer for a
-class until it fixes another module binder's content tree, even one that holds
-no module.
-A use records a path variable at a path through such a binder, minted where
-the walk holds none. A path through a record's field is rooted at the record,
+the walk. Whether a class is reachable is all the search answers: which holder
+answers it names nothing in the reader's frontier. The walk keeps each shape's
+answer for a class until a write to what the search reads — a module binder's
+content tree fixed, a module's retyped members kept, or a `MODULE` body's unit
+record written. A use records the class's variable by the class alone. A path through a record's field is rooted at the record,
 and a use reads it by the path the chain spells. A static type read across a
 callable or module boundary reads each path variable whose class is not
 reachable through its bounds, its upper end from above and its lower end from
@@ -1981,7 +1995,8 @@ outranking it, a component's members typed alike whatever their order —
 an annotated fellow read at its annotation, a fellow's callable body reading
 the fellow's own type — a lexical variable's field and `FROM` at its
 projection, checked at its bound, and the laws that reordering independent declarations,
-or independent statements of a callable's body, changes no fact; [constructions](tests/constructions.rs) — a
+or independent statements of a callable's body, changes no fact and no
+frontier, its names and marks alike, over draws reading two paths of one class; [constructions](tests/constructions.rs) — a
 construction's static type: a newtype's, a family's applied at its payload, and
 a union variant's exactly what it builds however its head is spelled, a tag
 projection through a variant's payload, an annotation at the union settled at
@@ -2330,8 +2345,11 @@ tutorial snippet is checked against its shown output by
 
 ## Open work
 
-- [An unfilled typing that writes nothing](../../roadmap/module-tracing/unfilled-typing-writes.md)
-  — a write handle only a filled typing holds.
+- [A quote's code typed once](../../roadmap/one-build/quote-typed-once.md)
+  — a hole holding nothing in the one typing, and the declared-result check
+  inside the code.
+- [A seed's writes reach its entry unit through one door](../../roadmap/module-tracing/seed-writes-one-door.md)
+  — one door from a seed to its entry unit's record.
 - [One owner per group of the walk's tables](../../roadmap/module-tracing/walk-state-owners.md)
   — the walk's state as owner types with private fields, frontiers alike in
   whatever order a body's independent statements are written, and the givers of

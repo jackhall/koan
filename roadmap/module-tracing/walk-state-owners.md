@@ -58,14 +58,41 @@ of them, so tables that must agree agree by how their writers are written:
 
   `x` waits on `r` and `k`, and on `s` too where `y` is written first.
 
-  `reordering_independent_statements_of_a_body_changes_no_fact`
-  (`dispatch/tests/statics.rs`) compares no frontier. The build's lay
+  A path's resolution is filed beside the whole unit that first resolved it,
+  so a later reader of the same path gathers that unit's waits: with `y`
+  reading `r.a.zero` too, `y` waits on `k`. And a class's reader names the
+  first holder of its tree in slot order: in
+
+  ```koan
+  LET w = (m :| Counter)
+  LET v = (m :| Counter)
+  LET n = (SAME v.zero AND m.zero)
+  ```
+
+  `n` names `w`. `reordering_independent_statements_of_a_body_changes_no_fact`
+  (`dispatch/tests/statics.rs`) compares no frontier.
+- **The path the run reads.** The build's lay
   ([`lay.rs`](../../src/build/lay.rs)) keeps a first path of each class for
-  itself, and nothing holds it to the walk's.
+  itself, and module substitution reads a class off that path's root alone
+  ([`classes.rs`](../../src/dispatch/graph/classes.rs)). Where `WRAP` returns
+  a view of a module built from its parameter, the debug build panics on
+
+  ```koan
+  EXPR #(SUBJECT m :Counter) -> Str = #(
+    LET d = (WRAP m)
+    LET c = (WRAP m)
+    LET f = (FN :{n :Number} -> (c.Carrier) = #(c.zero))
+    (PRINT (f {n = 1}))
+    "done"
+  )
+  ```
+
+  since `f` binds `c` and the kept path is rooted at `d`; with `d` and `c`
+  swapped it prints.
 - **Fields as channels.** `ahead` is a stack some pushes never pop; a level's
-  statement cursor is swapped and restored around two early returns
-  ([`paths.rs`](../../src/dispatch/walk/paths.rs)); `open_path` carries a
-  result out of a call.
+  statement cursor, which nothing reads, is swapped and restored around two
+  early returns ([`paths.rs`](../../src/dispatch/walk/paths.rs)); `open_path`,
+  `unlisted` and `escaped` carry a result out of a call.
 - **Outside the walk.** A capture's offset past the type captures is
   computed at several sites
   ([`records.rs`](../../src/scope/records.rs),
@@ -75,10 +102,12 @@ of them, so tables that must agree agree by how their writers are written:
 **Acceptance criteria.**
 
 - The walk's tables are fields of owner types with private state: the chain,
-  the units and their gatherings, the holders, the tree memos, the view memos
-  and the demand bookkeeping. No method outside an owner reads its fields.
-- A provisional tree, a call leaf holding an unresolved candidate among
-  them, is kept out of every memo that freezes a tree.
+  the units and their gatherings, the holders, the tree memos, the view memos,
+  the demand bookkeeping and the path tables. No method outside an owner reads
+  its fields.
+- A provisional tree is kept out of every memo that freezes a tree, a call
+  leaf holding a candidate whose registration is not typed yet among them,
+  and a chain of reads through such trees reads each tree once.
 - A part held in place reads as the same tree from every reader, and the
   memo cold law (`dispatch/tests/memos.rs`) holds over the programs it
   leaves out for the tree memo's key.
@@ -89,29 +118,38 @@ of them, so tables that must agree agree by how their writers are written:
 - Reordering independent statements of a body changes no frontier, its names
   and its marks alike: a property test holds it, over draws that read two paths
   of one class.
-- Each `LET` binder holding a class's call, and each root of a class's paths,
-  that a frontier names in another's place gives that other's content at run: a
-  test binds either and finds the reader's answers alike. Where one does not,
-  the frontier names the reader's own.
+- A frontier names the reader's own path's root and call holder, never
+  another path's of its class.
+- The run reads a class off whichever binder holding its tree the binding
+  binds: a test binds either of two `LET` binders holding one call and finds
+  the reader's answers alike, and a run of the program above prints alike in
+  either order.
 - No field of the walk carries a result out of a call or a cursor across one.
 - A capture's place in its body's frame is computed by one function.
 - The `modgraph` score of `src/dispatch` falls.
 
 **Directions.**
 
-- *The grouping — open.* The six owners above, or what
-  [`modgraph`](../../tools/modgraph) scores best once the item this requires
-  has moved its tables. Recommended: score candidate groupings first.
-- *What a class's reader names — open.* The path of the class its own statement
-  reads, or one path the class's text picks whatever order the walk resolves
-  them in. Keeping the last path resolved in place of the first cures the
-  `MKU` program and not the aliased record. Gathering the kept path's unit adds
-  waits on names the reader does not read.
+- *The grouping — decided.* The six owners above and the path tables, each in
+  a file of its own, whose types only the walk's façade names: scored by
+  [`modgraph`](../../tools/modgraph), an owner another file imports raises
+  the score.
+- *What a class's reader names — decided.* The path its own statement reads.
+  One path the class's text picks cannot serve: where `LET q :(b.Zero) = b.zero`
+  comes between `LET b = (MKU x)` and `LET a = (MKU x)`, `q` cannot wait on
+  `a`.
+- *A provisional tree — decided.* Kept until the walk next finishes a body, or
+  while the binder read whose cycle cut shaped it runs. Keeping none makes a
+  chain of doubled records grow geometrically.
+- *Which unresolved call leaf is provisional — decided.* One whose candidate's
+  registration is not typed yet; a candidate across a frame boundary, or no
+  callable, is settled.
 
 ## Dependencies
 
 **Requires:**
 
-- [An unfilled typing that writes nothing](unfilled-typing-writes.md) — which tables a typing may write.
+- [A quote's code typed once](../one-build/quote-typed-once.md) — one typing, which may write every table.
+- [A seed's writes reach its entry unit through one door](seed-writes-one-door.md) — the units' owner holds one write door.
 
 **Unblocks:** none — a leaf.

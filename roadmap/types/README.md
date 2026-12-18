@@ -63,12 +63,9 @@ as surprises, not scheduled.
   infer the recursive union a
   [recursion that grows its type](../../design/binding-graph.md#refusal)
   is refused for want of, in the declaration's place.
-- **The unfilled typing is a flag every write consults.** A quote's code is
-  typed a second time with its unmarked holes empty, and the walk
-  ([`walk.rs`](../../src/dispatch/walk.rs)) checks `unfilled` wherever that
-  typing would keep a fact; `solved_from` falls back to carried types on a
-  length mismatch rather than refusing. A typing whose writes have nowhere to
-  land would let the types carry what the flag carries.
+- **A solve falls back on a length mismatch.** `solved_from`
+  ([`select.rs`](../../src/dispatch/select.rs)) falls back to carried types on
+  a length mismatch rather than refusing.
 - **A use's candidates are not checked for coverage at load.** A keyworded
   use in a quantified body is selected per binding, so a binding that leaves
   it no candidate is refused where it is bound. Under

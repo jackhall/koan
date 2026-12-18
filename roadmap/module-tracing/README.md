@@ -20,8 +20,9 @@ Each tracing item adds a way for a module binder to be known, and writes
 that giver rather than one more test in each reader. Two items turn what the
 walk keeps by convention into what its types hold, so a tracing item is held
 to the walk's rules as it is written:
-[an unfilled typing that writes nothing](unfilled-typing-writes.md) and, over
-it, [one owner per group of the walk's tables](walk-state-owners.md), which
+[a seed's writes reach its entry unit through one door](seed-writes-one-door.md)
+and, over it and [a quote's code typed once](../one-build/quote-typed-once.md),
+[one owner per group of the walk's tables](walk-state-owners.md), which
 splits the walk's state. What a `PassesName` edge carries is
 [the binding graph](../../design/binding-graph.md#edges)'s, the walk and the
 folds [the build](../../src/build/README.md)'s, and where the load's pass
@@ -29,8 +30,9 @@ runs [one build](../one-build/README.md)'s.
 
 ## Suggested order
 
-The `Requires:` edges fix that the second item below follows the first, and
-that the fourth, fifth and seventh follow
+The `Requires:` edges fix that the second item below follows the first and
+[a quote's code typed once](../one-build/quote-typed-once.md), and that the
+fourth, fifth and seventh follow
 [every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md).
 The rest is a preference, chosen so no item rewrites what an earlier one
 wrote and so what another project waits on comes before a leaf.
@@ -40,8 +42,8 @@ and seventh each add a case to tree application under a binding, and wait on
 [a decision](#what-the-tracing-items-wait-on). The sixth follows the fifth,
 and the eighth shares a door with it.
 
-1. [An unfilled typing that writes nothing](unfilled-typing-writes.md) — its
-   write handle guards the few write doors of a level's tables.
+1. [A seed's writes reach its entry unit through one door](seed-writes-one-door.md)
+   — the one write door the units' owner then holds.
 2. [One owner per group of the walk's tables](walk-state-owners.md) — ahead of
    the tracing items, so each adds its tables to an owner and not to the one
    struct.
@@ -108,7 +110,7 @@ hand.
 - [A callee read by a member path or a call's result](callees-read-by-path.md)
 - [An opaque value a module holds](opaque-module-members.md)
 - [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
-- [An unfilled typing that writes nothing](unfilled-typing-writes.md)
+- [A seed's writes reach its entry unit through one door](seed-writes-one-door.md)
 
 ## Unplanned work
 

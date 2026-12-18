@@ -161,8 +161,8 @@ reader's chain ([the cut](#frontiers-and-seams)); only an unknown declared on
 the reader's chain is gathered. A read the walk memoizes keeps what its miss
 gathered beside its value, laid as a frontier of its own, and each hit gathers
 that again as one read, so what a unit waits on never turns on which unit
-filled a memo. The questions the miss posed stay in the record of the unit it
-ran in. A unit's **frontier** is its gathering when it ends: its own unknowns, each
+filled a memo; a path's resolution is such a read. The questions the miss posed
+stay in the record of the unit it ran in. A unit's **frontier** is its gathering when it ends: its own unknowns, each
 beside its mark ([stored questions](#stored-questions)), sorted and
 deduplicated, a named mark dropped where the same unknown holds an open one,
 beside each frontier it read, once at its widest cut and in the order first
@@ -252,7 +252,7 @@ list:
 ### Unknowns
 
 Every lexical variable is an unknown, a `USING … SCOPE` block's surfaced names
-and a quote's holes, `\` marks and `$` names among them, and so is a module
+and a quote's `\` marks and `$` names among them, and so is a module
 binder: every fact reading a module binder's content tree — a view, a path
 resolution, an unfold over it — waits on it. A [derived name](#derived-names)
 is no unknown: a fact reading one waits on the names its term reads. A binding
@@ -261,8 +261,11 @@ gives a parameter's content, which is its path class
 `:Type` argument at frame entry; a lexical variable's type at the statement
 that binds it; and a path variable's hop at the statement that binds its
 root. A surfaced name binds at its `USING` statement, which surfaces it as
-the statement runs; a quote's code is the seam of its own holes,
-marks and `$` names. A module binder binds to the exact type it carries: for a
+the statement runs; a quote's code is the seam of its own marks and `$`
+names, and of the declared result of the `EVAL` running it. A quote's hole is
+no unknown: no frame binds it, since a `USING` fills new code it composes,
+whose fills are names that code's entry binds, so in the quote's own code a
+hole holds nothing. A module binder binds to the exact type it carries: for a
 parameter declared at a signature, the application of its declared signature
 the retype stamps, every head parameter pinned. A parameter declared at a
 `FOR ALL` name is a module binder where the call binds the name to a module
@@ -651,7 +654,8 @@ oracle.
   gives its site, or the name of the term the binding leaves open.
 - **Order does not matter.** Reordering independent declarations, or
   independent statements of a callable's body, changes no fact but where each
-  statement sits.
+  statement sits, and no frontier, its names and marks alike. A run of the
+  program prints alike in either order.
 - **Termination.** The load's facts range over the types of bounded depth
   over the root's types, a finite set: join, meet and the solve never deepen
   a type, and the facts form no cycle, since a parameter's and a return's

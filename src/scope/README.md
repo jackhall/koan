@@ -107,7 +107,9 @@ declared in the block shadows the enclosing one from the next statement on and
 is gone once the block ends, because the block's activation is not the
 enclosing one. A quote's code is a *code* shape ([quotes](#quotes)): it
 captures its `$` names where the quote is written, as a callable captures, and
-holds its holes and unfilled `\` marks open for `USING` and `EVAL` to fill; its
+holds its unfilled `\` marks open for an `EVAL` to fill. Its holes are filled
+only in new code a `USING` composes from it, so in the code itself each holds
+nothing; its
 activation is laid down in the frame an `EVAL` runs in, with no pointer to the
 enclosing one.
 

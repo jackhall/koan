@@ -1,7 +1,7 @@
 # An `EVAL` types its code before it runs
 
 The code an `EVAL` is handed, typed in full at the frame's entry as the load
-types a program, and refused there; and an `EXCEPT` block in tail position.
+types a program, and refused there.
 
 **Problem.** An `EVAL` refuses its code at the frame's entry for what the
 code's names and shape decide: an unbound name, a required hole left unfilled,
@@ -26,8 +26,9 @@ error: no overload of `_ + _` admits (Number, Str)
 ```
 
 A miss of the declared result is refused at load where the load traces the
-code to a written quote. Over composed code it is found later still, once the
-code has run to its end. This prints `inside`, then `two`, and then faults:
+code to a written quote, even where an `EXCEPT` would take it. Over composed
+code it is found later still, once the code has run to its end. This prints
+`inside`, then `two`, and then faults:
 
 ```koan
 LET parts = [#(PRINT "inside"), #(PRINT "two")]
@@ -35,50 +36,46 @@ LET code = #($..parts)
 EVAL code -> Number
 ```
 
-A use over a `$` name is decided by the type its value carries, in a written
-quote's code and in composed code alike. This prints `2`, then faults inside
-the `EVAL`:
+A value the entry binds has no type there. A `\` name an `EVAL` offers, a `$`
+name in composed code and a name a `USING` fills are each read at
+`[Never, Any]`, so a use over one is decided by the type its value carries as
+the code runs. This prints `before` and `inside`, then faults on `$v + 1`,
+where `$v` was written at `Str`:
 
 ```koan
-EXPR #(RUN v :(Number | Str)) -> Number = #(
-  LET parts = [#($v + 1)]
+EXPR #(RUN v :Str) -> Number = #(
+  LET parts = [#(PRINT "inside"), #($v + 1)]
   LET code = #($..parts)
-  EVAL code -> Number)
-PRINT (RUN 1)
+  EVAL code -> Number EXCEPT #(0))
+PRINT "before"
 PRINT (RUN "a")
 ```
 
-```text
-2
-error: no overload of `_ + _` admits (Str, Number)
-  in `EVAL` (EVAL code -> Number) at <input>:4:3
-  in :(FN :{v :(Number | Str)} -> Number) (RUN "a") at <input>:6:7
+So does this, where `\it` is offered at `Str`:
+
+```koan
+EXPR #(WITH_SEVEN body :(Block NEEDING #[it])) -> Number = #(
+  LET it = "seven"
+  EVAL body -> Number EXCEPT #(0)
+)
+PRINT "before"
+PRINT (WITH_SEVEN #((PRINT "inside") (LET n :Number = \it) (n)))
 ```
 
-The load checks a written quote's declared result at the `EVAL`, outside the
-code. Where the last statement's type is written over a name only the code's
-frame binds, no bind site owns that check
-([which bind site owns a question](../../design/binding-graph.md#which-bind-site-owns-a-question)),
-and a build with debug assertions panics at load. This panics, and should
-print `1`:
+The entry decides only the questions its own bind site owns, and follows none
+of the code's calls. This prints `before` and `inside`, then refuses the
+annotation inside `MK`, which the same statements written as a program refuse
+at load:
 
 ```koan
 LET code = #(
-  SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
-  EXPR #(MK x :Number) -> Shaped = #(MODULE m OVER #[x] = (LET s = x))
-  LET held = (MK 1)
-  held.s)
-PRINT (EVAL code -> Number)
-```
-
-So does code reading a name its `EVAL` never offers:
-
-```koan
-LET Num = :Number
-LET code = #(
-  EXPR #(MK x :Number) -> Num = #(x)
+  PRINT "inside"
+  EXPR FOR ALL #[Elt] #(MK x :Elt) -> Number = #(
+    LET n :Str = x
+    1)
   MK 1)
-PRINT (EVAL code -> Number)
+PRINT "before"
+PRINT (EVAL code -> Number EXCEPT #(it.kind))
 ```
 
 So `EXCEPT`, which hands a handler the refusal an entry makes
@@ -89,26 +86,16 @@ refusals the load already made of the code's text, and under the `kind`
 code's own text decides halts a program that has already printed, written or
 sent.
 
-An `EXCEPT` block is never in tail position, so a recursion through one holds
-a cell for each level:
-
-```koan
-EXPR #(RETRY code :Code TIMES n :Number) -> Number = #(
-  EVAL code -> Number EXCEPT #(MATCH n WITH #{
-    0: (0)
-    _: (RETRY code TIMES (n - 1))
-  }))
-PRINT (RETRY #(missing) TIMES 1000)
-```
-
 **Acceptance criteria.**
 
 - An `EVAL` types its code in full at the frame's entry, each name the `EVAL`
-  offers and each `$` name typed as the entry binds it, and refuses there
-  whatever the load refuses of a program's text: a keyworded use no candidate
-  admits, a check that can never hold, a `$` name's value the code misuses.
-- The program above prints `before` and stops with its refusal, and never
-  prints `inside`.
+  offers, each `$` name and each fill typed as the entry binds it, and refuses
+  there whatever the load refuses of a program's text: a keyworded use no
+  candidate admits, a check that can never hold, a `$` name's value the code
+  misuses. A use at a key the entry binds is
+  [typed by its functions](entry-keys-typed.md) apart.
+- The first program above refuses the load, naming `4 + "one"`, and prints
+  nothing.
 - A refusal the entry makes reaches `EXCEPT`. This prints `before`, then
   `Type`, and never `inside`:
 
@@ -126,19 +113,45 @@ PRINT (RETRY #(missing) TIMES 1000)
 - A declared result the code's last statement can never satisfy is refused at
   the entry, with `kind` `Returned`: over the composed `code` above,
   `EVAL code -> Number EXCEPT #(it.kind)` yields `Returned` and prints neither
-  `inside` nor `two`.
-- A written quote's declared-result check is owned by a bind site of the code.
-  The first `MK` program above prints `1`; with `PRINT "inside"` before
-  `held.s`, `EVAL code -> Str EXCEPT #(it.kind)` yields `Returned` and never
-  prints `inside`. The second stops with `unbound name 'Num'`.
+  `inside` nor `two`. Over `LET q = #(1 + 2)`, `PRINT "loaded"` then
+  `PRINT (EVAL q -> Str EXCEPT #(it.kind))` prints `loaded` and `Returned`.
+- A check the code owns reads a name only the code binds: with
+  `PRINT "inside"` before `held.s` in the first `MK` program of
+  [a quote's code typed once](quote-typed-once.md),
+  `EVAL code -> Str EXCEPT #(it.kind)` yields `Returned` and never prints
+  `inside`.
+- The entry follows the code's own calls: the `MK` program above prints
+  `before`, then `Type`, and never `inside`.
+- A name the entry binds has the static type it was written at: the `RUN` and
+  `WITH_SEVEN` programs above each print `before`, then `0`, and never
+  `inside`.
+- A `$` name's written type counts in code equality. This prints `false`:
+
+  ```koan
+  EXPR #(NARROW v :Number) -> Code = #(#($v + 1))
+  EXPR #(WIDE v :(Number | Str)) -> Code = #(#($v + 1))
+  PRINT ((NARROW 1) == (WIDE 1))
+  ```
+
+- A fill is typed at the static type its field has where the `USING` is
+  written. This prints `inside`, then faults as it runs, since `name + 1` over
+  `Number | Str` may hold:
+
+  ```koan
+  EXPR #(FILL who :(Number | Str)) -> Number = #(
+    LET q = #((PRINT "inside") (name + 1))
+    EVAL (q USING {name = who}) -> Number EXCEPT #(0))
+  PRINT (FILL "bob")
+  ```
+
 - The tutorial's list of kinds holds `Type` and `Returned` beside the kinds
   an entry already raises.
 - Code composed once is typed once for each list of types its entry binds: a
   test runs one `EVAL` in a loop and counts one typing.
-- A program whose `EVAL`s all succeed prints what it printed before.
-- An `EXCEPT` block is in tail position where its `EVAL … EXCEPT` is, as a
-  `MATCH` arm is: the `RETRY` program above prints `0`, and a test running it
-  at 10 and at 1000 reads one peak of cells.
+- A program whose `EVAL`s all succeed, and whose code the load would accept
+  written as the program's own text, prints what it printed before. Code that
+  holds `4 + "one"` in a `MATCH` arm never taken is refused, as the same
+  `MATCH` written in a program is.
 
 **Directions.**
 
@@ -148,11 +161,9 @@ PRINT (RETRY #(missing) TIMES 1000)
   whatever that rule is where this item ships: a check left to a value in a
   program is left to one in an `EVAL`'s code, and refused in both under
   [a check over a `FOR ALL` name](../types/checks-at-every-binding.md).
-- *A typing refusal's `kind` — decided.* `Type`, for every refusal the
-  typing makes, those the entry made before this item among them.
-- *The `EXCEPT` block's position — decided.* A tail where the
-  `EVAL … EXCEPT` is one. The code's own frame is no tail of the handler: the
-  `EVAL` waits on its entry, and hands on only once the entry refuses.
+- *A refusal's `kind` — decided.* `Returned` for the declared-result check,
+  `Type` for every other refusal the typing makes, those the entry made before
+  this item among them, and `Shape` only for code written wrong.
 - *What type an offered name has at the entry — decided.* The static type of
   the value where the `EVAL` is written, so one typing serves every run of
   that `EVAL`, and the load can make the same typing where it traces the code
@@ -160,34 +171,44 @@ PRINT (RETRY #(missing) TIMES 1000)
 - *What type a `$` name has at the entry — decided.* The static type its
   name has where the quote is written, in a written quote's code and in
   composed code alike, and never the type its value carries. In `RUN` above
-  `$v` is typed `Number | Str` at the entry of every call, so `(RUN 1)` and
-  `(RUN "a")` share one typing of `code`, and `$v + 1` is judged as the same
-  use over the parameter `v` is.
-- *What carries a `$` name's type to the entry — open.* The code value,
-  beside the name's binding, closed under the binding the quote is born
-  under, as a written quote's code carries the type value of each run-bound
-  name around it ([`code.rs`](../../src/knot/code.rs)); or the composition's
-  key, widened from the code's syntax digest to the types its `$` names were
-  written at. Composed code carries a value for each `$` name and no type.
-- *A hole a `USING` fills — open.* Typed at the static type its field or
-  member has where the `USING` is written, as a `$` name is; or by the value
-  the fill binds.
-- *A written quote the load traces to its `EVAL` — open.* Typed where the
-  program loads, its refusal refusing the load as a declared result's miss
-  already does; or typed at the entry like composed code, so that only an
-  `EVAL` that runs is refused. With an `EXCEPT` written on the `EVAL`, the
-  first refuses a program whose handler would have run.
+  `$v` is typed `Str` at the entry of every call, and `$v + 1` is judged as
+  the same use over the parameter `v` is.
+- *What carries a `$` name's type to the entry — decided.* The code value,
+  which keeps beside each `$` name's binding both ends of the static type its
+  name was written at, closed under the binding the quote is born under. That
+  type is part of the code value, so it counts in code equality.
+- *A hole a `USING` fills — decided.* Typed at the static type its field or
+  member has where the `USING` is written, as a `$` name is, never by the
+  value the fill binds.
+- *A written quote the load traces to its `EVAL` — decided.* Typed where the
+  program loads, and refused there where the `EVAL` has no `EXCEPT`. With an
+  `EXCEPT` on it, the code is refused at its entry, where the handler takes
+  the refusal.
 - *Who owns a written quote's declared-result check — decided.* The code's
-  entry, as a body's return check is its body's.
-- *Where a composition's typing is kept — open.* Beside the composition's
-  other facts, found by the code's digest, keyed by the types its entry
-  binds; or in the instance the entry makes
-  ([instances](../../design/binding-graph.md#instances)).
+  entry, as a body's return check is its body's
+  ([a quote's code typed once](quote-typed-once.md)).
+- *Where a composition's typing is kept — decided.* Beside the composition's
+  other facts, found by the code's digest and walked once. Its answers for one
+  list of types are kept in the instance the entry makes
+  ([instances](../../design/binding-graph.md#instances)), found by its view.
+- *How the entry answers — decided.* One evaluation that starts at the code's
+  entry under the names the `EVAL` binds and follows every call the code
+  takes, as the load's evaluation starts at the root and follows every call.
+  The first refusal in text order is the entry's.
+- *How a value name's static type reaches the entry — open.* Retype the
+  payload of `Giver::Entry` into an enum of nothing, a module binder's carried
+  name, or the two end names of a written interval, settled by the door that
+  settles a quote's captures at its entry; or a sibling of `Giver`, if its
+  readers assume a module binder. Recommended: the retyped payload.
 
 ## Dependencies
 
-**Requires:** none — `EXCEPT` and the `Fault` value it builds have shipped.
+**Requires:**
+
+- [A quote's code typed once](quote-typed-once.md) — the names an entry binds are laid in the code's one typing.
 
 **Unblocks:**
 
 - [A view hides by type alone](../types/views-hide-by-type.md) — a view's barrier made of its types alone.
+- [An `EXCEPT` block in tail position](except-in-tail-position.md) — every entry check made before the frame is spawned.
+- [A key an entry binds typed by its functions](entry-keys-typed.md) — the entry's evaluation over the names it binds.
