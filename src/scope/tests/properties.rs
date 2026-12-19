@@ -242,7 +242,7 @@ fn follow(chain: &[&BodyShape<'_>], level: usize, coordinate: Coordinate) -> Fou
                     }
                 }
                 CaptureSource::Hole => Found::Hole,
-                CaptureSource::Offered => Found::Offered,
+                CaptureSource::Offered | CaptureSource::Returned => Found::Offered,
                 CaptureSource::Entry { .. } => unreachable!("only code built alone binds at entry"),
             }
         }
@@ -426,8 +426,9 @@ fn check<'graph>(
         for (at, placed) in uses {
             let site = located.uses[at].expect("every use is met");
             let list = shape.candidates(site).expect("a use has a candidate list");
-            let mut listed: Vec<Listed> = (list.candidates.iter())
-                .map(|candidate| match *candidate {
+            let hole = list.hole.map(Candidate::Spread);
+            let mut listed: Vec<Listed> = (list.candidates.iter().copied().chain(hole))
+                .map(|candidate| match candidate {
                     Candidate::One(coordinate) | Candidate::Spread(coordinate) => {
                         match follow(&chain, level, coordinate) {
                             Found::Builtin => Listed::Builtin,
@@ -483,7 +484,10 @@ fn check<'graph>(
                         hops: 0,
                         target: Target::Local(_),
                     }) => assert!(!fellows.contains(&capture.name), "`{source}`"),
-                    CaptureSource::Read(_) | CaptureSource::Hole | CaptureSource::Offered => {}
+                    CaptureSource::Read(_)
+                    | CaptureSource::Hole
+                    | CaptureSource::Offered
+                    | CaptureSource::Returned => {}
                     CaptureSource::Entry { .. } => {
                         unreachable!("only code built alone binds at entry")
                     }

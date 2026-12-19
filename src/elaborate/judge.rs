@@ -569,9 +569,9 @@ pub fn read_points(
 }
 
 /// `ty` as a reader outside the chain its names were typed in reads it: each variable `leaves`
-/// holds for — a block's own lexical variable, a derived name over one — read at its own ends by
-/// variance, `side` choosing which end a covariant position takes. Those ends hold whatever a
-/// binding gives the variable, so it marks nothing
+/// holds for — a block's own lexical variable, a derived name over one, a path off a module it
+/// binds — read at its own ends by variance, `side` choosing which end a covariant position takes.
+/// Those ends hold whatever a binding gives the variable, so it marks nothing
 /// ([the load and the run agree](../../design/gradual-typing.md#the-load-and-the-run-agree)).
 pub fn read_outside(
     types: &Chain<'_, '_, '_, '_>,
@@ -581,12 +581,13 @@ pub fn read_outside(
     leaves: &mut impl FnMut(Variable) -> bool,
 ) -> Parametric {
     read_through(types, scratch, ty, side, &mut |variable| match variable {
-        Variable::Lexical { lower, bound, .. } | Variable::Derived { lower, bound, .. }
+        Variable::Lexical { .. } | Variable::Derived { .. } | Variable::Path { .. }
             if leaves(variable) =>
         {
+            let ends = variable.interval();
             Some(Interval {
-                lower: lower.into(),
-                upper: bound.into(),
+                lower: ends.lower.into(),
+                upper: ends.upper.into(),
             })
         }
         _ => None,

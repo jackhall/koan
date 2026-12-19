@@ -19,7 +19,7 @@ use crate::values::Chain;
 
 use super::derived::{DerivedName, DerivedTerm};
 use super::records::{Closing, UnitFacts, UnitRecord};
-use super::shape::{CaptureSlot, Segment, Site, Slot, UnitIndex};
+use super::shape::{CaptureSlot, Segment, Site, Slot, Target, UnitIndex};
 use super::tree::Tree;
 
 /// Where a body holds an unknown: an activation's slot, or — for a name a quote's code is run
@@ -30,6 +30,15 @@ pub enum Address {
     Slot(Slot),
     Capture(CaptureSlot),
     Held(Site),
+}
+
+impl From<Target> for Address {
+    fn from(target: Target) -> Self {
+        match target {
+            Target::Local(slot) => Address::Slot(slot),
+            Target::Capture(capture) => Address::Capture(capture),
+        }
+    }
 }
 
 /// A name a binding may remove, by its lexical address: the segment of the body declaring it, and

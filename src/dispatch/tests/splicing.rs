@@ -400,3 +400,23 @@ fn a_filled_use_counts_its_holder_level() {
         assert_eq!(run(&greeted(half + 1)), TOO_DEEP);
     });
 }
+
+/// A `USING` fills code its typing refuses, since the fill cures it; code written wrong it leaves
+/// alone, for the `EVAL` to refuse.
+#[test]
+fn using_fills_code_that_does_not_type_and_leaves_code_written_wrong() {
+    let module = "MODULE m = (EXPR #(x :Number + y :Str) -> Str = #(\"mixed\"))\n";
+    assert_eq!(
+        run(&format!(
+            "{module}LET q = #(4 + \"one\")\nPRINT \"loaded\"\nPRINT (EVAL (q USING m) -> Str)"
+        )),
+        "loaded\nmixed"
+    );
+    assert_eq!(
+        run(&format!(
+            "{module}LET q = #((LET x = 1) (LET x = 2) (4 + \"one\"))\n\
+             PRINT ((q USING m) == q)\nPRINT (EVAL (q USING m) -> Str EXCEPT #(it.kind))"
+        )),
+        "true\nShape"
+    );
+}

@@ -16,7 +16,7 @@ use crate::memory::{BumpAllocator, BumpVec};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::symbols::{BinderSymbol, KeySymbol};
 
-use super::shape::{BodyShape, Candidate, CaptureSlot, Lands};
+use super::shape::{BodyShape, CaptureSlot, Lands};
 use super::shapes::{Origin, Shapes};
 
 /// The written places a `USING` fills, by address: each name part it marks filled, and each node
@@ -141,12 +141,8 @@ impl<'graph> Locating<'_, 'graph, '_> {
         else {
             return;
         };
-        let filled = list.candidates.iter().any(|candidate| match candidate {
-            Candidate::Spread(coordinate) => {
-                self.fills(self.shapes.follow(shape.segment(), *coordinate))
-            }
-            Candidate::One(_) => false,
-        });
+        let filled =
+            (list.hole).is_some_and(|hole| self.fills(self.shapes.follow(shape.segment(), hole)));
         if filled {
             let at = match written {
                 Written::Node(node) => node.parts.as_ptr().addr(),

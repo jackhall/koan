@@ -67,7 +67,7 @@ use crate::scope::{
     Address, Answer, Asks, Binder, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf,
     LexicalLevel, LoadFacts, NameAddress, Passes, Passing, PathEntry, Payload, PointAsk, Question,
     Reach, Resolution, Rule, Run, Segment, Selectable, Selecting, ShapeKind, Shapes, Site,
-    SiteAnswer, SiteQuestion, SiteRule, Slot, Tree, UnitIndex, Unknown, Visit, decide,
+    SiteAnswer, SiteQuestion, SiteRule, Slot, Target, Tree, UnitIndex, Unknown, Visit, decide,
     free_variables, tree_own_types,
 };
 use crate::source::SourceRef;
@@ -1358,13 +1358,13 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         name
     }
 
-    /// The name a call into `callee` maps at its slot `slot`: a type name bound at its entry.
-    fn entry_name(&mut self, callee: Segment, slot: crate::scope::Slot) -> Option<NameId> {
-        self.shapes.level(callee, Address::Slot(slot))?;
+    /// The name a call into `callee` maps at `target`: a type name bound at its entry.
+    fn entry_name(&mut self, callee: Segment, target: Target) -> Option<NameId> {
         let unknown = Unknown {
             segment: callee,
-            at: Address::Slot(slot),
+            at: target.into(),
         };
+        self.shapes.level(callee, unknown.at)?;
         let entry = self.shapes.bind_site(unknown).unit == UnitIndex::ENTRY;
         entry.then(|| self.site_name(unknown, NameKind::Type, KType::ANY))
     }
@@ -1897,16 +1897,17 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         &mut self,
         (segment, site): (Segment, Site),
         callee: Segment,
-        slots: &[(Slot, Passing<'g>)],
+        slots: &[(Target, Passing<'g>)],
         points: Option<&[PointAsk]>,
     ) -> (BumpVec<'x, (NameId, TermId)>, BumpVec<'x, NameId>) {
         let caller = self.shapes.owner(segment);
         let (mut mapping, mut reads) =
             (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
         let mut carrying = BumpVec::new_in(self.scratch);
-        for (slot, passing) in slots {
+        for (target, passing) in slots {
             if let Passing::Module(tree) = *passing {
-                if let Some((carried, content, declared)) = self.entry_module(callee, *slot)
+                if let Target::Local(slot) = *target
+                    && let Some((carried, content, declared)) = self.entry_module(callee, slot)
                     && let Some(([carried_term, content_term], read)) =
                         self.module_terms((segment, site), tree, declared.ok())
                 {
@@ -1923,7 +1924,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 }
                 continue;
             }
-            let Some(name) = self.entry_name(callee, *slot) else {
+            let Some(name) = self.entry_name(callee, *target) else {
                 continue;
             };
             let term = match *passing {
@@ -1947,7 +1948,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             }
         }
         for (named, tree) in carrying.iter() {
-            let Some(name) = self.entry_name(callee, *named) else {
+            let Some(name) = self.entry_name(callee, Target::Local(*named)) else {
                 continue;
             };
             if mapping.iter().any(|(mapped, _)| *mapped == name) {

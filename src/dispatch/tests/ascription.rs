@@ -235,8 +235,8 @@ fn eval_holds_its_value_to_its_declared_return() {
     assert_eq!(run(&format!("{run_at}PRINT (RUN #(1) AT 2)")), "1");
     assert_eq!(
         run(&format!("{run_at}PRINT (RUN #(\"a\") AT 2)")),
-        "error: `EVAL`'s code returned Str, which does not satisfy Number\n  in `EVAL` (EVAL c -> Elt) \
-         at <test>:1:56\n  in :(FN FOR ALL #[Elt] :{c :Code x :Elt} -> Elt) (RUN #(\"a\") AT 2) at \
+        "error: <test>:2:13: this `EVAL`'s code returns Str, which can never satisfy its declared \
+         return Number\n  in `EVAL` (EVAL c -> Elt) at <test>:1:56\n  in :(FN FOR ALL #[Elt] :{c :Code x :Elt} -> Elt) (RUN #(\"a\") AT 2) at \
          <test>:2:7",
         "the declared return is read under the call's solution"
     );

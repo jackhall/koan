@@ -409,7 +409,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Ok(match scope {
             Scope::Chain(level) => match self.read_follow(level, coordinate).landing {
                 Landing::Slot { level, slot } => self.slot_tree(Scope::Chain(level), slot, site)?,
-                Landing::Builtin(_) | Landing::Open { .. } => unnamed,
+                Landing::Builtin(_) | Landing::Open => unnamed,
             },
             Scope::Body { shape, captures } => match coordinate {
                 Coordinate::Activation {
@@ -902,7 +902,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     CaptureSource::Read(coordinate) => {
                         NodeCapture::Tree(self.resolve(scope, coordinate, site)?)
                     }
-                    CaptureSource::Hole | CaptureSource::Offered | CaptureSource::Entry { .. } => {
+                    CaptureSource::Hole
+                    | CaptureSource::Offered
+                    | CaptureSource::Returned
+                    | CaptureSource::Entry { .. } => {
                         NodeCapture::Tree(Tree::Leaf(Leaf::Unnamed(site)))
                     }
                 };
@@ -1133,7 +1136,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let (home, slot) = match followed.landing {
             Landing::Builtin(_) => return Selected::Builtin,
             Landing::Slot { level, slot } => (level, slot),
-            Landing::Open { .. } => return Selected::Unresolved,
+            Landing::Open => return Selected::Unresolved,
         };
         let declaring = self.chain[home].shape;
         let (Some(callee), Some(_)) = (declaring.births(slot), declaring.registration(slot)) else {
@@ -1174,7 +1177,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         coordinate: Coordinate,
         site: Site,
         solved: &dyn Fn(usize) -> Solved,
-    ) -> Option<(Segment, BumpVec<'p, (Slot, Passing<'o>)>)> {
+    ) -> Option<(Segment, BumpVec<'p, (Target, Passing<'o>)>)> {
         // Content is passed only where the registration is closed.
         let Some((callee, names, quantifier_map, true)) =
             self.selected_body(level, coordinate).body()
@@ -1185,7 +1188,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut passing = BumpVec::new_in(scratch);
         for (name, at) in quantifier_map.iter() {
             if let Some((slot, _)) = callee.slot(BinderSymbol::Type(name)) {
-                passing.push((slot, Passing::Point(at as u16)));
+                passing.push((Target::Local(slot), Passing::Point(at as u16)));
             }
         }
         let params = self.parameter_types(callee);
@@ -1197,6 +1200,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let Some((slot, _)) = callee.slot(*name) else {
                 continue;
             };
+            let slot = Target::Local(slot);
             // A type parameter whose slot binds a variable of the group is passed as its point.
             if passing.iter().any(|(passed, _)| *passed == slot) {
                 continue;
@@ -1384,7 +1388,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 };
                 points.push((index, point));
                 if let Some(at) = point.and_then(|point| self.fixed_point(level, point)) {
-                    passing.push((slot, Passing::Fixed(at)));
+                    passing.push((Target::Local(slot), Passing::Fixed(at)));
                 }
             }
         }
@@ -1427,7 +1431,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             if let Some(passed) = passed
                 && passes(&passed)
             {
-                passing.push((slot, passed));
+                passing.push((Target::Local(slot), passed));
             }
         }
         passing.sort_by_key(|(slot, _)| *slot);
@@ -1685,7 +1689,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if self.has_closed(body) {
             return Ok(true);
         }
-        if self.unfilled || self.done(body) {
+        if self.done(body) {
             return Ok(false);
         }
         // The shape `body` is nested in is on the chain, since a read reaches only definitions in
@@ -1777,11 +1781,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
     }
 
     /// The summary of `callee`, a kept call's callee, walking it first where the walk has not:
-    /// `None` where the call does not unfold — the callee is still being typed, or recursive — or
-    /// where the walk is typing unfilled code.
+    /// `None` where the call does not unfold — the callee is still being typed, or recursive.
     fn summary(&mut self, callee: Segment) -> Read<'o, Option<Tree<'o>>> {
         let callee = self.shape_at(callee);
-        if self.unfilled || !self.kept_call(callee)? {
+        if !self.kept_call(callee)? {
             return Ok(None);
         }
         Ok(self.summary_of(callee).and_then(Summary::last))

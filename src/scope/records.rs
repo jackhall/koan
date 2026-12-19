@@ -158,9 +158,9 @@ pub struct Typed<'a> {
     pub folded: u32,
 }
 
-/// A call the walk resolved to one callable body — a keyworded use it selected the body at, or a
-/// call by name whose head's tree is a closure of it — beside what the site passes at its callee's
-/// slots: what the binding graph's fold reads to map the call.
+/// A call the walk resolved to one body — a keyworded use it selected the body at, a call by name
+/// whose head's tree is a closure of it, or an `EVAL` of a written quote's code — beside what the
+/// site passes at its callee's slots: what the binding graph's fold reads to map the call.
 #[derive(Clone, Copy, Debug)]
 pub struct Traced<'a> {
     /// The callee's body.
@@ -169,10 +169,10 @@ pub struct Traced<'a> {
     pub call: SourceRef,
     /// Whether the call is by name, kept at its head's site.
     pub by_name: bool,
-    /// What the site passes at each callee slot it passes anything at, written over names, sorted
-    /// by slot: each `FOR ALL` name at its point, and each module by its content tree. The binding
-    /// graph's call mapping.
-    pub passes: &'a [(Slot, Passing<'a>)],
+    /// What the site passes at each callee slot or capture it passes anything at, written over
+    /// names, sorted: each `FOR ALL` name at its point, each module by its content tree, and the
+    /// type an `EVAL` declares. The binding graph's call mapping.
+    pub passes: &'a [(Target, Passing<'a>)],
 }
 
 /// A type a call site passes at one of its callee's slots.
@@ -316,8 +316,6 @@ impl<'a> Summary<'a> {
 pub struct Closing<'a> {
     pub class: Option<BodyClass>,
     pub summary: Summary<'a>,
-    /// A quote's code's last statement's static type as a traced `EVAL` runs it unfilled.
-    pub ran: Option<Interval<Parametric>>,
     /// Why a quote's code does not type, reported when an `EVAL` runs it.
     pub refusal: Option<&'a ShapeError<'a>>,
     /// The first registration of a quote's code that overlaps a builtin overload, reported when an
@@ -1896,10 +1894,10 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.resolved_laying(types, scratch, segment, refusal)
     }
 
-    /// Whether the code shape `shape`'s code cannot be built or does not type: a binding closes a
-    /// refusal's wording, never whether there is one.
-    pub fn refuses(&self, shape: &BodyShape<'_>) -> bool {
-        self.refused(shape).is_some()
+    /// Whether the code shape `shape`'s code is written wrong, so it cannot be built. Code that
+    /// only does not type is written well: a `USING` filling its holes may cure it.
+    pub fn malformed(&self, shape: &BodyShape<'_>) -> bool {
+        self.at(shape).refusal().is_some()
     }
 
     /// The refusal of the code shape `shape`, as laid.

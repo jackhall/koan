@@ -300,8 +300,8 @@ fn eval_is_its_declared_type() {
             (program.facts())
                 .statement_type(&program.tiers().resting(), code(program.shape()), 0)
                 .map(|typed| typed.upper),
-            Some(Parametric::from(KType::ANY)),
-            "the code's own cell keeps the hole a `USING` may fill"
+            Some(Parametric::from(KType::NUMBER)),
+            "a hole holds nothing, so `1 + 2` is the builtin's `Number`"
         );
     });
     assert_eq!(run(&format!("{named}\nPRINT m")), "4");

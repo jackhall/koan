@@ -351,10 +351,7 @@ impl<'graph> Shapes<'graph> {
         let born = self.up(self.parent(unknown.segment)?.0, hops)?;
         Some(Unknown {
             segment: born,
-            at: match target {
-                Target::Local(slot) => Address::Slot(slot),
-                Target::Capture(capture) => Address::Capture(capture),
-            },
+            at: target.into(),
         })
     }
 
@@ -434,10 +431,7 @@ impl Shapes<'_> {
             if let Some(target) = self.home(segment, level) {
                 return Some(Unknown {
                     segment,
-                    at: match target {
-                        Target::Local(slot) => Address::Slot(slot),
-                        Target::Capture(capture) => Address::Capture(capture),
-                    },
+                    at: target.into(),
                 });
             }
             segment = self.parent(segment)?.0;
@@ -584,7 +578,10 @@ fn number_names<'graph>(
     for (index, capture) in shape.captures().iter().enumerate() {
         let entered = match capture.source {
             CaptureSource::Read(_) | CaptureSource::Member { .. } => root,
-            CaptureSource::Hole | CaptureSource::Offered | CaptureSource::Entry { .. } => true,
+            CaptureSource::Hole
+            | CaptureSource::Offered
+            | CaptureSource::Returned
+            | CaptureSource::Entry { .. } => true,
         };
         if entered && matches!(capture.name, BinderSymbol::Type(_)) {
             homes.push(Target::Capture(CaptureSlot(index as u32)));
@@ -756,7 +753,7 @@ impl Shapes<'_> {
                     | Lands::Offered { at, capture: read }
                     | Lands::Entry { at, capture: read }) if at == code && read == capture)
         };
-        let mut first: Option<SourceRef> = None;
+        let mut first: Option<(usize, SourceRef)> = None;
         let mut pending = vec![self.shape_at(code)];
         while let Some(shape) = pending.pop() {
             pending.extend(shape.nested_shapes().iter().map(|(_, nested)| *nested));
@@ -767,24 +764,27 @@ impl Shapes<'_> {
             let mentioned = mentioned.filter_map(|site| {
                 (shape.body().iter()).find_map(|statement| source_of(shape, statement, site))
             });
-            // A keyworded use spreading it is located at its node.
+            // A keyworded use spreading it, or leaving it as its key's hole, is located at its node.
             let lists = shape.candidate_lists();
             let spread = lists.iter().filter_map(|(site, list)| {
                 (list.candidates.iter())
-                    .any(|candidate| {
-                        matches!(candidate, Candidate::Spread(coordinate)
-                            if reads(self.follow(segment, *coordinate)))
+                    .filter_map(|candidate| match candidate {
+                        Candidate::Spread(coordinate) => Some(*coordinate),
+                        Candidate::One(_) => None,
                     })
+                    .chain(list.hole)
+                    .any(|coordinate| reads(self.follow(segment, coordinate)))
                     .then(|| shape.node_at(*site).map(|node| node.source))
                     .flatten()
             });
             for at in mentioned.chain(spread) {
-                if first.is_none_or(|first| at.span.start < first.span.start) {
-                    first = Some(at);
+                let place = self.shape_at(code).place(at);
+                if first.is_none_or(|(first, _)| place < first) {
+                    first = Some((place, at));
                 }
             }
         }
-        first
+        first.map(|(_, at)| at)
     }
 
     /// The source of capture `capture` of `segment`: a builder capture's own, or a type capture

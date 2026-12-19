@@ -244,8 +244,7 @@ fn a_built_use_selects_among_the_codes_registrations_and_the_offered_ones() {
 /// code, which the `EVAL` running it reports.
 #[test]
 fn a_quote_reads_its_dollar_names_at_their_static_types() {
-    use crate::scope::{BodyShape, Candidate, Narrowing, ShapeKind};
-    use crate::type_lattice::Verdict;
+    use crate::scope::{BodyShape, Coordinate, Narrowing, ShapeKind};
     fn code<'graph>(program: &crate::program::Program<'graph>) -> &'graph BodyShape<'graph> {
         let (_, code) = (program.shape().nested_shapes().iter())
             .find(|(_, nested)| nested.kind() == ShapeKind::Code)
@@ -255,21 +254,19 @@ fn a_quote_reads_its_dollar_names_at_their_static_types() {
     let selected = "LET n = 1\nLET q = #(PRINT ($n + 2))\nEVAL q -> Str";
     super::statics::loaded(selected, |program| {
         let (facts, code) = (program.facts(), code(program));
-        // The code may be offered registrations at `_ + _`, so the builtin is kept beside them,
-        // and admitted *always* where `$n`'s static type is `Number`.
-        let always = (code.candidate_lists().iter()).any(|(site, _)| {
+        // No frame offers the code a registration at `_ + _`, so the builtin alone is selected
+        // where `$n`'s static type is `Number`.
+        let selected = (code.candidate_lists().iter()).any(|(site, _)| {
             let closing = crate::memory::Bump::new();
-            let Narrowing::Kept(kept) = facts
-                .use_statics(&program.tiers().resting(), &closing, code, *site)
-                .narrowing
-            else {
-                return false;
-            };
-            (kept.entries.iter()).any(|(candidate, verdict)| {
-                matches!(candidate, Candidate::One(_)) && *verdict == Verdict::Always
-            })
+            let statics = facts.use_statics(&program.tiers().resting(), &closing, code, *site);
+            let key = code.candidates(*site).expect("a listed use").elements;
+            key.len() == 3
+                && matches!(
+                    statics.narrowing,
+                    Narrowing::Selected(Coordinate::Builtin(_))
+                )
         });
-        assert!(always, "`$n + 2`'s builtin is admitted at the load");
+        assert!(selected, "`$n + 2`'s builtin is selected at the load");
         assert!(
             facts
                 .typing_refusal(
@@ -283,8 +280,14 @@ fn a_quote_reads_its_dollar_names_at_their_static_types() {
     });
     let refused = "LET n = 1\nLET q = #(LET a :Str = $n)\nPRINT \"loaded\"\nEVAL q -> Str";
     super::statics::loaded(refused, |program| {
-        let refusal = program.facts().refuses(code(program));
-        assert!(refusal, "`a :Str = $n` refuses the code");
+        let closing = crate::memory::Bump::new();
+        let refusal = program.facts().typing_refusal(
+            &program.tiers().resting(),
+            &closing,
+            code(program),
+            &mut |_| None,
+        );
+        assert!(refusal.is_some(), "`a :Str = $n` refuses the code");
     });
     assert_eq!(
         run(refused),
@@ -494,5 +497,305 @@ MODULE ma = (LET s = 1)
 PRINT (GO ma)"
         );
         assert_eq!(run(&source), "done", "{source}");
+    }
+}
+
+#[test]
+fn a_program_s_own_type_named_as_a_code_s_result_is_another_type() {
+    // Each entry binds the type its `EVAL` declares, whatever `Returned` the code reads beside it.
+    let run_as = "EXPR #(RUN code :Code AS Ty :Type) -> Ty = #(EVAL code -> Ty)\n";
+    for (before, spelled, bound) in [
+        ("LET Returned = :Str\n", "($Returned)", ""),
+        ("", "Returned", "(LET Returned = :Str) "),
+    ] {
+        let code = format!("#({bound}(LET s :{spelled} = \"a\") (PRINT s) (1 + 2))");
+        let source = format!("{before}{run_as}LET q = {code}\n");
+        assert_eq!(
+            run(&format!(
+                "{source}PRINT (EVAL q -> Number)\nPRINT (RUN q AS Number)"
+            )),
+            "a\n3\na\n3",
+            "{source}"
+        );
+        let refused = run(&format!("{source}PRINT (RUN q AS Str)"));
+        assert!(
+            refused.contains(
+                "this `EVAL`'s code returns Number, which can never satisfy its declared return Str"
+            ),
+            "{refused}"
+        );
+    }
+}
+
+/// The refusal of an `EVAL` written at `at` whose code returns `returned` where it declares
+/// `declared`.
+fn never_fits(at: &str, returned: &str, declared: &str) -> String {
+    format!(
+        "load: <test>:{at}: this `EVAL`'s code returns {returned}, which can never satisfy its \
+         declared return {declared}"
+    )
+}
+
+#[test]
+fn a_traced_eval_whose_code_can_never_fit_refuses_the_load_whether_or_not_a_call_reaches_it() {
+    for (source, at, returned, declared) in [
+        (
+            "LET q = #(1 + 2)\nPRINT \"loaded\"\nPRINT (EVAL q -> Str)",
+            "3:7",
+            "Number",
+            "Str",
+        ),
+        (
+            "EXPR #(NEVER) -> Str = #(EVAL #(1 + 2) -> Str)\nPRINT \"loaded\"",
+            "1:25",
+            "Number",
+            "Str",
+        ),
+        (
+            "EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Str = #(EVAL #([$x]) -> Str)\nPRINT \"loaded\"",
+            "1:46",
+            ":(LIST OF Any)",
+            "Str",
+        ),
+        // The call binds the type the `EVAL` declares.
+        (
+            "EXPR FOR ALL #[Elt] #(RUN x :Elt) -> Elt = #(EVAL #(\"a\") -> Elt)\nPRINT (RUN 2)",
+            "1:45",
+            "Str",
+            "Number",
+        ),
+        // An `EVAL` in code a traced `EVAL` runs.
+        (
+            "LET q = #(EVAL #(1 + 2) -> Str)\nPRINT (EVAL q -> Str)",
+            "1:10",
+            "Number",
+            "Str",
+        ),
+    ] {
+        assert_eq!(
+            run(source),
+            never_fits(at, returned, declared),
+            "`{source}`"
+        );
+    }
+}
+
+#[test]
+fn a_result_over_a_name_the_code_binds_is_checked_through_its_ends_at_the_code_s_entry() {
+    let wide = "EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)\n";
+    assert_eq!(
+        run(&format!(
+            "{wide}LET q = #((PRINT \"side\") (MODULE built = (LET sample = $(WIDE 1))))\n\
+             EVAL q -> Number"
+        )),
+        never_fits("3:1", "Module", "Number")
+    );
+    let made = "LET q = #(\n  \
+         SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n  \
+         EXPR #(MK x :Number) -> Shaped = #(MODULE m OVER #[x] = (LET s = x))\n  \
+         LET held = (MK 1)\n  ";
+    assert_eq!(
+        run(&format!("{made}held.s)\nPRINT (EVAL q -> Number)")),
+        "1"
+    );
+    let refused = run(&format!("{made}[held.s])\nPRINT (EVAL q -> Number)"));
+    assert!(
+        refused.starts_with("load: <test>:6:7: this `EVAL`'s code returns :(LIST OF "),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_callable_of_the_code_returning_at_an_unbound_name_stops_at_the_name() {
+    assert_eq!(
+        run(
+            "LET Num = :Number\nLET q = #((EXPR #(MK x :Number) -> Num = #(x)) (MK 1))\n\
+             PRINT (EVAL q -> Number)"
+        ),
+        "error: unbound name 'Num'"
+    );
+}
+
+#[test]
+fn an_except_takes_the_refusal_of_a_result_that_can_never_fit_at_the_code_s_entry() {
+    for (code, declared, kind) in [
+        ("#((PRINT \"side\") (1 + 2))", "Str", "Shape"),
+        ("#((1 JOINED 2) (PRINT {a = 1}))", "Number", "Unfilled"),
+    ] {
+        let source = format!(
+            "LET q = {code}\nPRINT \"loaded\"\nPRINT (EVAL q -> {declared} EXCEPT #(it.kind))"
+        );
+        assert_eq!(run(&source), format!("loaded\n{kind}"), "`{source}`");
+    }
+}
+
+#[test]
+fn an_eval_in_code_no_eval_traces_is_refused_at_its_own_entry() {
+    let source = "LET q = #((PRINT \"inside\") (EVAL #(1 + 2) -> Str))\nPRINT \"loaded\"";
+    assert_eq!(run(source), "loaded");
+    // An `EXCEPT` takes what its own code's entry refuses, and nothing once that code runs.
+    let refused = run(&format!(
+        "{source}\nPRINT (EVAL q -> Str EXCEPT #(\"taken\"))"
+    ));
+    assert!(
+        refused.starts_with(
+            "loaded\ninside\nerror: <test>:1:35: this `EVAL`'s code returns Number, which can \
+             never satisfy its declared return Str"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn code_with_several_faults_is_refused_for_the_first_it_writes() {
+    let mixed =
+        "no overload of `_ + _` admits these arguments:\n  Str, which can never satisfy Number";
+    let unbound = "unbound name 'missing'";
+    for (code, message) in [
+        ("(PRINT missing) (4 + \"one\")", unbound),
+        ("(4 + \"one\") (PRINT missing)", mixed),
+        ("(1 JOINED 2) (4 + \"one\")", "unbound key (_ JOINED _)"),
+        ("(4 + \"one\") (1 JOINED 2) (PRINT \"a\")", mixed),
+        ("(PRINT \\other) (4 + \"one\")", "unbound name 'other'"),
+        // `later` is read inside a callable written before the first read of `sooner`.
+        (
+            "(LET f = (FN :{} -> Str = #(later))) (PRINT sooner)",
+            "unbound name 'later'",
+        ),
+    ] {
+        let source = format!("LET q = #({code})\nPRINT (EVAL q -> Str EXCEPT #(it.message))");
+        assert_eq!(run(&source), message, "`{source}`");
+    }
+    // Composed code reads in the order it splices its quotes, not the order they were written.
+    let quotes = "LET sums = [#(4 + \"one\")]\nLET reads = [#(PRINT missing)]\n";
+    for (code, message) in [("$..reads $..sums", unbound), ("$..sums $..reads", mixed)] {
+        let source = format!("{quotes}PRINT (EVAL #({code}) -> Str EXCEPT #(it.message))");
+        assert_eq!(run(&source), message, "`{source}`");
+    }
+}
+
+/// A hole some use selects from alone refuses the code's entry before any of it runs, and runs
+/// once a `USING` fills it.
+#[test]
+fn a_required_hole_nothing_fills_is_refused_at_the_entry() {
+    let source = r#"LET q = #((PRINT "inside") (1 JOINED 2))
+PRINT "before"
+PRINT (EVAL q -> Number EXCEPT #(it.kind))
+MODULE m = (EXPR #(x :Number JOINED y :Number) -> Number = #(x + y))
+PRINT (EVAL (q USING m) -> Number)"#;
+    assert_eq!(run(source), "before\nUnfilled\ninside\n3");
+}
+
+/// A part spliced into a statement is ordered where it lands, not by where its own quote is
+/// written, and a registration overlapping a builtin is ordered beside the other faults.
+#[test]
+fn a_spliced_part_and_an_overlap_are_ordered_where_the_code_writes_them() {
+    let quotes = "LET late = [#(PRINT missing)]\nLET sums = [#(4 + \"one\")]\n\
+                  LET later = [#(PRINT missing)]\n";
+    let overlap = "(EXPR #(x :Number + y :Number) -> Number = #(1))";
+    for (code, kind) in [
+        ("(PRINT $..late) (4 + \"one\")".to_string(), "Unbound"),
+        ("(PRINT $..sums) (PRINT missing)".to_string(), "Shape"),
+        ("(PRINT $..late) (PRINT $..sums)".to_string(), "Unbound"),
+        ("(PRINT $..sums) (PRINT $..late)".to_string(), "Shape"),
+        // One statement holds both, the first of them written last.
+        ("($..later) == ($..sums)".to_string(), "Unbound"),
+        ("($..sums) == ($..late)".to_string(), "Shape"),
+        (format!("{overlap} (4 + \"one\")"), "Overlap"),
+        (format!("(4 + \"one\") {overlap}"), "Shape"),
+        (format!("{overlap} (PRINT missing)"), "Overlap"),
+        (format!("(PRINT missing) {overlap}"), "Unbound"),
+        (format!("{overlap} (PRINT $..late)"), "Overlap"),
+        (format!("(PRINT $..late) {overlap}"), "Unbound"),
+    ] {
+        let source = format!("{quotes}PRINT (EVAL #({code}) -> Str EXCEPT #(it.kind))");
+        assert_eq!(run(&source), kind, "`{source}`");
+    }
+}
+
+/// A key a marked use reads is located at that use, in the order of the faults and in the `span`
+/// an `EXCEPT` reads.
+#[test]
+fn an_unbound_marked_key_is_located_at_its_use() {
+    for (code, message) in [
+        (
+            "(PRINT missing) (PRINT \\(GREET 1))",
+            "unbound name 'missing'",
+        ),
+        (
+            "(PRINT \\(GREET 1)) (PRINT missing)",
+            "unbound key (GREET _)",
+        ),
+        (
+            "(PRINT \"a\") (PRINT \\(GREET 1)) (PRINT missing)",
+            "unbound key (GREET _)",
+        ),
+        (
+            "(4 + \"one\") (PRINT \\(GREET 1))",
+            "no overload of `_ + _` admits these arguments:\n  Str, which can never satisfy Number",
+        ),
+        ("(PRINT \\(GREET 1)) (4 + \"one\")", "unbound key (GREET _)"),
+        (
+            "(LET f = (FN :{} -> Str = #(\\(GREET 1)))) (PRINT missing)",
+            "unbound key (GREET _)",
+        ),
+    ] {
+        let source = format!("LET q = #({code})\nPRINT (EVAL q -> Str EXCEPT #(it.message))");
+        assert_eq!(run(&source), message, "`{source}`");
+    }
+    let spanned = "LET q = #((PRINT \"a\") (PRINT \\(GREET 1)))\n\
+                   PRINT (EVAL q -> Str EXCEPT #(%\"{it.span.path}\"))";
+    assert_eq!(run(spanned), "[1]");
+}
+
+/// A fault located at a whole nested body, a marked use or an item of a literal is ordered where
+/// that is written: each of these statements refuses ahead of a name read after it, and after one
+/// read before it.
+#[test]
+fn a_fault_at_a_nested_node_is_ordered_where_the_node_is_written() {
+    for statement in [
+        "(LET f = (FN :{} -> Str = #(1)))",
+        "(PRINT $(4 + \"one\"))",
+        "(EXPR #(GO) -> Number = #(4 + \"one\"))",
+        "(PRINT [(4 + \"one\")])",
+        "(PRINT {a = (4 + \"one\")})",
+        "(PRINT {\"a\": (4 + \"one\")})",
+        "(PRINT %\"{1 + null}\")",
+        "(LET n = (MATCH 1 WITH #{:Number: (4 + \"one\"), _: (1)}))",
+        "(PRINT (1 + 2 + \"one\"))",
+    ] {
+        for (code, kind) in [
+            (format!("{statement} (PRINT missing)"), "Shape"),
+            (
+                format!("(PRINT missing) {statement} (PRINT \"a\")"),
+                "Unbound",
+            ),
+        ] {
+            let source = format!("LET q = #({code})\nPRINT (EVAL q -> Str EXCEPT #(it.kind))");
+            assert_eq!(run(&source), kind, "`{source}`");
+        }
+    }
+}
+
+#[test]
+fn a_body_handed_as_code_is_refused_for_the_first_fault_it_writes() {
+    let lift = "EXPR #(LIFT code :Code) -> :(FN :{x :Number} -> Str) = \
+                #(FN :{x :Number} -> Str = code)\n";
+    for (code, message) in [
+        ("(PRINT missing) (4 + \"s\")", "unbound name 'missing'"),
+        (
+            "(4 + \"s\") (PRINT missing)",
+            "no overload of `_ + _` admits these arguments:",
+        ),
+        (
+            "(EXPR #(x :Number + y :Number) -> Number = #(1)) (PRINT missing)",
+            "this overload of `_ + _` takes operands the builtin",
+        ),
+    ] {
+        let printed = run(&format!(
+            "{lift}LET f = (LIFT #({code}))\nPRINT (f {{x = 1}})"
+        ));
+        let first = printed.lines().next().expect("a fault is printed");
+        assert!(first.contains(message), "`{code}`: {printed}");
     }
 }

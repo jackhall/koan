@@ -579,11 +579,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             held.resolution = Some((resolution, tag));
         }
         table.resolved(entry, resolution);
-        if !self.unfilled {
-            self.units[tag]
-                .paths
-                .push(((root, entry.name), (entry, resolution)));
-        }
+        self.units[tag]
+            .paths
+            .push(((root, entry.name), (entry, resolution)));
     }
 
     /// What `entry`, a path rooted at the view written in place whose tree is `tree`, resolves
@@ -1409,7 +1407,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let segment = self.chain[level].shape.segment();
         let (_, resolution) =
             (self.paths[self.table(level)].at(name)).ok_or(Unresolved::Class { segment, class })?;
-        // An unfilled typing mints the path but resolves nothing, as an instance site's does.
+        // An instance site mints the path but resolves nothing.
         if let Some((_, tag)) = resolution {
             self.gather(tag);
         }
@@ -1433,7 +1431,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return entry;
         }
         let resolution = witness.of.resolution;
-        if self.unfilled || self.open.is_empty() {
+        if self.open.is_empty() {
             return entry;
         }
         let tag = self.innermost();

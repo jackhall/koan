@@ -308,6 +308,10 @@ pub(crate) fn bound_graph<'graph, L: Language>(
             _ => facts.first_call(graph.question(question).site().body()),
         };
         return Err(match call {
+            // A quote's code refuses the result its `EVAL` declares, which is the `EVAL`'s to mend.
+            Some(at) if let ShapeError::EvalNeverSatisfied { refused, .. } = *refusal => {
+                ShapeError::EvalNeverSatisfied { refused, at }
+            }
             Some(call) => ShapeError::UnderCall { call, refusal },
             None => *refusal,
         });

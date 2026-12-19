@@ -149,7 +149,6 @@ of them, so tables that must agree agree by how their writers are written:
 
 **Requires:**
 
-- [A quote's code typed once](../one-build/quote-typed-once.md) — one typing, which may write every table.
 - [A seed's writes reach its entry unit through one door](seed-writes-one-door.md) — the units' owner holds one write door.
 
 **Unblocks:** none — a leaf.

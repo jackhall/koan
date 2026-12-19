@@ -384,8 +384,9 @@ fixed:
   where the retype makes it so and the group is unquantified or solved to
   points, since the frame retypes its value to it, and at most it otherwise —
   or at most the join of every kept candidate's return: `Any` where one of them
-  is a candidate the load cannot read, a spread, a hole or a registration of
-  unknown shape. A registration with a slot binding a variable, as
+  is a candidate the load cannot read, a spread or a registration of unknown
+  shape. A use in a quote's code only its key's hole could answer is at most
+  `Any`. A registration with a slot binding a variable, as
   `EXPR #(TWICE body :Expression AS Ty :Type) -> Ty`'s `AS` slot binds `Ty`
   ([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)),
   solves that variable to the type its argument there denotes, a point, so
@@ -577,9 +578,9 @@ fixed:
   typed once, and an unmarked keyworded use's hole holds nothing in it, since
   no frame fills one: a `USING` composes new code, whose fills its own entry
   binds. So after `LET q = #(1 + 2)` the code's unit records type `1 + 2` at
-  `Number`, and where the load traces the `EVAL` to a written quote — its
-  operand, or a name `LET` binds to one — the `EVAL` passes its declared return
-  to the code's entry.
+  `Number`, and where the load traces an `EVAL` with no `EXCEPT` to a written
+  quote — its operand, or a name `LET` binds to one — it records the `EVAL` as
+  a call of the code, passing its declared return to the code's entry.
 
 **Pinned at its paths.** Wherever the run
 retypes a value by its fit to a signature type leaving a head parameter
@@ -1070,15 +1071,22 @@ the load. The check is `never_satisfies`, not an order: a body whose static
 type is at most `Any` loads, and the run holds what it returns to the contract.
 A quote's code is checked against the declared return of the `EVAL` running it
 the same way, as its own return check: the declared return is a type name the
-code's entry binds, so the check is owned by a bind site of the code and reads
-names only the code binds. Where the load traces the `EVAL` to a written quote
-and the `EVAL` has no `EXCEPT`, the check refuses the load
-(`ShapeError::EvalNeverSatisfied`): after `LET q = #("a")`, `EVAL q -> Number`
-is refused with
+code's entry binds (`BodyShape::returned`), and the check is decided there,
+before any of the code runs. It so reads each name a statement of the code
+binds, and each path off a module one does, through its ends, above at the
+upper and below at the lower. Where the load traces the `EVAL` to a written
+quote and the `EVAL` has no `EXCEPT`, the check refuses the load, located at
+the `EVAL` (`ShapeError::EvalNeverSatisfied`): after `LET q = #("a")`,
+`EVAL q -> Number` is refused with
 
 ```text
 this `EVAL`'s code returns Str, which can never satisfy its declared return Number
 ```
+
+An `EVAL` outside a quote's code whose result fits under no binding is refused
+whether or not a call reaches it. Any other `EVAL`'s check — one with an
+`EXCEPT`, one over code the load does not trace, or one in a quote's code no
+traced `EVAL` runs — refuses at the code's entry.
 
 An `EVAL` whose operand can never be code refuses the load
 too (`ShapeError::NotCode`):
@@ -1207,7 +1215,8 @@ views read, the demand bookkeeping, and the path tables. Tables that must
 agree are written through one door of their owner, and only the walk's façade
 names an owner's type. A memoized read's hit gathers what its miss
 gathered. A read that crosses a capture into a quote's code notes the capture
-as its giver says, and a hole it reads
+as its giver says, and one ending at a hole notes nothing, since no frame
+binds it
 ([the giver](../../design/binding-graph.md#which-bind-site-owns-a-question)).
 
 Each fact the walk keeps rests beside the unit that fixed it, save three kinds:
@@ -1795,13 +1804,27 @@ loaded, the quote's code included; code composed at run time has them in its
 composition, found by the code's syntax digest; and the facts waiting on a
 `$` name or a `\` mark are decided at the frame's entry, in its activation,
 an overlap among them included. A refusal — an overlap, the code shape's own
-error or its typing refusal, an unbound name or a required keyworded hole —
-is a fault, raised before any of the code runs, or, under `EXCEPT`, the value
-its block is entered on ([catching](#catching)).
+error or its typing refusal, an unbound name or a required keyworded hole, a
+result that can never satisfy `<Type>` — is a fault, raised before any of the
+code runs, or, under `EXCEPT`, the value its block is entered on
+([catching](#catching)).
+
+**Which refusal the entry makes.** Where the load or the composition already
+knows several — a typing refusal, an overlap, a name nothing binds — the entry
+refuses for the one the code's own syntax writes first (`BodyShape::place`): a
+part spliced in from another quote counts where it was spliced, and a bare name
+among a list, dict or record literal's items where the literal starts. Of
+several typing refusals, or several overlaps, the one among them is the first
+the walk meets, as for a program's own text. A refusal only a binding decides —
+of a `$` name's value, or the declared result — comes after all of those,
+wherever it is written. Code that cannot be built reports the error in how it
+is written alone, since none of its names are resolved.
+
 The frame owes `<Type>` — the type the type part denotes, read as an
 ascription's is — as a called frame owes its return: its value is checked
 against it and retyped to it, and a tail in the code hops as a called frame's
-does ([tails](#tails-under-a-contract)). A miss is a fault naming the code,
+does ([tails](#tails-under-a-contract)). A miss only the value decides is a
+fault naming the code,
 `` `EVAL`'s code returned Str, which does not satisfy Number ``. An operand
 that is no code is a fault, `` Number is not code for `EVAL` to run ``.
 
@@ -1868,7 +1891,8 @@ to the run there, it refuses.
 koan value. What its block takes is the refusal the frame's entry makes of the
 code itself ([running code](#running-code)): an unbound name or a `\` name the
 `EVAL` does not offer, a required keyworded hole left unfilled, an overlap,
-the code shape's own error or its typing refusal. The entry decides it before
+the code shape's own error, its typing refusal or a result that can never
+satisfy the `EVAL`'s `<Type>`. The entry decides it before
 any of the code runs, so a block that runs knows the code printed, bound and
 called nothing. Where the entry refuses nothing, the `EVAL` runs as one
 written without `EXCEPT` does, and a fault raised once its code runs — in the
@@ -1888,7 +1912,7 @@ naming the refusal's class, one of a small closed set:
 | `Unbound` | a name nothing binds, or a `\` name the `EVAL` does not offer |
 | `Unfilled` | a required keyworded hole no `USING` filled |
 | `Overlap` | registrations the entry brings together that overlap |
-| `Shape` | the code shape's own error or its typing refusal |
+| `Shape` | the code shape's own error, its typing refusal, or a result that can never satisfy the declared return |
 
 `span` locates the refusal in the code the `EVAL` was handed, addressed as a
 read addresses code ([what dispatch runs](#what-dispatch-runs)): `path` lists
@@ -1966,7 +1990,8 @@ parts as unbuilt code, typed as code at load and crossing its frame flat;
 several, each element keeping its bindings, a quote part beside a splice bound
 where it is written, the load's and the birth's refusals, the depth limit,
 a loop growing code in O(n log n) region bytes, `BUILD` and the unbuilt type,
-and `USING`'s filled marks surviving a splice and never rebound;
+`USING`'s filled marks surviving a splice and never rebound, and a `USING`
+filling code that does not type and leaving code written wrong;
 [literal splices](tests/literal_splices.rs) — a splice in a group a list, dict
 or record literal's element or a template's brace holds, or in a written arm in
 `#{…}`, composing as in a paren group at its level, with its bindings, under
@@ -2007,8 +2032,8 @@ constructions exact and order-blind; [types](tests/types.rs) — the walk's
 [type half](../elaborate/README.md#testing);
 [generic](tests/generic.rs) — generic code at load: a nested callable
 substituted by level and agreeing with its load-time type where it is born, a
-quote's code typed twice interning nothing, a nested group's parameters and
-return check, exact static types, crossings into and out of code read over
+quote's code typing a use whose hole holds nothing at its builtin, a nested
+group's parameters and return check, exact static types, crossings into and out of code read over
 the encloser's names, a candidate over a variable outside code rigid in it, an
 `EVAL`'s declared type, a
 quantified candidate selected where its static solve is the call's, a
@@ -2031,8 +2056,12 @@ shape run on a [`STACK_BYTES`](../program/README.md#the-stack) thread, one
 level more refused at load; [quotes](tests/quotes.rs) —
 an `EVAL` run to its declared return, a bare return spelling and an `EVAL`
 declaring none, unmarked uses, `USING` fills, both marks and `NEEDING` keys, a
-`\(…)` use selecting among its code's registrations and the offered ones, and a
-refused code handing nothing to the next body drafted;
+`\(…)` use selecting among its code's registrations and the offered ones, a
+refused code handing nothing to the next body drafted, a traced `EVAL` whose
+result can never fit refusing the load and one under `EXCEPT` running its
+block, a result over a name the code binds read through its ends, and code with
+several faults, a spliced part and an overlap among them, or a body handed as
+code, refused for the first it writes;
 [ascription](tests/ascription.rs) — `:!` retyping member by member, a tagged
 value, a cyclic value, a miss and a module operand at run, a declared parameter
 retyping by keyword and by name with the solution substituted, a call in tail
@@ -2135,7 +2164,8 @@ last member binds, a quote's hole and `\` mark at its code's entry;
 [memos](tests/memos.rs) — the cold law, each program's frontiers alike with
 every memo of the walk cleared and with them warm, over the tutorial's
 programs, the caching programs, a named corpus and generated ones, and that
-corpus reading each memo from a unit other than the one that filled it;
+corpus reading each memo from a unit other than the one that filled it, and
+each quote's code walked once, as every program a suite runs also asserts;
 [repeats](tests/repeats.rs) — the load reading each candidate of a keyworded
 use once, its registered shape and its solving slots alike, and peeking each
 member read's operand of a chain once;
@@ -2154,7 +2184,9 @@ beside what a fresh load with the binding declared reads;
 [stored](tests/stored.rs) — the stored-question laws, over the
 [generated](tests/generate.rs) programs and bindings: each laid ask's
 answer at the load is its question's rigid answer, a stored question decides
-as a fresh load with its binding declared does under it, and its asks only narrow as more of the binding is written in,
+as a fresh load with its binding declared does under it, a traced quote's
+return check among them with the declared result written in, and its asks only
+narrow as more of the binding is written in,
 save that a verdict on an ask reading a name bound to a type no value
 carries, nor is held at, may go from *always* to *never*, since no call over
 such a value ever runs;
@@ -2308,7 +2340,8 @@ evicted composition rebuilt with its functions' identity kept, and by a
 `BUILD`, a derived type
 minted once per binding event and no term probed unread, a refusal worded as
 the load words it, nothing rested in the agent tier, a composition's own
-binding graph, and a recursion through its own callable building;
+binding graph, and a quote whose own callable's recursion builds a type over
+itself refusing the load, run or not;
 [bounds](tests/bounds.rs) — build memory no frame holds within the budget; and
 [faults](tests/faults.rs) — no expression shape catching and no builtin
 `Error` type, `?` no suffix, a fault anywhere stopping the program with its
@@ -2345,9 +2378,6 @@ tutorial snippet is checked against its shown output by
 
 ## Open work
 
-- [A quote's code typed once](../../roadmap/one-build/quote-typed-once.md)
-  — a hole holding nothing in the one typing, and the declared-result check
-  inside the code.
 - [A seed's writes reach its entry unit through one door](../../roadmap/module-tracing/seed-writes-one-door.md)
   — one door from a seed to its entry unit's record.
 - [One owner per group of the walk's tables](../../roadmap/module-tracing/walk-state-owners.md)
@@ -2355,7 +2385,8 @@ tutorial snippet is checked against its shown output by
   whatever order a body's independent statements are written, and the givers of
   one path class held interchangeable at run.
 - [An `EVAL` types its code before it runs](../../roadmap/one-build/eval-typed-at-entry.md)
-  — a typing refusal made at the frame's entry, where `EXCEPT` takes it.
+  — each name an entry binds typed there, the code's own calls followed, and a
+  typing refusal's `kind` apart from `Shape`.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
 - [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)

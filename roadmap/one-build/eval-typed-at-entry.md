@@ -8,9 +8,11 @@ code's names and shape decide: an unbound name, a required hole left unfilled,
 an overlap, the code shape's own error
 ([running code](../../src/dispatch/README.md#running-code)). Of what the
 code's types decide, the entry refuses only what the load already judged of
-the code's text alone: a field a record literal lacks, a `MATCH` no arm of
-which admits, an annotation its value can never satisfy. The rest is found as
-the code runs, statement by statement, written quote and composed code alike:
+the code's text alone: a use no candidate admits, a field a record literal
+lacks, an annotation or a declared result its value can never satisfy. The
+load does not refuse such code where it traces the `EVAL` to a written quote,
+save for the declared result. This prints `before` and then stops, where the
+same statements written as a program refuse the load:
 
 ```koan
 LET code = #((PRINT "inside") (PRINT (4 + "one")))
@@ -20,21 +22,12 @@ EVAL code -> Str
 
 ```text
 before
-inside
-error: no overload of `_ + _` admits (Number, Str)
-  in `EVAL` (EVAL code -> Str) at <input>:3:1
+error: <input>:1:38: no overload of `_ + _` admits these arguments:
+  Str, which can never satisfy Number
 ```
 
-A miss of the declared result is refused at load where the load traces the
-code to a written quote, even where an `EXCEPT` would take it. Over composed
-code it is found later still, once the code has run to its end. This prints
-`inside`, then `two`, and then faults:
-
-```koan
-LET parts = [#(PRINT "inside"), #(PRINT "two")]
-LET code = #($..parts)
-EVAL code -> Number
-```
+What a type the entry does not know decides is found as the code runs,
+statement by statement, written quote and composed code alike.
 
 A value the entry binds has no type there. A `\` name an `EVAL` offers, a `$`
 name in composed code and a name a `USING` fills are each read at
@@ -81,10 +74,19 @@ PRINT (EVAL code -> Number EXCEPT #(it.kind))
 So `EXCEPT`, which hands a handler the refusal an entry makes
 ([catching](../../src/dispatch/README.md#catching)), sees only the typing
 refusals the load already made of the code's text, and under the `kind`
-`Shape`, which tells a handler nothing of types: the first program above under
-`EVAL code -> Str EXCEPT #("refused")` prints `inside` and stops. A refusal the
-code's own text decides halts a program that has already printed, written or
-sent.
+`Shape`, which tells a handler nothing of types. An `EVAL` nested in the code
+is refused at its own entry, once the code around it runs, where the `EXCEPT`
+on the outer `EVAL` does not take it. This prints `before` and `inside`, then
+stops:
+
+```koan
+LET code = #((PRINT "inside") (EVAL #(1 + 2) -> Str))
+PRINT "before"
+PRINT (EVAL code -> Str EXCEPT #(it.kind))
+```
+
+A refusal the code's own text decides halts a program that has already
+printed, written or sent.
 
 **Acceptance criteria.**
 
@@ -111,15 +113,30 @@ sent.
   `EVAL code -> Str EXCEPT #(it.kind)` yields `Type`, and `Shape` names only
   an error in how the code is written.
 - A declared result the code's last statement can never satisfy is refused at
-  the entry, with `kind` `Returned`: over the composed `code` above,
-  `EVAL code -> Number EXCEPT #(it.kind)` yields `Returned` and prints neither
-  `inside` nor `two`. Over `LET q = #(1 + 2)`, `PRINT "loaded"` then
+  the entry, with `kind` `Returned`. This prints `Returned`, and neither
+  `inside` nor `two`:
+
+  ```koan
+  LET parts = [#(PRINT "inside"), #(PRINT "two")]
+  LET code = #($..parts)
+  PRINT (EVAL code -> Number EXCEPT #(it.kind))
+  ```
+
+  Over `LET q = #(1 + 2)`, `PRINT "loaded"` then
   `PRINT (EVAL q -> Str EXCEPT #(it.kind))` prints `loaded` and `Returned`.
-- A check the code owns reads a name only the code binds: with
-  `PRINT "inside"` before `held.s` in the first `MK` program of
-  [a quote's code typed once](quote-typed-once.md),
-  `EVAL code -> Str EXCEPT #(it.kind)` yields `Returned` and never prints
-  `inside`.
+- A check the code owns reads a name only the code binds. This prints
+  `Returned` and never `inside`:
+
+  ```koan
+  LET code = #(
+    SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+    EXPR #(MK x :Number) -> Shaped = #(MODULE m OVER #[x] = (LET s = x))
+    LET held = (MK 1)
+    PRINT "inside"
+    held.s)
+  PRINT (EVAL code -> Str EXCEPT #(it.kind))
+  ```
+
 - The entry follows the code's own calls: the `MK` program above prints
   `before`, then `Type`, and never `inside`.
 - A name the entry binds has the static type it was written at: the `RUN` and
@@ -186,7 +203,7 @@ sent.
   the refusal.
 - *Who owns a written quote's declared-result check — decided.* The code's
   entry, as a body's return check is its body's
-  ([a quote's code typed once](quote-typed-once.md)).
+  ([the return check](../../src/dispatch/README.md#static-types)).
 - *Where a composition's typing is kept — decided.* Beside the composition's
   other facts, found by the code's digest and walked once. Its answers for one
   list of types are kept in the instance the entry makes
@@ -203,9 +220,7 @@ sent.
 
 ## Dependencies
 
-**Requires:**
-
-- [A quote's code typed once](quote-typed-once.md) — the names an entry binds are laid in the code's one typing.
+**Requires:** none.
 
 **Unblocks:**
 

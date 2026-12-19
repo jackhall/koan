@@ -57,8 +57,9 @@ use crate::build::lay::{
 use crate::memory::{BumpAllocator, BumpVec, DigestTable, resident};
 use crate::scope::{
     Answer, Bare, Binds, CloseLaying, Closed, Closer, Decision, DerivedName, DerivedTerm,
-    LoadFacts, NameAddress, Payload, Question, Resolved, Segment, ShapeError, SiteAnswer,
-    Spellings, Unknown, answer, free_variables, rebound, rigid_answer, spelled_point,
+    LoadFacts, NameAddress, Payload, Question, Resolved, Segment, ShapeError, ShapeKind,
+    SiteAnswer, SiteRule, Spellings, Unknown, answer, free_variables, rebound, rigid_answer,
+    spelled_point,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -1091,9 +1092,14 @@ impl<'g> Answers<GraphFacts<'g>> for Refusing<'_, 'g, '_> {
         self.noted.latest.set(None);
         let answered = self.answers.answer(question, doors);
         let facts = self.answers.facts;
+        // Code refuses where it is run, but for the result a traced `EVAL` declares it returns.
         let in_code = || {
-            (facts.sites.iter())
-                .any(|((segment, ..), id)| *id == question && self.shapes.in_code(*segment))
+            (facts.sites.iter()).any(|((segment, _, rule), id)| {
+                *id == question
+                    && self.shapes.in_code(*segment)
+                    && !(*rule == SiteRule::ReturnCheck
+                        && self.shapes.shape_at(*segment).kind() == ShapeKind::Code)
+            })
         };
         if let SiteAnswer::Refused(arm) = answered
             && !in_code()

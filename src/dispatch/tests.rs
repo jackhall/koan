@@ -73,6 +73,7 @@ mod wide;
 
 use std::cell::RefCell;
 
+use crate::build::assert_code_walked_once;
 use crate::program::{CellSubstrate, Output, Ran};
 
 use super::Koan;
@@ -97,7 +98,7 @@ fn output() -> Output {
 }
 
 /// Load `source` under dispatch and run it: every line it wrote, one per write, or the load's
-/// refusal as `load: <diagnostic>`.
+/// refusal as `load: <diagnostic>`. Each quote's code it holds is walked once, by its load.
 pub(super) fn run(source: &str) -> String {
     WRITTEN.with(|written| written.borrow_mut().clear());
     let mut substrate =
@@ -109,7 +110,11 @@ pub(super) fn run(source: &str) -> String {
                 return error;
             }
         };
-    let outcome = substrate.with(|running| running.ran());
+    let outcome = substrate.with(|running| {
+        let outcome = running.ran();
+        assert_code_walked_once(running.program().shapes());
+        outcome
+    });
     let written = WRITTEN.with(|written| std::mem::take(&mut *written.borrow_mut()));
     match outcome {
         Ok(Ran::Completed | Ran::Uncaught) => written.join("\n"),

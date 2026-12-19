@@ -14,7 +14,8 @@
 //! - a name hashes its resolution: a builtin by its index, a read landing at the program's top
 //!   level by that binding's slot, a local by its hops and slot, and any other capture by its hops
 //!   and capture slot; a name written where it is declared hashes its symbol;
-//! - a keyworded use hashes its key and each candidate by the same rule, a spread tagged;
+//! - a keyworded use hashes its key and each candidate by the same rule, a spread tagged, then the
+//!   hole its key leaves as a spread is;
 //! - a type expression hashes its syntax, its names resolved the same way;
 //! - a callable's body written as a name, a member read or a call hashes its nested body, then
 //!   the part as any other;
@@ -128,13 +129,14 @@ impl<'graph> Walk<'_, 'graph, '_, '_> {
             hasher
                 .tag(Tag::Use)
                 .feed(list.key)
-                .count(list.candidates.len());
-            for candidate in list.candidates {
+                .count(list.candidates.len() + usize::from(list.hole.is_some()));
+            let hole = list.hole.map(Candidate::Spread);
+            for candidate in list.candidates.iter().copied().chain(hole) {
                 match candidate {
-                    Candidate::One(coordinate) => self.name(hasher, *coordinate),
+                    Candidate::One(coordinate) => self.name(hasher, coordinate),
                     Candidate::Spread(coordinate) => {
                         hasher.tag(Tag::Spread);
-                        self.name(hasher, *coordinate);
+                        self.name(hasher, coordinate);
                     }
                 }
             }

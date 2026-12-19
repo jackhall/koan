@@ -241,9 +241,9 @@ container literal's parts, a record literal's fields in symbol order; a name
 hashes its
 resolution — a builtin by its index, a local slot by its hops and slot, a read
 of the program's top level by the binding it reads, any other capture by its
-hops and capture slot — and a keyworded use its key and each candidate's
-coordinate by the same rule, so two bodies of one text whose uses resolve apart
-digest apart. A nested shape hashes its own code digest, and spans are left
+hops and capture slot — and a keyworded use its key and the coordinate of each
+candidate and of the hole its key leaves by the same rule, so two bodies of one
+text whose uses resolve apart digest apart. A nested shape hashes its own code digest, and spans are left
 out, so the digest does not depend on where the body is written. A module's
 digest then takes each `listed_top` entry its code does not already name. A
 capture that reads the top level is therefore not **composed** into a closure's
@@ -257,8 +257,11 @@ unmarked, where the quote is written; its capture reads there as a callable's
 does, or names a fellow member. Every other name the code does not bind stays
 open: a hole is a `Hole` capture, which a `USING` fills, and a `\` mark an
 `Offered` one, which the `EVAL` running the code fills. A callable nested in the
-code captures each of the three through its own mark. An `EVAL` whose operand
-is a parameter typed `:(<kind> NEEDING #[…])` records what it offers, keyed by
+code captures each of the three through its own mark. Last comes a type name no
+text reads, a `Returned` capture: the type the `EVAL` running the code declares,
+which the code's [return check](../dispatch/README.md#static-types) reads. It is
+found by its source (`BodyShape::returned`), never by its spelling. An `EVAL`
+whose operand is a parameter typed `:(<kind> NEEDING #[…])` records what it offers, keyed by
 the operand's site (`BodyShape::offers`): each listed name resolved as an eager
 read at the `EVAL`'s statement, and unbound there when nothing binds it.
 
@@ -589,8 +592,8 @@ ones and captures them. Captures, components and units therefore treat a
 registration as they treat a name, and mutually recursive definitions tie as one
 knot. A use with no candidate — no builtin overload and no visible registration,
 whatever declarations it sees — is refused as an unbound name is, save in a
-quote's code, where it is a hole ([holes and marks](#holes-and-marks)), and in a
-`USING … SCOPE` body, whose operand's registrations are
+quote's code, where its key is a hole ([holes and marks](#holes-and-marks)), and
+in a `USING … SCOPE` body, whose operand's registrations are
 [parameters](#names-that-arrive-at-run-time).
 
 **Every keyworded definition registers.** `EXPR`, `EXPR FOR ALL`, `OP` and
@@ -781,9 +784,8 @@ identity. A layer indexes each unit record's paths by chain root and name
 A closing holds an owning body's class, exits,
 summary and recursion flag, each parameter's and the return's restamp — how
 its retype re-stamps, beside the declared type a binding's table closes —
-and for a quote's code the type an `EVAL` runs it at, the code's typing
-refusal and its overlap, which an `EVAL` reports beside the builder's own
-(`BodyShape::refusal`).
+and for a quote's code its typing refusal and its overlap, which an `EVAL`
+reports beside the builder's own (`BodyShape::refusal`).
 
 A load-time type is `Unknown`, a closed value, or a rigid value beside the
 `Variable`s that the run substitutes: a name's level beside its coordinate
@@ -974,7 +976,9 @@ Inside a quote, a name or a keyworded use is in one of three states:
   and `#(GREET "bob")` finds a user's `GREET` only through composition, a
   `USING` or a mark. A user's overload of a builtin's key reaches an unmarked
   use only through composition or a `USING`; one merely visible where the quote
-  is written or run never does.
+  is written or run never does. The hole itself is no candidate, since no frame
+  fills it: the list keeps its coordinate apart (`CandidateList::hole`), where a
+  `USING` finds the uses it fills in the new code it makes.
 - **`$` resolves where the quote is written.** `$x` binds `x` to its binding
   when the quote is born; the part stays a name and compares by its binding.
   `$(…)` resolves the bucket key of the one keyworded use it wraps where the
@@ -1207,8 +1211,12 @@ callable's body, and alone, by `EVAL` or `BUILD`.
   composition, found by the code's digest wherever it runs
   ([the build module](../build/README.md#where-facts-are-decided)). The
   build refuses nothing where the program
-  loads: an error in it is kept and reported by the `EVAL` that runs it, so a
-  quote is checked only where its code runs. The frame it runs in fills no hole, so a name left unbound is an
+  loads: an error in it is kept and reported by the `EVAL` that runs it. The
+  load refuses a quote for two things its walk finds: a recursion that builds a
+  type over itself, as outside a quote
+  ([refusal](../build/README.md#refusal)), and a result that can never satisfy
+  what an `EVAL` the load traces to it declares
+  ([the return check](../dispatch/README.md#static-types)). The frame it runs in fills no hole, so a name left unbound is an
   unbound-name error. No shape keeps a defining scope for an `EVAL` to search,
   so an `EVAL` takes no hold on a frame and waits on no binder declared before
   it: its operand is an eager mention like any other. Its `\` marks are filled

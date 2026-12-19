@@ -20,11 +20,13 @@
 //!
 //! A quote value's code is a [`ShapeKind::Code`] shape nested at the quote's site, built where the
 //! program loads. Its captures are its `$` names and `$(…)` uses' registrations, bound where the
-//! quote is written, its open holes and its open `\` marks. A keyworded use in it lists the builtin
-//! overloads and the code's own registrations, and — unmarked — its key as a hole a `USING` fills,
-//! or — under `\(…)` — its key alone, which the `EVAL` running the code offers; each is a
-//! [`Candidate::Spread`], a capture named by the key. The shape records the holes some use selects
-//! from alone, carries its type and, when its code is malformed, the error an `EVAL` of it reports.
+//! quote is written, its open holes, its open `\` marks and the type its `EVAL` declares. A
+//! keyworded use in it lists the builtin overloads and the code's own registrations, or — under
+//! `\(…)` — its key alone, which the `EVAL` running the code offers: a [`Candidate::Spread`], a
+//! capture named by the key. An unmarked use's key is also a hole a `USING` fills in the new code
+//! it makes: a capture named by the key, kept beside the candidates ([`CandidateList::hole`]) and
+//! never one of them. The shape records the holes some use selects from alone, carries its type
+//! and, when its code is malformed, the error an `EVAL` of it reports.
 //! See [README.md § Quotes](README.md#quotes).
 //!
 //! A shape holds no cell: it is a function of the text, the builtin table and the operator claims,
@@ -214,9 +216,10 @@ pub struct Mention {
 }
 
 /// Where a coordinate lands: a builtin, a binder of some body by its slot there, or an open
-/// capture of a quote's code — a hole its filling binds, a `\` name its `EVAL` offers, or a `$`
-/// binding composed code carries to its entry. A body is
-/// named by `At`: its segment once the shapes are sealed, its level on a chain while one is walked.
+/// capture of a quote's code: a hole its filling binds, what its `EVAL` gives it (a `\` name it
+/// offers, or the type it declares, under the code's name for its result), or a `$` binding
+/// composed code carries to its entry. A body is named by `At`: its segment once the shapes are
+/// sealed, its level on a chain while one is walked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lands<At = Segment> {
     Builtin(BuiltinIndex),
@@ -294,7 +297,9 @@ pub fn follow<C: CaptureChain>(
                 return Some(Lands::Binder { at: outer, slot });
             }
             CaptureSource::Hole => return Some(Lands::Hole { at, capture }),
-            CaptureSource::Offered => return Some(Lands::Offered { at, capture }),
+            CaptureSource::Offered | CaptureSource::Returned => {
+                return Some(Lands::Offered { at, capture });
+            }
             CaptureSource::Entry { .. } => return Some(Lands::Entry { at, capture }),
         }
     }
@@ -421,21 +426,24 @@ pub struct Ranking<'graph> {
 pub enum Candidate {
     /// A builtin overload, or a registration read where the use resolves it.
     One(Coordinate),
-    /// A capture of a quote's code named by the use's key, whose value is a list of functions: a
-    /// keyworded hole a `USING` fills, or a `\(…)` use's key the `EVAL` running the code offers.
+    /// A capture whose value is a list of functions: a key a `USING` filled, a `\(…)` use's key
+    /// the `EVAL` running the code offers, or a key a module surfaces.
     Spread(Coordinate),
 }
 
 /// What a keyworded use may select, fixed where its shape is built: the builtin overloads at its
 /// key, in table order, then each registration at the key visible to it, the enclosing bodies
-/// innermost first, then — in a quote's code — the capture its key names. Every candidate a shape
-/// sees carries one ranking, `classes`; a spread's is checked where it is filled.
+/// innermost first, then — in a quote's code — the capture its marked key names. Every candidate a
+/// shape sees carries one ranking, `classes`; a spread's is checked where it is filled.
 #[derive(Clone, Copy, Debug)]
 pub struct CandidateList<'graph> {
     pub key: KeySymbol,
     pub elements: &'graph [KeyElement],
     pub classes: &'graph [u16],
     pub candidates: &'graph [Candidate],
+    /// Where an unmarked use in a quote's code reads the hole its key leaves, which a `USING` fills
+    /// in the new code it makes. It holds no function in any frame, so it is no candidate.
+    pub hole: Option<Coordinate>,
 }
 
 /// The five kinds of body a shape describes.
@@ -490,6 +498,9 @@ pub enum CaptureSource {
     Hole,
     /// An open `\` mark of a code shape: the `EVAL` that runs the code offers it.
     Offered,
+    /// The type the `EVAL` that runs a code shape declares its result at, which its entry binds as
+    /// a called generic's binds a `FOR ALL` name. No text reads it ([`BodyShape::returned`]).
+    Returned,
     /// A `$` name or `$(…)` key at the root of code built alone, composed at run time: the code
     /// value carries its binding, bound at its entry. `head` while every read of it is a call's
     /// head, the one place a quantified function may be read.
@@ -1186,11 +1197,28 @@ impl<'graph> BodyShape<'graph> {
         }
     }
 
+    /// Where the text at `at`, which this body writes, comes among all it writes, in written order:
+    /// what the faults of one body are ordered by. Error path only.
+    pub fn place(&self, at: SourceRef) -> usize {
+        build::place_within(self.body, at)
+    }
+
     /// The node written at `site`: a statement, or an expression nested in one. A node shares its
     /// site with its first part, which [`located`](Self::located) reads there, so this searches
-    /// the statement holding `site` for it. `None` where no node sits at `site`.
+    /// the statement holding `site` for it, a marked or filled use's node among the rest. `None`
+    /// where no node sits at `site`.
     pub fn node_at(&self, site: Site) -> Option<&'graph KExpression<'graph>> {
-        self.own_nodes(self.sites.statement_of(site))
+        let index = self.sites.statement_of(site);
+        let within = (self.sites.of_statement(index).iter()).filter_map(|at| match at {
+            Located::Part(
+                ExpressionPart::Expression(node)
+                | ExpressionPart::MarkedUse(_, node)
+                | ExpressionPart::FilledUse(_, _, node),
+            ) => Some(*node),
+            _ => None,
+        });
+        std::iter::once(&self.body[index])
+            .chain(within)
             .find(|node| self.sites.find_node(node) == Some(site))
     }
 
@@ -1317,6 +1345,19 @@ impl<'graph> BodyShape<'graph> {
         self.rankings
     }
 
+    /// The capture a code shape binds the type its `EVAL` declares its result at to, beside its
+    /// name. It is found by its source, so a program's own type of that name is another's.
+    pub fn returned(&self) -> Option<(CaptureSlot, TypeSymbol)> {
+        (self.captures.iter().enumerate()).find_map(|(at, capture)| {
+            match (capture.source, capture.name) {
+                (CaptureSource::Returned, BinderSymbol::Type(name)) => {
+                    Some((CaptureSlot(at as u32), name))
+                }
+                _ => None,
+            }
+        })
+    }
+
     /// A code shape's keyworded holes that some use of the code has no other candidate for: an
     /// `EVAL` refuses the code while one is unfilled, and binds any other unfilled hole to no
     /// function.
@@ -1324,7 +1365,7 @@ impl<'graph> BodyShape<'graph> {
         self.required
     }
 
-    /// Whether every keyworded use at `key` that lists a candidate of its own beside a spread —
+    /// Whether every keyworded use at `key` that lists a candidate of its own, not only spreads —
     /// here, and in each body nested here short of another quote's code — carries the ranking
     /// `classes`: what a `USING` filling this code's hole at `key` must agree with.
     pub fn ranks_alike(&self, key: KeySymbol, classes: &[u16]) -> bool {

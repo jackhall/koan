@@ -353,8 +353,8 @@ fn a_cyclic_binding_and_a_quote_s_hole_are_typed() {
             program
                 .facts()
                 .statement_type(&program.tiers().resting(), code, 0),
-            Some(Interval::within(KType::ANY)),
-            "a hole a `USING` may fill is a candidate the load cannot read"
+            Some(Interval::point(KType::STR.into())),
+            "`PRINT`'s hole holds nothing, so the builtin alone answers"
         );
     });
 }

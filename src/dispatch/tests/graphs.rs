@@ -60,9 +60,10 @@ PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))";
     // The bodies in order: the root, both `SHOW`s, `REPORT`, then the quote's code. `REPORT`'s
     // entry binds `x`'s type and the name of the type `code` carries: `SHOW x`'s selection, and
     // whether `code` is code for `EVAL`.
+    // The code's entry binds the type its `EVAL` declares, which its return check reads.
     let expected = [
         "entry 0: ",
-        "entry 1: ",
+        "entry 1: ReturnCheck",
         "entry 2: Selection Eval",
         "entry 3: ",
         "entry 4: ",
@@ -719,7 +720,7 @@ EVAL #($..qs) -> Str"
 }
 
 #[test]
-fn a_second_module_of_one_carried_type_runs_no_stored_question() {
+fn a_second_module_of_one_carried_type_runs_only_its_own_code_s_return_check() {
     let once = format!(
         "{REPORT}\
 PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))"
@@ -734,7 +735,11 @@ PRINT (REPORT 5 #(MODULE other = (LET sample = \"yo\")))"
         runs_once > 0,
         "the first module's bind site makes its instance"
     );
-    assert_eq!(runs_twice, runs_once, "the second finds the first's filed");
+    assert_eq!(
+        runs_twice,
+        runs_once + 1,
+        "the second finds the first's filed, past the check of its own code's result"
+    );
 }
 
 #[test]
@@ -1350,19 +1355,22 @@ fn a_holder_the_text_types_is_answered_at_the_load_and_one_the_run_types_is_shar
         );
         assert_eq!(twice.printed, "number\nnumber");
         assert_eq!(
-            twice.runs, once.runs,
-            "the second module finds the first's instance"
+            twice.runs,
+            once.runs + 1,
+            "the second module finds the first's instance, past its own code's return check"
         );
         // Each call holds one handle at each of its bind sites, the holder's among them.
         assert_eq!(twice.held.len(), 2 * once.held.len());
+        // The two codes' own entries are the sites one call alone reaches.
+        let mut alone = 0;
         for (node, _) in &twice.held {
-            let handles = held_at(&twice.held, *node);
-            assert!(
-                handles.len() == 2 && handles[0] == handles[1],
-                "{user}: {:?}",
-                twice.held
-            );
+            match &held_at(&twice.held, *node)[..] {
+                [_] => alone += 1,
+                [one, two] => assert_eq!(one, two, "{user}: {:?}", twice.held),
+                _ => panic!("{user}: {:?}", twice.held),
+            }
         }
+        assert_eq!(alone, 2, "{user}: {:?}", twice.held);
     }
 }
 
@@ -1536,7 +1544,7 @@ PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))
         "{report}PRINT (REPORT 5 #(MODULE made = (LET sample = [1])))"
     ));
     assert!(
-        at_built.starts_with("string\nerror: `EVAL`'s code returned"),
+        at_built.starts_with("string\nerror: <test>:10:18: this `EVAL`'s code returns SIG"),
         "{at_built}"
     );
 }

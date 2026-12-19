@@ -269,24 +269,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if open {
             self.lay_arms(level, node, (choice, refusals), &answered);
         }
-        if !self.unfilled {
-            let verdict = |at: MatchArm| match kept.always.contains(at) {
-                true => Verdict::Always,
-                false => Verdict::Maybe,
-            };
-            let arms = Arms {
-                kept: self.lay.fill(kept.kept.len(), |at| {
-                    let at = kept.kept.iter().nth(at).expect("each kept arm is one");
-                    (at, verdict(at))
-                }),
-                ranking: match ranking {
-                    Elimination::Table(table) => Elimination::Table(table.relaid(self.lay)),
-                    Elimination::Open => Elimination::Open,
-                },
-                chosen: kept.chosen,
-            };
-            self.record_arms(level, self.node_site(level, node), arms);
-        }
+        let verdict = |at: MatchArm| match kept.always.contains(at) {
+            true => Verdict::Always,
+            false => Verdict::Maybe,
+        };
+        let arms = Arms {
+            kept: self.lay.fill(kept.kept.len(), |at| {
+                let at = kept.kept.iter().nth(at).expect("each kept arm is one");
+                (at, verdict(at))
+            }),
+            ranking: match ranking {
+                Elimination::Table(table) => Elimination::Table(table.relaid(self.lay)),
+                Elimination::Open => Elimination::Open,
+            },
+            chosen: kept.chosen,
+        };
+        self.record_arms(level, self.node_site(level, node), arms);
         let armed = self.arms_type(choice, &typed);
         Ok(self.arriving(&[scrutinee.upper], armed))
     }

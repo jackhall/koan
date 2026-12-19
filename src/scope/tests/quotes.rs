@@ -68,11 +68,12 @@ fn node<'graph>(part: &ExpressionPart<'graph>) -> &'graph KExpression<'graph> {
     node
 }
 
-/// Each capture of `shape` as `(name, mark, source)`.
-fn captures(shape: &BodyShape<'_>) -> Vec<(BinderSymbol, Option<Mark>, CaptureSource)> {
+/// Each capture of `shape` its text reads, as `(name, mark, source)`.
+pub(super) fn captures(shape: &BodyShape<'_>) -> Vec<(BinderSymbol, Option<Mark>, CaptureSource)> {
     shape
         .captures()
         .iter()
+        .filter(|capture| capture.source != CaptureSource::Returned)
         .map(|capture| (capture.name, capture.mark, capture.source))
         .collect()
 }
@@ -127,6 +128,29 @@ fn a_hole_a_written_name_and_a_built_name_each_resolve_their_own_way() {
             assert_eq!(mention.coordinate, captured(capture));
         }
     });
+}
+
+#[test]
+fn a_quote_s_code_binds_the_type_its_eval_declares_apart_from_a_type_the_program_names_alike() {
+    shaped(
+        "LET Returned = :Str\nLET q = #(LET s :($Returned) = \"a\")\nEXPR #(GIVE) -> Str = #(\"b\")",
+        |fixture, shape| {
+            let shape = shape.expect("the program shapes");
+            let code = code(shape, 1);
+            let name = type_name("Returned", fixture.symbols);
+            let (slot, named) = code.returned().expect("a quote's code returns a type");
+            assert_eq!(named, name);
+            let name = BinderSymbol::Type(name);
+            let (outer, _) = shape.slot(name).unwrap();
+            assert_eq!(captures(code), [(name, Some(Mark::DOLLAR), local(outer))]);
+            let last = code.captures().len() - 1;
+            assert_eq!(slot, crate::scope::CaptureSlot(last as u32));
+            assert_eq!(code.captures()[last].source, CaptureSource::Returned);
+            let (_, body) = shape.nested_shapes().last().expect("`GIVE` has a body");
+            assert_eq!(body.kind(), ShapeKind::Callable);
+            assert_eq!(body.returned(), None, "a callable's return is its own");
+        },
+    );
 }
 
 #[test]

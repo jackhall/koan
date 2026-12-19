@@ -541,8 +541,8 @@ Unbound
   - `Unbound` — a name nothing binds, or a `\` name the `EVAL` does not offer;
   - `Unfilled` — a keyworded hole the code needs that `USING` did not fill;
   - `Overlap` — definitions in the code that overlap;
-  - `Shape` — code written the wrong way, or typed wrong where the program
-    loaded it;
+  - `Shape` — code written the wrong way, typed wrong where the program
+    loaded it, or whose type can never match the `EVAL`'s;
 - `file` — the source file the refused part was written in;
 - `span` — where the refused part lies in the code: `path` lists the part to
   read at each level, outermost first and counted from `0`, and `from` and
@@ -568,14 +568,18 @@ so its type spans both. Once the code starts running, `EXCEPT` takes nothing:
 an error raised as it runs stops the program, as any other does:
 
 ```koan
-LET code = #((PRINT "inside") (PRINT (4 + "one")))
-PRINT (EVAL code -> Str EXCEPT #("refused"))
+LET code = #(
+  EXPR #(WHOLE n :(Number | Str)) -> Number = #(n :! Number)
+  PRINT "inside"
+  WHOLE "one")
+PRINT (EVAL code -> Number EXCEPT #(0))
 ```
 
 ```text
 inside
-error: no overload of `_ + _` admits (Number, Str)
-  in `EVAL` (EVAL code -> Str EXCEPT #("refused")) at <input>:2:7
+error: Str does not satisfy its ascription Number
+  in :(FN :{n :(Number | Str)} -> Number) (WHOLE "one") at <input>:4:3
+  in `EVAL` (EVAL code -> Number EXCEPT #(0)) at <input>:5:7
 ```
 
 ## The sigil must be glued

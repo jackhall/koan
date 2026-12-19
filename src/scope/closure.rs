@@ -125,7 +125,10 @@ impl<'graph, 'cell, X: Knotted> ClosureBindings<'cell, X> {
         read.extend(captures.iter().map(|capture| match capture.source {
             CaptureSource::Read(coordinate) => Link::Value(enclosing.read(coordinate)),
             CaptureSource::Member { index, .. } => Link::Edge(edge(index)),
-            CaptureSource::Hole | CaptureSource::Offered | CaptureSource::Entry { .. } => {
+            CaptureSource::Hole
+            | CaptureSource::Offered
+            | CaptureSource::Returned
+            | CaptureSource::Entry { .. } => {
                 unreachable!(
                     "only a code shape's captures are open, and the `EVAL` running it fills them"
                 )

@@ -24,4 +24,4 @@ mod tests;
 pub use folds::fold;
 pub use load::LoadStore;
 #[cfg(test)]
-pub(crate) use tests::{typed_in_all, typed_over};
+pub(crate) use tests::{assert_code_walked_once, typed_in_all, typed_over, walked_code};

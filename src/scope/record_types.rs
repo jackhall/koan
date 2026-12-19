@@ -85,7 +85,6 @@ impl Closing<'_> {
         let Closing {
             class: _,
             summary,
-            ran,
             refusal,
             overlap,
             retypes,
@@ -102,9 +101,6 @@ impl Closing<'_> {
         returns.each_named(each);
         if let Summary::Last(summary) = summary {
             tree_types(summary, each);
-        }
-        if let Some(ran) = ran {
-            interval(*ran, each);
         }
         for error in refusal.iter().chain(overlap.iter()) {
             error_types(error, each);
@@ -1971,29 +1967,21 @@ impl<'l> CloseLaying<'l> for &'l UnitFacts<'l> {
     }
 }
 
-/// A closing record closed: a quote's code's unfilled type and its refusal name types a binding
-/// closes; a summary is a content tree, and an overlap names a builtin's closed type.
+/// A closing record closed: a quote's code's refusal names types a binding closes; a summary is a
+/// content tree, and an overlap names a builtin's closed type.
 impl<'l> CloseLaying<'l> for &'l Closing<'l> {
     fn closed_laying(self, closer: &mut impl Laying<'l>) -> Self {
-        if self.ran.is_none() && self.refusal.is_none() {
+        if self.refusal.is_none() {
             return self;
         }
         let mut counting = Counting {
             closer,
             changed: false,
         };
-        let ran = self.ran.closed(&mut counting);
         let refusal = (self.refusal).map(|refusal| refusal.closed_laying(&mut counting));
         match counting.changed {
             false => self,
-            true => resident(
-                counting.lay(),
-                Closing {
-                    ran,
-                    refusal,
-                    ..*self
-                },
-            ),
+            true => resident(counting.lay(), Closing { refusal, ..*self }),
         }
     }
 }

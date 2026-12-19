@@ -10,6 +10,9 @@
 //! what the restart's walk fixed at the same site. A question deciding a refusal words its
 //! template with the binding written in ([`Applying`]); a restart refusing in a converted rule's
 //! words refuses as one such does, unless a question the law does not compare may refuse first.
+//! A traced quote's code is typed once, over a name for its result: its return check is decided
+//! with the type its `EVAL` declares written in for that name ([`refused_results`]), and a restart
+//! refuses an `EVAL`'s result exactly where it does.
 //!
 //! A body's class (porous or sealed) and its mint counts are no stored question: they stay load
 //! facts (decision D9 of the binding-graph build), which only the base's folds read, so the load's
@@ -28,7 +31,7 @@ use crate::scope::{
     Contribution, DerivedId, DerivedTerm, Fixed, InstanceRead, Laying, MatchArm, Members,
     NameAddress, Passing, Payload, Point, Question, Run, Segment, Selectable, Selection,
     ShapeError, SiteAnswer, SiteAsk, SiteQuestion, SiteRule, Slot, Spellings, StaticInstance,
-    decide, each_part, free_variables, rigid_answer,
+    Target, decide, each_part, free_variables, rigid_answer,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -56,6 +59,9 @@ const UNSEEN: &str = "unseen";
 /// arms of a `MATCH` run.
 const WHOLE: &str = "whole ";
 
+/// What the refusal of an `EVAL` whose code never satisfies its declared result starts with.
+const RESULT: &str = "this `EVAL`'s code returns ";
+
 /// Words only the refusals a converted rule lays a template for use: until every rule is
 /// converted, a restart may refuse first at a site no stored question decides.
 const TEMPLATED: &[&str] = &[
@@ -71,7 +77,7 @@ const TEMPLATED: &[&str] = &[
     "`..` spreads a list, and this value is ",
     "`$..` splices a list of code, and this value is ",
     ", which can never be code for `EVAL` to run",
-    "this `EVAL`'s code returns ",
+    RESULT,
     " is no module to ascribe",
     " is no signature",
     ", which can never satisfy its ascription ",
@@ -562,13 +568,14 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
         };
         decide(question, &mut asks)
     };
+    let mut lines = Vec::new();
+    refused_results(door, bound, &keys, &mut lines);
     // A use the binding refuses contributes nothing: in a quote's code, the refusal is no load's.
     let refused: Vec<_> = (load.own_questions())
         .filter(|question| question.rule() == SiteRule::Selection)
         .filter(|question| matches!(written(question), SiteAnswer::Refused(_)))
         .map(|question| (question.segment, question.site))
         .collect();
-    let mut lines = Vec::new();
     for question in load.own_questions() {
         let Some(key) = keys.get(&(question.segment, question.site)) else {
             continue;
@@ -780,7 +787,7 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
                 for (slot, passing) in passes.iter().flat_map(|passes| {
                     let callee = shapes.shape_at(passes.callee);
                     (passes.slots.iter()).map(move |(slot, passing)| {
-                        (spelled_slot(symbols, callee, *slot), *passing)
+                        (spelled_target(symbols, callee, *slot), *passing)
                     })
                 }) {
                     let term = match passing {
@@ -838,6 +845,90 @@ fn decided_lines(door: &Door<'_, '_>, bound: &Bound) -> Vec<String> {
         }
     }
     lines
+}
+
+/// The refusal of each `EVAL` at a site of `keys` whose code's return check refuses it under
+/// `bound`, worded, pushed to `lines`: the question the quote's one typing laid over the declared
+/// result, decided with the type that `EVAL` passes written in beside the binding's. A restart
+/// declaring the binding refuses the load so.
+fn refused_results(
+    door: &Door<'_, '_>,
+    bound: &Bound,
+    keys: &HashMap<(Segment, crate::scope::Site), String>,
+    lines: &mut Vec<String>,
+) {
+    let (types, symbols, load) = (door.types, door.symbols(), door.load());
+    let scratch = Bump::new();
+    let levels = levels(door, bound);
+    let names = |id| load.derived_name(id);
+    let naming = Naming {
+        names: &names,
+        spellings: Spellings::new(symbols),
+        laid: &|_| {},
+    };
+    let traced = (load.own_units())
+        .flat_map(|(_, (unit, _))| unit.typed.iter())
+        .flat_map(|(at, typed)| {
+            typed
+                .traced
+                .iter()
+                .map(move |(site, traced)| ((*at, *site), traced))
+        })
+        .filter(|(at, _)| keys.contains_key(at));
+    for (_, traced) in traced {
+        let code = load.shapes().shape_at(traced.callee);
+        let Some((returned, _)) = code.returned() else {
+            continue;
+        };
+        let [(_, Passing::Type(declared))] = traced.passes else {
+            panic!("an `EVAL` passes its code the type it declares");
+        };
+        let (level, _) = (load.homes(code).iter())
+            .find(|(_, target)| *target == Target::Capture(returned))
+            .expect("a code shape homes its result's name");
+        // A result the binding leaves open decides nothing.
+        let named = named_at(&levels);
+        let Some(DeclaredType::Type(declared)) =
+            apply(types, &scratch, naming, (*declared).into(), &named)
+        else {
+            continue;
+        };
+        let Some(declared) = types.concrete(declared) else {
+            continue;
+        };
+        let mut passed = levels.clone();
+        passed.push((level.node_level(), declared));
+        let named = named_at(&passed);
+        for question in load.own_questions() {
+            if question.segment != traced.callee || question.rule() != SiteRule::ReturnCheck {
+                continue;
+            }
+            if reads_a_module(types, &scratch, load, question) {
+                lines.push(UNSEEN.to_string());
+                continue;
+            }
+            let mut asks = Written {
+                types,
+                scratch: &scratch,
+                naming,
+                asks: question.asks,
+                names: &named,
+            };
+            if let SiteAnswer::Refused(at) = decide(question, &mut asks)
+                && let Payload::Refusal(template) = question.arms[usize::from(at)]
+            {
+                let mut applying = Applying {
+                    types,
+                    scratch: &scratch,
+                    naming,
+                    names: &named,
+                };
+                let worded = template.closed_laying(&mut applying);
+                let worded = worded.display(symbols, types).to_string();
+                lines.push(format!("{REFUSES}{}", unlocated(&worded)));
+            }
+        }
+    }
 }
 
 /// The narrowing a use's selection question gives on `decided`, as [`narrowed`] renders the
@@ -983,6 +1074,17 @@ fn spelled_slot(symbols: &SymbolInterner, body: &BodyShape<'_>, slot: Slot) -> S
     symbols.display(body.slot_name(slot).symbol()).to_string()
 }
 
+/// What a call passes `body` at, by its name.
+fn spelled_target(symbols: &SymbolInterner, body: &BodyShape<'_>, target: Target) -> String {
+    match target {
+        Target::Local(slot) => spelled_slot(symbols, body, slot),
+        Target::Capture(capture) => {
+            let name = body.captures()[capture.index()].name;
+            symbols.display(name.symbol()).to_string()
+        }
+    }
+}
+
 /// What a call passes at a slot, as the trace records it: a closed type, or a type name of the
 /// caller `owner`, passed on, by its name.
 fn fixed_line(
@@ -1115,7 +1217,7 @@ fn restarted_lines(source: &str, bound: &Bound) -> Result<Vec<String>, String> {
                         Passing::Point(_) => None,
                     };
                     if let Some(line) = line {
-                        let slot = spelled_slot(symbols, callee, *slot);
+                        let slot = spelled_target(symbols, callee, *slot);
                         lines.push(canonical(&format!("{key} passes {slot} {line}")));
                     }
                 }
@@ -1704,6 +1806,8 @@ proptest! {
                 let refused = format!("{REFUSES}{}", unlocated(&refused));
                 let converted = TEMPLATED.iter().any(|words| refused.contains(words));
                 let seen = refusals.is_empty() || unseen || !converted;
+                // An `EVAL`'s result refuses a load only where its code's question does.
+                let seen = seen && (unseen || !refused.contains(RESULT));
                 prop_assert!(seen || refusals.contains(&refused), "the restart {} is no stored question's\n{}\nrestarted as\n{}\n{:#?}", refused, case.render(), restart, refusals);
             }
         }
@@ -1773,4 +1877,29 @@ fn the_monotone_law_narrows_an_ask() {
         })
     });
     assert!(narrowed, "no case narrows an ask");
+}
+
+/// The law compares a quote's declared result: on a fixed seed, one of 2,048 cases' bindings makes
+/// the question of a traced quote's code refuse its `EVAL`'s result, in the words its restart
+/// refuses the load in.
+#[test]
+fn the_law_refuses_a_quote_s_declared_result() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
+    let mut runner = TestRunner::new_with_rng(
+        ProptestConfig::default(),
+        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+    );
+    let strategy = resumable();
+    let refused = (0..2048).any(|_| {
+        let case = strategy.new_tree(&mut runner).expect("a case").current();
+        let lines = opened(&case.render(), |door| decided_lines(door, &case.bound));
+        match restarted_lines(&case.restart(&case.bound), &case.bound) {
+            Err(refused) if refused.contains(RESULT) => {
+                lines.contains(&format!("{REFUSES}{}", unlocated(&refused)))
+            }
+            _ => false,
+        }
+    });
+    assert!(refused, "no case refuses a declared result");
 }

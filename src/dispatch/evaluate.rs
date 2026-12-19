@@ -870,12 +870,16 @@ fn evaluated<'step, 'graph, 'here, 'scratch>(
                 Some(root) => step.spawn_composing(request, root.digest),
                 None => step.spawn(request),
             };
-            let handled = node.parts.len() > 4;
-            park(at, asked, if handled { EXCEPTING } else { FINISHING })
+            park(at, asked, if handled(node) { EXCEPTING } else { FINISHING })
         }
-        Err(refused) if node.parts.len() > 4 => excepted(step, at, node, code, refused),
+        Err(refused) if handled(node) => excepted(step, at, node, code, refused),
         Err(refused) => raise(step, refused.fault),
     }
+}
+
+/// Whether the `EVAL` `node` has an `EXCEPT`, whose block takes what its entry refuses.
+pub(super) fn handled(node: &KExpression<'_>) -> bool {
+    node.parts.len() > 4
 }
 
 /// An `EVAL … EXCEPT`'s frame is in: its value finishes the node, the refusal its entry made of

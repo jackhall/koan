@@ -23,9 +23,6 @@ graph the build and the run cells execute.
 
 Over the foundation: [an exhaustive check](exhaustive-check.md) also starts
 from every entry under an opt-in flag, keeping only refusals;
-[a quote's code typed once](quote-typed-once.md) types a quote's code with
-each hole holding nothing, and checks an `EVAL`'s declared result inside the
-code; over it,
 [an `EVAL` types its code before it runs](eval-typed-at-entry.md), so a
 refusal its text decides is made at the frame's entry, and after it
 [an `EXCEPT` block in tail position](except-in-tail-position.md) and
@@ -57,8 +54,8 @@ hand.
 
 - [A program owns its source](a-program-owns-its-source.md)
 - [What the agent tier keeps](agent-tier-keeps.md)
+- [An `EVAL` types its code before it runs](eval-typed-at-entry.md)
 - [An exhaustive check](exhaustive-check.md)
-- [A quote's code typed once](quote-typed-once.md)
 - [A refused program stays loaded](refused-programs-stay-loaded.md)
 - [The run reads site answers](run-reads-site-answers.md)
 - [A small union split where it is bound](small-unions-split.md)

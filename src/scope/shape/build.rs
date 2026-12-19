@@ -112,7 +112,7 @@ mod threaded;
 
 #[cfg(test)]
 pub(in crate::scope) use locate::each_part_within;
-pub(in crate::scope) use locate::source_within;
+pub(in crate::scope) use locate::{place_within, source_within};
 
 use rewrite::{Built, BuiltKind, chained};
 use surface::{Surfaced, SurfacedKey};
@@ -127,6 +127,8 @@ pub(crate) struct ImplicitNames {
     pub(crate) right: StaticName<ValueSymbol>,
     /// A unary operator's operand run.
     pub(crate) operands: StaticName<ValueSymbol>,
+    /// The type a quote's code returns, which the `EVAL` running it declares.
+    pub(crate) returned: StaticName<TypeSymbol>,
 }
 
 pub(crate) static IMPLICIT: ImplicitNames = ImplicitNames {
@@ -134,6 +136,7 @@ pub(crate) static IMPLICIT: ImplicitNames = ImplicitNames {
     left: crate::static_name!(ValueSymbol, "left"),
     right: crate::static_name!(ValueSymbol, "right"),
     operands: crate::static_name!(ValueSymbol, "operands"),
+    returned: crate::static_name!(TypeSymbol, "Returned"),
 };
 
 /// The shapes of a program's top-level statements and of every body nested in them.
@@ -2627,7 +2630,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
     }
 
     /// [`enter_code`](Self::enter_code)'s draft, under the code's own claims and a frame holding
-    /// nothing.
+    /// nothing. Its last capture is the type its `EVAL` declares, past every one its text reads.
     fn code_draft(
         &mut self,
         entered_at: Position,
@@ -2642,7 +2645,13 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             parameters,
             ..Entry::PLAIN
         };
-        self.draft(ShapeKind::Code, entry, entered_at, code.body_statements())
+        let mut draft = self.draft(ShapeKind::Code, entry, entered_at, code.body_statements())?;
+        draft.captures.push(CaptureSpec {
+            name: BinderSymbol::Type(self.symbols.record(&IMPLICIT.returned)),
+            mark: None,
+            source: CaptureSource::Returned,
+        });
+        Ok(draft)
     }
 
     /// The code draft of a quote whose code is not built where it is written: no statements, its
@@ -2896,6 +2905,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                 elements,
                 classes,
                 candidates: collect(writer, candidates.iter().copied()),
+                hole: None,
             };
             offered.push((BinderSymbol::Key(key), Offer::Key(resident(writer, list))));
         }
@@ -3097,6 +3107,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             .filter(|marking| marking.keys.is_none_or(|keys| keys.contains(&key)))
             .map(|marking| marking.mark);
         let mut candidates = BumpVec::new_in(self.scratch);
+        let mut hole = None;
         let classes = match (mark, code) {
             // In a traced body a `\(…)` use lists as a written body's use does, through the body,
             // and a `$(…)` use lists where its quote is written.
@@ -3212,16 +3223,16 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
                         required.push(key);
                     }
                     let open = BinderSymbol::Key(self.spelled(elements));
-                    let hole = self
-                        .resolve(level, open, None, at, reader)
-                        .expect("a quote's code leaves its holes open");
-                    candidates.push(Candidate::Spread(hole));
+                    hole = Some(
+                        self.resolve(level, open, None, at, reader)
+                            .expect("a quote's code leaves its holes open"),
+                    );
                 }
                 classes
             }
         };
         let surfaced = self.chain[..=level].iter().any(|draft| draft.surfaced);
-        if candidates.is_empty() && !closed && !surfaced {
+        if candidates.is_empty() && hole.is_none() && !closed && !surfaced {
             return Err(ShapeError::NoCandidate {
                 key: elements,
                 at: node.source,
@@ -3232,6 +3243,7 @@ impl<'graph, 'x, 'e> Builder<'graph, 'x, 'e> {
             elements,
             classes,
             candidates: collect(self.brand.writer(), candidates.iter().copied()),
+            hole,
         };
         let site = self.node_site(level, node);
         self.chain[level].candidates.push((site, list));

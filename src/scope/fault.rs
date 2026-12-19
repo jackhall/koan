@@ -1163,8 +1163,7 @@ fn located(error: &ShapeError<'_>) -> (EntryKind, SourceRef) {
 #[derive(Clone, Copy, Debug)]
 pub enum CodeRefused {
     /// A hole no `USING` filled — a name, or a key some use selects from alone, where `hole` — or
-    /// a `\` name the `EVAL` does not offer: the first in the shape's capture order, beside where
-    /// the code first reads it.
+    /// a `\` name the `EVAL` does not offer: the one the code reads first, beside where.
     Unbound {
         name: BinderSymbol,
         hole: bool,

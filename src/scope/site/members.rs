@@ -11,7 +11,7 @@
 
 use std::marker::PhantomData;
 
-/// A candidate's position on its use's list, holes and candidates the load drops included.
+/// A candidate's position on its use's list, candidates the load drops included.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ListPosition(pub u16);
 

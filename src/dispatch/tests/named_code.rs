@@ -549,7 +549,7 @@ LET f = (LIFT #(x + \"s\"))
 PRINT \"born\"
 PRINT (f {x = 1})"
         ),
-        "born\nerror: no overload of `_ + _` admits (Number, Str)\n  in :(FN :{x :Number} -> Number) (f {x = 1}) at <test>:4:7"
+        "born\nerror: <test>:2:16: no overload of `_ + _` admits these arguments:\n  Str, which can never satisfy Number\n  in :(FN :{x :Number} -> Number) (f {x = 1}) at <test>:4:7"
     );
     assert_eq!(
         run(

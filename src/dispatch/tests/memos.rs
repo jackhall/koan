@@ -24,6 +24,7 @@ use super::super::Koan;
 use super::super::memo::{MemoName, cold};
 use super::generate::resumable;
 use super::{counted, output};
+use crate::build::assert_code_walked_once;
 use crate::program::CellSubstrate;
 use crate::scope::{Flattened, Mark, UnitId, UnitIndex};
 use crate::values::BuildBudget;
@@ -132,6 +133,22 @@ fn a_unit_typed_cold_has_its_warm_frontier() {
         for (name, source) in fixed() {
             let apart = apart(&source);
             assert!(apart.is_empty(), "{name}: {apart:#?} in\n{source}");
+        }
+    });
+}
+
+/// A quote's code is walked once, where its quote is written: no `EVAL` the load traces to it walks
+/// it again. [`run`](super::run) asserts the same of each program a suite runs, the quotes' and the
+/// compositions' among them.
+#[test]
+fn each_quote_s_code_of_the_corpus_is_walked_once() {
+    on_the_load_s_stack(|| {
+        for (_, source) in fixed() {
+            let loaded =
+                CellSubstrate::load::<Koan>(&source, "<test>", 8, BuildBudget::default(), output());
+            if let Ok(mut substrate) = loaded {
+                substrate.with(|running| assert_code_walked_once(running.program().shapes()));
+            }
         }
     });
 }

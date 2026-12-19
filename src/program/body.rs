@@ -85,7 +85,7 @@ use crate::scheduler::{
 };
 use crate::scope::Encloser;
 use crate::scope::{Address, AtRun, Bare, Bound, Sealing, Tree, UnitIndex, Unknown};
-use crate::scope::{Binding, CaptureSlot, CodeRefused, EntryRefusal, Shapes};
+use crate::scope::{Binding, CaptureSlot, CodeRefused, EntryKind, EntryRefusal, Shapes};
 use crate::scope::{BodyShape, Component, Position, ShapeKind, Site, Slot, Unit, UnitWork};
 use crate::scope::{CaptureSource, ClosureBindings, Code, CodeSyntax, ComposedRoot, Facts};
 use crate::scope::{CoercionRefused, Fault, Inner, Line, Trace, Untieable};
@@ -381,11 +381,18 @@ fn ran<'graph, 'here, 'scratch>(
             };
             Runner::at(program, activation, Level::Top, None)
         }
-        // A frame under a composition whose code was refused raises the refusal as its fault.
+        // A frame under a composition whose code was refused runs that code as an untraced body: it
+        // raises the first refusal the code writes as its fault, as an `EVAL`'s entry would.
         KState::Born(KBirth::Call {
             callee, call, owed, ..
         }) if let Some(error) = refused => {
-            let inner = laid(&step, Fault::Refused { error });
+            let scratch = Bump::new();
+            let function = called_function(callee).expect("a refused composition is a body's");
+            let (member, offered) = untraced_code(function);
+            let shape = (code.shapes(), code.shapes().root());
+            let refusal = entry_refusal((&facts, refused), types, &scratch, shape, member, offered);
+            let fault = refusal.map_or(Fault::Refused { error }, |refusal| refusal.fault);
+            let inner = laid(&step, fault);
             return faulted(step, types, Some(born_line(callee, call, owed)), inner);
         }
         KState::Born(KBirth::Call {
@@ -467,29 +474,32 @@ fn ran<'graph, 'here, 'scratch>(
             let root = (code.as_code())
                 .and_then(|member| member.code())
                 .and_then(|node| node.flat()?.root());
-            // Composed code is checked here, under its composition: the refusal the composition
-            // reached, then the code's own, where it is a quote the composition writes, then each
-            // name it reads, once the types its facts name resolve in this frame's chain.
-            if let Some(error) = refused {
-                let inner = entry(&step, EntryRefusal::shaped(error));
+            // Composed code is checked here, under its composition, beside the refusal that reached,
+            // once the types its facts name resolve in this frame's chain. Of written code, whose
+            // entry [`eval`] checked, an overlap it writes ahead of any other refusal is left.
+            let member = code.as_code().expect("an `EVAL` is handed a quote's code");
+            let node = member.code().expect("a code member holds code");
+            let door = step.door().0;
+            let shape = node.shape(&door);
+            let scratch = Bump::new();
+            let refusal = match facts.composition() {
+                Some(_) => entry_refusal(
+                    (&facts, refused),
+                    types,
+                    &scratch,
+                    (door.shapes(), shape),
+                    member,
+                    offered,
+                ),
+                None => facts.overlap(types, shape).map(EntryRefusal::shaped),
+            };
+            if let Some(refusal) = refusal {
+                let inner = entry(&step, refusal);
                 return faulted(step, types, line, inner);
             }
-            if facts.composition().is_some() {
-                let member = code.as_code().expect("an `EVAL` is handed a quote's code");
-                let node = member.code().expect("a code member holds code");
-                let door = step.door().0;
-                let shape = node.shape(&door);
-                let scratch = Bump::new();
-                if let Some(error) = code_refusal(&facts, types, &scratch, shape, member) {
-                    let inner = entry(&step, EntryRefusal::shaped(error));
-                    return faulted(step, types, line, inner);
-                }
-                if let Some(refused) = unbound(member, (door.shapes(), shape), offered, types) {
-                    let inner = entry(&step, EntryRefusal::code(refused));
-                    return faulted(step, types, line, inner);
-                }
-            }
-            let Some(activation) = code_frame(&step, types, program, code, offered) else {
+            let Some(activation) =
+                code_frame(&step, types, program, code, (offered, contract.returns))
+            else {
                 return step.failed(StepError::Refused);
             };
             let activation = match at_entry(&step, types, activation) {
@@ -505,13 +515,6 @@ fn ran<'graph, 'here, 'scratch>(
                 Some(_) => step.depot_ref(DepotRef::ROOT),
                 None => DepotRef::ROOT,
             };
-            // The first registration overlapping a builtin, as the load typed the code, faults
-            // the frame before any statement runs.
-            let (code, facts) = step.door();
-            if let Some(error) = facts.overlap(types, code.shape(activation.segment())) {
-                let inner = entry(&step, EntryRefusal::shaped(error));
-                return faulted(step, types, line, inner);
-            }
             Runner {
                 within: Within {
                     caches,
@@ -774,14 +777,35 @@ fn code_refusal<'x, 'step: 'x>(
     facts.typing_refusal(types, scratch, shape, &mut captured)
 }
 
+/// The refusal an `EVAL`'s entry makes of `code`, of code shape `shape` among `shapes`, whose names
+/// `offered` binds: of the code's own ([`code_refusal`]), what its composition `reached`, its first
+/// registration overlapping a builtin, and the first name nothing binds ([`unbound`]), the one the
+/// code writes first, and the name where they start alike.
+fn entry_refusal<'x, 'step: 'x, V>(
+    (facts, reached): (&Facts<'step>, Option<&'x ShapeError<'x>>),
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: crate::memory::BumpAllocator<'x>,
+    (shapes, shape): (&Shapes<'_>, &BodyShape<'_>),
+    code: Knotted<'_, '_>,
+    offered: KValue<'_, '_>,
+) -> Option<EntryRefusal<'x, V>> {
+    let unbound = unbound(code, (shapes, shape), offered, types).map(EntryRefusal::code);
+    let own = code_refusal(facts, types, scratch, shape, code).map(EntryRefusal::shaped);
+    let overlap = facts.overlap(types, shape).map(EntryRefusal::shaped);
+    [unbound, own, reached.map(EntryRefusal::shaped), overlap]
+        .into_iter()
+        .flatten()
+        .min_by_key(|refusal| shape.place(refusal.at))
+}
+
 /// What an evaluator asks for to run `code` under `EVAL`, `offered` a record of the names and keys
 /// the `EVAL` offers — a key's field a list of its functions: a frame running the code's shape,
 /// which shares its operands' storage. Refused before anything is spawned, with the fault the
 /// `EVAL` raises, when the code's shape kept an error, or a name it reads — or a keyworded hole
 /// some use of it selects from alone — is bound neither by a `USING` nor by `offered`, read
-/// through `types`, a refusal closed in `scratch`. The frame owes `returns`, the type the `EVAL` declares, as a called frame owes
-/// its own; `call` is the extent of the `EVAL`'s node. Nothing builds a shape here: the code's was
-/// built where the program loaded.
+/// through `types`, a refusal closed in `scratch` ([`entry_refusal`]). The frame owes `returns`,
+/// the type the `EVAL` declares, as a called frame owes its own; `call` is the extent of the
+/// `EVAL`'s node. Nothing builds a shape here: the code's was built where the program loaded.
 #[allow(clippy::too_many_arguments)]
 pub fn eval<'step: 'x, 'x, 'graph, 'here>(
     program: &'graph Program<'graph>,
@@ -799,12 +823,11 @@ pub fn eval<'step: 'x, 'x, 'graph, 'here>(
     let node = code.code().expect("an `EVAL` is handed a quote's code");
     // Composed code's shape lies in its composition, where its frame checks it.
     if let Some(CodeSyntax::Written { segment, .. }) = node.flat() {
-        let shape = door.shape(segment);
-        if let Some(error) = code_refusal(facts, types, scratch, shape, code) {
-            return Err(scratch.alloc(EntryRefusal::shaped(error)));
-        }
-        if let Some(refused) = unbound(code, (door.shapes(), shape), offered, types) {
-            return Err(scratch.alloc(EntryRefusal::code(refused)));
+        let shape = (door.shapes(), door.shape(segment));
+        // An overlap is the frame's to raise, under its own line of the trace.
+        let refusal = entry_refusal((facts, None), types, scratch, shape, code, offered);
+        if let Some(refusal) = refusal.filter(|refusal| refusal.kind != EntryKind::Overlap) {
+            return Err(scratch.alloc(refusal));
         }
     }
     Ok(Request {
@@ -829,11 +852,11 @@ pub fn eval<'step: 'x, 'x, 'graph, 'here>(
     })
 }
 
-/// The refusal of the first name `code`, of code shape `shape` among `shapes`, reads that nothing
-/// binds — a hole no `USING` filled, a key some use selects from alone, a `\` name `offered`
-/// lacks, a `$` name composed code carries no binding of — or of a quantified function bound at
-/// its entry and read anywhere but a call's head, each located where the code first reads it;
-/// `None` where it reads none.
+/// Why `code`, of code shape `shape` among `shapes`, cannot be entered over the names it reads: the
+/// first it writes that nothing binds — a hole no `USING` filled, a key some use selects from
+/// alone, a `\` name `offered` lacks, a `$` name composed code carries no binding of — or that is a
+/// quantified function bound at its entry and read anywhere but a call's head. Each is located
+/// where the code first reads it; `None` where every name may be read.
 fn unbound(
     code: Knotted<'_, '_>,
     (shapes, shape): (&Shapes<'_>, &BodyShape<'_>),
@@ -849,9 +872,9 @@ fn unbound(
             .first_read(shape.segment(), CaptureSlot(at as u32))
             .unwrap_or_else(|| shape.body()[0].source)
     };
-    for (at, capture) in shape.captures().iter().enumerate() {
+    let refused = (shape.captures().iter().enumerate()).filter_map(|(at, capture)| {
         let bound = match capture.source {
-            CaptureSource::Read(_) | CaptureSource::Member { .. } => true,
+            CaptureSource::Read(_) | CaptureSource::Member { .. } | CaptureSource::Returned => true,
             // A filled hole is a filled mark, no hole: a key a use selects from alone is unbound.
             CaptureSource::Hole => {
                 matches!(capture.name, BinderSymbol::Key(key) if shape.required_holes().binary_search(&key).is_err())
@@ -871,15 +894,17 @@ fn unbound(
                 }
             }
         };
-        if !bound {
-            return Some(CodeRefused::Unbound {
-                name: capture.name,
-                hole: matches!(capture.source, CaptureSource::Hole),
-                at: read(at),
-            });
+        (!bound).then(|| CodeRefused::Unbound {
+            name: capture.name,
+            hole: matches!(capture.source, CaptureSource::Hole),
+            at: read(at),
+        })
+    });
+    refused.min_by_key(|refused| match refused {
+        CodeRefused::Unbound { at, .. } | CodeRefused::QuantifiedRead { at, .. } => {
+            shape.place(*at)
         }
-    }
-    None
+    })
 }
 
 /// Whether `value` is a quantified function not made an instance: read only at a call's head.
@@ -1629,6 +1654,17 @@ fn crossed_out<'graph, 'here>(
     Ok(value)
 }
 
+/// The code `function`'s untraced body runs, and what the scope it was born in offers that code.
+fn untraced_code<'graph, 'here>(
+    function: &crate::knot::Function<'graph, 'here, Knotted<'graph, 'here>>,
+) -> (Knotted<'graph, 'here>, KValue<'graph, 'here>) {
+    let &[Link::Value(code), Link::Value(offered)] = function.closure().links() else {
+        unreachable!("an untraced body's closure is its code and what it is offered")
+    };
+    let member = code.as_code().expect("an untraced body's code is code");
+    (member, offered)
+}
+
 /// The closure of a frame of `function`, whose untraced body's code runs as `shape` among
 /// `shapes`, its composition's root: the code's closure run ([`code_closure`]) over what the scope the function
 /// was born in offers it. The fault the frame ends with where a name the code reads is bound
@@ -1640,15 +1676,14 @@ fn untraced_closure<'graph, 'here>(
     function: &crate::knot::Function<'graph, 'here, Knotted<'graph, 'here>>,
     (shapes, shape): (&Shapes<'_>, &BodyShape<'_>),
 ) -> Result<&'here ClosureBindings<'here, Knotted<'graph, 'here>>, KFault<'graph, 'here>> {
-    let &[Link::Value(code), Link::Value(offered)] = function.closure().links() else {
-        unreachable!("an untraced body's closure is its code and what it is offered")
-    };
-    let member = code.as_code().expect("an untraced body's code is code");
+    let (member, offered) = untraced_code(function);
     if let Some(refused) = unbound(member, (shapes, shape), offered, types) {
         return Err(Fault::Unrunnable(refused));
     }
     let bump = Bump::new();
-    let links = code_closure(writer, types, member, shape, offered, &bump)
+    // The function's own contract checks what its body returns.
+    let ran = (offered, KType::ANY);
+    let links = code_closure(writer, types, member, shape, ran, &bump)
         .expect("a name `unbound` finds bound is bound");
     // The frame's callables are born under the composition.
     Ok(ClosureBindings::of(
@@ -1660,20 +1695,21 @@ fn untraced_closure<'graph, 'here>(
 }
 
 /// An `EVAL`'s frame: the code's activation over a closure run assembled in its shape's capture
-/// order ([`code_closure`]). `None` when a name is bound nowhere, which [`eval`] refuses first.
+/// order ([`code_closure`]), from what the `EVAL` offers it and the type it declares. `None` when a
+/// name is bound nowhere, which [`eval`] refuses first.
 fn code_frame<'graph, 'here>(
     step: &Taking<'_, 'graph, '_, 'here, '_, '_>,
     types: &Chain<'_, 'here, '_, '_>,
     program: &'graph Program<'graph>,
     code: KValue<'graph, 'here>,
-    offered: KValue<'graph, 'here>,
+    ran: (KValue<'graph, 'here>, KType),
 ) -> Option<&'here KActivation<'graph, 'here>> {
     let member = code.as_code()?;
     let (door, facts) = step.door();
     let shape = member.code()?.shape(&door);
     let bump = Bump::new();
     let writer = step.writer();
-    let links = code_closure(writer, types, member, shape, offered, &bump)?;
+    let links = code_closure(writer, types, member, shape, ran, &bump)?;
     // A quote's frame is placed under no depot slot of its own.
     let closure = ClosureBindings::of(writer, &links, DepotRef::ROOT, Encloser::default());
     let activation = KActivation::of_code(writer, shape, &facts, closure, program.builtins());
@@ -2180,15 +2216,15 @@ thread_local! {
 /// The closure run of `member`'s code, run as `shape`, in its capture order: each `$` name and
 /// filled mark from the binding the code carries at its mark's scope and name, a filled key from
 /// its list there, each `$(…)` key from the registrations it carries at that scope with that key,
-/// each `\` name from `offered` — every edge resolved to the member it names, so the run holds
-/// value words only — then each type capture the code carries. A keyworded hole holds no function.
-/// `None` when a name is bound nowhere.
+/// each `\` name from `offered`, and the type the code returns, `returns` — every edge resolved to
+/// the member it names, so the run holds value words only — then each type capture the code
+/// carries. A keyworded hole holds no function. `None` when a name is bound nowhere.
 fn code_closure<'graph, 'here, 'x>(
     writer: Writer<'here, '_>,
     types: &Chain<'_, 'here, '_, '_>,
     member: Knotted<'graph, 'here>,
     shape: &BodyShape<'_>,
-    offered: KValue<'graph, 'here>,
+    (offered, returns): (KValue<'graph, 'here>, KType),
     bump: &'x Bump,
 ) -> Option<BumpVec<'x, Link<'here, Knotted<'graph, 'here>>>> {
     let node = member.code()?;
@@ -2217,6 +2253,7 @@ fn code_closure<'graph, 'here, 'x>(
                 _ => return None,
             },
             CaptureSource::Offered => offered.field(capture.name.symbol(), types, bump)?.value(),
+            CaptureSource::Returned => Value::Type(TypeValue::new(writer, returns, types)),
         };
         links.push(Link::Value(value));
     }

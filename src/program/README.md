@@ -248,8 +248,9 @@ frame's own cell over a closure run it assembles in the code shape's capture
 order — each `$` name and filled hole from the binding the code carries at
 its scope and name, each `$(…)` key of composed code as the list of the
 registrations it carries at that scope whose key it is, grouped here, where
-the type chain is, a keyworded hole nothing filled as an empty list, each `\` name from the offered record — every edge resolved to the
-member it names, so the run holds value words only. An unbuilt
+the type chain is, a keyworded hole nothing filled as an empty list, each `\`
+name from the offered record, and the type the `EVAL` declares — every edge
+resolved to the member it names, so the run holds value words only. An unbuilt
 [code view](../knot/README.md#a-code-view) is laid flat before its frame is
 asked for.
 
@@ -737,20 +738,23 @@ spawned; composed code's, by its frame under the composition. The
 evaluator hands it the names the `EVAL` offers, read at the coordinates the
 shape recorded for its operand (`BodyShape::offers`), as a record value. Code
 whose shape kept an error faults with `Refused`, carrying that `ShapeError`;
-other code it refuses faults with a `CodeRefused`: `Unbound` for the first name
-hole, `\` name the `EVAL` does not offer, or keyworded hole some use in the
+other code it refuses faults with a `CodeRefused`: `Unbound` for a name
+hole, a `\` name the `EVAL` does not offer, or a keyworded hole some use in the
 code selects from alone, and
 `QuantifiedRead` for a `$` name at composed code's entry bound to a
-quantified function and read other than as a call's head. An overlap the
-code's registrations make is a load fact of a written quote, reported here,
-and one waiting on a `$` name is checked in the frame's activation. A keyworded hole nothing filled that every use of it can do without binds
+quantified function and read other than as a call's head. Where there are
+several refusals, an overlap among them, `entry_refusal` takes
+[the one the code writes first](../dispatch/README.md#running-code). An overlap
+the code's registrations make is a load fact of a written quote, which `eval`
+leaves to the frame to raise where it comes first, and one waiting on a `$` name is checked in the frame's activation. A keyworded hole nothing filled that every use of it can do without binds
 the empty list of functions. That the operand is code at all is what the
 evaluator checks. The frame owes the type the `EVAL` declares, as a called
 frame owes its return ([frames](#frames-contracts-and-tails)), and reads
 nothing of the scope the `EVAL` is written in but those names, so code fills no
 hole from the frame that runs it ([building code](../scope/README.md#building-code)).
 Each refusal the frame makes of its code at its entry, before any of it runs —
-an unbound or unfilled name, an overlap, a shape's own error — is an **entry
+an unbound or unfilled name, an overlap, a shape's own error, a typing refusal,
+a result that can never satisfy the declared type — is an **entry
 refusal** (`EntryRefusal`): `unbound` hands it back located at the hole a shape
 first reads (`Shapes::first_read`), and the frame lays it as its outermost link
 (`Inner::Entry`), so an `EVAL … EXCEPT` reads it off its frame's fault in
@@ -765,8 +769,7 @@ code's syntax and the parameter names, so a callable with no parameters shares
 `BUILD`'s — and activates its root, binding each parameter as any call's frame
 does, and its captures from the code's bindings and from the record value the
 declaring scope offered where the function was born. Before it runs, the frame
-faults with the composition's kept refusal or with `unbound`'s, as an `EVAL`
-frame refuses. Its arguments and result are checked against the callee's
+faults with the refusal its code writes first, as an `EVAL` frame refuses. Its arguments and result are checked against the callee's
 declared signature, as every call's are.
 
 ## The scheduler is a view

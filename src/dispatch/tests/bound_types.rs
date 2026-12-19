@@ -4,7 +4,8 @@
 
 use crate::parse::ExpressionPart;
 use crate::scope::{
-    BodyShape, Bound, Elimination, Facts, FactsOver, Narrowing, RecordSource, ShapeKind, Static,
+    Address, BodyShape, Bound, Elimination, Facts, FactsOver, Narrowing, RecordSource, ShapeKind,
+    Static, Unknown,
 };
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{KType, display_name};
@@ -204,9 +205,16 @@ fn a_binding_refusing_a_quote_s_code_hides_the_load_s_records_of_it() {
         let f = quantified(door);
         let code = code_of(f);
         let elt = unknown(door.symbols(), f, "Elt");
+        // The code's entry binds the type its `EVAL` declares too.
+        let (returned, _) = code.returned().expect("a quote's code returns a type");
+        let returned = Unknown {
+            segment: code.segment(),
+            at: Address::Capture(returned),
+        };
+        let binding = [(elt, KType::BOOL), (returned, KType::ANY)];
         (
             door.load().statement_type(door.types, code, 0).is_some(),
-            (door.under(code, &[(elt, Bound::Type(KType::BOOL))])).map(|_| ()),
+            (door.under(code, &binding.map(|(at, bound)| (at, Bound::Type(bound))))).map(|_| ()),
         )
     });
     let (typed, refusal) = quote_refused_fresh();

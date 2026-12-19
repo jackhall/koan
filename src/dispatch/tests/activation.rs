@@ -757,7 +757,7 @@ PRINT (USE mb)",
     );
     assert!(
         refused.starts_with(
-            "error: <test>:6:5: no overload of `_ + _` takes this function at a type that fixes its group"
+            "error: <test>:6:5: no overload of `_ + _` admits these arguments:\n  Str, which can never satisfy Number"
         ),
         "{refused}"
     );

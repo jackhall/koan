@@ -413,7 +413,10 @@ pub(super) fn staged<'graph: 'cell, 'cell, 'x>(
             CaptureSource::Read(coordinate) => Link::Value(activation.read(coordinate)),
             CaptureSource::Member { index, .. } => Link::Edge(edge(index)),
             // A nested quote's `$` names read its encloser; only code built alone binds at entry.
-            CaptureSource::Hole | CaptureSource::Offered | CaptureSource::Entry { .. } => continue,
+            CaptureSource::Hole
+            | CaptureSource::Offered
+            | CaptureSource::Returned
+            | CaptureSource::Entry { .. } => continue,
         };
         bound.push(Binding {
             scope: capture.scope(),
@@ -650,8 +653,6 @@ fn spanned_in(
     left: &mut u8,
 ) -> Option<(usize, usize)> {
     let file = node.source.file;
-    let starts = |index: usize| node.parts[index].span.map(|span| span.start);
-    let ends = |index: usize| node.parts[index].span.map(|span| span.end);
     // A match past `left` others is the one; an earlier one counts down.
     let found = |left: &mut u8, range: (usize, usize)| match *left {
         0 => Some(range),
@@ -672,9 +673,7 @@ fn spanned_in(
             continue;
         }
         // A run of parts the load rebuilt as one node.
-        if starts(index) == Some(at.span.start)
-            && let Some(last) =
-                (index + 1..node.parts.len()).find(|j| ends(*j) == Some(at.span.end))
+        if let Some(last) = run_from(node, index, at)
             && let Some(range) = found(left, (index, last + 1))
         {
             return Some(range);
@@ -698,13 +697,21 @@ fn spanned_in(
     None
 }
 
-/// Whether `part` holds a part or node written at `at`, at any depth.
+/// The last part of the run of `node`'s parts, more than one, that starts at its part `index` and
+/// spans `at`: the text of a node the load rebuilt of an operator run. `at` lies in `node`'s file.
+fn run_from(node: &KExpression<'_>, index: usize, at: crate::parse::SourceRef) -> Option<usize> {
+    let starts = node.parts[index].span.map(|span| span.start) == Some(at.span.start);
+    let ends = |last: &usize| node.parts[*last].span.map(|span| span.end) == Some(at.span.end);
+    (starts.then_some(index + 1..node.parts.len())).and_then(|mut rest| rest.find(ends))
+}
+
+/// Whether `part` holds a part, a node or a rebuilt run of parts written at `at`, at any depth.
 fn holds(part: &ExpressionPart<'_>, at: crate::parse::SourceRef) -> bool {
     let within = |node: &KExpression<'_>| {
         node.source == at
-            || (node.parts.iter()).any(|inner| {
-                (inner.span == Some(at.span) && node.source.file == at.file)
-                    || holds(&inner.value, at)
+            || (node.parts.iter().enumerate()).any(|(index, inner)| {
+                let written = || inner.span == Some(at.span) || run_from(node, index, at).is_some();
+                (node.source.file == at.file && written()) || holds(&inner.value, at)
             })
     };
     match part {
@@ -754,8 +761,9 @@ pub(crate) fn flattened<'graph: 'cell, 'cell>(
 /// of a module's registrations at its key, and stays open where the module has none. A field
 /// naming no hole is ignored, and a hole an earlier `USING` filled is a filled mark, no hole, so it
 /// is never rebound. The code is built, at the type its shape, read through `door`, gives it. Code
-/// whose shape carries a refusal comes back unchanged — `facts` say which does: its holes are
-/// unknown, and the `EVAL` that runs it reports the refusal.
+/// written wrong comes back unchanged — `facts` say which is: its holes are unknown, and the `EVAL`
+/// that runs it reports the refusal. Code that only does not type is filled, since a fill may cure
+/// it.
 ///
 /// The syntax is copied from the syntax its shapes were built over, each filled hole marked where
 /// it is written ([`filled_sites`]); each binding of `code` that is an edge is resolved to the
@@ -776,7 +784,7 @@ pub fn using<'graph, 'cell>(
         .code()
         .expect("`USING` fills the holes of a quote's code");
     let shape = node.shape(door);
-    if facts.refuses(shape) {
+    if facts.malformed(shape) {
         return Ok(code);
     }
     // The fills' scope is one no binding of the code holds.

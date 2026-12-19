@@ -10,6 +10,7 @@ use crate::scope::{
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{KType, display_name};
 
+use super::quotes::captures;
 use super::{Fixture, builtins, located, with_fixture};
 
 /// Build `source` against the suites' builtins and hand the result to `check`.
@@ -142,35 +143,23 @@ LET q = #((EXPR #(GREET y :Number) -> Number = #(y)) (GREET 1) (PRINT 2))";
         let greet = candidates(code, &code.body()[1]);
         assert_eq!(
             greet.candidates,
-            [
-                Candidate::One(Coordinate::Activation {
-                    hops: 0,
-                    target: Target::Local(own)
-                }),
-                Candidate::Spread(captured(0)),
-            ]
+            [Candidate::One(Coordinate::Activation {
+                hops: 0,
+                target: Target::Local(own)
+            })]
         );
+        assert_eq!(greet.hole, Some(captured(0)));
         let print = candidates(code, &code.body()[2]);
-        assert!(matches!(
-            print.candidates,
-            [
-                Candidate::One(Coordinate::Builtin(_)),
-                Candidate::Spread(hole)
-            ] if *hole == captured(1)
-        ));
-        let holes: Vec<_> = code
-            .captures()
-            .iter()
-            .map(|capture| (capture.name, capture.mark, capture.source))
-            .collect();
+        assert!(builtin_only(print));
+        assert_eq!(print.hole, Some(captured(1)));
         assert_eq!(
-            holes,
+            captures(code),
             [
                 (key(fixture, "GREET _"), None, CaptureSource::Hole),
                 (key(fixture, "PRINT _"), None, CaptureSource::Hole),
             ]
         );
-        // Each use has a candidate beside its hole, so neither hole is required.
+        // Each use has a candidate of its own, so neither hole is required.
         assert!(code.required_holes().is_empty());
         // A hole is no `\` mark: the quote's type needs nothing.
         assert_eq!(code.code_type(), KType::BLOCK);
@@ -184,9 +173,10 @@ fn a_hole_a_use_selects_from_alone_is_required() {
         |fixture, shape| {
             let code = code(shape, 0);
             let greet = candidates(code, &code.body()[0]);
-            assert_eq!(greet.candidates, [Candidate::Spread(captured(0))]);
+            assert!(greet.candidates.is_empty());
+            assert_eq!(greet.hole, Some(captured(0)));
             // Two uses at one key share one hole.
-            assert_eq!(code.captures().len(), 2);
+            assert_eq!(captures(code).len(), 2);
             let BinderSymbol::Key(greet) = key(fixture, "GREET _") else {
                 unreachable!()
             };
@@ -205,6 +195,7 @@ LET q = #(PRINT $(GREET 1) $(PRINT 2))";
         let parts = code.body()[0].parts;
         let greet = candidates(code, node(&parts[1].value));
         assert_eq!(greet.candidates, [Candidate::One(captured(1))]);
+        assert_eq!(greet.hole, None);
         let capture = code.captures()[1];
         assert_eq!(capture.name, shape.slot_name(registration));
         assert_eq!(capture.mark, Some(Mark::DOLLAR));
@@ -217,7 +208,7 @@ LET q = #(PRINT $(GREET 1) $(PRINT 2))";
         );
         // A written use is no hole: only the unmarked `PRINT` leaves one.
         assert!(builtin_only(candidates(code, node(&parts[2].value))));
-        let names: Vec<_> = code.captures().iter().map(|capture| capture.name).collect();
+        let names: Vec<_> = (captures(code).iter()).map(|(name, ..)| *name).collect();
         assert_eq!(names, [key(fixture, "PRINT _ _"), capture.name]);
     });
     for source in [
@@ -245,17 +236,13 @@ fn a_built_use_is_its_key_offered_where_the_code_is_built() {
             let parts = code.body()[0].parts;
             let greet = candidates(code, node(&parts[1].value));
             assert_eq!(greet.candidates, [Candidate::Spread(captured(1))]);
+            assert_eq!(greet.hole, None);
             // Not even a builtin: the `EVAL` offers the key's functions, builtins among them.
             let print = candidates(code, node(&parts[2].value));
             assert_eq!(print.candidates, [Candidate::Spread(captured(2))]);
-            let captures: Vec<_> = code
-                .captures()
-                .iter()
-                .map(|capture| (capture.name, capture.mark, capture.source))
-                .collect();
             let built = Some(Mark::Built);
             assert_eq!(
-                captures,
+                captures(code),
                 [
                     (key(fixture, "PRINT _ _"), None, CaptureSource::Hole),
                     (key(fixture, "GREET _"), built, CaptureSource::Offered),
@@ -402,10 +389,8 @@ LET q = #($(a < b < c))";
         let times = node(&inner.parts[2].value);
         assert!(builtin_only(candidates(code, outer)));
         assert!(builtin_only(candidates(code, inner)));
-        assert!(matches!(
-            candidates(code, times).candidates,
-            [Candidate::One(Coordinate::Builtin(_)), Candidate::Spread(_)]
-        ));
+        let times = candidates(code, times);
+        assert!(builtin_only(times) && times.hole.is_some());
         assert_eq!(keyed_captures(code), [(key(fixture, "_ * _"), None)]);
     });
 }
@@ -431,10 +416,8 @@ fn a_mark_over_a_hoisting_run_reaches_the_block_the_run_becomes() {
         // The hoisted operand is no use of the operator run: `FIRST` stays a hole.
         let hoisted = &block.body()[0];
         let first = node(&hoisted.parts[3].value);
-        assert!(matches!(
-            candidates(block, first).candidates,
-            [Candidate::Spread(_)]
-        ));
+        let first = candidates(block, first);
+        assert!(first.candidates.is_empty() && first.hole.is_some());
     });
 }
 

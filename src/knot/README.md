@@ -402,8 +402,9 @@ key rank their slots otherwise than the code's own candidates there is refused
 (`UsingRefused::Ranking`), since a candidate list carries one ranking. A field naming no hole is ignored, and a hole an
 earlier `USING` filled is no hole, so it is never rebound. Every binding the
 code carries that is an edge is resolved to the member it names, so the new
-knot's run holds value words only. Code whose shape carries a refusal comes
-back unchanged, since which names are its holes is unknown.
+knot's run holds value words only. Code written wrong comes back unchanged,
+since which names are its holes is unknown. Code that only does not type is
+filled, since a fill may cure the refusal.
 
 ## A code view
 

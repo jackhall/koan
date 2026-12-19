@@ -48,8 +48,10 @@ fn a_call_naming_another_type_faults_at_its_eval() {
     let source = format!("{TWICE}PRINT \"start\"\nPRINT (TWICE #(1 + 2) AS Str)");
     let output = run(&source);
     assert!(
-        output
-            .starts_with("start\nerror: `EVAL`'s code returned Number, which does not satisfy Str"),
+        output.starts_with(
+            "start\nerror: <test>:6:15: this `EVAL`'s code returns Number, which can never satisfy \
+             its declared return Str"
+        ),
         "{output}"
     );
 }

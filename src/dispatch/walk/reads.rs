@@ -1024,6 +1024,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Some(self.statement_at(level, last))
     }
 
+    /// The static type of the last statement of `body`, a body off the chain whose walk has ended,
+    /// where it has one.
+    pub(super) fn returned_by(&self, body: &BodyShape<'graph>) -> Option<Interval> {
+        let last = body.body().len().checked_sub(1)?;
+        let unit = UnitId {
+            segment: body.segment(),
+            unit: body.unit_of_statement(last),
+        };
+        self.owner_facts(body.segment(), unit, |typed| {
+            typed.statements.get(last as u32).map(|(_, typed)| *typed)
+        })?
+    }
+
     /// Fix the static type of statement `index` of the shape at `level`.
     pub(super) fn set_statement(&mut self, level: ChainLevel, index: usize, typed: Interval) {
         let tag = self.innermost();
@@ -1429,11 +1442,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             None => self.inline_facts(body.segment(), |facts| facts.signature)?,
         };
         kept?.closed()
-    }
-
-    /// The last statement's static type of the quote's code `code` as it runs unfilled.
-    pub(super) fn ran_of(&self, code: &BodyShape<'graph>) -> Option<Interval> {
-        self.closed(code.segment())?.ran
     }
 
     /// Whether the closing record of `body` stands for this walk: one it wrote. A test of progress,

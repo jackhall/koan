@@ -115,9 +115,8 @@ callable is a unit sequence of its own, walked right after the unit that
 births it; a quote's code is one too, walked inside its birth unit. Each
 **owning body** — the program, a callable, a quote's code — ends in a
 **closing record**: its return check, exits, class, summary and recursion
-flag, and for a quote's code the type an `EVAL` runs it at and its
-typing refusal. Written code's refusal stops the walk; a quote's code that
-does not type keeps its refusal in its closing record, and the `EVAL` running
+flag, and for a quote's code its typing refusal. Written code's refusal stops
+the walk; a quote's code that does not type keeps its refusal in its closing record, and the `EVAL` running
 it reports it.
 
 The type half's rules are [elaborate's](../elaborate/README.md#the-type-channel-at-load),
@@ -562,14 +561,18 @@ time.
 - **Eager:** a closed type that does not elaborate, a shape error and an
   overlap refusal in written code refuse before anything runs. A written
   quote's code is elaborated eagerly and its refusal, or its overlap,
-  recorded, then reported where an `EVAL` runs it. Laying the graph refuses a
-  recursion whose calls compose into a type built over itself, naming the
-  `FOR ALL` name it grows, and asking for a declared recursive type. An
+  recorded, then reported where an `EVAL` runs it, save a result that can never
+  satisfy what a traced `EVAL` with no `EXCEPT` declares, which refuses the
+  load ([the return check](../dispatch/README.md#static-types)). Laying the graph
+  refuses a recursion whose calls compose into a type built over itself, one in
+  a quote's code no `EVAL` runs included, naming the `FOR ALL` name it grows,
+  and asking for a declared recursive type. An
   instance the load makes that answers a question with a refusal refuses the
   load: the refusal is worded under that
   instance's binding, then names the call that entered it on a line of its
   own, `in <call text> at <location>`, as a faulting call's frame line names
-  its call.
+  its call. An `EVAL`'s declared result is located at the `EVAL` and takes no
+  such line.
 - **Lazy:** a run cell's instance that answers a question with a refusal
   faults the frame at the bind site that owns the question, worded under the
   frame's binding as a load with it declared words it; and a composition

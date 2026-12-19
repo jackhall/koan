@@ -65,13 +65,25 @@ PRINT (code {{path = [5], from = 0, to = 1}})"
 
 #[test]
 fn a_fault_raised_while_the_code_runs_is_not_caught() {
+    // Only the value decides that `WHOLE "one"` faults, so the entry refuses nothing.
     let program = "\
-LET code = #((PRINT \"inside\") (PRINT (4 + \"one\")))
-PRINT (EVAL code -> Str EXCEPT #(\"refused\"))";
+LET code = #(
+  EXPR #(WHOLE n :(Number | Str)) -> Number = #(n :! Number)
+  PRINT \"inside\"
+  WHOLE \"one\")
+PRINT (EVAL code -> Number EXCEPT #(0))";
     assert_eq!(
         run(program),
-        "inside\nerror: no overload of `_ + _` admits (Number, Str)\n  \
-         in `EVAL` (EVAL code -> Str EXCEPT #(\"refused\")) at <test>:2:7"
+        "inside\nerror: Str does not satisfy its ascription Number\n  \
+         in :(FN :{n :(Number | Str)} -> Number) (WHOLE \"one\") at <test>:4:3\n  \
+         in `EVAL` (EVAL code -> Number EXCEPT #(0)) at <test>:5:7"
+    );
+    // Code its typing refuses never starts, so the block takes it.
+    assert_eq!(
+        run("\
+LET code = #((PRINT \"inside\") (PRINT (4 + \"one\")))
+PRINT (EVAL code -> Str EXCEPT #(\"refused\"))"),
+        "refused"
     );
 }
 
@@ -333,4 +345,43 @@ PRINT (EVAL #(LOOP {depth}) -> Number{except})"
     };
     assert_eq!(peak(true, deep), peak(true, shallow));
     assert_eq!(peak(true, deep), peak(false, deep));
+}
+
+/// An operator run the load rebuilds is located where a read of the code stops short of it too: at
+/// the marked use, the literal or the quoted body holding it.
+#[test]
+fn a_rebuilt_run_is_located_at_the_part_holding_it() {
+    for (statement, span) in [
+        ("(PRINT \\(1 != 2))", "{from = 1, path = [1], to = 2}"),
+        ("(PRINT \\(1 < 2 < 3))", "{from = 1, path = [1], to = 2}"),
+        (
+            "(PRINT \\(1 GLUE 2 GLUE 3))",
+            "{from = 1, path = [1], to = 2}",
+        ),
+        ("(PRINT [\\(1 != 2)])", "{from = 1, path = [1], to = 2}"),
+        (
+            "(PRINT %\"{\\(1 != 2)}\")",
+            "{from = 1, path = [1], to = 2}",
+        ),
+        ("\\(1 != 2)", "{from = 1, path = [], to = 2}"),
+        (
+            "(LET f = (FN :{} -> Str = #((PRINT \"b\") (PRINT (1 GLUE 2 GLUE 3)))))",
+            "{from = 5, path = [1, 3], to = 6}",
+        ),
+        (
+            "(LET f = (FN :{} -> Str = #(1 + 2 + \"one\")))",
+            "{from = 5, path = [1, 3], to = 6}",
+        ),
+        // A read steps into a group, so its run is named part by part.
+        (
+            "(PRINT (1 GLUE 2 GLUE 3))",
+            "{from = 0, path = [1, 1], to = 5}",
+        ),
+    ] {
+        let source = format!(
+            "LET q = #((PRINT \"a\") {statement})\n\
+             PRINT (EVAL q -> Str EXCEPT #(%\"{{it.span}}\"))"
+        );
+        assert_eq!(run(&source), span, "`{source}`");
+    }
 }

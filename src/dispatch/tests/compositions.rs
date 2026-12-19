@@ -11,7 +11,15 @@ use crate::values::BuildBudget;
 
 use super::super::Koan;
 use super::caching::{PRELUDE, SMALLEST, program};
-use super::{WRITTEN, output, run};
+use super::{WRITTEN, assert_code_walked_once, output, run};
+
+/// Run the program of `substrate` to its end, each quote's code walked once.
+fn completes(substrate: &mut CellSubstrate) {
+    substrate.with(|running| {
+        running.ran().expect("the program runs");
+        assert_code_walked_once(running.program().shapes());
+    });
+}
 
 /// What one run of `source` left: what it printed, the drain's tallies, and how many compositions
 /// were live at its end.
@@ -21,9 +29,7 @@ pub(super) fn composed(source: &str) -> (String, Tiers, usize) {
         CellSubstrate::load::<Koan>(source, "<test>", 4, BuildBudget::default(), output())
             .unwrap_or_else(|error| panic!("the program loads: {error}"));
     TIERS.with(|tiers| tiers.set(Tiers::default()));
-    substrate
-        .with(|running| running.ran())
-        .expect("the program runs");
+    completes(&mut substrate);
     let live = substrate.with(|running| running.scheduler().graph().live_compositions());
     let printed = WRITTEN.with(|written| written.borrow().join("\n"));
     (printed, TIERS.with(Cell::get), live)
@@ -80,9 +86,7 @@ fn looped(source: &str, budget: BuildBudget) -> Looped {
         .unwrap_or_else(|error| panic!("the program loads: {error}"));
     TIERS.with(|tiers| tiers.set(Tiers::default()));
     let (laid, storage) = (ADOPT_LAID.with(Cell::get), substrate.storage_bytes());
-    substrate
-        .with(|running| running.ran())
-        .expect("the program runs");
+    completes(&mut substrate);
     let tiers = TIERS.with(Cell::get);
     Looped {
         printed: WRITTEN.with(|written| written.borrow().join("\n")),
@@ -136,9 +140,10 @@ PRINT (LOOP chain)"
     // Every hop composes afresh: three misses a hop, each evicting.
     assert_eq!((few.composed, many.composed), (12, 48));
     assert!(many.evicted >= 45, "{many:?}");
-    // Region and scratch stay flat with depth, and no hop lays a node by adoption.
+    // Region and scratch stay flat with depth. A hop lays one node by adoption, in its own region:
+    // the name its three codes read the type their `EVAL` declares through, for their return checks.
     assert_eq!((few.region, few.scratch), (many.region, many.scratch));
-    assert_eq!(few.laid, many.laid);
+    assert_eq!(many.laid - few.laid, 12);
 }
 
 #[test]
@@ -352,9 +357,7 @@ pub(super) fn smallest(source: &str) -> (String, Tiers) {
     let mut substrate = CellSubstrate::load::<Koan>(source, "<test>", 4, SMALLEST, output())
         .unwrap_or_else(|error| panic!("the program loads: {error}"));
     TIERS.with(|tiers| tiers.set(Tiers::default()));
-    substrate
-        .with(|running| running.ran())
-        .expect("the program runs");
+    completes(&mut substrate);
     let printed = WRITTEN.with(|written| written.borrow().join("\n"));
     (printed, TIERS.with(Cell::get))
 }
@@ -475,9 +478,7 @@ fn ran_budget(source: &str, budget: BuildBudget) -> (String, Tiers) {
     let mut substrate = CellSubstrate::load::<Koan>(source, "<test>", 4, budget, output())
         .unwrap_or_else(|error| panic!("the program loads: {error}"));
     TIERS.with(|tiers| tiers.set(Tiers::default()));
-    substrate
-        .with(|running| running.ran())
-        .expect("the program runs");
+    completes(&mut substrate);
     let printed = WRITTEN.with(|written| written.borrow().join("\n"));
     (printed, TIERS.with(Cell::get))
 }
@@ -571,24 +572,30 @@ EVAL #($..qs) -> Str",
     assert_eq!((tiers.composed, tiers.graphs), (1, 0));
 }
 
+/// A quote's callable whose recursion builds a type over itself refuses the load, though no `EVAL`
+/// runs the quote as written: its self-call selects from its own key alone, as the same text
+/// outside a quote does.
 #[test]
-fn a_recursion_through_composed_code_s_own_callable_is_a_cycle_through_a_value_and_builds() {
-    // Code binds its callables as values, so `DEEPEN`'s self-call is one the text cannot follow:
-    // the graph laid when the code is composed refuses nothing, as the load refuses no `EVAL`'s.
-    let (printed, tiers, _) = composed(
-        "\
+fn a_recursion_in_a_quote_building_a_type_over_itself_refuses_the_load() {
+    for running in [
+        "",
+        "\nEVAL q -> Number",
+        "\nLET qs = [q]\nEVAL #($..qs) -> Number",
+    ] {
+        let printed = super::run(&format!(
+            "\
 LET q = #(
-  EXPR #(OUTER) -> Number = #(
-    EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Number = #(DEEPEN [y])
-    1
-  )
-  PRINT 1
+  EXPR FOR ALL #[Item] #(DEEPEN y :Item) -> Number = #(DEEPEN [y])
+  1
 )
-LET qs = [q]
-EVAL #($..qs) -> Str",
-    );
-    assert_eq!(printed, "1");
-    assert_eq!((tiers.composed, tiers.graphs), (1, 1));
+PRINT \"loaded\"{running}"
+        ));
+        assert_eq!(
+            printed,
+            "load: <test>:2:55: each turn of the recursion through (DEEPEN [y]) builds the type of \
+             `Item` over itself: declare `Item` at a recursive type"
+        );
+    }
 }
 
 /// What one run of `source` printed, with how many times the answer function ran for an instance
@@ -598,9 +605,7 @@ fn composed_runs(source: &str) -> (String, u64) {
     let mut substrate =
         CellSubstrate::load::<Koan>(source, "<test>", 4, BuildBudget::default(), output())
             .unwrap_or_else(|error| panic!("the program loads: {error}"));
-    substrate
-        .with(|running| running.ran())
-        .expect("the program runs");
+    completes(&mut substrate);
     let runs = substrate.with(|running| running.scheduler().graph().composed_runs());
     (WRITTEN.with(|written| written.borrow().join("\n")), runs)
 }

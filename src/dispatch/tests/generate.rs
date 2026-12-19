@@ -1223,9 +1223,7 @@ pub(super) enum Statement {
     Overlapping,
     /// `LET sq = #($..x)`: a splice of `x`, refused where a binding puts it outside a list of code.
     Splice,
-    /// `LET ev = (EVAL x -> Number)` and `LET ew = (EVAL #($x) -> Str)`: an `EVAL` of `x`, refused
-    /// where a binding makes it no code, and one whose code returns `x`, refused where a binding
-    /// makes that no `Str`.
+    /// `LET ev = (EVAL x -> Number)`: an `EVAL` of `x`, refused where a binding makes it no code.
     Evaluated,
     /// `LET df = (FN :{} -> Number = x)`: a body written as a name, refused where a binding makes
     /// it no code.
@@ -1368,6 +1366,14 @@ pub(super) enum Quoted {
     /// `(EVAL #($(OP $x)) -> (Str | Number | Elt))`: a `$(…)` candidate over `x`, selected where
     /// the quote is born and typed in the code over `Elt`.
     DollarCall,
+    /// `LET q = #($x)`, then `LET s = (EVAL q -> …)` declaring the type drawn: the load traces `q`
+    /// to its quote, and a binding may make the code's `Elt` one the declared result never holds.
+    Returned(Typed),
+    /// `LET f = (FN :{} -> Str = #(EVAL #($x) -> Str))`: the same in a callable nothing calls.
+    ReturnedInside,
+    /// `(EVAL #($x) -> Str EXCEPT #("caught"))`: an `EXCEPT` takes the refusal where the code is
+    /// entered, so no binding refuses the load.
+    Caught,
 }
 
 /// What a drawn `OP` call is applied to.
@@ -1548,8 +1554,12 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
                 Statement::PassMember | Statement::PassSurfaced => outer,
                 Statement::UsingHead => picks,
                 Statement::Call(Argument::NZero) => local,
-                Statement::Annotated(Typed::Item) | Statement::Ascribed(Typed::Item) => item,
-                Statement::Annotated(Typed::Pair) | Statement::Ascribed(Typed::Pair) => pair,
+                Statement::Annotated(Typed::Item)
+                | Statement::Ascribed(Typed::Item)
+                | Statement::Quote(Quoted::Returned(Typed::Item)) => item,
+                Statement::Annotated(Typed::Pair)
+                | Statement::Ascribed(Typed::Pair)
+                | Statement::Quote(Quoted::Returned(Typed::Pair)) => pair,
                 _ => true,
             });
             // A module binder the run builds is bound only where a statement writes it, to a module
@@ -1810,6 +1820,9 @@ fn statement() -> impl Strategy<Value = Statement> {
         Just(Quoted::DollarType),
         Just(Quoted::DollarModule),
         Just(Quoted::DollarCall),
+        typed.clone().prop_map(Quoted::Returned),
+        Just(Quoted::ReturnedInside),
+        Just(Quoted::Caught),
     ];
     prop_oneof![
         3 => argument.prop_map(Statement::Call),
@@ -1854,7 +1867,7 @@ fn statement() -> impl Strategy<Value = Statement> {
         1 => Just(Statement::UsingHead),
         1 => Just(Statement::PathAfterMeet),
         1 => Just(Statement::PathBinder),
-        1 => quoted.prop_map(Statement::Quote),
+        3 => quoted.prop_map(Statement::Quote),
         1 => Just(Statement::ViewParameter),
         1 => Just(Statement::ViewInPlace),
         1 => Just(Statement::ViewLocal),
@@ -2142,7 +2155,7 @@ impl Statement {
             Statement::Overlapping => "OP #(+) OVER Elt = #(0)".to_string(),
             Statement::Splice => format!("LET sq{index} = #($..x)"),
             Statement::Evaluated => {
-                format!("LET ev{index} = (EVAL x -> Number)\n  LET ew{index} = (EVAL #($x) -> Str)")
+                format!("LET ev{index} = (EVAL x -> Number)")
             }
             Statement::Read => format!("LET rd{index} = ([1 2] x)"),
             Statement::Deferred => format!("LET df{index} = (FN :{{}} -> Number = x)"),
@@ -2211,6 +2224,16 @@ impl Statement {
             }
             Statement::Quote(Quoted::DollarCall) => {
                 format!("LET s{index} = (EVAL #($(OP $x)) -> {OP_OVER_ELT})")
+            }
+            Statement::Quote(Quoted::Returned(at)) => format!(
+                "LET q{index} = #($x)\n  LET s{index} = (EVAL q{index} -> {})",
+                typed(at)
+            ),
+            Statement::Quote(Quoted::ReturnedInside) => {
+                format!("LET f{index} = (FN :{{}} -> Str = #(EVAL #($x) -> Str))")
+            }
+            Statement::Quote(Quoted::Caught) => {
+                format!("LET s{index} = (EVAL #($x) -> Str EXCEPT #(\"caught\"))")
             }
             Statement::ViewParameter => format!("LET v{index} = (m :| Counter)"),
             Statement::ViewInPlace => format!("(m :| Counter)\n  LET s{index} = [(m :| Counter)]"),

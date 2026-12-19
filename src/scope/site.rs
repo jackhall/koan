@@ -41,7 +41,7 @@ use super::question::{Answer, Posed, Question, Substitute, answer_fed, parametri
 use super::records::{Fixed, Restamp};
 use super::rigid::rigid_answer;
 use super::runs::{GuardKind, Run};
-use super::shape::{Segment, ShapeError, Site, Slot};
+use super::shape::{Segment, ShapeError, Site, Target};
 use super::tree::Tree;
 use super::typed::{CandidateRoute, Contribution, Shaped, StaticInstance};
 
@@ -872,11 +872,11 @@ impl WantedAt<'_> {
 pub struct Passes<'a> {
     /// The callee's body.
     pub callee: Segment,
-    /// What it passes at each callee slot it passes anything at, sorted by slot.
-    pub slots: &'a [(Slot, Passing<'a>)],
+    /// What it passes at each callee slot or capture it passes anything at, sorted.
+    pub slots: &'a [(Target, Passing<'a>)],
 }
 
-/// What a call passes at one of its callee's slots, written over names.
+/// What a call passes at one of its callee's slots or captures, written over names.
 #[derive(Clone, Copy, Debug)]
 pub enum Passing<'a> {
     /// A closed type, or a type name of the caller's own passed on bare.

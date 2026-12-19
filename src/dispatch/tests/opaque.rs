@@ -568,6 +568,9 @@ EVAL (c USING m) -> Str";
     let read = "`1 :! Any` at <test>:2:16 is read at a type that hides what it holds";
     assert_eq!(
         run(source),
-        format!("{refusal}\n  {read}\nerror: <test>:2:10: {refusal}\n  {read}")
+        format!(
+            "{refusal}\n  {read}\nerror: <test>:2:10: {refusal}\n  {read}\n  \
+             in `EVAL` (EVAL (c USING m) -> Str) at <test>:4:1"
+        )
     );
 }
