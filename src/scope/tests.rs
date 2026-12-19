@@ -391,7 +391,14 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
         E::NoVariant { label, union, .. } => E::NoVariant { label, union, at },
         E::Uncovered { union, variant, .. } => E::Uncovered { union, variant, at },
         E::LoneVariant { name, .. } => E::LoneVariant { name, at },
-        E::QuantifiedRead { name, site, .. } => E::QuantifiedRead { name, site, at },
+        E::QuantifiedRead {
+            name, site, left, ..
+        } => E::QuantifiedRead {
+            name,
+            site,
+            left,
+            at,
+        },
         E::QuantifiedPassed { name, site, .. } => E::QuantifiedPassed { name, site, at },
         E::FellowInstance { name, .. } => E::FellowInstance { name, at },
         E::EagerCycle {

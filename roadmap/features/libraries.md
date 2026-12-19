@@ -39,8 +39,10 @@ its body is always written where it is bound.
   once and written out, as [the build image](../one-build/build-image.md)
   writes a program's, or a library is decided again in every program naming
   it.
-- *A cycle of files — open.* Refused, or tied as one component, as mutually
-  recursive modules in one body are.
+- *A cycle of files — open.* Refused, as a cycle of modules in one body is, or
+  tied as one component, which puts a module in a
+  [cycle](../../src/scope/README.md#visibility), though the load's walk types a
+  module's body before anything reads it.
 
 ## Dependencies
 

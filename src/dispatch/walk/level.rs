@@ -1,27 +1,315 @@
-//! The facts the walk fixed of one shape on its chain, each beside the unit that fixed it
-//! ([`Tables`]), and the doors they are read and written through.
+//! The walk's chain of shapes ([`LevelStack`]), and the facts the walk fixed of each shape on it, each
+//! beside the unit that fixed it ([`Tables`]), with the doors they are read and written through.
 //!
 //! A **read door** gathers the unit it read a fact of ([`Gathers`]), so a rule cannot take a fact
 //! without what it waits on. The few reads that gather nothing are each a door named for it, with
 //! its reason; the compiler holds that there is no other, since no table is named outside this
-//! file. A **write door** takes the unit writing, and hands back where it wrote ([`Wrote`]), which
-//! the façade ([`reads`](super::reads)) logs for the unit's record to lay
-//! ([`Tables::laid`]).
+//! file. A **write door** is reached through [`Level::write`] alone, which hands back where it wrote
+//! ([`Wrote`]), to log for the unit's record to lay ([`Tables::laid`]).
 //!
-//! The walk's bookkeeping beside these facts — what a level's cursor points at, its class and its
-//! memos — is [`Level`](super::Level)'s own.
+//! A level also holds the memos that stand while it does, and what its shape gives the class of the
+//! frame body it runs in: a block's and a module body's are [folded](Level::fold) into the shape
+//! enclosing them. [`ChainLevel`] is a position on the chain, outermost [`ChainLevel::ROOT`]: not a
+//! lexical level ([`LexicalLevel`](crate::scope::LexicalLevel)), which numbers the lexical chain of
+//! bodies a type node's variable is declared along.
 
-use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect};
+use std::ops::{Index, IndexMut};
+
+use crate::memory::{
+    BumpAllocator, BumpBackedMap, BumpBackedSet, BumpVec, Lays, bump_set, bump_table, collect,
+};
 use crate::scope::{
     Address, Arms, BodyShape, CandidateList, Contribution, Giver, InstanceRead, Keyed, Narrowing,
-    Pick, Points, Restamp, Route, Selection, Site, Slot, StaticRegistered, StaticType, Traced,
-    Tree, Typed, UseStatics,
+    Pick, Points, Restamp, Route, Segment, Selection, ShapeError, Site, Slot, StaticRegistered,
+    StaticType, Traced, Tree, Typed, UseStatics,
 };
 use crate::type_lattice::Interval;
 use crate::values::unknown;
 
-use super::Bound;
-use super::indices::RanUnit;
+use super::super::memo::MemoName;
+use super::{Bound, PathTable, RanUnit, WalkMemo};
+
+/// A position on the walk's chain of shapes, outermost [`ROOT`](Self::ROOT): what indexes
+/// [`LevelStack`]. Not a lexical level, which numbers the lexical chain, nor a shape's address.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(super) struct ChainLevel(usize);
+
+impl ChainLevel {
+    /// The chain's first shape: the program, or a composed code.
+    pub(super) const ROOT: ChainLevel = ChainLevel(0);
+
+    /// The level `hops` shapes out from this one; `None` past the root.
+    pub(super) fn outward(self, hops: u32) -> Option<ChainLevel> {
+        self.0.checked_sub(hops as usize).map(ChainLevel)
+    }
+
+    /// The level just outside this one; `None` at the root.
+    pub(super) fn outer(self) -> Option<ChainLevel> {
+        self.outward(1)
+    }
+
+    /// The level just inside this one.
+    pub(super) fn inner(self) -> ChainLevel {
+        ChainLevel(self.0 + 1)
+    }
+
+    /// This level and each one outside it, innermost first.
+    pub(super) fn down_to_root(self) -> impl Iterator<Item = ChainLevel> {
+        self.down_to(ChainLevel::ROOT)
+    }
+
+    /// This level and each one outside it down to `first`, innermost first.
+    pub(super) fn down_to(self, first: ChainLevel) -> impl Iterator<Item = ChainLevel> {
+        (first.0..=self.0).rev().map(ChainLevel)
+    }
+
+    /// This level and each one inside it up to `last`, outermost first.
+    pub(super) fn up_to(self, last: ChainLevel) -> impl Iterator<Item = ChainLevel> {
+        (self.0..=last.0).map(ChainLevel)
+    }
+}
+
+/// The walk's chain of shapes, innermost last, indexed by [`ChainLevel`] alone.
+pub(super) struct LevelStack<'p, 'o, 'graph>(BumpVec<'p, Level<'p, 'o, 'graph>>);
+
+impl<'p, 'o, 'graph> LevelStack<'p, 'o, 'graph> {
+    pub(super) fn new(levels: BumpVec<'p, Level<'p, 'o, 'graph>>) -> Self {
+        LevelStack(levels)
+    }
+
+    pub(super) fn push(&mut self, level: Level<'p, 'o, 'graph>) {
+        self.0.push(level);
+    }
+
+    pub(super) fn pop(&mut self) -> Option<Level<'p, 'o, 'graph>> {
+        self.0.pop()
+    }
+
+    pub(super) fn last(&self) -> Option<&Level<'p, 'o, 'graph>> {
+        self.0.last()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Each level's shape and facts, outermost first.
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, Level<'p, 'o, 'graph>> {
+        self.0.iter()
+    }
+
+    /// Drop every level from `depth` in.
+    pub(super) fn truncate(&mut self, depth: ChainLevel) {
+        self.0.truncate(depth.0);
+    }
+
+    /// The innermost level. The chain must hold one.
+    pub(super) fn innermost(&self) -> ChainLevel {
+        ChainLevel(self.0.len() - 1)
+    }
+
+    /// The level the next shape pushed takes.
+    pub(super) fn depth(&self) -> ChainLevel {
+        ChainLevel(self.0.len())
+    }
+
+    /// Each level beside its facts, outermost first.
+    pub(super) fn levels(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (ChainLevel, &Level<'p, 'o, 'graph>)> {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(at, level)| (ChainLevel(at), level))
+    }
+
+    /// The innermost level whose facts pass `test`.
+    pub(super) fn position_from_innermost(
+        &self,
+        test: impl FnMut(&Level<'p, 'o, 'graph>) -> bool,
+    ) -> Option<ChainLevel> {
+        self.0.iter().rposition(test).map(ChainLevel)
+    }
+
+    /// The levels from the root to `level`, both included.
+    pub(super) fn up_to(&self, level: ChainLevel) -> &[Level<'p, 'o, 'graph>] {
+        &self.0[..=level.0]
+    }
+
+    /// Take every level inside `level` off the chain, outermost first, to [`extend`](Self::extend)
+    /// it with again.
+    pub(super) fn split_off_above(
+        &mut self,
+        level: ChainLevel,
+    ) -> BumpVec<'p, Level<'p, 'o, 'graph>> {
+        self.0.split_off(level.0 + 1)
+    }
+
+    pub(super) fn extend(&mut self, levels: BumpVec<'p, Level<'p, 'o, 'graph>>) {
+        self.0.extend(levels);
+    }
+}
+
+impl<'p, 'o, 'graph> Index<ChainLevel> for LevelStack<'p, 'o, 'graph> {
+    type Output = Level<'p, 'o, 'graph>;
+
+    fn index(&self, level: ChainLevel) -> &Self::Output {
+        &self.0[level.0]
+    }
+}
+
+impl IndexMut<ChainLevel> for LevelStack<'_, '_, '_> {
+    fn index_mut(&mut self, level: ChainLevel) -> &mut Self::Output {
+        &mut self.0[level.0]
+    }
+}
+
+/// One shape on the chain: the facts the walk has fixed of it so far, beside its memos and what it
+/// gives its frame body's class.
+pub(super) struct Level<'p, 'o, 'graph> {
+    shape: &'graph BodyShape<'graph>,
+    /// Whether the shape roots a chain: the program or a quote's code.
+    roots_chain: bool,
+    /// The path table of the chain the shape sits on.
+    paths: PathTable,
+    /// What the walk fixed of the shape so far.
+    tables: Tables<'p, 'o>,
+    /// Each part the walk holds in place, marked before its tree is first read. Its place in the
+    /// text gives it, so a read of it gathers nothing.
+    held: BumpBackedSet<'p, Site>,
+    /// Each part's peek, by site, made once.
+    peeks: WalkMemo<'p, 'o, Site, Option<Interval>>,
+    /// Whether each part is a value the frame body received, by site, read once: it reads only the
+    /// chain's shapes and the builtins, which stay put while the level stands.
+    received: WalkMemo<'p, 'o, Site, bool>,
+    /// A `MODULE` body's builder captures' trees, resolved once a leaf on one of its binders is
+    /// keyed on them.
+    captures: WalkMemo<'p, 'o, (), &'o [(u32, Tree<'o>)]>,
+    /// Whether a porous value leaves the shape: through its return, or an argument of a call it
+    /// makes into a frame.
+    exits: bool,
+    /// A `MODULE` body's refusal, given where it is typed: the first type it was found composing
+    /// that its `OVER` list does not name.
+    unlisted: Option<ShapeError<'o>>,
+    /// The minting sites of the blocks and module bodies the shape runs, folded in.
+    folded: u32,
+    /// Whether a block or module body the shape runs holds a minting site, a view over a closed
+    /// tree included.
+    minted_within: bool,
+}
+
+impl<'p, 'o, 'graph> Level<'p, 'o, 'graph> {
+    /// A level for `shape`, of which the walk has fixed nothing.
+    pub(super) fn new(
+        shape: &'graph BodyShape<'graph>,
+        roots_chain: bool,
+        paths: PathTable,
+        scratch: BumpAllocator<'p>,
+    ) -> Self {
+        Level {
+            shape,
+            roots_chain,
+            paths,
+            tables: Tables::new(shape, scratch),
+            held: bump_set(scratch),
+            peeks: WalkMemo::named(scratch, MemoName::Peeks),
+            received: WalkMemo::named(scratch, MemoName::Received),
+            captures: WalkMemo::named(scratch, MemoName::Captures),
+            exits: false,
+            unlisted: None,
+            folded: 0,
+            minted_within: false,
+        }
+    }
+
+    pub(super) fn shape(&self) -> &'graph BodyShape<'graph> {
+        self.shape
+    }
+
+    pub(super) fn roots_chain(&self) -> bool {
+        self.roots_chain
+    }
+
+    pub(super) fn paths(&self) -> PathTable {
+        self.paths
+    }
+
+    /// The shape's facts, to read.
+    pub(super) fn tables(&self) -> &Tables<'p, 'o> {
+        &self.tables
+    }
+
+    /// Mark the part at `site` held in place.
+    pub(super) fn hold_in_place(&mut self, site: Site) {
+        self.held.insert(site);
+    }
+
+    /// Whether the part at `site` is held in place.
+    pub(super) fn holds_in_place(&self, site: Site) -> bool {
+        self.held.contains(&site)
+    }
+
+    /// Write a fact of the shape through `door`: the shape's body, beside where it wrote, which the
+    /// caller logs.
+    pub(super) fn write(
+        &mut self,
+        door: impl FnOnce(&mut Tables<'p, 'o>) -> Wrote,
+    ) -> (Segment, Wrote) {
+        (self.shape.segment(), door(&mut self.tables))
+    }
+
+    pub(super) fn peeks(&self) -> &WalkMemo<'p, 'o, Site, Option<Interval>> {
+        &self.peeks
+    }
+
+    pub(super) fn received(&self) -> &WalkMemo<'p, 'o, Site, bool> {
+        &self.received
+    }
+
+    pub(super) fn captures(&self) -> &WalkMemo<'p, 'o, (), &'o [(u32, Tree<'o>)]> {
+        &self.captures
+    }
+
+    /// Mark the shape with a porous exit: a porous value leaves it.
+    pub(super) fn exit(&mut self) {
+        self.exits = true;
+    }
+
+    /// Whether a porous value leaves the shape.
+    pub(super) fn exits(&self) -> bool {
+        self.exits
+    }
+
+    /// The sites this shape and the blocks and module bodies it runs mint at at run: every minting
+    /// site but a view over a closed content tree.
+    pub(super) fn run_mints(&self) -> u32 {
+        self.tables.own_mints() + self.folded
+    }
+
+    /// Whether the shape, or a block or module body it runs, holds a minting site.
+    pub(super) fn mints(&self) -> bool {
+        self.minted_within || !self.tables.minting.is_empty()
+    }
+
+    /// Fold `inner`, a block or module body the shape runs, into it: its exits and its run's
+    /// minting sites count toward the frame body enclosing it.
+    pub(super) fn fold(&mut self, inner: &Level<'p, 'o, 'graph>) {
+        self.exits |= inner.exits;
+        self.folded += inner.run_mints();
+        self.minted_within |= inner.mints();
+    }
+
+    /// Note `refusal`, a type the `MODULE` body reads that its `OVER` list does not name: the first
+    /// stands.
+    pub(super) fn unlist(&mut self, refusal: ShapeError<'o>) {
+        self.unlisted.get_or_insert(refusal);
+    }
+
+    /// The refusal of the `MODULE` body, where it reads a type its `OVER` list does not name.
+    pub(super) fn unlisted(&self) -> Option<ShapeError<'o>> {
+        self.unlisted
+    }
+}
 
 /// What reads a fact gathers: the unit that fixed it.
 pub(super) trait Gathers {
@@ -31,6 +319,7 @@ pub(super) trait Gathers {
 /// Where a unit wrote a fact into its owning body's [`Tables`]: a slot, a statement or a use of the
 /// dense tables, a site or a level of the keyed ones, or an index into a list. A unit's record lays
 /// what it wrote, never a scan of the whole body.
+#[must_use]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Wrote {
     Declared(Slot),
@@ -43,7 +332,7 @@ pub(super) enum Wrote {
     Selection(Site),
     Traced(Site),
     Settled(usize),
-    Minting(usize),
+    Minting(Site),
     Instance(usize),
     Named(usize),
     Route(usize),
@@ -87,8 +376,9 @@ pub(super) struct Tables<'p, 'o> {
     arms: BumpVec<'p, (Site, Arms<'o>, RanUnit)>,
     /// Each retype to a closed declared type, by its settled site or member read's node site.
     retypes: BumpVec<'p, (Site, Restamp, RanUnit)>,
-    /// The shape's own minting sites.
-    minting: BumpVec<'p, (Site, RanUnit)>,
+    /// Each of the shape's own minting sites, beside whether the view there is over a closed
+    /// content tree, as its last typing found it, which mints nothing at run.
+    minting: BumpBackedMap<'p, Site, (bool, RanUnit)>,
     /// Each `:|` ascription's site, beside its operand's content tree.
     trees: BumpVec<'p, (Site, &'o Tree<'o>, RanUnit)>,
     /// Each `:|` ascription's site, beside its view's picks.
@@ -132,7 +422,7 @@ impl<'p, 'o> Tables<'p, 'o> {
             routes: BumpVec::new_in(scratch),
             arms: BumpVec::new_in(scratch),
             retypes: BumpVec::new_in(scratch),
-            minting: BumpVec::new_in(scratch),
+            minting: bump_table(scratch),
             trees: BumpVec::new_in(scratch),
             picks: BumpVec::new_in(scratch),
             givers: bump_table(scratch),
@@ -247,15 +537,15 @@ impl<'o> Tables<'_, 'o> {
         self.givers.contains_key(&Address::Held(site)) && self.parts.contains_key(&site)
     }
 
+    /// How many of the shape's own minting sites mint at run: each but a view over a closed content
+    /// tree.
+    pub(super) fn own_mints(&self) -> u32 {
+        self.minting.values().filter(|(closed, _)| !closed).count() as u32
+    }
+
     /// Whether a rule typed statement `index` yet: how far its own unit has got.
     pub(super) fn statement_typed(&self, index: usize) -> bool {
         self.statements[index].is_some()
-    }
-
-    /// How many minting sites the shape holds itself, for the class a body is laid at, which no
-    /// binding changes.
-    pub(super) fn mintings(&self) -> u32 {
-        self.minting.len() as u32
     }
 }
 
@@ -283,15 +573,9 @@ impl<'o> Tables<'_, 'o> {
         Wrote::Registered(slot)
     }
 
-    /// Fix the static type of the binder at `slot`: by no unit where none is running, when no record
-    /// lays it.
-    pub(super) fn set_binder(
-        &mut self,
-        slot: Slot,
-        bound: Bound<'o>,
-        unit: Option<RanUnit>,
-    ) -> Wrote {
-        self.binders[slot.index()] = (bound, unit);
+    /// Fix the static type of the binder at `slot`.
+    pub(super) fn set_binder(&mut self, slot: Slot, bound: Bound<'o>, unit: RanUnit) -> Wrote {
+        self.binders[slot.index()] = (bound, Some(unit));
         Wrote::Binder(slot)
     }
 
@@ -380,10 +664,10 @@ impl<'o> Tables<'_, 'o> {
         Wrote::Settled(self.settled.len() - 1)
     }
 
-    /// Record a minting site.
-    pub(super) fn record_minting(&mut self, site: Site, unit: RanUnit) -> Wrote {
-        self.minting.push((site, unit));
-        Wrote::Minting(self.minting.len() - 1)
+    /// Record a minting site, `closed` where it is a view over a closed content tree.
+    pub(super) fn record_minting(&mut self, site: Site, closed: bool, unit: RanUnit) -> Wrote {
+        self.minting.insert(site, (closed, unit));
+        Wrote::Minting(site)
     }
 
     /// Record what the walk fixed where a quantified function is read at `site`.
@@ -484,7 +768,7 @@ impl<'o> Tables<'_, 'o> {
         let mut selections = BumpVec::new_in(scratch);
         let mut traced = BumpVec::new_in(scratch);
         let mut settled = BumpVec::new_in(scratch);
-        let mut minting = BumpVec::new_in(scratch);
+        let (mut minting, mut closed) = (BumpVec::new_in(scratch), 0);
         let mut instances = BumpVec::new_in(scratch);
         let mut named = BumpVec::new_in(scratch);
         let mut routes = BumpVec::new_in(scratch);
@@ -565,10 +849,12 @@ impl<'o> Tables<'_, 'o> {
                         settled.push(site);
                     }
                 }
-                Wrote::Minting(index) => {
-                    let (site, held) = self.minting[index];
-                    if ours(held) {
+                Wrote::Minting(site) => {
+                    if let Some((over_closed, held)) = self.minting.get(&site)
+                        && ours(*held)
+                    {
                         minting.push(site);
+                        closed += u32::from(*over_closed);
                     }
                 }
                 Wrote::Instance(index) => {
@@ -656,7 +942,7 @@ impl<'o> Tables<'_, 'o> {
             minting,
             signature: None,
             exits: false,
-            closed: 0,
+            closed,
             folded: 0,
         }
     }
@@ -681,3 +967,6 @@ fn newest<K: Ord + Copy, T>(held: &mut BumpVec<'_, (K, T)>) {
     held.reverse();
     held.dedup_by_key(|(site, _)| *site);
 }
+
+#[cfg(test)]
+mod tests;

@@ -7,14 +7,9 @@
 //! frontier compared, flattened. The questions a record posed are not: a hit poses none of its
 //! miss's, which stay in the record of the unit the miss ran in.
 //!
-//! A cold load still reads two kinds of entry, each state its reader cannot work out again: a
-//! provisional tree, which its first read freezes, and what a search or module substitution reads of
-//! a view or a retyped module's members ([`held`](super::super::memo::Memo::held)).
-//!
-//! Three suite programs are outside the law (`tests::held`,
-//! `a_view_over_a_part_held_in_place_reads_as_its_let_spelling`): a part held in place reads as a
-//! leaf on its holder or as an unnamed one by which reader fills its tree first, which is a value a
-//! memo keeps, not what it gathers ([walk-state-owners](../../../roadmap/module-tracing/walk-state-owners.md)).
+//! A cold load still reads two kinds of entry, each state its reader cannot work out again: what a
+//! search or module substitution reads of a view or a retyped module's members, and what a path
+//! resolved to ([`held`](super::super::memo::Memo::held)).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +21,7 @@ use super::generate::resumable;
 use super::{counted, output};
 use crate::build::assert_code_walked_once;
 use crate::program::CellSubstrate;
-use crate::scope::{Flattened, Mark, UnitId, UnitIndex};
+use crate::scope::{Frontier, Mark, UnitId, UnitIndex};
 use crate::values::BuildBudget;
 
 mod corpus;
@@ -42,10 +37,8 @@ fn frontiers(source: &str) -> Frontiers {
             .map_err(|error| error.to_string())?;
     Ok(substrate.with(|running| {
         let program = running.program();
-        let bump = crate::memory::Bump::new();
-        let mut flat = Flattened::new(&bump);
-        let mut marks = |frontier| {
-            (flat.of(frontier).iter())
+        let marks = |frontier: Frontier<'_>| {
+            (frontier.marks().iter())
                 .map(|noted| match noted.mark {
                     Mark::Named => format!("{:?} named", noted.unknown),
                     Mark::Open(open) => format!("{:?} open {:?}", noted.unknown, open.kind),
@@ -124,6 +117,16 @@ fn fixed() -> Vec<(String, String)> {
     let mut programs = super::classes::tutorial_snippets();
     programs.extend(super::caching::fixtures());
     programs.extend(corpus::programs());
+    for (held, inline) in super::held::views_in_place() {
+        for spelling in [held, inline] {
+            let source = [super::held::ORD_SAME, &spelling].concat();
+            programs.push(("a view over a part held in place".to_string(), source));
+        }
+    }
+    programs.push((
+        "a view over a part held in a module body".to_string(),
+        [super::held::ORD_SAME, super::held::VIEW_IN_A_MODULE].concat(),
+    ));
     programs
 }
 

@@ -43,7 +43,6 @@ subdirectory's README carries its own slice.
 - [A callee read by a member path or a call's result](module-tracing/callees-read-by-path.md)
 - [An opaque value a module holds](module-tracing/opaque-module-members.md)
 - [An opaque view nested in a module, laid at load](module-tracing/opaque-views-nested-at-load.md)
-- [A seed's writes reach its entry unit through one door](module-tracing/seed-writes-one-door.md)
 - [A program owns its source](one-build/a-program-owns-its-source.md)
 - [What the agent tier keeps](one-build/agent-tier-keeps.md)
 - [An `EVAL` types its code before it runs](one-build/eval-typed-at-entry.md)

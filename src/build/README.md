@@ -415,9 +415,9 @@ lives downstream of them.
   before its units in order. A parameter, `FOR ALL` name, `:Type` parameter or
   a quote's code's capture binds at its body's entry; a local or a type binder
   at its unit; a block's parameter at the unit holding the block. No list of
-  seams is stored: [the folds](#the-folds) read them off the frontiers, each
-  frontier's latest bind sites read once, through a memo shared by every
-  frontier that reads it ([the folds' tests](tests/folds.rs)). A unit that
+  seams is stored: [the folds](#the-folds) read them off the frontiers. They
+  read a body's units together and each frontier where it rests, again only for
+  a second unit or a wider cut ([the folds' tests](tests/folds.rs)). A unit that
   reads an entry-bound unknown and a later-bound one seams at the later site.
 - **Code finishes building before it runs.** A body's call never precedes
   the binding of a variable it captures: the shape orders each unit after

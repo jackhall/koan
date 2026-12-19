@@ -54,9 +54,9 @@ use crate::build::lay::{
     AskId, ClosedKey, GraphAnswers, GraphFacts, GraphKept, GraphTerm, Instances, NameKind,
     NameVariable, TermId, TreeReading,
 };
-use crate::memory::{BumpAllocator, BumpVec, DigestTable, resident};
+use crate::memory::{BumpAllocator, BumpVec, DigestTable, collect, resident};
 use crate::scope::{
-    Answer, Bare, Binds, CloseLaying, Closed, Closer, Decision, DerivedName, DerivedTerm,
+    Answer, Bare, Binds, CloseLaying, Closed, Closer, Decision, DerivedName, DerivedTerm, Identity,
     LoadFacts, NameAddress, Payload, Question, Resolved, Segment, ShapeError, ShapeKind,
     SiteAnswer, SiteRule, Spellings, Unknown, answer, free_variables, rebound, rigid_answer,
     spelled_point,
@@ -81,6 +81,17 @@ pub enum Content<'c> {
         digest: ContentDigest,
         bare: Bare<'c>,
     },
+}
+
+impl Content<'_> {
+    /// The closed type it is, or the one its module carries.
+    fn carries(self, types: &Chain<'_, '_, '_, '_>) -> Option<KType> {
+        match self {
+            Content::Carried(carried) => Some(carried),
+            Content::Type(DeclaredType::Type(ty)) => types.concrete(ty),
+            Content::Type(DeclaredType::Scheme(_)) | Content::Module { .. } => None,
+        }
+    }
 }
 
 impl Content<'_> {
@@ -187,6 +198,8 @@ struct Kept<'k> {
     classes: DigestTable<'k, (PathClass, Option<Resolved>)>,
     derived: DigestTable<'k, (DerivedId, Option<Parametric>)>,
     decisions: DigestTable<'k, (ContentDigest, Decision)>,
+    /// What each open tree the binding's names hold carries, by its identity, once a class asks.
+    holding: Cell<Option<&'k [(Identity, KType)]>>,
 }
 
 impl<'k> Kept<'k> {
@@ -196,7 +209,20 @@ impl<'k> Kept<'k> {
             classes: DigestTable::new(scratch),
             derived: DigestTable::new(scratch),
             decisions: DigestTable::new(scratch),
+            holding: Cell::new(None),
         }
+    }
+
+    /// `holding`, listed by `list` where no class asked before.
+    fn holding<'x>(
+        &self,
+        list: impl FnOnce() -> BumpVec<'x, (Identity, KType)>,
+    ) -> &'k [(Identity, KType)] {
+        self.holding.get().unwrap_or_else(|| {
+            let listed = collect(self.scratch, list().into_iter());
+            self.holding.set(Some(listed));
+            listed
+        })
     }
 }
 
@@ -289,11 +315,7 @@ impl Writes<'_, '_, '_> {
         let address = NameAddress::Site(unknown);
         (self.named.iter())
             .filter(|named| named.address == address)
-            .find_map(|named| match named.content? {
-                Content::Carried(carried) => Some(carried),
-                Content::Type(DeclaredType::Type(ty)) => types.concrete(ty),
-                Content::Type(DeclaredType::Scheme(_)) | Content::Module { .. } => None,
-            })
+            .find_map(|named| named.content?.carries(types))
     }
 }
 

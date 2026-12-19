@@ -8,8 +8,8 @@
 //!   parameter; and the slots any body binds at a statement that any frontier holds and the run
 //!   binds are its statement seams, each of one [`SeamKind`]: a binder given at its statement, one
 //!   a path through an open tree is rooted at, or a type name whose declaration the load left
-//!   open. Each frontier's names are read once, through a memo shared by every frontier that reads
-//!   it.
+//!   open. A body's units are read together, each frontier they share where it rests
+//!   ([`each_reached`]), so no frontier's names are laid out.
 //! - **Binders.** The module binders a body captures that its frontiers note, and the parts each
 //!   body holds in place.
 //! - **Capture gate.** The captures a frame binds at entry, and the binder of a body around it
@@ -21,11 +21,14 @@
 //!   composes each variable some unit inside it holds in its frontier: its frame reads through no
 //!   activation around it, so its entry binds what its value carries.
 
-use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect, resident};
+use crate::memory::{
+    BumpAllocator, BumpBackedMap, BumpBackedSet, BumpVec, Lays, bump_set, bump_table, collect,
+    resident,
+};
 use crate::scope::{
-    Address, Binder, BinderAt, BodyClass, BodyShape, Caching, CaptureSlot, Coordinate, Flattened,
-    Folds, Frontier, Giver, Lands, LexicalLevel, LoadFacts, Position, Resolved, Root, Seam,
-    SeamKind, Segment, ShapeKind, Shapes, Site, Slot, Target, UnitIndex, Unknown,
+    Address, Binder, BinderAt, BodyClass, BodyShape, Caching, CaptureSlot, ClosureCapture,
+    Coordinate, Folds, Frontier, Giver, Lands, LexicalLevel, LoadFacts, Position, Resolved, Root,
+    Seam, SeamKind, Segment, ShapeKind, Shapes, Site, Slot, Target, UnitIndex, Unknown,
 };
 
 /// The folds of every body `load` holds records for, by segment, laid through `lay`.
@@ -48,15 +51,7 @@ pub fn fold<'o>(
     let mut binders: BumpVec<'_, BumpVec<'_, Unknown>> = BumpVec::with_capacity_in(count, scratch);
     binders.resize_with(count, || BumpVec::new_in(scratch));
     let mut held: BumpVec<'_, (Segment, Site)> = BumpVec::new_in(scratch);
-    let mut flat = Flattened::new(scratch);
     for (unit, (facts, frontier)) in load.own_units() {
-        for noted in flat.of(frontier) {
-            let home = noted.unknown;
-            match shapes.level(home.segment, home.at) {
-                Some(level) => compose_code(shapes, unit.segment, level, &mut contract),
-                None => capture_binder(shapes, unit.segment, home, &mut binders),
-            }
-        }
         // A part held in place is no seam: the run binds its held slot whatever its content. A
         // class read off a closed tree reads nothing the run binds.
         rooting.extend((facts.paths.iter()).filter_map(|(_, (entry, resolution))| {
@@ -87,6 +82,21 @@ pub fn fold<'o>(
             compose(shapes, named.reading, named.level, &mut contract);
         }
     }
+    // Each name an entry binds, and each a statement does, that some unit waits on.
+    let (mut waiting, mut seaming) = (bump_set(scratch), bump_set(scratch));
+    each_reached(&frontiers, scratch, |reading, unit, unknown| {
+        match shapes.level(unknown.segment, unknown.at) {
+            Some(level) => compose_code(shapes, reading, level, &mut contract),
+            None => capture_binder(shapes, reading, unknown, &mut binders),
+        }
+        if waits_at_entry(shapes, (reading, unit), unknown) {
+            waiting.insert((unknown.segment, unknown.at));
+        }
+        if let Some(slot) = seamed(shapes, (reading, unit), unknown) {
+            seaming.insert((unknown.segment, slot));
+        }
+    });
+    let (waiting, seaming) = (sorted(waiting, scratch), sorted(seaming, scratch));
     for each in binders.iter_mut() {
         each.sort_unstable();
         each.dedup();
@@ -100,15 +110,6 @@ pub fn fold<'o>(
     };
     rooting.sort_unstable();
     rooting.dedup();
-    // A quote's code's capture binds at its entry, as a callable's or a block's parameter does.
-    let entry_bound = |body, at| match at {
-        Address::Slot(slot) => shapes.shape_at(body).position_of(slot) == Position::PARAMETER,
-        Address::Capture(_) => true,
-        Address::Held(_) => false,
-    };
-    let entered = [ShapeKind::Callable, ShapeKind::Block, ShapeKind::Code];
-    let waiting = keyed_names(shapes, &frontiers, scratch, &entry_bound, &entered);
-    let seaming = seam_names(shapes, &frontiers, scratch);
     let mut folds = BumpVec::with_capacity_in(count, scratch);
     for (at, shape) in shapes.bodies().iter().enumerate() {
         let segment = shape.segment();
@@ -172,15 +173,15 @@ pub fn fold<'o>(
         let mut captures = BumpVec::new_in(scratch);
         let mut landings = BumpVec::new_in(scratch);
         let segment = shape.segment();
-        let (builders, layout) = (shape.captures().len(), shapes.layout(segment).len());
-        let closure = builders + layout + folds[at].binders.len();
-        for index in 0..closure {
+        for index in 0..shapes.capture_count(segment, folds[at].binders.len()) {
             let capture = CaptureSlot(index as u32);
             if gate.binds(shape, capture) {
                 captures.push(capture);
             }
-            if index < builders
-                && let Some(binder) = gate.lands(segment, capture)
+            if matches!(
+                shapes.capture_place(segment, capture),
+                ClosureCapture::Builder(_)
+            ) && let Some(binder) = gate.lands(segment, capture)
             {
                 landings.push((capture, binder));
             }
@@ -200,22 +201,23 @@ struct Gate<'g, 'o> {
 
 impl Gate<'_, '_> {
     /// Whether a frame of `shape` binds its capture `capture` at entry, as the load names it: the
-    /// entry waits on it; or its source is a binder the run binds, a binder capture's past the
-    /// builder captures and the layout as the folds list it, a builder capture's where it lands;
+    /// entry waits on it; or its source is a binder the run binds, a binder capture's as the folds
+    /// list it, a builder capture's where it lands;
     /// or it is a builder capture whose source crosses a quote's code's capture the code's entry
     /// binds.
     fn binds(&self, shape: &BodyShape<'_>, capture: CaptureSlot) -> bool {
         let segment = shape.segment();
         let folds = &self.folds[segment.index() as usize];
-        let shapes = self.load.shapes();
-        let (builders, layout) = (shape.captures().len(), shapes.layout(segment).len());
         if folds.waits.contains(&Address::Capture(capture)) {
             return true;
         }
-        if let Some(past) = capture.index().checked_sub(builders + layout) {
-            return (folds.binders.get(past)).is_some_and(|source| self.run_binds(*source));
+        match self.load.shapes().capture_place(segment, capture) {
+            ClosureCapture::Builder(_) => self.lands_bound(segment, capture),
+            ClosureCapture::Type(_) => false,
+            ClosureCapture::Binder(index) => {
+                (folds.binders.get(index)).is_some_and(|source| self.run_binds(*source))
+            }
         }
-        capture.index() < builders && self.lands_bound(segment, capture)
     }
 
     /// The binder of a body around `segment` its builder capture `capture` lands at, where it reads
@@ -311,132 +313,126 @@ fn binds_held(shapes: &Shapes<'_>, segment: Segment, site: Site) -> bool {
     unit.run_index().is_some()
 }
 
-/// Each `(body, address)` of a body of a kind in `entered` that its entry binds: a `keyable` name
-/// of it in the frontier of a unit beneath it, its entry aside, whatever that unit's seam. A unit
-/// seamed later than the entry reads the name too, and no later seam binds it. Sorted. Each
-/// frontier's names are read once, through a memo every frontier reading it shares.
-pub(super) fn keyed_names<'x>(
+/// Whether `unknown`, which `unit` of `reading` holds in its frontier, is one the entry of the body
+/// declaring it binds, so waits on: a parameter, or a quote's code's capture, of a body with an
+/// entry around the unit. A body's own entry holds its parameters' types, which it binds nothing
+/// past: whatever reads a parameter waits on its names too.
+fn waits_at_entry(
     shapes: &Shapes<'_>,
-    frontiers: &[(Segment, UnitIndex, Frontier<'_>)],
-    scratch: BumpAllocator<'x>,
-    keyable: &dyn Fn(Segment, Address) -> bool,
-    entered: &[ShapeKind],
-) -> BumpVec<'x, (Segment, Address)> {
-    let mut summaries = bump_table(scratch);
-    let mut named = BumpVec::new_in(scratch);
-    for (segment, unit, frontier) in frontiers {
-        // An entry holds its parameters' own types, which it binds nothing past: whatever reads a
-        // parameter waits on its names too.
-        if *unit == UnitIndex::ENTRY && entered.contains(&shapes.shape_at(*segment).kind()) {
-            continue;
+    (reading, unit): (Segment, UnitIndex),
+    unknown: Unknown,
+) -> bool {
+    let entered = |segment: Segment| {
+        matches!(
+            shapes.shape_at(segment).kind(),
+            ShapeKind::Callable | ShapeKind::Block | ShapeKind::Code
+        )
+    };
+    let bound = match unknown.at {
+        Address::Slot(slot) => {
+            shapes.shape_at(unknown.segment).position_of(slot) == Position::PARAMETER
         }
-        let keys = keyed(shapes, *frontier, scratch, keyable, entered, &mut summaries);
-        // Only an unknown a body around the unit declares: one off its chain is bound in a frame
-        // of its own.
-        named.extend(
-            (keys.iter())
-                .copied()
-                .filter(|(declaring, _)| shapes.encloses(*declaring, *segment)),
-        );
-    }
-    named.sort_unstable();
-    named.dedup();
-    named
+        Address::Capture(_) => true,
+        Address::Held(_) => false,
+    };
+    bound
+        && entered(unknown.segment)
+        && !(unit == UnitIndex::ENTRY && entered(reading))
+        && shapes.encloses(unknown.segment, reading)
 }
 
-/// Each `(body, slot)` bound at a statement of `body` that some unit's frontier holds: where the
-/// cell running `body` binds again once the statement binds it. Sorted. Each frontier's
-/// unknowns are laid flat once, through a memo every frontier reading it shares.
-fn seam_names<'x>(
+/// The slot of `unknown`, which `unit` of `reading` holds in its frontier, where a statement binds
+/// it: the cell running its body binds again once that does. A unit's own binders are what it
+/// fixes, not what it waits on.
+fn seamed(
     shapes: &Shapes<'_>,
-    frontiers: &[(Segment, UnitIndex, Frontier<'_>)],
-    scratch: BumpAllocator<'x>,
-) -> BumpVec<'x, (Segment, Slot)> {
-    let mut flat: BumpBackedMap<'x, (usize, usize), &'x [(Segment, Slot)]> = bump_table(scratch);
-    let mut named = BumpVec::new_in(scratch);
-    for (segment, unit, frontier) in frontiers {
-        let mut stack = BumpVec::new_in(scratch);
-        stack.push((*frontier, false));
-        while let Some((at, expanded)) = stack.pop() {
-            if flat.contains_key(&at.identity()) {
-                continue;
-            }
-            if !expanded {
-                stack.push((at, true));
-                stack.extend((at.reads().iter()).map(|cut| (cut.frontier, false)));
-                continue;
-            }
-            let mut seams = BumpVec::new_in(scratch);
-            seams.extend(at.own_unknowns().filter_map(|unknown| match unknown.at {
-                Address::Slot(slot)
-                    if shapes.shape_at(unknown.segment).position_of(slot)
-                        != Position::PARAMETER =>
-                {
-                    Some((unknown.segment, slot))
-                }
-                _ => None,
-            }));
-            for cut in at.reads() {
-                let read = flat[&cut.frontier.identity()];
-                seams.extend(read.iter().filter(|(segment, _)| *segment >= cut.from));
-            }
-            seams.sort_unstable();
-            seams.dedup();
-            flat.insert(at.identity(), collect(scratch, seams.iter().copied()));
-        }
-        // A unit's own binders are what it fixes, not what it waits on.
-        named.extend(flat[&frontier.identity()].iter().filter(|(body, slot)| {
-            let site = shapes.bind_site(crate::scope::Unknown {
-                segment: *body,
-                at: Address::Slot(*slot),
-            });
-            (site.segment, site.unit) != (*segment, *unit)
-        }));
-    }
-    named.sort_unstable();
-    named.dedup();
-    named
+    (reading, unit): (Segment, UnitIndex),
+    unknown: Unknown,
+) -> Option<Slot> {
+    let Address::Slot(slot) = unknown.at else {
+        return None;
+    };
+    let declaring = shapes.shape_at(unknown.segment);
+    let own = unknown.segment == reading && declaring.unit_of_slot(slot) == unit;
+    (declaring.position_of(slot) != Position::PARAMETER && !own).then_some(slot)
 }
 
-/// The `keyable` names of bodies of the kinds `entered` that `frontier` holds, and every frontier
-/// it reads, memoized in `keys` by identity, each sorted by segment first: a cut at `from` keeps a
-/// suffix of a read's list. Frontiers read only ended ones, so they form a DAG; a chain of k reads
-/// is k deep, so the post-order keeps its own stack.
-fn keyed<'x>(
-    shapes: &Shapes<'_>,
-    frontier: Frontier<'_>,
+/// What `set` holds, sorted.
+fn sorted<'x, T: Ord + Copy + std::hash::Hash>(
+    set: BumpBackedSet<'_, T>,
     scratch: BumpAllocator<'x>,
-    keyable: &dyn Fn(Segment, Address) -> bool,
-    entered: &[ShapeKind],
-    keys: &mut BumpBackedMap<'x, (usize, usize), &'x [(Segment, Address)]>,
-) -> &'x [(Segment, Address)] {
+) -> BumpVec<'x, T> {
+    let mut sorted = BumpVec::with_capacity_in(set.len(), scratch);
+    sorted.extend(set.iter().copied());
+    sorted.sort_unstable();
+    sorted
+}
+
+/// Which units of one body [`each_reached`] read a frontier for, each beside the widest cut it read
+/// it at: the two widest.
+#[derive(Clone, Copy)]
+struct ReadFor {
+    body: Segment,
+    units: [Option<(UnitIndex, Segment)>; 2],
+}
+
+impl ReadFor {
+    /// Note that `unit` reads the frontier at `from`: whether that can hand on anything new.
+    fn read(&mut self, unit: UnitIndex, from: Segment) -> bool {
+        let held = self.units.iter().flatten();
+        let covering = held.filter(|(_, held)| *held <= from);
+        if covering.clone().count() == 2 || covering.clone().any(|(held, _)| *held == unit) {
+            return false;
+        }
+        if let Some((_, held)) = (self.units.iter_mut().flatten()).find(|(held, _)| *held == unit) {
+            *held = from;
+            return true;
+        }
+        // The narrower of the two gives way: an empty place, else the latest cut.
+        let narrower = (self.units.iter_mut())
+            .max_by_key(|held| held.map_or((1, Segment(0)), |(_, from)| (0, from)))
+            .expect("two places");
+        *narrower = Some((unit, from));
+        true
+    }
+}
+
+/// Hand `each` every unknown the `frontiers` of one body's units hold, beside that body and a unit
+/// of it holding it: one such unit, and where two or more do, two at least. Some are handed more
+/// than once.
+///
+/// Frontiers read only ended ones, so they form a DAG many units share. It is read where it rests,
+/// each frontier again only for a second unit or a wider cut, so nothing is laid per frontier but
+/// its place in one table.
+pub(super) fn each_reached(
+    frontiers: &[(Segment, UnitIndex, Frontier<'_>)],
+    scratch: BumpAllocator<'_>,
+    mut each: impl FnMut(Segment, UnitIndex, Unknown),
+) {
+    let mut read: BumpBackedMap<'_, (usize, usize), ReadFor> = bump_table(scratch);
     let mut stack = BumpVec::new_in(scratch);
-    stack.push((frontier, false));
-    while let Some((at, expanded)) = stack.pop() {
-        if keys.contains_key(&at.identity()) {
-            continue;
+    for (body, unit, frontier) in frontiers {
+        stack.push((*frontier, Segment(0)));
+        while let Some((at, from)) = stack.pop() {
+            if at.top().is_none_or(|top| top < from) {
+                continue;
+            }
+            let fresh = ReadFor {
+                body: *body,
+                units: [None; 2],
+            };
+            let held = read.entry(at.identity()).or_insert(fresh);
+            if held.body != *body {
+                *held = fresh;
+            }
+            if !held.read(*unit, from) {
+                continue;
+            }
+            let own = at.own_unknowns().filter(|unknown| unknown.segment >= from);
+            own.for_each(|unknown| each(*body, *unit, unknown));
+            stack.extend((at.reads().iter()).map(|cut| (cut.frontier, cut.from.max(from))));
         }
-        if !expanded {
-            stack.push((at, true));
-            stack.extend((at.reads().iter()).map(|cut| (cut.frontier, false)));
-            continue;
-        }
-        let mut own = BumpVec::new_in(scratch);
-        own.extend(at.own_unknowns().filter_map(|unknown| {
-            let named = entered.contains(&shapes.shape_at(unknown.segment).kind())
-                && keyable(unknown.segment, unknown.at);
-            named.then_some((unknown.segment, unknown.at))
-        }));
-        for cut in at.reads() {
-            let held = keys[&cut.frontier.identity()];
-            let past = held.partition_point(|(segment, _)| *segment < cut.from);
-            own.extend_from_slice(&held[past..]);
-        }
-        own.sort_unstable();
-        own.dedup();
-        keys.insert(at.identity(), collect(scratch, own.iter().copied()));
     }
-    keys[&frontier.identity()]
 }
 
 /// Mark the lexical variable at `level`, which a unit of `reading` holds in its frontier, composed

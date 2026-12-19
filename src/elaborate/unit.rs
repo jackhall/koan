@@ -77,14 +77,9 @@ pub trait TypeContext<'graph, 'o> {
     /// What the path at `level` of the chain `root` roots resolves to, where the walk resolved it:
     /// `None` where it has not yet, which the reader asks it to.
     fn resolution(&self, root: Segment, level: usize) -> Option<Resolved>;
-    /// The read of `class`'s variable `segment` makes, through a path of the class whose root
-    /// `segment` reaches: `None` where it reaches none, a request where the walk holds no such
-    /// path yet.
-    fn class_variable(
-        &self,
-        segment: Segment,
-        class: PathClass,
-    ) -> Result<Option<Variable>, Unresolved>;
+    /// The read of `class`'s variable `segment` makes: `None` where it reaches no path of the
+    /// class.
+    fn class_variable(&self, segment: Segment, class: PathClass) -> Option<Variable>;
     /// Gather `unknowns`: each the binding leaves unbound, of a shape on the reader's chain.
     fn note(&self, unknowns: &[Unknown]);
     /// Where a judgement door marks, and what names its derived names: a walk, which names every
@@ -378,12 +373,7 @@ where
     /// The path `self.shape` spells at `site`, read through its resolution: `root` is where the
     /// shape reads its root, `None` for one written in place. Unknown past the chain; a request
     /// where the walk has not resolved it yet.
-    fn path(
-        &self,
-        site: Site,
-        at: Option<Coordinate>,
-        label: TypeSymbol,
-    ) -> Result<TypeAt, Unresolved> {
+    fn path(&self, site: Site, label: TypeSymbol) -> Result<TypeAt, Unresolved> {
         let shapes = self.shapes();
         let segment = self.shape.segment();
         let index =
@@ -393,7 +383,7 @@ where
             Err(unwalked) => return Ok(TypeAt::Unknown(unwalked)),
         };
         let root = shapes.chain_root(segment);
-        let unresolved = Unresolved::Spelled {
+        let unresolved = Unresolved {
             segment,
             index: index as u32,
         };
@@ -408,7 +398,6 @@ where
                 Resolved::Class(class) => {
                     self.read(Variable::Path {
                         class,
-                        at,
                         root,
                         entry: PathName::Spelled(level),
                     });
@@ -494,7 +483,7 @@ where
                     });
                 }
                 // A class's variable: a binding of the path's root closes it.
-                Free::Path { class, .. } => match self.context.class_variable(segment, class)? {
+                Free::Path { class, .. } => match self.context.class_variable(segment, class) {
                     Some(read) => self.read(read),
                     None => return Ok(ValueAt::Inexact),
                 },
@@ -529,17 +518,7 @@ where
                 for variable in variables {
                     self.read(match *variable {
                         Variable::Type { level, at } => Variable::Type { level, at: out(at) },
-                        Variable::Path {
-                            class,
-                            at,
-                            root,
-                            entry,
-                        } => Variable::Path {
-                            class,
-                            at: at.map(out),
-                            root,
-                            entry,
-                        },
+                        path @ Variable::Path { .. } => path,
                     });
                 }
                 TypeAt::Rigid(value)
@@ -560,19 +539,16 @@ where
         self.context.marks()
     }
 
-    /// A path through the binder `at` lands at, read through its resolution.
+    /// A path through the binder a coordinate lands at, read through its resolution.
     fn member_type(
         &self,
-        at: Coordinate,
+        _at: Coordinate,
         site: Site,
         _chain: &[ValueSymbol],
         label: TypeSymbol,
         _types: &Chain<'_, '_, '_, '_>,
     ) -> Result<Option<(TypeAt, KType)>, Unresolved> {
-        Ok(Some((
-            self.path(site, Some(at), label)?,
-            KType::EMPTY_SIGNATURE,
-        )))
+        Ok(Some((self.path(site, label)?, KType::EMPTY_SIGNATURE)))
     }
 
     /// A path through the expression at `root`, written in place, read through its resolution.
@@ -583,7 +559,7 @@ where
         _chain: &[ValueSymbol],
         label: TypeSymbol,
     ) -> Result<TypeAt, Unresolved> {
-        self.path(site, None, label)
+        self.path(site, label)
     }
 }
 
@@ -1014,17 +990,7 @@ where
     for variable in read {
         reader.read(match *variable {
             Variable::Type { level, at } => Variable::Type { level, at: out(at) },
-            Variable::Path {
-                class,
-                at,
-                root,
-                entry,
-            } => Variable::Path {
-                class,
-                at: at.map(out),
-                root,
-                entry,
-            },
+            path @ Variable::Path { .. } => path,
         });
     }
     Ok(head_entry(

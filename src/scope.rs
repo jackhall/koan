@@ -85,7 +85,6 @@ pub use derived::{
     Binds, CarriedTerm, Carrier, Decider, Derived, DerivedName, DerivedTerm, LevelsOnly,
     NameAddress, Spellings, Visit, Visited, handed, lone_arm,
 };
-pub(crate) use facts::Flattened;
 pub use facts::{
     Address, Binding, Bound, Cut, Frontier, Mark, Noted, OpenKind, OpenMark, Store, UnitId,
     Unknown, settle_marks,
@@ -138,7 +137,7 @@ pub use shape::{
 };
 #[cfg(test)]
 pub use shape::{LOOKED_UP, each_part};
-pub use shapes::{BindSite, CallSite, Code, LexicalLevel, Origin, Shapes};
+pub use shapes::{BindSite, CallSite, ClosureCapture, Code, LexicalLevel, Origin, Shapes};
 pub use signed::{Signed, Signing, sealed_signature};
 pub use site::{
     ArmChoice, ArmsKept, ArmsLayout, ArmsRefusal, AskRole, Asked, AskedBy, AskedCounter, Asks,

@@ -1,8 +1,8 @@
 //! The shape table's numbering: a body's nested bodies take the segments before its own, which a
 //! frontier's cut reads ([`Segment`](crate::scope::Segment)). And the call sites the text lists per
-//! callable, and which bodies lie in a quote's code.
+//! callable, which bodies lie in a quote's code, and which capture each closure slot holds.
 
-use crate::scope::{Builtins, CaptureSlot, ShapeKind, Shapes};
+use crate::scope::{Builtins, CaptureSlot, ClosureCapture, Coordinate, ShapeKind, Shapes, Target};
 use crate::symbols::BinderSymbol;
 
 use super::{builtins, located, value_name, with_fixture, with_shapes};
@@ -158,4 +158,41 @@ fn the_first_read_of_a_hole_is_its_written_one() {
             });
         });
     }
+}
+
+/// A closure's slots hold the builder's captures, then the type captures its layout lists, then the
+/// binders its folds add: each slot's place leads back to it, and a type capture's is the slot the
+/// body reads its name at.
+#[test]
+fn a_closure_slot_and_its_place_lead_to_each_other() {
+    let source = "LET base = 1\n\
+                  LET outer = (FN FOR ALL #[Elem] :{x :Elem} -> :(FN :{y :Elem} -> Number) = #(\n  \
+                  LET held = (base + 1)\n  \
+                  FN :{y :Elem} -> Number = #(held + 1)\n))";
+    with_shapes(source, |shapes, _, _, _| {
+        let mut both = false;
+        for body in shapes.bodies() {
+            let segment = body.segment();
+            let (builders, layout) = (body.captures().len(), shapes.layout(segment));
+            both |= builders > 0 && !layout.is_empty();
+            let expected = (0..builders)
+                .map(ClosureCapture::Builder)
+                .chain((0..layout.len()).map(ClosureCapture::Type))
+                .chain((0..2).map(ClosureCapture::Binder));
+            for (at, place) in expected.enumerate() {
+                let slot = CaptureSlot(at as u32);
+                assert_eq!(shapes.capture_place(segment, slot), place);
+                assert_eq!(shapes.capture_at(segment, place), slot);
+            }
+            for (index, (level, _)) in layout.iter().enumerate() {
+                let target =
+                    Target::Capture(shapes.capture_at(segment, ClosureCapture::Type(index)));
+                assert_eq!(
+                    shapes.coordinate_of(segment, *level),
+                    Some(Coordinate::Activation { hops: 0, target })
+                );
+            }
+        }
+        assert!(both, "a body captures both a value and a type name");
+    });
 }

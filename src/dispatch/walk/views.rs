@@ -315,7 +315,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return self.member(carried, name, site);
         };
         self.memoized(
-            |pass| &pass.steps,
+            |pass| pass.seen.steps(),
             (identity, name),
             |pass| pass.member(carried, name, site).map(Missed::Keep),
         )
@@ -388,7 +388,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let (types, scratch) = (self.types, self.scratch);
         let key = (declared, sides.from.handle, sides.to.handle);
         let Ok((src, dst)) = self.memoized_ref(
-            |pass| &pass.sides,
+            |pass| pass.seen.sides(),
             key,
             |pass| {
                 Ok::<_, Infallible>(Missed::Keep((

@@ -17,13 +17,13 @@ use crate::scope::{
     Answer, AskRole, BodyShape, Born, Component, Coordinate, LexicalLevel, Located, NeverSatisfied,
     PathName, Position, Question, Registration, Resolved, Segment, ShapeError, ShapeKind, Shapes,
     Site, SiteLayout, Slot, StaticCallable, StaticRegistered, StaticType, Store, TypeExpression,
-    Unknown, Unresolved, Variable,
+    Unknown, Variable,
 };
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, PathClass};
 
 use super::super::check::overlap;
-use super::{Bound, ChainLevel, Pass, RanUnit};
+use super::{Bound, ChainLevel, Pass};
 
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, 'o>
     for Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
@@ -83,15 +83,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, '
         self.resolution_at(root, level)
     }
 
-    fn class_variable(
-        &self,
-        segment: Segment,
-        class: PathClass,
-    ) -> Result<Option<Variable>, Unresolved> {
-        match self.level_of(segment) {
-            Some(level) => self.class_variable(level, class),
-            None => Ok(None),
-        }
+    fn class_variable(&self, segment: Segment, class: PathClass) -> Option<Variable> {
+        let level = self.level_of(segment)?;
+        (self.reachable(level, class)).then(|| self.located_class(level, class))
     }
 
     fn note(&self, unknowns: &[Unknown]) {
@@ -111,7 +105,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// member, or a head parameter the type pins, closed. A member the type leaves abstract, or
     /// declares over a name a run binds, is the run's to bind.
     pub(super) fn surfaced_type(&self, level: ChainLevel, slot: Slot) -> Option<KType> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let name @ BinderSymbol::Type(_) = shape.slot_name(slot) else {
             return None;
         };
@@ -146,19 +140,18 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
 
     /// `attempt`, typed again after each path it asks for is resolved ([`Stop::Unresolved`]): what
     /// an asking attempt gathered is dropped, so what it types is gathered once. It ends, since
-    /// each request resolves one more of the chain's paths, mints one a `TYPE OF` reads a class
-    /// through, or refuses.
+    /// each request resolves one more of the chain's paths or refuses.
     fn typing<T>(
         &mut self,
         mut attempt: impl FnMut(&Self) -> Result<T, Stop<'o>>,
     ) -> Result<T, ShapeError<'o>> {
         loop {
-            let gathered = self.gathered();
+            let gathered = self.units.gathered();
             match attempt(self) {
                 Ok(typed) => return Ok(typed),
                 Err(Stop::Refused(refusal)) => return Err(refusal),
                 Err(Stop::Unresolved(asked)) => {
-                    self.ungather(gathered);
+                    self.units.ungather(gathered);
                     self.resolve_asked(asked)?;
                 }
             }
@@ -171,7 +164,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         level: ChainLevel,
         component: &Component<'graph>,
     ) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let mut fixed = BumpVec::new_in(self.scratch);
         self.typing(|pass| {
             fixed.clear();
@@ -200,7 +193,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         level: ChainLevel,
         expressions: &[u32],
     ) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let all = shape.type_expressions();
         let mut written: BumpVec<'_, &TypeExpression<'graph>> = BumpVec::new_in(self.scratch);
         written.extend(expressions.iter().map(|at| &all[*at as usize]));
@@ -244,8 +237,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         level: ChainLevel,
         expression: &TypeExpression<'graph>,
     ) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
-        self.chain[level].statement = expression.statement as usize;
+        let shape = self.chain[level].shape();
         let typed = self.typing(|pass| {
             elaborate::expression(pass, pass.tools(), pass.lay, shape, expression)
         })?;
@@ -260,7 +252,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         level: ChainLevel,
         registration: &Registration<'graph>,
     ) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let typed = self.typing(|pass| {
             let mut signatures: Signatures<'p> = BumpVec::new_in(pass.scratch);
             elaborate::registration(
@@ -284,7 +276,8 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         );
         // A quote's code keeps an overlap at every binding for the `EVAL` running it to report
         // (its closing record's); one a binding makes is the instance's at the `EVAL`'s entry.
-        let in_code = (self.chain.up_to(level).iter()).any(|at| at.shape.kind() == ShapeKind::Code);
+        let in_code =
+            (self.chain.up_to(level).iter()).any(|at| at.shape().kind() == ShapeKind::Code);
         // A builtin it overlaps refuses it in that overload's words, here or under a binding
         // making it overlap.
         let (Some(asked), Some(site)) = (asked, shape.birth_site(registration.slot)) else {
@@ -316,7 +309,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         if body.deferred() {
             self.deferred(level, body)?;
         }
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         // A combined form's every slot births the one body: its registration's is among them.
         let registration = self
             .shapes
@@ -365,7 +358,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         level: ChainLevel,
         body: &'graph BodyShape<'graph>,
     ) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let form = body.form().expect("a callable's body records its form");
         let site = shape
             .site_of_body(form)
@@ -397,10 +390,8 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     }
 
     /// What the path at `level` of the chain `root` roots resolves to, where the walk resolved it,
-    /// the resolving unit's frontier gathered.
+    /// what resolving it gathered gathered again.
     pub(super) fn resolution_at(&self, root: Segment, level: usize) -> Option<Resolved> {
-        let (resolution, tag): (_, RanUnit) = self.resolved_at(root, PathName::Spelled(level))?;
-        self.gather(tag);
-        Some(resolution.resolved)
+        Some(self.resolved_at(root, PathName::Spelled(level))?.resolved)
     }
 }

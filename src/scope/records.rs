@@ -38,7 +38,7 @@ use super::shape::{
     BodyShape, Candidate, CaptureSlot, Coordinate, Lands, Located, Segment, ShapeError, Site, Slot,
     Target, UnitIndex, looked_up,
 };
-use super::shapes::{LexicalLevel, Shapes};
+use super::shapes::{ClosureCapture, LexicalLevel, Shapes};
 use super::site::{
     Asked, AskedBy, Passing, Payload, Selectable, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule,
     WantedAt,
@@ -151,8 +151,9 @@ pub struct Typed<'a> {
     pub minting: Keyed<'a, Site>,
     /// A `MODULE` or `GROUP` body's signature, where the walk typed one.
     pub signature: Option<BodySignature>,
-    /// What the unit's facts give the body's class, which its closing folds: a porous exit, how many of its minting sites are views over closed trees, and
-    /// the run mints of the blocks and module bodies it ran.
+    /// What the unit's facts give the body's class, which its closing folds: a porous exit, how
+    /// many of its minting sites are views over closed trees, and the run mints of the blocks and
+    /// module bodies it ran.
     pub exits: bool,
     pub closed: u32,
     pub folded: u32,
@@ -1109,8 +1110,7 @@ fn binder_coordinate(
                     .binders
                     .binary_search(&binder)
                     .ok()?;
-                let past = shape.captures().len() + shapes.layout(at).len();
-                let target = Target::Capture(CaptureSlot((past + index) as u32));
+                let target = Target::Capture(shapes.capture_at(at, ClosureCapture::Binder(index)));
                 return Some(CaptureRead::At(Coordinate::Activation { hops, target }));
             }
             super::ShapeKind::Code | super::ShapeKind::Program => return None,
@@ -1119,17 +1119,22 @@ fn binder_coordinate(
 }
 
 /// Which closure slots of `shape` its content composes: each builder capture reading no top-level
-/// slot, then each type capture as `contract` says.
+/// slot, each type capture as `folds` contract it, or every one without them, and no binder.
 fn composes<'graph>(
     lay: impl Lays<'graph>,
+    shapes: &Shapes<'_>,
     shape: &BodyShape<'_>,
-    contract: impl Fn(usize) -> bool,
-    types: usize,
+    folds: Option<Folds<'_>>,
 ) -> &'graph [bool] {
-    let builder = shape.captures().len();
-    lay.fill(builder + types, |at| match at.checked_sub(builder) {
-        None => shape.composes(super::shape::CaptureSlot(at as u32)),
-        Some(index) => contract(index),
+    let segment = shape.segment();
+    let binders = folds.map_or(0, |folds| folds.binders.len());
+    lay.fill(shapes.capture_count(segment, binders), |at| {
+        let capture = CaptureSlot(at as u32);
+        match shapes.capture_place(segment, capture) {
+            ClosureCapture::Builder(_) => shape.composes(capture),
+            ClosureCapture::Type(index) => folds.is_none_or(|folds| folds.contract[index]),
+            ClosureCapture::Binder(_) => false,
+        }
     })
 }
 
@@ -1267,9 +1272,6 @@ impl<'graph> LoadFacts<'graph> {
             let layout = shapes.layout(shape.segment());
             let folds = folds.get(at).copied();
             let binders = folds.map_or(&[][..], |folds| folds.binders);
-            let contract = |index: usize| {
-                index < layout.len() && folds.is_none_or(|folds| folds.contract[index])
-            };
             let born_in = shapes.parent(shape.segment()).map(|(parent, _)| parent);
             let binder_at = |binder: &Unknown| {
                 born_in
@@ -1281,7 +1283,7 @@ impl<'graph> LoadFacts<'graph> {
                     base,
                     segment: shape.segment(),
                     code: shape.code_digest(),
-                    composes: composes(lay, shape, contract, layout.len() + binders.len()),
+                    composes: composes(lay, shapes, shape, folds),
                     root: None,
                 },
                 captures: lay.fill(layout.len() + binders.len(), |at| {
@@ -1804,13 +1806,15 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     /// How many closure slots a birth of `shape` fills: its builder captures, its type captures,
     /// then its binders.
     pub fn capture_count(&self, shape: &BodyShape<'_>) -> usize {
-        shape.captures().len() + self.type_captures(shape).len()
+        let binders = (self.0.folds(shape.segment())).map_or(0, |folds| folds.binders.len());
+        self.0.shapes().capture_count(shape.segment(), binders)
     }
 
     /// Which of `shape`'s type captures its content composes, parallel to
     /// [`type_captures`](Self::type_captures).
     pub fn contract(&self, shape: &BodyShape<'_>) -> &'a [bool] {
-        &self.0.laid(shape.segment()).body.composes[shape.captures().len()..]
+        let first = (self.0.shapes()).capture_at(shape.segment(), ClosureCapture::Type(0));
+        &self.0.laid(shape.segment()).body.composes[first.index()..]
     }
 
     /// The path `shape` spells at `site`, where it spells one its chain numbers: the segment of

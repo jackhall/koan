@@ -17,51 +17,39 @@ so a refusal under one is the load's and
 its instance is made before anything runs.
 
 Each tracing item adds a way for a module binder to be known, and writes
-that giver rather than one more test in each reader. Two items turn what the
-walk keeps by convention into what its types hold, so a tracing item is held
-to the walk's rules as it is written:
-[a seed's writes reach its entry unit through one door](seed-writes-one-door.md)
-and, over it, [one owner per group of the walk's tables](walk-state-owners.md), which
-splits the walk's state. What a `PassesName` edge carries is
-[the binding graph](../../design/binding-graph.md#edges)'s, the walk and the
-folds [the build](../../src/build/README.md)'s, and where the load's pass
-runs [one build](../one-build/README.md)'s.
+that giver rather than one more test in each reader. What a `PassesName`
+edge carries is [the binding graph](../../design/binding-graph.md#edges)'s,
+the walk and the folds [the build](../../src/build/README.md)'s, and where
+the load's pass runs [one build](../one-build/README.md)'s.
 
 ## Suggested order
 
-The `Requires:` edges fix that the second item below follows the first, and
-that the fourth, fifth and seventh follow
+The `Requires:` edges fix that the second, third and fifth items below follow
 [every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md).
 The rest is a preference, chosen so no item rewrites what an earlier one
 wrote and so what another project waits on comes before a leaf.
 
-The first three are written against the walk as it stands. The fourth, fifth
-and seventh each add a case to tree application under a binding, and wait on
-[a decision](#what-the-tracing-items-wait-on). The sixth follows the fifth,
-and the eighth shares a door with it.
+The first is written against the walk as it stands. The second, third and
+fifth each add a case to tree application under a binding, and wait on
+[a decision](#what-the-tracing-items-wait-on). The fourth follows the third,
+and the sixth shares a door with it.
 
-1. [A seed's writes reach its entry unit through one door](seed-writes-one-door.md)
-   — the one write door the units' owner then holds.
-2. [One owner per group of the walk's tables](walk-state-owners.md) — ahead of
-   the tracing items, so each adds its tables to an owner and not to the one
-   struct.
-3. [An opaque value a module holds](opaque-module-members.md) — the one item
-   with a program that panics today, where the others' refuse late. It rests
-   on neither of the two before it, so it can come first.
-4. [A module passed through a view](views-traced.md) — the view tree node the
+1. [An opaque value a module holds](opaque-module-members.md) — the one item
+   with a program that panics today, where the others' refuse late.
+2. [A module passed through a view](views-traced.md) — the view tree node the
    next item reads members through. Waits on the decision.
-5. [A module passed through a member of a view or of a body that captures](view-members-traced.md)
+3. [A module passed through a member of a view or of a body that captures](view-members-traced.md)
    — the member chain past a capturing body that the next item's functor
    result is read by. Waits on the decision.
-6. [A callee read by a member path or a call's result](callees-read-by-path.md)
+4. [A callee read by a member path or a call's result](callees-read-by-path.md)
    — every direction decided.
-7. [A module read out of a nominal parameter](nominal-parameters-traced.md) —
+5. [A module read out of a nominal parameter](nominal-parameters-traced.md) —
    the largest, with what a parameter binds still open and ruled with the
    decision. The last of the four
    [a view hiding by type alone](../types/views-hide-by-type.md) requires.
-8. [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
+6. [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
    — a leaf that starts from an attribution, and shares its nested-view door
-   with the fifth.
+   with the third.
 
 ### What the tracing items wait on
 
@@ -87,8 +75,8 @@ out ([the domain](../../src/dispatch/graph/README.md#the-domain)):
 
 Written first, each adds a case that an evaluation then restates. So the two
 directions are ruled with what a parameter binds, as one design, where that
-item is planned, and each of the three requires it. The first three items are
-needed whichever way it goes.
+item is planned, and each of the three requires it. The first item is needed
+whichever way it goes.
 
 What bounds the answer: tree application has two callers. The walk applies a
 tree as it types the text, before any graph is laid (`TreeFacts` in
@@ -108,7 +96,6 @@ hand.
 - [A callee read by a member path or a call's result](callees-read-by-path.md)
 - [An opaque value a module holds](opaque-module-members.md)
 - [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
-- [A seed's writes reach its entry unit through one door](seed-writes-one-door.md)
 
 ## Unplanned work
 
@@ -117,10 +104,11 @@ as surprises, not scheduled.
 
 - **A statement and a use are bare indices.** Each is a `usize` into a
   level's dense tables in [`walk.rs`](../../src/dispatch/walk.rs), so one
-  passed for the other compiles, where the walk's chain levels, shape
-  addresses and units are types of their own
-  ([`indices.rs`](../../src/dispatch/walk/indices.rs)). No item needs them
-  apart yet.
+  passed for the other compiles, where the walk's chain levels
+  ([`level.rs`](../../src/dispatch/walk/level.rs)), shape addresses
+  ([`built.rs`](../../src/dispatch/walk/built.rs)) and units
+  ([`units.rs`](../../src/dispatch/walk/units.rs)) are types of their own. No
+  item needs them apart yet.
 
 - **Faults the walk's census suspects.** Read off the code and reproduced by
   no program yet, in [`walk.rs`](../../src/dispatch/walk.rs): `instance`

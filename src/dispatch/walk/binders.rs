@@ -74,14 +74,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         bound_by: BoundBy,
     ) {
         let unknown = Unknown {
-            segment: self.chain[level].shape.segment(),
+            segment: self.chain[level].shape().segment(),
             at: address,
         };
         let tree = content.map(|(tree, _)| tree);
         let Some(giver) = self.decided(unknown, typed, tree, bound_by) else {
             return;
         };
-        let tag = self.innermost();
         // A holder of each module its tree holds, as a read through the header at its site reads
         // it.
         if let (
@@ -95,9 +94,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Address::Held(site) => crate::scope::Holder::Held(site),
                 Address::Capture(_) => unreachable!("a capture is settled at its code's entry"),
             };
-            self.hold(unknown.segment, holder, tree, identities, tag);
+            let unit = self.units.innermost();
+            (self.holders).hold((unknown.segment, holder), tree, identities, unit);
         }
-        self.write_giver(level, address, giver, tag);
+        self.write_giver(level, address, giver);
         // The settling unit reads the binder as a read of it would, so every unit gathering it
         // inherits the read: a part held in place is read where it is held.
         if bound_by != BoundBy::Held {
@@ -175,7 +175,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let followed = self.follow(level, coordinate);
         let entered = Unknown {
-            segment: self.chain[level].shape.segment(),
+            segment: self.chain[level].shape().segment(),
             at: Address::Capture(at),
         };
         match (followed.crossed, followed.entered, followed.landing) {
@@ -195,7 +195,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         slot: Slot,
     ) -> Option<(Interval, Option<KType>)> {
-        let Bound::Type(source) = self.chain[level].tables.binder_ungathered(slot) else {
+        let Bound::Type(source) = self.chain[level].tables().binder_ungathered(slot) else {
             return None;
         };
         self.module_unknown(level, slot, Bound::Type(source))?;
@@ -211,7 +211,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     pub(super) fn settle_captures(&mut self, level: ChainLevel) {
         // `crossing` reads what this writes, through the same `capture_source` and
         // `captured_module`.
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         if shape.kind() != ShapeKind::Code {
             return;
         }
@@ -231,13 +231,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 continue;
             };
             let carried = self.carried(entered, Carrier::Binder(name), source);
-            let tag = self.innermost();
-            self.write_giver(
-                level,
-                Address::Capture(at),
-                Giver::Entry(Some(carried)),
-                tag,
-            );
+            self.write_giver(level, Address::Capture(at), Giver::Entry(Some(carried)));
         }
     }
 
@@ -245,14 +239,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `None` where its unit has not settled it, or it holds no module.
     pub(super) fn giver(&self, unknown: Unknown) -> Option<Giver<'o>> {
         let level = self.level_of(unknown.segment)?;
-        self.chain[level].tables.giver(unknown.at, self)
+        self.chain[level].tables().giver(unknown.at, self)
     }
 
     /// [`giver`](Self::giver), gathering nothing: every reader gathers the binder's static type,
     /// which the settling unit fixed.
     pub(super) fn giver_ungathered(&self, unknown: Unknown) -> Option<Giver<'o>> {
         let level = self.level_of(unknown.segment)?;
-        self.chain[level].tables.giver_ungathered(unknown.at)
+        self.chain[level].tables().giver_ungathered(unknown.at)
     }
 
     /// Whether `typed`, the static type of the module binder `unknown`, is one point written over

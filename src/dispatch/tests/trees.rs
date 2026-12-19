@@ -499,6 +499,65 @@ fn a_module_binder_read_from_many_sites_lays_its_captures_once() {
     assert_eq!(slices(8), slices(16), "capture slices laid");
 }
 
+/// A chain of records each holding the last twice, inside a closure that reads itself, works out
+/// each tree a bounded number of times: each is over a fallback on the closure being typed, which
+/// stands until that closes.
+#[test]
+fn a_chain_over_a_closure_being_typed_reads_each_tree_once() {
+    let program = |n: usize, last: &str| {
+        let mut chain = String::new();
+        for at in 1..=n {
+            chain += &format!("    LET s{at} = {{a = s{0}, b = s{0}}}\n", at - 1);
+        }
+        let read = format!("s{n}{}.k", ".a".repeat(n));
+        let last = last
+            .replace("READ", &read)
+            .replace("LAST", &format!("s{n}"));
+        format!(
+            "{COUNTER}EXPR FOR ALL #[Elt] #(TAKE p :Counter AND q :Elt) -> Counter = #(p)\n\
+             EXPR #(SUBJECT m :Counter) -> Str = #(\n  \
+               LET f = (FN :{{n :Number}} -> Str = #(\n    \
+                 LET s0 = {{k = m, g = f}}\n{chain}    \
+                 LET last = {last}\n    \
+                 \"in\"\n  \
+               ))\n  \
+               \"done\"\n\
+             )\n"
+        )
+    };
+    for last in ["READ.zero", "(TAKE (READ :| Counter) AND LAST)"] {
+        assert_linear("content trees worked out", |n| {
+            load_counts(&program(n, last)).tree_reads
+        });
+    }
+}
+
+/// A chain of views inside a closure that reads itself works out each tree once, though the walk
+/// types a callable between each step and the next: the closure each is over has not closed.
+#[test]
+fn a_chain_of_views_outlasts_what_is_typed_between_its_steps() {
+    let program = |n: usize| {
+        let mut chain = String::new();
+        for at in 1..=n {
+            chain += &format!("    LET v{at} = (v{} :| Counter)\n", at - 1);
+            chain += &format!("    LET h{at} = (FN :{{n :Number}} -> Number = #(n))\n");
+        }
+        format!(
+            "{COUNTER}EXPR #(SUBJECT m :Counter) -> Str = #(\n  \
+               LET f = (FN :{{n :Number}} -> Str = #(\n    \
+                 MODULE b OVER #[f m] = ((LET k = f) (LET zero = m.zero))\n    \
+                 LET v0 = (b :| Counter)\n{chain}    \
+                 \"in\"\n  \
+               ))\n  \
+               \"done\"\n\
+             )\n"
+        )
+    };
+    assert_linear("content trees worked out", |n| {
+        load_counts(&program(n)).tree_reads
+    });
+}
+
 /// Two bodies of one content share an identity, and so the fit of a view over either: each view's
 /// tree is still over its own body.
 #[test]

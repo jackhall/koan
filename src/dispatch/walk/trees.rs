@@ -58,9 +58,10 @@
 //! its calls' edges.
 //!
 //! Trees on the chain are memoized per shape and site, and each binder's tree once on the chain and
-//! once through each body's tree, except where a cycle cut on an outer binder or a fallback the
-//! walk's progress could still sharpen shaped it. A binder already being read reads as a leaf, so
-//! no tree is built through itself.
+//! once through each body's tree, each for as long as what shaped it stands
+//! ([`Standing`](super::Standing)): a cycle cut on an outer binder while that is read, a fallback on
+//! a closure until that closes. A binder already being read reads as a leaf, so no tree is built
+//! through itself.
 
 use crate::elaborate::judge::{self, NoMarks};
 use crate::memory::{BumpVec, collect, resident};
@@ -68,12 +69,14 @@ use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::Built as Building;
 use crate::scope::{
     Address, ArmNode, BornAt, CalleeBody, IMPLICIT, InstanceRead, LexicalLevel, Part, Summary,
+    UnitId,
 };
 use crate::scope::{
-    Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource, Coordinate,
-    Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding, Passing, Point,
-    Position, Reach, Segment, Selection, ShapeError, ShapeGroupMap, ShapeKind, Site, Slot, Static,
-    StaticCallable, StaticInstance, StaticType, Store, Target, Traced, Tree, Within,
+    Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource,
+    ClosureCapture, Coordinate, Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture,
+    ParameterBinding, Passing, Point, Position, Reach, Segment, Selection, ShapeError,
+    ShapeGroupMap, ShapeKind, Site, Slot, Static, StaticCallable, StaticInstance, StaticType,
+    Store, Target, Traced, Tree, Within,
 };
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{DeclaredType, Interval, KKind, KType, NodeSchema, Parametric, TypeNode};
@@ -83,8 +86,7 @@ use super::super::evaluate::{Form, Wanted, of_node, of_part, slots};
 use super::super::graph::trees::{
     self as graph, Apply, TreeFacts, TreeMemos, named_type, type_tree,
 };
-use super::indices::{CapturesAddress, ChainLevel, ShapeAddress};
-use super::{Landing, MemoKept, Missed, Pass};
+use super::{CapturesAddress, ChainLevel, Landing, MemoKept, Missed, Pass, ShapeAddress};
 use crate::knot::module::view::Ascription;
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
@@ -134,31 +136,6 @@ pub(super) enum Scope<'o, 'graph> {
     },
 }
 
-/// What shaped the binder tree being built besides the program's text: the lowest index on the
-/// pass's `reading` stack a cycle cut reached, and whether an inner binder's tree standing in it
-/// was [provisional](Built::Provisional). A tree is memoized only where neither reaches outside
-/// its own build.
-#[derive(Clone, Copy)]
-pub(super) struct Shaped {
-    cut: usize,
-    provisional: bool,
-}
-
-impl Shaped {
-    /// A build no cut or fallback shaped.
-    pub(super) const NONE: Shaped = Shaped {
-        cut: usize::MAX,
-        provisional: false,
-    };
-}
-
-/// A binder's tree as [`binder_tree`](Pass::binder_tree) builds it: settled, or a fallback the
-/// walk's progress could still sharpen, which each return names.
-enum Built<'o> {
-    Settled(Tree<'o>),
-    Provisional(Tree<'o>),
-}
-
 /// The value slot `shape`'s last statement binds, where it binds one: a binding statement's value
 /// is what it binds. Read among the slots of the unit running that statement.
 pub(super) fn last_binder(shape: &BodyShape<'_>) -> Option<Slot> {
@@ -204,7 +181,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The shape `scope` reads in.
     fn scope_shape(&self, scope: Scope<'o, 'graph>) -> &'graph BodyShape<'graph> {
         match scope {
-            Scope::Chain(level) => self.chain[level].shape,
+            Scope::Chain(level) => self.chain[level].shape(),
             Scope::Body { shape, .. } => shape,
         }
     }
@@ -220,12 +197,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Read<'o, Tree<'o>> {
-        self.tree_in(Scope::Chain(level), part, None)
+        self.tree_in(Scope::Chain(level), part)
     }
 
     /// The summary of the callable body at chain level `level`: the tree of its last statement.
     pub(super) fn summarize(&mut self, level: ChainLevel) -> Read<'o, Option<Tree<'o>>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let Some(last) = shape.body().len().checked_sub(1) else {
             return Ok(None);
         };
@@ -235,96 +212,93 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Some(slot) => self.slot_tree(scope, slot, shape.site_of_node(node))?,
             None => {
                 let written = Written::Node(shape.site_of_node(node));
-                self.tree_form(scope, of_node(shape, node), written, None)?
+                self.tree_form(scope, of_node(shape, node), written)?
             }
         };
         Ok(Some(tree))
     }
 
-    /// The tree of `part` read in `scope`, where `named` is the `LET` binder whose whole right-hand
-    /// side it is.
+    /// The tree of `part` read in `scope`.
     fn tree_in(
         &mut self,
         scope: Scope<'o, 'graph>,
         part: &'graph ExpressionPart<'graph>,
-        named: Option<BinderAt>,
     ) -> Read<'o, Tree<'o>> {
         let shape = self.scope_shape(scope);
-        self.tree_form(
-            scope,
-            of_part(shape, part),
-            Written::Part(shape.site(part)),
-            named,
-        )
+        self.tree_form(scope, of_part(shape, part), Written::Part(shape.site(part)))
     }
 
-    /// The tree of what the evaluator reads as `form`, written as `written` in `scope`.
+    /// The tree of what the evaluator reads as `form`, written as `written` in `scope`: the same
+    /// tree whoever reads it, a fallback in it a leaf on the binder [holding](Self::holder_of) it.
     pub(super) fn tree_form(
         &mut self,
         scope: Scope<'o, 'graph>,
         form: Form<'graph>,
         written: Written,
-        named: Option<BinderAt>,
     ) -> Read<'o, Tree<'o>> {
-        let key = (ShapeAddress::of(self.scope_shape(scope)), written);
+        let named = self.holder_of(scope, written);
         if let Scope::Body { .. } = scope {
-            return Ok(match self.tree_read(scope, form, written, named)? {
-                Built::Settled(tree) => tree,
-                // The binder tree it stands in is then not memoized.
-                Built::Provisional(tree) => {
-                    self.shaped.provisional = true;
-                    tree
-                }
-            });
+            return self.tree_read(scope, form, written, named);
         }
-        // A provisional tree is frozen per site at its first read: state, which a load that clears
-        // the memos reads too.
-        #[cfg(test)]
-        if let Some(((tree, true), kept)) = self.trees.held(&key) {
-            self.replay(kept);
-            return Ok(tree);
-        }
-        let (tree, _) = self.memoized(
-            |pass| &pass.trees,
+        let key = (ShapeAddress::of(self.scope_shape(scope)), written, named);
+        self.memoized(
+            |pass| pass.built.trees(),
             key,
-            |pass| {
-                Ok(Missed::Keep(
-                    match pass.tree_read(scope, form, written, named)? {
-                        Built::Settled(tree) => (tree, false),
-                        Built::Provisional(tree) => (tree, true),
-                    },
-                ))
-            },
-        )?;
-        Ok(tree)
+            |pass| (pass.tree_read(scope, form, written, named)).map(Missed::Keep),
+        )
     }
 
-    /// [`tree_form`](Self::tree_form) unmemoized: provisional where it falls back on what the
-    /// walk's progress could sharpen — a type not closed yet, a closure not typed, a call not
-    /// unfolded. `tree_form` acts on that only through a body's tree.
+    /// The binder holding the value `written` of `scope`'s shape whole: the `LET` slot whose
+    /// right-hand side it is, else the part itself, where the walk holds it in place.
+    fn holder_of(&self, scope: Scope<'o, 'graph>, written: Written) -> Option<BinderAt> {
+        let Written::Part(site) = written else {
+            return None;
+        };
+        let shape = self.scope_shape(scope);
+        if let Some(slot) = shape.binding_whole(site) {
+            return Some(BinderAt::Slot(slot));
+        }
+        let held = match scope {
+            Scope::Chain(level) => self.chain[level].holds_in_place(site),
+            // Off the chain, the record of the unit that typed the part keeps its giver.
+            Scope::Body { .. } => {
+                let unit = UnitId {
+                    segment: shape.segment(),
+                    unit: shape.unit_of_site(site),
+                };
+                (self.record_of(unit))
+                    .and_then(|facts| facts.typed.get(shape.segment()))
+                    .is_some_and(|(_, typed)| typed.givers.get(Address::Held(site)).is_some())
+            }
+        };
+        held.then_some(BinderAt::Held(site))
+    }
+
+    /// [`tree_form`](Self::tree_form) unmemoized, `named` the binder holding it whole.
     fn tree_read(
         &mut self,
         scope: Scope<'o, 'graph>,
         form: Form<'graph>,
         written: Written,
         named: Option<BinderAt>,
-    ) -> Read<'o, Built<'o>> {
-        use Built::{Provisional, Settled};
+    ) -> Read<'o, Tree<'o>> {
+        #[cfg(test)]
+        super::count(|counts| counts.tree_reads += 1);
         let shape = self.scope_shape(scope);
         let site = written.site();
         Ok(match form {
-            Form::Name(name) => Settled(match shape.mention(shape.site(name)) {
+            Form::Name(name) => match shape.mention(shape.site(name)) {
                 Some(mention) => self.resolve(scope, mention.coordinate, site)?,
                 None => self.fallback(scope, named, site)?,
-            }),
+            },
             Form::Member {
                 operand,
                 label: BinderSymbol::Value(label),
                 ..
             } => {
-                let through = self.tree_in(scope, operand, None)?;
+                let through = self.tree_in(scope, operand)?;
                 let read = self.applying().read_member(through, label, site)?;
-                Settled(self.or_fallback(read, scope, named, site)?)
+                self.or_fallback(read, scope, named, site)?
             }
             Form::Ascribe(node, mode) => {
                 let [operand, _, ascribed] = node.parts else {
@@ -339,8 +313,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 };
                 match application {
                     Some(application) => {
-                        let source = self.tree_in(scope, &operand.value, None)?;
-                        Settled(match mode {
+                        let source = self.tree_in(scope, &operand.value)?;
+                        match mode {
                             Ascription::Opaque => {
                                 self.applying().view_tree(application, source, site)?
                             }
@@ -348,53 +322,53 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                             Ascription::Transparent => {
                                 self.applying().retyped_tree(source, application, site)?
                             }
-                        })
+                        }
                     }
-                    None => Provisional(self.fallback(scope, named, site)?),
+                    None => self.fallback(scope, named, site)?,
                 }
             }
             Form::Leaf(ExpressionPart::Literal(literal)) => {
-                Settled(Tree::Digest(literal_digest(literal), None))
+                Tree::Digest(literal_digest(literal), None)
             }
             Form::Leaf(ExpressionPart::SigiledTypeExpr(_) | ExpressionPart::RecordType(_)) => {
                 match self.resolved_type(self.type_cell(shape, site)) {
-                    Static::Closed(handle) => Settled(named_type(self.types, handle)),
-                    Static::Rigid { value, .. } => Settled(type_tree(self.types, value)),
-                    Static::Unknown => Provisional(self.fallback(scope, named, site)?),
+                    Static::Closed(handle) => named_type(self.types, handle),
+                    Static::Rigid { value, .. } => type_tree(self.types, value),
+                    Static::Unknown => self.fallback(scope, named, site)?,
                 }
             }
             Form::Lambda(node) => {
                 match shape.site_of_body(node).and_then(|body| shape.nested(body)) {
                     Some(body) => match self.knot(scope, &[(body, false)], 0, site)? {
-                        Some(knot) => Settled(knot),
-                        None => Provisional(self.fallback(scope, named, site)?),
+                        Some(knot) => knot,
+                        None => self.fallback(scope, named, site)?,
                     },
-                    None => Settled(self.fallback(scope, named, site)?),
+                    None => self.fallback(scope, named, site)?,
                 }
             }
             Form::Call(node, _) => match scope {
                 Scope::Chain(level) => match self.keyworded(level, node, named)? {
-                    Some(unfolded) => Settled(unfolded),
-                    None => Provisional(self.fallback(scope, named, site)?),
+                    Some(unfolded) => unfolded,
+                    None => self.fallback(scope, named, site)?,
                 },
-                Scope::Body { .. } => Settled(self.fallback(scope, named, site)?),
+                Scope::Body { .. } => self.fallback(scope, named, site)?,
             },
             Form::Apply(node) => match scope {
                 Scope::Chain(level) => match self.construction_building(level, node, site)? {
-                    Some(built) => Settled(built),
+                    Some(built) => built,
                     None => match self.by_name(level, node)? {
-                        Some(unfolded) => Settled(unfolded),
-                        None => Provisional(self.fallback(scope, named, site)?),
+                        Some(unfolded) => unfolded,
+                        None => self.fallback(scope, named, site)?,
                     },
                 },
-                Scope::Body { .. } => Settled(self.fallback(scope, named, site)?),
+                Scope::Body { .. } => self.fallback(scope, named, site)?,
             },
             // Read through a `MODULE` body's tree, a record literal is a leaf, as a call is.
             Form::Leaf(ExpressionPart::RecordLiteral(fields)) => match scope {
-                Scope::Chain(level) => Settled(self.record_building(level, fields, site)?),
-                Scope::Body { .. } => Settled(self.fallback(scope, named, site)?),
+                Scope::Chain(level) => self.record_building(level, fields, site)?,
+                Scope::Body { .. } => self.fallback(scope, named, site)?,
             },
-            _ => Settled(self.fallback(scope, named, site)?),
+            _ => self.fallback(scope, named, site)?,
         })
     }
 
@@ -431,92 +405,71 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The tree of what the binder at `slot` of `scope`'s shape holds, read at the part at `site`.
-    /// It is built once on the chain, and once through each body's tree, except where a cycle cut
-    /// on an outer binder or a fallback the walk's progress could sharpen shaped it ([`Shaped`]).
+    /// It is built once on the chain, and once through each body's tree, for as long as what shaped
+    /// it stands.
     pub(super) fn slot_tree(
         &mut self,
         scope: Scope<'o, 'graph>,
         slot: Slot,
         site: Site,
     ) -> Read<'o, Tree<'o>> {
-        let key = (ShapeAddress::of(self.scope_shape(scope)), slot);
+        let address = ShapeAddress::of(self.scope_shape(scope));
         // A body read through its tree is read under the tree's captures, by their address.
         let under = match scope {
             Scope::Chain(_) => None,
             Scope::Body { captures, .. } => Some(CapturesAddress::of(captures)),
         };
         self.memoized(
-            |pass| &pass.binders,
-            (key.0, slot, under),
-            |pass| pass.read_slot_tree(scope, key, site),
+            |pass| pass.built.binders(),
+            (address, slot, under),
+            |pass| pass.read_slot_tree(scope, slot, site),
         )
     }
 
-    /// [`slot_tree`](Self::slot_tree) of the binder `key`, worked out: a leaf where it is already
+    /// [`slot_tree`](Self::slot_tree), worked out: a leaf where it is already
     /// being read.
     fn read_slot_tree(
         &mut self,
         scope: Scope<'o, 'graph>,
-        key: (ShapeAddress, Slot),
+        slot: Slot,
         site: Site,
     ) -> Read<'o, Missed<Tree<'o>>> {
-        let (_, slot) = key;
-        if let Some(at) = self.reading.iter().position(|reading| *reading == key) {
-            self.shaped.cut = self.shaped.cut.min(at);
+        let address = ShapeAddress::of(self.scope_shape(scope));
+        if let Err(cut) = self.built.begin(address, slot) {
+            self.restand(cut);
             return (self.leaf_on(scope, BinderAt::Slot(slot))).map(Missed::Pass);
         }
-        let depth = self.reading.len();
-        self.reading.push(key);
-        let outer = std::mem::replace(&mut self.shaped, Shaped::NONE);
-        let (tree, provisional) = match self.binder_tree(scope, slot, site) {
-            Ok(Built::Settled(tree)) => (Ok(tree), self.shaped.provisional),
-            Ok(Built::Provisional(tree)) => (Ok(tree), true),
-            Err(error) => (Err(error), self.shaped.provisional),
-        };
-        let cut = self.shaped.cut;
-        self.shaped = Shaped {
-            cut: outer.cut.min(cut),
-            provisional: outer.provisional || provisional,
-        };
-        self.reading.pop();
-        // A cut on this binder itself reads alike wherever the binder is read from.
-        Ok(match !provisional && cut >= depth {
-            true => Missed::Keep(tree?),
-            false => Missed::Pass(tree?),
-        })
+        let tree = self.binder_tree(scope, slot, site);
+        let ended = self.built.end();
+        self.units.restand(|standing| standing.outside(ended));
+        tree.map(Missed::Keep)
     }
 
     /// The lexical variable the run-bound type name `name` at `slot` of `shape` is, as a written
     /// read of it reads it ([`elaborate`](crate::elaborate)'s classing): its callable's own `FOR
     /// ALL` variable where the load typed the callable, else the variable at its level bounded by
-    /// `Any`, which is settled only outside a callable the load has yet to type. `None` where the
-    /// name has no level.
+    /// `Any`. `None` where the name has no level.
     fn name_variable(
         &self,
         shape: &'graph BodyShape<'graph>,
         slot: Slot,
         name: crate::symbols::TypeSymbol,
-    ) -> Option<(Parametric, bool)> {
+    ) -> Option<Parametric> {
         let level = (self.shapes).level(shape.segment(), crate::scope::Address::Slot(slot))?;
-        let mut settled = true;
         if shape.kind() == ShapeKind::Callable {
             let map = match self.callable_of(shape) {
                 Static::Closed(callable) => Some(callable.quantifier_map),
                 Static::Rigid { value, .. } => Some(value.quantifier_map),
                 Static::Unknown => None,
             };
-            settled = map.is_some();
             if let Some(index) = map.and_then(|map| map.get(name))
                 && let Some(own) =
                     (self.born(shape.segment())).and_then(|born| born.levels.get(index).copied())
             {
-                return Some((own, true));
+                return Some(own);
             }
         }
-        Some((
-            self.types.lexical(level.node_level(), name, KType::ANY),
-            settled,
-        ))
+        Some(self.types.lexical(level.node_level(), name, KType::ANY))
     }
 
     /// The tree the binder at `slot` of `scope`'s shape is built as, read at the part at `site`.
@@ -525,40 +478,38 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         scope: Scope<'o, 'graph>,
         slot: Slot,
         site: Site,
-    ) -> Read<'o, Built<'o>> {
-        use Built::{Provisional, Settled};
+    ) -> Read<'o, Tree<'o>> {
         let shape = self.scope_shape(scope);
         if let BinderSymbol::Type(name) = shape.slot_name(slot) {
             return match self.declared_cell(shape, slot) {
                 Static::Closed(handle) if shape.declarations(slot).is_some() => {
-                    Ok(Settled(named_type(self.types, handle)))
+                    Ok(named_type(self.types, handle))
                 }
-                Static::Closed(_) => self.leaf_on(scope, BinderAt::Slot(slot)).map(Settled),
+                Static::Closed(_) => self.leaf_on(scope, BinderAt::Slot(slot)),
                 // A type name written over names is the type value it names, which a binding
                 // closes as a fresh load reads it.
-                Static::Rigid { value, .. } => Ok(Settled(type_tree(self.types, value))),
+                Static::Rigid { value, .. } => Ok(type_tree(self.types, value)),
                 // A surfaced name its module's signature declares exactly is that type.
                 Static::Unknown
                     if let Some(exactly) = (self.level_of(shape.segment()))
                         .and_then(|level| self.surfaced_type(level, slot)) =>
                 {
-                    Ok(Settled(named_type(self.types, exactly)))
+                    Ok(named_type(self.types, exactly))
                 }
                 Static::Unknown => match self.name_variable(shape, slot, name) {
-                    Some((variable, true)) => Ok(Settled(type_tree(self.types, variable))),
-                    Some((variable, false)) => Ok(Provisional(type_tree(self.types, variable))),
-                    None => self.leaf_on(scope, BinderAt::Slot(slot)).map(Provisional),
+                    Some(variable) => Ok(type_tree(self.types, variable)),
+                    None => self.leaf_on(scope, BinderAt::Slot(slot)),
                 },
             };
         }
         if let Some(body) = shape.births(slot) {
             if body.kind() == ShapeKind::Module {
-                // A body not yet typed has not laid its type captures down.
-                if !self.done(body) {
-                    return self.leaf_on(scope, BinderAt::Slot(slot)).map(Provisional);
-                }
+                debug_assert!(
+                    self.done(body),
+                    "a module body is walked, its type captures laid down, before it is read"
+                );
                 let captures = self.captures_of(scope, body, site)?;
-                return Ok(Settled(Tree::body(body, captures)));
+                return Ok(Tree::body(body, captures));
             }
             let component = shape.component_of(slot);
             let mut bodies = BumpVec::with_capacity_in(component.members.len(), self.scratch);
@@ -567,40 +518,37 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     Some(body) if body.kind() == ShapeKind::Callable => {
                         bodies.push((body, keeps_scheme(shape, *member)));
                     }
-                    _ => return self.leaf_on(scope, BinderAt::Slot(slot)).map(Settled),
+                    _ => return self.leaf_on(scope, BinderAt::Slot(slot)),
                 }
             }
             let index = (component.members.iter())
                 .position(|member| *member == slot)
                 .expect("a binder is a member of its component");
             return match self.knot(scope, &bodies, index as u32, site)? {
-                Some(knot) => Ok(Settled(knot)),
-                None => self.leaf_on(scope, BinderAt::Slot(slot)).map(Provisional),
+                Some(knot) => Ok(knot),
+                None => self.leaf_on(scope, BinderAt::Slot(slot)),
             };
         }
         if shape.position_of(slot) == Position::PARAMETER {
             if let Some(it) = self.arm_it(scope, slot, site)? {
-                return Ok(Settled(it));
+                return Ok(it);
             }
             if let Some(read) = self.surfaced_tree(scope, slot, site)? {
-                return Ok(Settled(read));
+                return Ok(read);
             }
-            return self.leaf_on(scope, BinderAt::Slot(slot)).map(Settled);
+            return self.leaf_on(scope, BinderAt::Slot(slot));
         }
         let tree = match shape.rhs(slot) {
-            Some(rhs) => self.tree_in(scope, rhs, Some(BinderAt::Slot(slot)))?,
-            None => return self.leaf_on(scope, BinderAt::Slot(slot)).map(Settled),
+            Some(rhs) => self.tree_in(scope, rhs)?,
+            None => return self.leaf_on(scope, BinderAt::Slot(slot)),
         };
         // An annotated `LET` binds its value retyped to the annotation.
         match shape.annotation(slot) {
             Some(annotation) => match self.declared_in(shape, annotation) {
-                Some(declared) => self
-                    .applying()
-                    .retyped_tree(tree, declared, site)
-                    .map(Settled),
-                None => self.leaf_on(scope, BinderAt::Slot(slot)).map(Provisional),
+                Some(declared) => self.applying().retyped_tree(tree, declared, site),
+                None => self.leaf_on(scope, BinderAt::Slot(slot)),
             },
-            None => Ok(Settled(tree)),
+            None => Ok(tree),
         }
     }
 
@@ -624,10 +572,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let super::Entering::Surfaced(_, _, operand) = self.entering_of(outer, shape) else {
             return Ok(None);
         };
-        let crate::scope::Located::Part(part) = self.chain[outer].shape.located(operand) else {
+        let crate::scope::Located::Part(part) = self.chain[outer].shape().located(operand) else {
             return Ok(None);
         };
-        let through = self.part_tree(outer, part)?;
+        let through = self.tree(outer, part)?;
         self.applying().read_member(through, label, site)
     }
 
@@ -655,7 +603,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             .shapes
             .parent(shape.segment())
             .map(|(parent, _)| parent);
-        if parent != Some(self.chain[outer].shape.segment())
+        if parent != Some(self.chain[outer].shape().segment())
             || !matches!(self.entering_of(outer, shape), super::Entering::Arm(..))
         {
             return Ok(None);
@@ -669,7 +617,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let Some(index) = (guards.iter()).position(|guard| guard.arm == shape.segment()) else {
             return Ok(None);
         };
-        let scrutinee = self.part_tree(outer, &node.parts[1].value)?;
+        let scrutinee = self.tree(outer, &node.parts[1].value)?;
         let arm = ArmNode {
             arms: collect(self.lay, guards.iter().copied()),
             index: index as u16,
@@ -690,7 +638,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Read<'o, Tree<'o>> {
         let mut parts = BumpVec::with_capacity_in(fields.len(), self.scratch);
         for (name, value) in fields.iter() {
-            let tree = self.part_tree(level, value)?;
+            let tree = self.tree(level, value)?;
             let own = self.point_of(level, value);
             parts.push((*name, Part { tree, own }));
         }
@@ -722,7 +670,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if !builds {
             return Ok(None);
         }
-        let tree = self.part_tree(level, &argument.value)?;
+        let tree = self.tree(level, &argument.value)?;
         let own = self.point_of(level, &argument.value);
         let payload = Part { tree, own };
         let built = Building::Tagged { head, payload };
@@ -743,14 +691,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The tree of the part held in place at `site` of the shape at `level`: its own, built as a
     /// `LET` binder's right-hand side is, with a leaf on its held binder where it falls back.
     pub(super) fn held_tree(&mut self, level: ChainLevel, site: Site) -> Read<'o, Tree<'o>> {
-        let shape = self.chain[level].shape;
-        let named = Some(BinderAt::Held(site));
-        self.tree_form(
-            Scope::Chain(level),
-            of_part(shape, shape.part_at(site)),
-            Written::Part(site),
-            named,
-        )
+        let shape = self.chain[level].shape();
+        self.tree(level, shape.part_at(site))
     }
 
     /// The tree an expression the load cannot see reads as: a leaf on the `LET` binder `named`
@@ -791,12 +733,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             _ if shape.kind() != ShapeKind::Module => &[][..],
             // A tree's captures sit by slot, the builder captures first.
             Scope::Body { captures, .. } => {
-                let builder = shape.captures().len();
                 debug_assert!(captures.is_sorted_by_key(|(at, _)| *at));
-                &captures[..captures.partition_point(|(at, _)| (*at as usize) < builder)]
+                let builder = |at: u32| {
+                    let place = (self.shapes).capture_place(shape.segment(), CaptureSlot(at));
+                    matches!(place, ClosureCapture::Builder(_))
+                };
+                &captures[..captures.partition_point(|(at, _)| builder(*at))]
             }
             Scope::Chain(level) => self.memoized(
-                |pass| &pass.chain[level].captures,
+                |pass| pass.chain[level].captures(),
                 (),
                 |pass| {
                     // A body with no statement reads nothing, so captures nothing.
@@ -886,6 +831,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         for (body, keeps_scheme) in bodies.iter().copied() {
             // A closure's type captures are laid down once its body is typed.
             if !self.typed_on_demand(body)? {
+                self.falls_back_on(body.segment());
                 return Ok(None);
             }
             let Some(born) = self.born_at(body, keeps_scheme) else {
@@ -949,7 +895,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     Some(BornAt::Unquantified)
                 }
                 Static::Closed(_) | Static::Rigid { .. } if keeps_scheme => Some(BornAt::Scheme),
-                // A scheme born with no instance is not typed yet, or never typed.
+                // A scheme born with no instance: the body closed, so nothing typed later gives one.
                 _ => None,
             },
         }
@@ -966,7 +912,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         node: &'graph KExpression<'graph>,
         named: Option<BinderAt>,
     ) -> Read<'o, Option<Tree<'o>>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let Some(index) = shape.candidate_lists().position(shape.site_of_node(node)) else {
             return Ok(None);
         };
@@ -1017,7 +963,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         selection: &'o Selection<'o>,
         named: Option<BinderAt>,
     ) -> Read<'o, Option<Tree<'o>>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let site = shape.site_of_node(node);
         let Some(list) = shape.candidates(site) else {
             return Ok(None);
@@ -1138,7 +1084,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Landing::Slot { level, slot } => (level, slot),
             Landing::Open => return Selected::Unresolved,
         };
-        let declaring = self.chain[home].shape;
+        let declaring = self.chain[home].shape();
         let (Some(callee), Some(_)) = (declaring.births(slot), declaring.registration(slot)) else {
             return Selected::Unresolved;
         };
@@ -1258,14 +1204,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         match solved {
             Solved::Closed(point) => self.fixed_argument(level, part, Some(point), site),
             Solved::Carried | Solved::Rigid(_) => {
-                let at = self.chain[level].shape.site(part);
+                let at = self.chain[level].shape().site(part);
                 let typed = self.part_type(level, at)?;
                 if judge::static_of(self.types, typed.upper)
                     .is_some_and(|closed| closed.kind_of(self.types) != KKind::Signature)
                 {
                     return None;
                 }
-                let tree = self.part_tree(level, part).ok()?;
+                let tree = self.tree(level, part).ok()?;
                 // A rigid point the interval is not spelled as gives no tree (widens).
                 if let Solved::Rigid(point) = solved
                     && judge::spelled_point(typed) != Some(point)
@@ -1349,7 +1295,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             ExpressionPart::RecordLiteral(fields) => *fields,
             _ => &[],
         };
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let Some(site) = self.shapes.head_site(shape, &head.value) else {
             return;
         };
@@ -1472,7 +1418,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         else {
             return None;
         };
-        let owner = self.shape_at(self.shapes.owner(self.chain[level].shape.segment()));
+        let owner = self.shape_at(self.shapes.owner(self.chain[level].shape().segment()));
         if owner.kind() != ShapeKind::Callable {
             return None;
         }
@@ -1499,7 +1445,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         declared: Option<KType>,
         site: Site,
     ) -> Option<Passing<'o>> {
-        let (types, shape) = (self.types, self.chain[level].shape);
+        let (types, shape) = (self.types, self.chain[level].shape());
         let declared = declared?;
         if let Some(slot) = self.shapes.passed_parameter(shape, part) {
             let owner = self.shape_at(self.shapes.owner(shape.segment()));
@@ -1535,7 +1481,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         declared: KType,
         site: Site,
     ) -> Option<Tree<'o>> {
-        let tree = self.part_tree(level, part).ok()?;
+        let tree = self.tree(level, part).ok()?;
         let tree = match self.own_declared(tree) {
             Some(own) if own == declared => tree,
             _ => (self.applying())
@@ -1543,22 +1489,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 .ok()?,
         };
         followed(self.types, self.shapes, tree).then_some(tree)
-    }
-
-    /// The tree of `part`, read in the shape at `level`, as a binder holding it reads it: a part
-    /// held in place's is its holder's, which the walk recorded for it, so the inline spelling
-    /// reads as its `LET` spelling does.
-    fn part_tree(
-        &mut self,
-        level: ChainLevel,
-        part: &'graph ExpressionPart<'graph>,
-    ) -> Read<'o, Tree<'o>> {
-        let at = self.chain[level].shape.site(part);
-        let held = self.chain[level].tables.giver(Address::Held(at), self);
-        match held.and_then(|giver| giver.tree()) {
-            Some(tree) => Ok(tree),
-            None => self.tree(level, part),
-        }
     }
 
     /// Whether `tree`, read in the shape at `level`, is a bare leaf on a parameter of the callable
@@ -1581,7 +1511,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         else {
             return false;
         };
-        let owner = self.shape_at(self.shapes.owner(self.chain[level].shape.segment()));
+        let owner = self.shape_at(self.shapes.owner(self.chain[level].shape().segment()));
         if body != owner.segment() || owner.position_of(slot) != Position::PARAMETER {
             return false;
         }
@@ -1634,7 +1564,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<StaticType<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         match part {
             ExpressionPart::Type(_) => self.head_typed(level, part),
             ExpressionPart::SigiledTypeExpr(_) | ExpressionPart::RecordType(_) => {
@@ -1696,22 +1626,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // scope; the chain above it is set aside while the body is walked.
         let Some(parent) = (self.chain.levels().rev())
             .find(|(_, level)| {
-                let site = level.shape.nesting(body.segment());
-                (site.and_then(|site| level.shape.nested(site)))
+                let site = level.shape().nesting(body.segment());
+                (site.and_then(|site| level.shape().nested(site)))
                     .is_some_and(|nested| std::ptr::eq(nested, body))
             })
             .map(|(level, _)| level)
         else {
             return Ok(false);
         };
-        let shape = self.chain[parent].shape;
-        let fellow = (self.components.iter()).any(|(level, members)| {
-            *level == parent
-                && (members.iter()).any(|member| {
-                    shape
-                        .births(*member)
-                        .is_some_and(|born| std::ptr::eq(born, body))
-                })
+        let shape = self.chain[parent].shape();
+        let fellow = self.demand.typing(parent, |member| {
+            (shape.births(member)).is_some_and(|born| std::ptr::eq(born, body))
         });
         if fellow {
             return Ok(false);
@@ -1785,6 +1710,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
     fn summary(&mut self, callee: Segment) -> Read<'o, Option<Tree<'o>>> {
         let callee = self.shape_at(callee);
         if !self.kept_call(callee)? {
+            // A body still being typed, or a recursive one, never unfolds.
+            if !self.has_closed(callee) && !self.demand.typing_body(callee.segment()) {
+                self.falls_back_on(callee.segment());
+            }
             return Ok(None);
         }
         Ok(self.summary_of(callee).and_then(Summary::last))
@@ -1818,19 +1747,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
     type Filed = MemoKept<'p, 'o>;
 
     fn memos(&self) -> &TreeMemos<'p, 'o, MemoKept<'p, 'o>> {
-        &self.tree_memos
+        self.built.applied()
     }
 
     fn open_entry(&mut self) {
-        self.open_miss();
+        self.units.open_miss();
     }
 
     fn close_entry(&mut self) -> MemoKept<'p, 'o> {
-        self.close_miss()
+        self.units.close_miss(self.lay, &*self)
     }
 
-    fn refiled(&mut self, filed: MemoKept<'p, 'o>) {
-        self.replay(filed);
+    fn stands(&mut self, filed: MemoKept<'p, 'o>) -> bool {
+        Pass::stands(self, filed)
     }
 }
 

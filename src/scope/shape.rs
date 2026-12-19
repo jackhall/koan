@@ -1518,10 +1518,12 @@ pub enum ShapeError<'graph> {
     },
     /// A name a keyworded form binds or a `USING … SCOPE` surfaces, bound to a quantified function
     /// and read at `at` anywhere but the head of a call. The load's walk raises it, from the
-    /// binder's type.
+    /// binder's type. A `$` read is an error of the shape writing the quote it left, `left`, whose
+    /// code it is written in.
     QuantifiedRead {
         name: BinderSymbol,
         site: Site,
+        left: Option<Segment>,
         at: SourceRef,
     },
     /// A quantified function spliced, or offered by an `EVAL`, at `at`: either passes its value

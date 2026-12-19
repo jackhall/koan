@@ -27,7 +27,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         node: &'graph KExpression<'graph>,
     ) -> Result<Interval, ShapeError<'o>> {
         let evaluated = self.eval(level, node)?;
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let Some((site, block)) =
             (shape.site_of_body(node)).and_then(|site| Some((site, shape.nested(site)?)))
         else {
@@ -35,7 +35,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let fault = Interval::point(Parametric::from(fault_type(self.builtins)));
         self.record_part(level, site, fault);
-        let tag = self.innermost();
+        let tag = self.units.innermost();
         let handled =
             (self.block(level, block, Entering::Arm(fault, tag))?).unwrap_or_else(unknown);
         Ok(spanned(

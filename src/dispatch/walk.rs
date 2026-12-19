@@ -204,8 +204,13 @@
 //! [`reads`], and a level's facts rest in its [`Tables`], whose read doors gather the unit that
 //! fixed each; the files here but the façade hold the walk's **rules**, which lay every value they
 //! compute in the walk's scratch and never ask which store they run over — a load's or a
-//! composition's. `tests::boundary` holds them to that. A chain level, a shape's address and a
-//! unit the walk ran or only read are each a type of its own ([`indices`]).
+//! composition's. `tests::boundary` holds them to that.
+//!
+//! The walk's other tables are fields of owner types, each private to a file of its own, which keeps
+//! those that must agree: the chain ([`level`]), the units and what they gather ([`units`]), the
+//! holders of module trees ([`holders`]), the built trees ([`built`]), the views read ([`seen`]),
+//! the demand bookkeeping ([`demand`]) and the path tables. This file alone names an owner's type;
+//! the others reach it through [`Pass`].
 //!
 //! Under test, `unnarrowed` loads a program with every keyworded use left whole and none refused,
 //! each contribution still recorded: the narrowing law compares a run so loaded with the narrowed
@@ -230,15 +235,15 @@ use crate::memory::{
 use crate::parse::BuiltinShapeId;
 use crate::parse::{ExpressionPart, KExpression, KLiteral, KeyElement, ListItem, template_fields};
 use crate::scope::{
-    Address, Bare, Binder, BinderAt, BodyClass, BodyShape, BodySignature, Born, BuiltinIndex,
-    Candidate, CandidateList, CandidateRoute, CaptureChain, CaptureSlot, CaptureSource, Carrier,
-    Closing, ComponentIndex, Contribution, Coordinate, Cut, Elimination, Frontier, Giver, Guard,
-    Identity, InstanceRead, Kept, Keyed, Lands, Leaf, Listed, MemberWanted, Mention, NamedVariable,
-    Narrowing, NeverSatisfied, Noted, Offer, OpaqueUse, Passing, PathEntry, PathName, Pick, Point,
-    Points, Position, Resolution, Restamp, Retypes, Root, Route, Segment, ShapeError, ShapeKind,
-    Shaped, Shapes, Site, Slot, Static, StaticInstance, StaticType, Store, Summary, SurfacedHead,
-    Target, Traced, Tree, Typed, UnitFacts, UnitId, UnitIndex, UnitRecord, UnitWork, Unknown,
-    Variable as Located, Within, follow, source_of, traced_quote,
+    Address, Bare, Binder, BinderAt, BodyClass, BodyShape, BodySignature, BuiltinIndex, Candidate,
+    CandidateList, CandidateRoute, CaptureChain, CaptureSlot, CaptureSource, Carrier, Closing,
+    ComponentIndex, Contribution, Coordinate, Cut, Elimination, Frontier, Giver, Guard, Identity,
+    InstanceRead, Kept, Keyed, Lands, Leaf, Listed, MemberWanted, Mention, NamedVariable,
+    Narrowing, NeverSatisfied, Offer, OpaqueUse, Passing, Pick, Point, Points, Position, Restamp,
+    Retypes, Root, Route, Segment, ShapeError, ShapeKind, Shaped, Shapes, Site, Slot, Static,
+    StaticInstance, StaticType, Store, Summary, SurfacedHead, Target, Traced, Tree, Typed,
+    UnitFacts, UnitId, UnitIndex, UnitRecord, UnitWork, Unknown, Variable as Located, Within,
+    follow, source_of, traced_quote,
 };
 use crate::scope::{
     Answer, AskRole, Asked, AskedBy, AskedCounter, Contributing, Holder, LexicalLevel,
@@ -258,35 +263,40 @@ use crate::type_lattice::{
 use crate::values::{
     Chain, Restamping, Value, list_type, pinned_at_fit, record_type, retype_target, under, unknown,
 };
-use refusals::Refusals;
-
 mod arms;
 pub(super) mod binders;
+mod built;
 mod catching;
-mod indices;
+mod demand;
+mod holders;
 mod level;
 mod lookups;
 mod paths;
 mod reads;
-#[cfg(test)]
-pub(crate) use reads::LEAVES_FILLED;
 mod refusals;
-use reads::{MemoGathering, MemoKept, Missed, Part, WalkMemo};
+mod seen;
 mod trees;
 mod types;
+mod units;
 mod views;
 
 use binders::BoundBy;
-use indices::{
-    CapturesAddress, ChainLevel, LevelStack, RanUnit, ReadUnit, ReadUnits, ShapeAddress, Units,
-};
-use level::{Tables, Wrote};
+use built::{BuiltTrees, CapturesAddress, ShapeAddress, Standing};
+use demand::Demand;
+use holders::Holders;
+use level::{ChainLevel, Gathers, Level, LevelStack, Tables, Wrote};
+use paths::{PathTable, PathTables};
+#[cfg(test)]
+pub(crate) use reads::LEAVES_FILLED;
+use reads::{Missed, Part, WalkMemo};
+use refusals::Refusals;
+use seen::ViewReads;
 use trees::Written;
+use units::{MemoKept, OnChain, RanUnit, Units};
 
 use super::builtins::Native;
 use super::evaluate::{Form, Wanted, handled, of_node, of_part, slots};
-use super::graph::trees::TreeMemos;
-use super::memo::{Memo, MemoName};
+use super::memo::MemoName;
 use super::one_name;
 use super::rules::{self, Given, Lackable, Lacks, member_read};
 use super::select;
@@ -311,54 +321,21 @@ pub(super) fn walk<'graph: 'o, 'tier: 'o, 'o, S: Store<'o>>(
         store,
         lay: store.lay(),
         chain: LevelStack::new(BumpVec::new_in(scratch)),
-        units: Units::new(BumpVec::new_in(scratch)),
-        started: bump_table(scratch),
-        read: std::cell::RefCell::new(Read {
-            units: ReadUnits::new(BumpVec::new_in(scratch)),
-            tags: bump_table(scratch),
-        }),
-        open: BumpVec::new_in(scratch),
-        scopes: std::cell::Cell::new(BumpVec::new_in(scratch)),
-        misses: std::cell::Cell::new(BumpVec::new_in(scratch)),
-        walked: bump_set(scratch),
-        demand: Demand {
-            marks: bump_table(scratch),
-            stack: BumpVec::new_in(scratch),
-            next: 0,
-            pending: BumpVec::new_in(scratch),
-        },
+        units: Units::new(scratch),
+        holders: Holders::new(scratch),
+        built: BuiltTrees::new(scratch),
+        seen: ViewReads::new(scratch),
+        demand: Demand::new(scratch),
+        paths: PathTables::new(scratch),
         composed: bump_set(scratch),
         unnarrowed: unnarrowed_now(),
-        trees: Memo::named(scratch, MemoName::Trees),
-        reading: BumpVec::new_in(scratch),
-        holding: bump_table(scratch),
-        holders: bump_table(scratch),
-        held: BumpVec::new_in(scratch),
-        fixings: 0,
-        reached: Memo::named(scratch, MemoName::Reached),
-        binders: Memo::named(scratch, MemoName::Binders),
-        shaped: trees::Shaped::NONE,
-        tree_memos: TreeMemos::named(scratch),
-        retyped_members: Memo::named(scratch, MemoName::RetypedMembers),
-        steps: Memo::named(scratch, MemoName::Steps),
-        sides: Memo::named(scratch, MemoName::Sides),
-        paths: BumpVec::new_in(scratch),
         module_mints: bump_table(scratch),
-        unlisted: None,
-        escaped: None,
-        open_path: None,
-        components: BumpVec::new_in(scratch),
-        leaf_binders: Memo::named(scratch, MemoName::LeafBinders),
-        term_leaves: Memo::named(scratch, MemoName::TermLeaves),
+        term_leaves: WalkMemo::named(scratch, MemoName::TermLeaves),
         carried: std::cell::RefCell::new(bump_table(scratch)),
     };
     pass.body(None, shapes.root())?;
     debug_assert!(
-        pass.escaped.is_none(),
-        "a `$` read's refusal reaches the program"
-    );
-    debug_assert!(
-        pass.demand.pending.is_empty(),
+        pass.demand.settled(),
         "a walk from the root finishes every callable a component reaches"
     );
     Ok(())
@@ -384,10 +361,6 @@ fn porous_site(types: &Chain<'_, '_, '_, '_>, typed: Interval) -> bool {
 fn porous_slot(types: &Chain<'_, '_, '_, '_>, slot: Parametric) -> bool {
     types.porous(slot) || types.exposing(slot)
 }
-
-/// What a view's sides memo holds: the type read on its underlying's side and the one on its own,
-/// which each lay judges again so its unit marks as the first did.
-type SidesRead = (DeclaredType<Parametric>, DeclaredType<Parametric>);
 
 /// Where a coordinate lands, its captures followed to their sources.
 #[derive(Clone, Copy)]
@@ -422,16 +395,6 @@ struct Followed {
     /// The capture of a quote's code the walk took into it, or ended at: a hole, a `\` mark or a
     /// `$` name, each a name the code is run with.
     entered: Option<Unknown>,
-}
-
-/// The units whose records a walk read without running them — one a class's content is read off,
-/// or one off the chain — each beside its record's frontier, which a read of one of
-/// its facts gathers, and each one's tag. Kept apart from the walk's units, so a read door that
-/// takes `&self` can tag one at its first read.
-struct Read<'p, 'o> {
-    units: ReadUnits<'p, 'o>,
-    /// Each unit read, by its id.
-    tags: BumpBackedMap<'p, UnitId, ReadUnit>,
 }
 
 /// How the walk enters an inline body's parameters: as a `USING … SCOPE` body, each surfaced name
@@ -478,152 +441,10 @@ enum Restamped {
     Unasked,
 }
 
-/// One running unit's gathering: each unknown it read itself beside why, and each ended frontier
-/// it read, cut to the chain as it read it. Unsorted until its frontier lays it.
-struct Gathering<'p, 'o> {
-    noted: BumpVec<'p, Noted>,
-    reads: BumpVec<'p, Cut<'o>>,
-    /// Each question a door posed in the gathering's own unit, in order: never another's.
-    posed: BumpVec<'p, Posed<'p>>,
-}
-
-impl<'p> Gathering<'p, '_> {
-    fn new(scratch: BumpAllocator<'p>) -> Self {
-        Gathering {
-            noted: BumpVec::new_in(scratch),
-            reads: BumpVec::new_in(scratch),
-            posed: BumpVec::new_in(scratch),
-        }
-    }
-}
-
-/// Where a unit the walk ran stands.
-#[derive(Clone, Copy)]
-enum Phase<'o> {
-    /// It runs: its gathering is the walk's.
-    Running,
-    /// It ended: its record's frontier.
-    Ended(Frontier<'o>),
-    /// A refusal unwound it before it ended: it wrote no record.
-    Unwound,
-}
-
-/// One unit the walk ran, or one owning body's closing.
-struct UnitState<'p, 'o> {
-    id: UnitId,
-    phase: Phase<'o>,
-    /// What its record keeps beside its body's own facts: the signature of each module body it
-    /// ran; each callable or quote's code it births; each path it resolved first on its chain;
-    /// what the folds read.
-    typed: BumpVec<'p, (Segment, Typed<'o>)>,
-    born: BumpVec<'p, (Segment, Born<'o>)>,
-    paths: BumpVec<'p, ((Segment, PathName), (PathEntry<'o>, Resolution<'o>))>,
-    named_variables: BumpVec<'p, NamedVariable>,
-    /// An entry unit's seed of each binder, by slot.
-    seeds: BumpVec<'p, (Slot, Frontier<'o>)>,
-    /// The rules it decided at sites of its bodies whose asks a binding answers again.
-    questions: BumpVec<'p, SiteQuestion<'o>>,
-    /// A seed's entry unit, whose record keeps what the seed fixes.
-    owner: Option<RanUnit>,
-    /// Where it wrote into its owning body's level: what its record lays.
-    wrote: BumpVec<'p, Wrote>,
-    /// What its facts give its owning body's class: a porous exit, how many of its minting sites
-    /// are views over closed trees, and the run mints of the blocks and module bodies it ran.
-    exits: bool,
-    closed: u32,
-    folded: u32,
-}
-
-impl<'p, 'o> UnitState<'p, 'o> {
-    /// The state of `id` as it opens: a unit or a body's closing.
-    fn new(id: UnitId, scratch: BumpAllocator<'p>) -> Self {
-        UnitState {
-            id,
-            phase: Phase::Running,
-            typed: BumpVec::new_in(scratch),
-            born: BumpVec::new_in(scratch),
-            paths: BumpVec::new_in(scratch),
-            named_variables: BumpVec::new_in(scratch),
-            seeds: BumpVec::new_in(scratch),
-            questions: BumpVec::new_in(scratch),
-            owner: None,
-            wrote: BumpVec::new_in(scratch),
-            exits: false,
-            closed: 0,
-            folded: 0,
-        }
-    }
-}
-
-/// One shape on the chain, innermost last: the facts the walk has fixed of it so far, beside its
-/// memos, its class and the walk's cursors over it.
-struct Level<'p, 'o, 'graph> {
-    shape: &'graph BodyShape<'graph>,
-    /// Whether the shape roots a chain: the program or a quote's code.
-    roots_chain: bool,
-    /// The index in `Pass::paths` of the table of the chain the shape sits on.
-    paths: usize,
-    /// What the walk fixed of the shape so far.
-    tables: Tables<'p, 'o>,
-    /// Each part's [peek](Pass::peeked), by site, made once.
-    peeks: WalkMemo<'p, 'o, Site, Option<Interval>>,
-    /// Whether each part is a value the frame body [received](Pass::received), by site, read once:
-    /// it reads only the chain's shapes and the builtins, which stay put while the level stands.
-    received: WalkMemo<'p, 'o, Site, bool>,
-    /// Whether a porous value leaves the shape: through its return, or an argument of a call it
-    /// makes into a frame. A block's and a module body's are folded into the shape enclosing them.
-    exits: bool,
-    /// Each part typed ahead of the member read reading it, which the read's typing takes as it
-    /// is ([`Pass::typed_ahead`]).
-    ahead: BumpVec<'p, Site>,
-    /// How many of the shape's own minting sites are views over a closed content tree, which mint
-    /// nothing at run.
-    closed: u32,
-    /// The minting sites of the blocks and module bodies the shape runs, folded in.
-    folded: u32,
-    /// Whether a block or module body the shape runs holds a minting site, a view over a closed
-    /// tree included.
-    minted_within: bool,
-    /// The statement the walk is typing: where it looks for a part first.
-    statement: usize,
-    /// A `MODULE` body's builder captures' trees, resolved once a leaf on one of its binders is
-    /// keyed on them.
-    captures: WalkMemo<'p, 'o, (), &'o [(u32, Tree<'o>)]>,
-}
-
-impl Level<'_, '_, '_> {
-    /// The sites this shape and the blocks and module bodies it runs mint at at run: every minting
-    /// site but a view over a closed content tree.
-    fn run_mints(&self) -> u32 {
-        self.tables.mintings() - self.closed + self.folded
-    }
-}
-
-/// Tarjan's bookkeeping over the callable bodies the walk types, so a call into a body still
-/// being typed — itself, or one of a cycle of them — never unfolds, whatever order the bodies are
-/// walked in.
-struct Demand<'p, 'o> {
-    /// Each callable's mark, by segment, once the walk enters it.
-    marks: BumpBackedMap<'p, Segment, Mark>,
-    /// Each callable entered and not yet in a finished component, innermost last.
-    stack: BumpVec<'p, Segment>,
-    next: u32,
-    /// Each closing computed whose component is not finished yet, beside its frontier.
-    pending: BumpVec<'p, (Segment, Closing<'o>, Frontier<'o>)>,
-}
-
-/// One callable's place in [`Demand`].
-#[derive(Clone, Copy)]
-struct Mark {
-    index: u32,
-    low: u32,
-    on_stack: bool,
-    /// Whether a kept call of the body reaches the body itself.
-    self_edge: bool,
-}
-
-/// The walk's state: the chain of enclosing shapes. Every value a record keeps is laid through
-/// `lay`, at `'o`, and every other in `scratch`, at `'p`; every type is interned through `types`.
+/// The walk's state. Tables that must agree are the private fields of one owner, in a file of its
+/// own; each table here beside them agrees with no other. Every value a record keeps is laid
+/// through `lay`, at `'o`, and every other in `scratch`, at `'p`; every type is interned through
+/// `types`.
 struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     shapes: &'graph Shapes<'graph>,
     builtins: &'graph KBuiltins<'graph, 'graph>,
@@ -631,21 +452,20 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     scratch: BumpAllocator<'p>,
     store: &'x S,
     lay: S::Lay,
+    /// The chain of enclosing shapes.
     chain: LevelStack<'p, 'o, 'graph>,
-    /// Every unit the walk ran, and every closing, by tag.
+    /// Every unit the walk ran, what each running one gathers and the record each writes.
     units: Units<'p, 'o>,
-    /// The tag of each unit the walk ran, by id: the newest where it has two.
-    started: BumpBackedMap<'p, UnitId, RanUnit>,
-    read: std::cell::RefCell<Read<'p, 'o>>,
-    /// The units running, innermost last, beside each one's gathering: every unknown and ended
-    /// frontier its facts read so far, unsorted until its frontier lays it.
-    open: BumpVec<'p, RanUnit>,
-    scopes: std::cell::Cell<BumpVec<'p, Gathering<'p, 'o>>>,
-    /// The memos' misses running, innermost last, each with what it gathered kept apart.
-    misses: std::cell::Cell<BumpVec<'p, MemoGathering<'p, 'o>>>,
-    /// Each owning body the walk has entered, by segment.
-    walked: BumpBackedSet<'p, Segment>,
-    demand: Demand<'p, 'o>,
+    /// Who holds each module's content tree, and which classes a shape reaches through them.
+    holders: Holders<'p, 'o>,
+    /// The content trees the walk built.
+    built: BuiltTrees<'p, 'o>,
+    /// What the walk read of the members views show.
+    seen: ViewReads<'p, 'o>,
+    /// The bodies the walk has entered, and the callables among them not yet closed.
+    demand: Demand<'p, 'o, 'graph>,
+    /// The path entries of each chain being typed.
+    paths: PathTables<'p, 'o, 'graph>,
     /// The levels of the type captures each body composes so far, beside its segment: a lexical
     /// variable a contribution or a solution names, read from inside the body and homed outside it.
     /// Beside no unit: several may compose one, and gathering the first would have a reader's marks
@@ -654,65 +474,9 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     /// Whether the walk leaves every keyworded use whole and refuses none: the narrowing law's
     /// switch.
     unnarrowed: bool,
-    /// Each content tree read on the chain, by its shape's address and where it is written, beside
-    /// whether it is a fallback the walk's progress could still sharpen, which its first read
-    /// freezes.
-    trees: WalkMemo<'p, 'o, (ShapeAddress, Written), (Tree<'o>, bool)>,
-    /// Each binder whose tree is being read, by its shape's address: a binder read through itself
-    /// reads as a leaf.
-    reading: BumpVec<'p, (ShapeAddress, Slot)>,
-    /// Each module binder whose content tree the walk fixed, and each view written in place whose
-    /// tree it recorded, by its shape and its holder: the tree, the unit that fixed it, and the
-    /// identity of each module it holds, its own and a binder's members'.
-    holding: BumpBackedMap<'p, (Segment, Holder), (Tree<'o>, RanUnit, &'o [Identity])>,
-    /// Each holder holding a module of a tree of some identity, by its shape and that identity:
-    /// the newest of [`held`](Self::held)'s entries for them. Where a class's variable is read
-    /// through a root holding a module of its tree.
-    holders: BumpBackedMap<'p, (Segment, Identity), u32>,
-    /// Each holder `holders` lists, beside the index of the one listed before it.
-    held: BumpVec<'p, (Holder, Option<u32>)>,
-    /// How many module binders' content trees the walk fixed so far: a binder fixed again, to a
-    /// tree holding nothing, counts.
-    fixings: u32,
-    /// Each class the walk asked a shape to reach, by the shape, the class and how many content
-    /// trees the walk had fixed then ([`fixings`](Self::fixings)): a shape reaches a class alike
-    /// until another content tree is fixed.
-    reached: WalkMemo<'p, 'o, Reach, Option<paths::Witness<'o>>>,
-    /// Each binder's tree, by its shape's address, its slot and, read through a body's tree, the
-    /// address of that tree's captures: built once per binding.
-    binders: WalkMemo<'p, 'o, (ShapeAddress, Slot, Option<CapturesAddress>), Tree<'o>>,
-    /// What shaped the binder tree being built besides the program's text.
-    shaped: trees::Shaped,
-    /// What tree application worked out: a chain of views reads each once.
-    tree_memos: TreeMemos<'p, 'o, MemoKept<'p, 'o>>,
-    /// Each module value member of a module retyped to a signature a holder holds, by the retyped
-    /// tree's identity: the member's label beside its tree, as a read through the header reads it.
-    retyped_members: WalkMemo<'p, 'o, Identity, &'o [(ValueSymbol, Tree<'o>)]>,
-    /// What each value member a lay reads of a closed body carries, by the body's identity and the
-    /// member's name: a chain of views reads each member once.
-    steps: WalkMemo<'p, 'o, (Identity, ValueSymbol), Option<views::Carried<'o>>>,
-    /// Each declared type a view reads either side, by its two sides' handles.
-    sides: WalkMemo<'p, 'o, (DeclaredType<Parametric>, KType, KType), SidesRead>,
-    /// The path table of each chain being typed, outermost first.
-    paths: BumpVec<'p, paths::ChainPaths<'p, 'o, 'graph>>,
-    /// Each `MODULE` or `GROUP` body the walk typed, by address: whether it, or a block or module
-    /// body it runs, holds a minting site.
-    module_mints: BumpBackedMap<'p, ShapeAddress, bool>,
-    /// The first `MODULE` body found composing a type its `OVER` list does not name, beside the
-    /// refusal it gives where it is typed.
-    unlisted: Option<(Segment, ShapeError<'o>)>,
-    /// The quote's code a `$` read refused by [`scheme_read`](Pass::scheme_read) left: its
-    /// refusal is the program's error, not that quote's, so the code's walk hands it on.
-    escaped: Option<Segment>,
-    /// Where the root of the path the walk last resolved is written, where it is written in place
-    /// and the path resolved to a class.
-    open_path: Option<SourceRef>,
-    /// Each component being typed, outermost first, by its shape's level and its members: a
-    /// fellow's callable is not typed on demand while its component is, since its body reads the
-    /// fellows' facts, not their seeds.
-    components: BumpVec<'p, (ChainLevel, &'graph [Slot])>,
-    /// Each binder a leaf of an open tree reads in the run being typed, by the tree's identity.
-    leaf_binders: WalkMemo<'p, 'o, Identity, &'p [Binder]>,
+    /// Each `MODULE` or `GROUP` body the walk typed: whether it, or a block or module body it
+    /// runs, holds a minting site.
+    module_mints: BumpBackedMap<'p, Segment, bool>,
     /// What each derived name's term reads at its leaves, by the term's id
     /// ([`term_leaves`](Pass::term_leaves)).
     term_leaves: WalkMemo<'p, 'o, crate::scope::DerivedId, Option<&'p [reads::TermLeaf]>>,
@@ -720,10 +484,6 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     /// ([`carried`](Pass::carried)).
     carried: std::cell::RefCell<BumpBackedMap<'p, Unknown, crate::scope::CarriedTerm>>,
 }
-
-/// A reach the walk keeps ([`Pass::reached`]): the reading shape, the class, and how many content
-/// trees the walk had fixed when it searched.
-type Reach = (Segment, PathClass, u32);
 
 /// What the load knows of one candidate's registered expression shape.
 #[derive(Clone, Copy)]
@@ -1039,6 +799,17 @@ type Other = (usize, Parametric, Interval, bool, Option<Parametric>);
 /// An instance site, where it is instanced, beside what it instances and where it is written.
 type InstanceAt<'graph, 'o> = (Instanced<'graph>, Instancing<'o>, SourceRef);
 
+/// The instance site a part is, beside the operand of a member read typed ahead to tell.
+type InstanceAhead<'graph, 'o> = (Option<InstanceAt<'graph, 'o>>, Option<Ahead>);
+
+/// The operand of a member read, typed ahead of the read ([`Pass::typed_ahead`]): where it is
+/// written, and its static type, which the read's own typing takes as it is.
+#[derive(Clone, Copy)]
+struct Ahead {
+    site: Site,
+    typed: Interval,
+}
+
 /// What an instance site instances: a quantified function of a scheme, beside the bounds its group
 /// writes over names; or the value member `name` of a module the load cannot see, which carries
 /// `carried`, read at `typed`, whose scheme, if it has one, a binding gives
@@ -1138,11 +909,11 @@ impl<'o, 'graph: 'o, S: Store<'o>> CaptureChain for Pass<'_, 'o, '_, 'graph, '_,
 
     fn capture_source(&self, level: ChainLevel, capture: CaptureSlot) -> CaptureSource {
         self.shapes
-            .capture_source(self.chain[level].shape.segment(), capture)
+            .capture_source(self.chain[level].shape().segment(), capture)
     }
 
     fn member(&self, level: ChainLevel, component: ComponentIndex, index: u32) -> Slot {
-        self.chain[level].shape.components()[component.index()].members[index as usize]
+        self.chain[level].shape().components()[component.index()].members[index as usize]
     }
 }
 
@@ -1161,7 +932,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             .down_to_root()
             .find(|at| {
                 matches!(
-                    self.chain[*at].shape.kind(),
+                    self.chain[*at].shape().kind(),
                     ShapeKind::Program | ShapeKind::Callable | ShapeKind::Code
                 )
             })
@@ -1173,34 +944,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.shapes
                 .parent(shape.segment())
                 .map(|(parent, _)| parent),
-            self.chain.last().map(|level| level.shape.segment()),
+            self.chain.last().map(|level| level.shape().segment()),
             "the chain is a root path: each level the body enclosing the next"
         );
-        let scratch = self.scratch;
         // A chain's root opens its table next; any other shape shares the table of the one below.
         let paths = match roots_chain {
-            true => self.paths.len(),
-            false => {
-                (self.chain.last())
-                    .expect("an inline body has an encloser on the chain")
-                    .paths
-            }
+            true => self.paths.next(),
+            false => (self.chain.last())
+                .expect("an inline body has an encloser on the chain")
+                .paths(),
         };
-        self.chain.push(Level {
-            shape,
-            roots_chain,
-            paths,
-            tables: Tables::new(shape, scratch),
-            peeks: Memo::named(scratch, MemoName::Peeks),
-            received: Memo::named(scratch, MemoName::Received),
-            exits: false,
-            ahead: BumpVec::new_in(scratch),
-            closed: 0,
-            folded: 0,
-            minted_within: false,
-            statement: 0,
-            captures: Memo::named(scratch, MemoName::Captures),
-        });
+        self.chain
+            .push(Level::new(shape, roots_chain, paths, self.scratch));
     }
 
     /// Walk the owning body `shape` — the program, a callable, or a quote's code — nested in the
@@ -1213,7 +968,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         shape: &'graph BodyShape<'graph>,
     ) -> Result<(), ShapeError<'o>> {
         let segment = shape.segment();
-        if !self.walked.insert(segment) {
+        if !self.demand.walk(segment) {
             return Ok(());
         }
         self.owning_body(parent, shape)
@@ -1228,11 +983,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let segment = shape.segment();
         let code = shape.kind() == ShapeKind::Code;
         let callable = shape.kind() == ShapeKind::Callable;
-        let entered = self.demand.stack.len();
+        let entered = self.demand.depth();
         if callable {
-            self.enter(segment);
+            self.demand.enter(segment);
         }
-        let (depth, open) = (self.chain.depth(), self.open.len());
+        let (depth, open) = (self.chain.depth(), self.units.depth());
         let roots_chain = parent.is_none();
         self.push(shape, roots_chain);
         let level = self.chain.innermost();
@@ -1254,23 +1009,24 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let walked = walked.map(|(closing, tag)| (Closing { overlap, ..closing }, tag));
         if roots_chain {
-            self.close_paths(shape);
+            self.paths.close(shape);
         }
         self.chain.truncate(depth);
         let (closing, frontier) = match walked {
             Ok((closing, tag)) => {
                 self.note_named(segment, |each| closing.each_type(each));
-                (closing, self.end(tag))
+                (closing, self.units.end(tag, self.lay))
             }
             // A `$` read refused in the code is the error of the shape writing the quote.
-            Err(error) if code && self.escaped == Some(segment) => {
-                self.escaped = None;
-                self.unwind(open);
+            Err(error @ ShapeError::QuantifiedRead { left, .. })
+                if code && left == Some(segment) =>
+            {
+                self.units.unwind(open);
                 return Err(error);
             }
             Err(error) if code => {
                 // A refused quote's rules closed nothing, but a binding may change its refusal.
-                self.abandon(entered);
+                self.demand.abandon(entered);
                 self.unreached(shape);
                 let frontier = self.unwound(open, shape);
                 let refused = Closing {
@@ -1284,13 +1040,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 (refused, frontier)
             }
             Err(error) => {
-                self.unwind(open);
+                self.units.unwind(open);
                 return Err(error);
             }
         };
         self.leave(shape);
         match callable {
-            true => self.finish(segment, closing, frontier),
+            true => {
+                for (member, closing, frontier) in self.demand.finish(segment, closing, frontier) {
+                    self.write_closing(member, closing, frontier);
+                }
+            }
             false => self.write_closing(segment, closing, frontier),
         }
         Ok(())
@@ -1301,7 +1061,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// the `MATCH` typed its `it` at, which it holds at the arm's site; each beside the unit that
     /// fixed it.
     fn entering_of(&self, level: ChainLevel, block: &BodyShape<'graph>) -> Entering {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let Some((_, statement)) = self.shapes.parent(block.segment()) else {
             return Entering::Plain;
         };
@@ -1309,7 +1069,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let site = (shape.nested_in(statement as usize).iter())
                 .find_map(|(site, nested)| (nested.segment() == block.segment()).then_some(*site))
                 .expect("an arm is nested in its statement");
-            return match self.chain[level].tables.part_ungathered(site) {
+            return match self.chain[level].tables().part_ungathered(site) {
                 Some((typed, tag)) => Entering::Arm(typed, tag),
                 None => Entering::Plain,
             };
@@ -1329,7 +1089,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             unreachable!("a `USING … SCOPE` has its keyword, its module, `SCOPE` and a body")
         };
         let site = self.site(level, &operand.value);
-        match self.chain[level].tables.part_ungathered(site) {
+        match self.chain[level].tables().part_ungathered(site) {
             Some((typed, tag)) => Entering::Surfaced(typed, tag, site),
             None => Entering::Plain,
         }
@@ -1353,7 +1113,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Run the entry and each unit of the body at `level`, each callable a unit births walked
     /// right after it: an inline body's entry as `entering` says.
     fn units_of(&mut self, level: ChainLevel, entering: Entering) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         #[cfg(test)]
         if shape.kind() == ShapeKind::Code {
             crate::build::walked_code(self.shapes, shape.segment());
@@ -1404,47 +1164,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         run: impl FnOnce(&mut Self) -> Result<(), ShapeError<'o>>,
     ) -> Result<(), ShapeError<'o>> {
         let id = UnitId {
-            segment: self.chain[level].shape.segment(),
+            segment: self.chain[level].shape().segment(),
             unit: index,
         };
-        let tag = self.open_unit(id, false);
+        let tag = self.units.open(id);
         run(self)?;
         let facts = self.record(level, tag);
         // A record names each variable its types hold.
         self.note_named(id.segment, |each| facts.each_type(each));
-        let frontier = self.end(tag);
+        let frontier = self.units.end(tag, self.lay);
         #[cfg(test)]
         tally(frontier);
+        // A search reads a module body's members off its units' records.
+        if self.chain[level].shape().kind() == ShapeKind::Module {
+            self.holders.recorded(facts);
+        }
         self.store.write(id, UnitRecord::Typed(facts, frontier));
         Ok(())
-    }
-
-    /// Open a gathering for `id`, a unit or — `closing` — a body's closing.
-    fn open_unit(&mut self, id: UnitId, closing: bool) -> RanUnit {
-        let scratch = self.scratch;
-        let tag = self.units.push(UnitState::new(id, scratch));
-        if !closing {
-            self.started.insert(id, tag);
-        }
-        self.open.push(tag);
-        let mut scopes = self.scopes.replace(BumpVec::new_in(scratch));
-        scopes.push(Gathering::new(scratch));
-        self.scopes.set(scopes);
-        tag
-    }
-
-    /// End the innermost gathering, `tag`'s: its frontier, laid down.
-    fn end(&mut self, tag: RanUnit) -> Frontier<'o> {
-        let innermost = self.open.pop();
-        debug_assert_eq!(innermost, Some(tag), "gatherings end innermost first");
-        let mut scopes = self.scopes.replace(BumpVec::new_in(self.scratch));
-        let mut gathered = scopes.pop().expect("a running unit has its gathering");
-        self.scopes.set(scopes);
-        let frontier = Frontier::laid(self.lay, &mut gathered.noted, &gathered.reads);
-        #[cfg(test)]
-        count(|counts| counts.frontier_entries += frontier.own().len() + frontier.reads().len());
-        self.units[tag].phase = Phase::Ended(frontier);
-        frontier
     }
 
     /// Mark unreached each unit of the refused code `code`, and of each body it nests, that this
@@ -1461,135 +1197,66 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     segment: shape.segment(),
                     unit,
                 };
-                let reached = (self.started.get(&id))
-                    .is_some_and(|tag| matches!(self.units[*tag].phase, Phase::Ended(_)));
-                if !reached && self.store.fact(id).is_some() {
+                if !self.units.ended(id) && self.store.fact(id).is_some() {
                     self.store.write(id, UnitRecord::Unreached);
                 }
             }
         }
     }
 
-    /// Unwind the gatherings opened past `depth` as [`unwind`](Self::unwind) does, handing back
-    /// what they gathered beside the frontiers of the units of `code` that ended before its
-    /// refusal: the refused closing's frontier, so a binding changing a question the code's typing
-    /// reached walks the code again, and one naming its types closes them.
+    /// Unwind the gatherings opened past `depth`, handing back what they gathered beside the
+    /// frontiers of the units of `code` that ended before its refusal: the refused closing's
+    /// frontier, so a binding changing a question the code's typing reached walks the code again,
+    /// and one naming its types closes them.
     fn unwound(&mut self, depth: usize, code: &BodyShape<'graph>) -> Frontier<'o> {
-        let mut scopes = self.scopes.replace(BumpVec::new_in(self.scratch));
-        let mut merged = Gathering::new(self.scratch);
-        while self.open.len() > depth {
-            let tag = self.open.pop().expect("a gathering is open");
-            if let Some(gathered) = scopes.pop() {
-                merged.noted.extend(gathered.noted);
-                merged.reads.extend(gathered.reads);
-            }
-            self.units[tag].phase = Phase::Unwound;
-        }
-        self.scopes.set(scopes);
+        let segment = code.segment();
         // A code walked as the walk's root has no encloser on the chain: its own cut is its own.
         let from = match self.chain.is_empty() {
-            true => code.segment(),
-            false => self.meet(code.segment()),
+            true => segment,
+            false => self.meet(segment),
         };
         let units =
             std::iter::once(UnitIndex::ENTRY).chain((0..code.units().len()).map(UnitIndex::of_run));
-        for unit in units {
-            let id = UnitId {
-                segment: code.segment(),
-                unit,
-            };
-            if let Some((_, frontier)) = self.store.fact(id)
-                && !frontier.is_empty()
-            {
-                merged.reads.push(Cut { frontier, from });
-            }
-        }
-        Frontier::laid(self.lay, &mut merged.noted, &merged.reads)
-    }
-
-    /// Unwind the gatherings opened past `depth`: a refused quote's rules closed nothing.
-    fn unwind(&mut self, depth: usize) {
-        let mut scopes = self.scopes.replace(BumpVec::new_in(self.scratch));
-        while self.open.len() > depth {
-            let tag = self.open.pop().expect("a gathering is open");
-            scopes.pop();
-            self.units[tag].phase = Phase::Unwound;
-        }
-        self.scopes.set(scopes);
+        let store = self.store;
+        let reads = units.filter_map(|unit| {
+            let (_, frontier) = store.fact(UnitId { segment, unit })?;
+            (!frontier.is_empty()).then_some(Cut { frontier, from })
+        });
+        self.units.unwind_to_frontier(depth, reads, self.lay)
     }
 
     /// The record of the unit `tag` of the owning body at `level`, once it has ended: the body's
     /// own facts the unit fixed, beside what the unit kept as it ran.
     fn record(&mut self, level: ChainLevel, tag: RanUnit) -> &'o UnitFacts<'o> {
-        let lay = self.lay;
         let own = self.typed(level, tag);
-        let state = &mut self.units[tag];
-        let mut typed = BumpVec::with_capacity_in(state.typed.len() + 1, self.scratch);
-        typed.push((self.chain[level].shape.segment(), own));
-        typed.extend(state.typed.iter().copied());
-        let facts = UnitFacts {
-            typed: Keyed::sorted(lay, &mut typed),
-            born: Keyed::sorted(lay, &mut state.born),
-            paths: Keyed::sorted(lay, &mut state.paths),
-            named_variables: collect(lay, state.named_variables.iter().copied()),
-            seeds: Keyed::sorted(lay, &mut state.seeds),
-            questions: Keyed::sorted(lay, &mut state.questions),
-            posed: self.posed(lay),
-        };
-        resident(lay, facts)
+        let segment = self.chain[level].shape().segment();
+        self.units.record(tag, segment, own, self.lay)
     }
 
     /// The facts of the shape at `level` the unit `tag` fixed, laid down, from where it wrote them.
     fn typed(&mut self, level: ChainLevel, tag: RanUnit) -> Typed<'o> {
-        let (lay, scratch) = (self.lay, self.scratch);
-        let unit = &mut self.units[tag];
-        let mut wrote = std::mem::replace(&mut unit.wrote, BumpVec::new_in(scratch));
-        wrote.sort_unstable();
-        wrote.dedup();
-        let (exits, closed, folded) = (unit.exits, unit.closed, unit.folded);
+        let (wrote, (exits, folded)) = self.units.wrote(tag);
         let at = &self.chain[level];
-        let units = &self.units;
-        let ours = |held: RanUnit| held == tag || units[held].owner == Some(tag);
-        let laid = at
-            .tables
-            .laid(&wrote, ours, at.shape.candidate_lists(), lay, scratch);
+        let ours = |held: RanUnit| self.units.same_draft(held, tag);
+        let lists = at.shape().candidate_lists();
+        let laid = (at.tables()).laid(&wrote, ours, lists, self.lay, self.scratch);
         Typed {
             exits,
-            closed,
             folded,
             ..laid
         }
     }
 
-    /// Note that `holder` of `segment` holds `tree`, a module of each of `identities`, as the unit
-    /// `tag` fixed it.
-    fn hold(
-        &mut self,
-        segment: Segment,
-        holder: Holder,
-        tree: Tree<'o>,
-        identities: &'o [Identity],
-        tag: RanUnit,
-    ) {
-        self.fixings += 1;
-        self.holding
-            .insert((segment, holder), (tree, tag, identities));
-        for identity in identities {
-            let index = self.held.len() as u32;
-            let before = self.holders.insert((segment, *identity), index);
-            self.held.push((holder, before));
-        }
-    }
-
     /// Note that the view the `:|` at `site` of `segment` builds in place holds a module of its
-    /// own tree `tree`, as the unit `tag` fixed it.
-    fn hold_view(&mut self, segment: Segment, site: Site, tree: &'o Tree<'o>, tag: RanUnit) {
+    /// own tree `tree`, as the unit running fixed it.
+    fn hold_view(&mut self, segment: Segment, site: Site, tree: &'o Tree<'o>) {
         let identity = tree.identity();
         if let Identity::Unnamed(_) = identity {
             return;
         }
         let identities = std::slice::from_ref(resident(self.lay, identity));
-        self.hold(segment, Holder::Site(site), *tree, identities, tag);
+        let unit = self.units.innermost();
+        (self.holders).hold((segment, Holder::Site(site)), *tree, identities, unit);
     }
 
     /// The identity of each module `tree`, a module binder's content tree, holds: its own, then
@@ -1649,10 +1316,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return &[];
         };
         let Ok(members) = self.memoized(
-            |pass| &pass.retyped_members,
+            |pass| pass.holders.retyped_members(),
             tree.identity(),
             |pass| {
-                Ok::<_, Infallible>(Missed::Keep(pass.read_retyped_members(tree, carried, site)))
+                let members = pass.read_retyped_members(tree, carried, site);
+                Ok::<_, Infallible>(Missed::Keep(members))
             },
         );
         members
@@ -1692,50 +1360,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         collect(self.lay, members.iter().copied())
     }
 
-    /// Each holder in `segment` holding a module of `identity`'s tree, binders in slot order then
-    /// views in site order, beside its tree and the newest unit that fixed it.
-    fn holding_at(
-        &self,
-        segment: Segment,
-        identity: Identity,
-    ) -> BumpVec<'p, (Holder, RanUnit, Tree<'o>)> {
-        let mut holders = BumpVec::new_in(self.scratch);
-        let mut at = self.holders.get(&(segment, identity)).copied();
-        while let Some(index) = at {
-            let (holder, before) = self.held[index as usize];
-            holders.push(holder);
-            at = before;
-        }
-        holders.sort_unstable();
-        holders.dedup();
-        let mut found = BumpVec::with_capacity_in(holders.len(), self.scratch);
-        for holder in holders {
-            let (tree, tag, identities) = self.holding[&(segment, holder)];
-            // A binder bound again since holds what its newest content holds.
-            if identities.contains(&identity) {
-                found.push((holder, tag, tree));
-            }
-        }
-        found
-    }
-
-    /// The unit running, whose record keeps what the walk fixes now.
-    fn fixing(&mut self) -> Option<&mut UnitState<'p, 'o>> {
-        let tag = self.owner_of(*self.open.last()?);
-        Some(&mut self.units[tag])
-    }
-
-    /// The unit whose record keeps what `tag` fixes: its entry unit for a seed, else itself.
-    fn owner_of(&self, tag: RanUnit) -> RanUnit {
-        self.units[tag].owner.unwrap_or(tag)
-    }
-
     /// Mark the shape at `level` with a porous exit: a porous value leaves it.
     fn exit(&mut self, level: ChainLevel) {
-        self.chain[level].exits = true;
-        if let Some(unit) = self.fixing() {
-            unit.exits = true;
-        }
+        self.chain[level].exit();
+        self.units.fold(true, 0);
     }
 
     /// The entry of the owning body or inline body at `level`: each slot it binds before any
@@ -1744,23 +1372,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// name of the module its operand is typed, and an arm's `it` at the interval its `MATCH` typed
     /// it at, as `entering` says.
     fn entry(&mut self, level: ChainLevel, entering: Entering) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         self.settle_captures(level);
         for slot in shape.holds(UnitIndex::ENTRY).slots.iter().copied() {
             // Each binder is seeded in a gathering of its own, which a read of it gathers alone.
-            let entry = *self.open.last().expect("the entry unit runs");
-            let id = self.units[entry].id;
-            let seed = self.open_unit(id, true);
-            self.units[seed].owner = Some(entry);
+            let seed = self.units.open_seed();
             self.seed_entry_slot(level, slot, entering)?;
-            let posed = self.take_posed();
-            let frontier = self.end(seed);
-            self.repose(posed);
-            // The paths the seed resolved rest in the entry unit's record, which lays its seeds.
-            let paths =
-                std::mem::replace(&mut self.units[seed].paths, BumpVec::new_in(self.scratch));
-            self.units[entry].paths.extend(paths);
-            self.units[entry].seeds.push((slot, frontier));
+            let frontier = self.units.end(seed, self.lay);
+            self.units.seeded(slot, frontier);
             self.gather(seed);
         }
         Ok(())
@@ -1773,7 +1392,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         slot: Slot,
         entering: Entering,
     ) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         // A surfaced name reads the module's static type, which its `USING` read, and an arm's
         // `it` the interval its `MATCH` typed it at.
         let entered = match shape.position_of(slot) == Position::PARAMETER {
@@ -1805,11 +1424,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if let (Bound::Type(typed), Some(declared)) =
             (seeded, self.retyped_parameter(level, slot, entering))
         {
-            let binder = Binder::at_slot(self.chain[level].shape.segment(), slot);
+            let binder = Binder::at_slot(self.chain[level].shape().segment(), slot);
             let pinned = self.at_its_paths(level, Root::Binder(binder), &[], declared, typed)?;
             // A `:Module` parameter is exactly the type its argument carries, which no other node
             // spells: the name a binding of it gives that type.
-            let pinned = match (self.chain[level].shape.slot_name(slot), declared) {
+            let pinned = match (self.chain[level].shape().slot_name(slot), declared) {
                 (BinderSymbol::Value(name), declared)
                     if judge::spelled_point(pinned).is_none()
                         && declared == Parametric::from(KType::EMPTY_SIGNATURE) =>
@@ -1828,7 +1447,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
         }
         // The seed a binding of the binder writes into: pinned at its paths where it is.
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         if shape.position_of(slot) == Position::PARAMETER
             && let Bound::Type(typed) = own
         {
@@ -1847,7 +1466,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         slot: Slot,
         entering: Entering,
     ) -> Option<Parametric> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let name = shape.slot_name(slot);
         if shape.position_of(slot) != Position::PARAMETER
             || !matches!(name, BinderSymbol::Value(_))
@@ -1878,7 +1497,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         work: UnitWork,
         nests: UnitNests<'p, 'graph>,
     ) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let holds = shape.holds(index);
         for slot in holds.slots.iter().copied() {
             if !self.component_types(shape, slot) && shape.declarations(slot).is_none() {
@@ -1922,7 +1541,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         match work {
             UnitWork::Statement(index) => {
                 let index = index as usize;
-                self.chain[level].statement = index;
                 let wanted = self.tail(level, index);
                 let typed = self.node(level, &shape.body()[index], wanted)?;
                 self.set_statement(level, index, typed);
@@ -1932,13 +1550,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // A block its value statics did not reach — a block a builtin's rule reads no further than
         // its value — is typed on its own, inside the unit.
         for nested in nests.blocks {
-            if !self.walked.contains(&nested.segment()) {
+            if !self.demand.walked(nested.segment()) {
                 self.block(level, nested, Entering::Plain)?;
             }
         }
         // A statement no rule typed is at most `Any`.
         for statement in holds.statements.iter().map(|index| *index as usize) {
-            if !self.chain[level].tables.statement_typed(statement) {
+            if !self.chain[level].tables().statement_typed(statement) {
                 self.set_statement(level, statement, unknown());
             }
         }
@@ -1949,7 +1567,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ///    a binding of it is read against; and each value binder of a `MODULE` or `GROUP` body
     ///    holding a record value or a variant the load closes.
     fn contents(&mut self, level: ChainLevel, index: UnitIndex) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         for slot in shape.holds(index).slots.iter().copied() {
             if shape.position_of(slot) == Position::PARAMETER {
                 continue;
@@ -1984,7 +1602,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// values each built over the last would cost its unit records' type visits the square of its
     /// length.
     fn built_content(&mut self, level: ChainLevel, slot: Slot) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         if shape.kind() != ShapeKind::Module
             || !matches!(shape.slot_name(slot), BinderSymbol::Value(_))
         {
@@ -2043,14 +1661,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     segment: nested.segment(),
                     unit,
                 };
-                if let Some(tag) = self.started.get(&id) {
-                    self.gather(*tag);
+                if let Some(tag) = self.units.started(id) {
+                    self.gather(tag);
                 }
             }
         }
         let popped = self.chain.pop().expect("the body was pushed");
         self.leave(nested);
-        self.walked.insert(nested.segment());
+        self.demand.walk(nested.segment());
         finished.map(|finished| (finished, popped))
     }
 
@@ -2125,21 +1743,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Keep `signature`, the exact signature of the `MODULE` or `GROUP` body `segment` just typed,
     /// in the unit running it: the newest typing of a body the unit types twice stands.
     fn keep_signature(&mut self, segment: Segment, signature: BodySignature) {
-        let tag = self.innermost();
-        let held = &mut self.units[tag].typed;
-        held.retain(|(each, _)| *each != segment);
-        held.push((
-            segment,
-            Typed {
-                signature: Some(signature),
-                ..Typed::EMPTY
-            },
-        ));
-    }
-
-    /// The tag of the innermost unit running.
-    fn innermost(&self) -> RanUnit {
-        *self.open.last().expect("a unit is running")
+        let typed = Typed {
+            signature: Some(signature),
+            ..Typed::EMPTY
+        };
+        self.units.keep_typed(segment, typed);
     }
 
     /// The static type of a `MODULE` or `GROUP` binder whose body is `body`, nested in the shape at
@@ -2154,17 +1762,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         body: &'graph BodyShape<'graph>,
     ) -> Result<Interval, ShapeError<'o>> {
         // The binder birthing `body`: the type it carries is the type where a member is inexact.
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let binder =
             (self.birthing(level, body.segment())).and_then(|slot| match shape.slot_name(slot) {
                 BinderSymbol::Value(name) => Some((self.unknown_at(level, slot), name)),
                 _ => None,
             });
         let signed = |pass: &mut Self, at: ChainLevel| {
-            if let Some((segment, error)) = pass.unlisted
-                && segment == body.segment()
-            {
-                pass.unlisted = None;
+            if let Some(error) = pass.chain[at].unlisted() {
                 return Err(error);
             }
             pass.signed(at, body, binder)
@@ -2174,8 +1779,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.keep_signature(body.segment(), signature);
         }
         self.fold(level, &popped);
-        let mints = popped.tables.mintings() > 0 || popped.minted_within;
-        self.module_mints.insert(ShapeAddress::of(body), mints);
+        self.module_mints.insert(body.segment(), popped.mints());
         Ok(typed)
     }
 
@@ -2216,7 +1820,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut inexact = BumpVec::new_in(scratch);
         for index in 0..body.slots() {
             let slot = Slot(index as u32);
-            let bound = self.chain[level].tables.binder(slot, self);
+            let bound = self.chain[level].tables().binder(slot, self);
             let member = match body.slot_name(slot) {
                 BinderSymbol::Value(_) => match bound {
                     // A member annotated at a closed union is born at it, whatever it carries.
@@ -2316,8 +1920,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     fn signs_scheme(&self, level: ChainLevel, slot: Slot) -> bool {
         let (mut level, mut slot) = (level, slot);
         // An alias names an earlier binder, so the chain ends within the binders it passes.
-        for _ in 0..=self.chain.iter().len() + self.chain[level].shape.slots() {
-            let shape = self.chain[level].shape;
+        for _ in 0..=self.chain.iter().len() + self.chain[level].shape().slots() {
+            let shape = self.chain[level].shape();
             if let Some(born) = shape.births(slot) {
                 let typed = self.callable_cell(born);
                 return !matches!(self.resolved_callable(typed), Static::Unknown);
@@ -2344,15 +1948,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Fold `inner`, a block or module body the shape at `level` runs, into it: its exits and
     /// its run's minting sites count toward the frame body enclosing it.
     fn fold(&mut self, level: ChainLevel, inner: &Level<'p, 'o, 'graph>) {
-        let at = &mut self.chain[level];
-        at.exits |= inner.exits;
-        at.folded += inner.run_mints();
-        at.minted_within |= inner.minted_within || inner.tables.mintings() > 0;
+        self.chain[level].fold(inner);
         // The unit running `inner` is the shape's own, which carries its class to the body.
-        if let Some(unit) = self.fixing() {
-            unit.exits |= inner.exits;
-            unit.folded += inner.run_mints();
-        }
+        self.units.fold(inner.exits(), inner.run_mints());
     }
 
     /// The class of the shape at `level` where it is a frame body: porous where a porous value
@@ -2362,12 +1960,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     fn class(&self, level: ChainLevel) -> Option<BodyClass> {
         let at = &self.chain[level];
         let mints = at.run_mints();
-        let cacheable = match at.shape.kind() {
+        let cacheable = match at.shape().kind() {
             ShapeKind::Block | ShapeKind::Module => return None,
             ShapeKind::Program => false,
             ShapeKind::Callable | ShapeKind::Code => true,
         };
-        Some(match at.exits {
+        Some(match at.exits() {
             true => BodyClass::Porous { mints },
             false => BodyClass::Sealed {
                 mints,
@@ -2396,7 +1994,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if judge::is(self, types, self.scratch, last.upper, KType::NEVER) {
             return Ok(());
         }
-        let slot = match at.shape.kind() {
+        let slot = match at.shape().kind() {
             ShapeKind::Callable => {
                 (self.declared_return(level)).unwrap_or_else(|| KType::ANY.into())
             }
@@ -2421,7 +2019,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         last: Interval,
     ) -> Result<bool, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let node = shape
             .body()
             .last()
@@ -2456,14 +2054,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// summary. A module body's `OVER` check runs as its contract is folded. The questions its
     /// checks lay are the closing record's, since no unit record holds the closing's gathering.
     fn closing(&mut self, level: ChainLevel) -> Result<(Closing<'o>, RanUnit), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
-        let tag = self.open_unit(
-            UnitId {
-                segment: shape.segment(),
-                unit: UnitIndex::ENTRY,
-            },
-            true,
-        );
+        let shape = self.chain[level].shape();
+        let tag = self.units.open_closing(UnitId {
+            segment: shape.segment(),
+            unit: UnitIndex::ENTRY,
+        });
         self.returns(level)?;
         self.return_exits(level)?;
         let summary = match shape.kind() {
@@ -2478,7 +2073,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             refusal: None,
             overlap: None,
             retypes: self.retypes(level),
-            questions: Keyed::sorted(self.lay, &mut self.units[tag].questions),
+            questions: self.units.questions(tag, self.lay),
         };
         Ok((closing, tag))
     }
@@ -2486,7 +2081,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// What a frame of the callable body at `level` re-stamps each argument and its value at, where
     /// the walk closes the declared type of each.
     fn retypes(&self, level: ChainLevel) -> Retypes<'o> {
-        let (shape, types) = (self.chain[level].shape, self.types);
+        let (shape, types) = (self.chain[level].shape(), self.types);
         if shape.kind() != ShapeKind::Callable {
             return Retypes::NONE;
         }
@@ -2516,106 +2111,18 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             .write_close(segment, resident(self.lay, closing), frontier);
     }
 
-    /// Drop each callable a refused quote's code entered and left unfinished, from `depth` of the
-    /// demand stack up: a refusal inside one ended its walk, so none closes, and the code's
-    /// refusal stands for them.
-    fn abandon(&mut self, depth: usize) {
-        let mut dropped = BumpVec::new_in(self.scratch);
-        dropped.extend(self.demand.stack.drain(depth..));
-        for member in dropped.iter() {
-            if let Some(mark) = self.demand.marks.get_mut(member) {
-                mark.on_stack = false;
-            }
-        }
-        (self.demand.pending).retain(|(pending, _, _)| !dropped.contains(pending));
-    }
-
-    /// Enter the callable `segment` on the demand stack.
-    fn enter(&mut self, segment: Segment) {
-        let demand = &mut self.demand;
-        demand.marks.insert(
-            segment,
-            Mark {
-                index: demand.next,
-                low: demand.next,
-                on_stack: true,
-                self_edge: false,
-            },
-        );
-        demand.stack.push(segment);
-        demand.next += 1;
-    }
-
-    /// Finish the callable `segment`, its closing computed: written at once where it heads its
-    /// component, else kept until its component is finished. A component of more than one body,
-    /// or of one that calls itself, is recursive: none of its bodies keeps a summary.
-    fn finish(&mut self, segment: Segment, closing: Closing<'o>, frontier: Frontier<'o>) {
-        self.demand.pending.push((segment, closing, frontier));
-        let mark = self.demand.marks[&segment];
-        if mark.low != mark.index {
-            return;
-        }
-        let at = (self.demand.stack.iter())
-            .rposition(|held| *held == segment)
-            .expect("a callable heads its component on the stack");
-        let mut members = BumpVec::new_in(self.scratch);
-        members.extend(self.demand.stack.drain(at..));
-        let recursive = members.len() > 1 || mark.self_edge;
-        for member in members.iter() {
-            if let Some(mark) = self.demand.marks.get_mut(member) {
-                mark.on_stack = false;
-            }
-            let held = (self.demand.pending.iter())
-                .position(|(pending, _, _)| pending == member)
-                .expect("a component's members are closed before it finishes");
-            let (_, mut closing, frontier) = self.demand.pending.remove(held);
-            if recursive {
-                closing.summary = Summary::Recursive;
-            }
-            self.write_closing(*member, closing, frontier);
-        }
-    }
-
-    /// The innermost callable the walk is typing, where it is typing one.
-    fn caller(&self) -> Option<Segment> {
-        self.demand.stack.last().copied()
-    }
-
     /// A kept call from the innermost callable the walk types into `callee`: whether it unfolds,
     /// walking `callee` first where the walk has not reached it. A call into a body still on the
     /// demand stack never unfolds.
     fn kept_call(&mut self, callee: &'graph BodyShape<'graph>) -> Result<bool, ShapeError<'o>> {
         let segment = callee.segment();
-        let on_stack = |pass: &Self| {
-            pass.demand
-                .marks
-                .get(&segment)
-                .is_some_and(|mark| mark.on_stack)
-        };
-        let reaches = |pass: &mut Self, low: u32| {
-            if let Some(caller) = pass.caller()
-                && let Some(mark) = pass.demand.marks.get_mut(&caller)
-            {
-                mark.low = mark.low.min(low);
-                if caller == segment {
-                    mark.self_edge = true;
-                }
-            }
-        };
-        if on_stack(self) {
-            let index = self.demand.marks[&segment].index;
-            reaches(self, index);
+        if self.demand.reaches(segment, false) {
             return Ok(false);
         }
-        if !self.walked.contains(&segment) {
-            if !self.typed_on_demand(callee)? {
-                return Ok(false);
-            }
-            if on_stack(self) {
-                let low = self.demand.marks[&segment].low;
-                reaches(self, low);
-                return Ok(false);
-            }
+        if !self.demand.walked(segment)
+            && (!self.typed_on_demand(callee)? || self.demand.reaches(segment, true))
+        {
+            return Ok(false);
         }
         Ok(self
             .closed(segment)
@@ -2641,10 +2148,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         (name, used): (TypeSymbol, SourceRef),
     ) -> Coordinate {
         const HOMED: &str = "a lexical variable a static type names has its home on its chain";
-        let reading = self.chain[level].shape.segment();
+        let reading = self.chain[level].shape().segment();
         let coordinate = (self.shapes.coordinate_of(reading, variable)).expect(HOMED);
-        let tag = self.innermost();
-        self.units[tag].named_variables.push(NamedVariable {
+        self.units.named_variable(NamedVariable {
             reading,
             level: variable,
         });
@@ -2664,7 +2170,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) {
         let mut at = level;
         loop {
-            let shape = self.chain[at].shape;
+            let shape = self.chain[at].shape();
             if self.shapes.home(shape.segment(), variable).is_some() {
                 return;
             }
@@ -2677,12 +2183,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let name = BinderSymbol::Type(name);
             if shape.kind() == ShapeKind::Module
                 && !shape.over().unwrap_or(&[]).contains(&Listed::Name(name))
-                && self.unlisted.is_none()
             {
-                self.unlisted = Some((shape.segment(), ShapeError::Unlisted { name, at: used }));
+                self.chain[at].unlist(ShapeError::Unlisted { name, at: used });
             }
             match at.outer() {
-                Some(outer) if !self.chain[at].roots_chain => at = outer,
+                Some(outer) if !self.chain[at].roots_chain() => at = outer,
                 _ => return,
             }
         }
@@ -2822,7 +2327,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }));
         let mut ranked = BumpVec::new_in(scratch);
         let mut candidates = BumpVec::with_capacity_in(askings.len(), scratch);
-        let (shape, returns) = (self.chain[level].shape, self.tail_returns(level, node));
+        let (shape, returns) = (self.chain[level].shape(), self.tail_returns(level, node));
         // The candidates' arms from 0, then each refusal's, in the arm `arm` reserves and the
         // layout records: `Selecting::refusal` names what each words.
         let count = askings.len() as u16;
@@ -3072,7 +2577,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let site = self.node_site(level, node);
         let selection = built.laid(lay);
         // What each candidate's call passes, laid on its arm, only where a binding may select it.
-        let listed = (self.chain[level].shape.candidate_lists().get(site))
+        let listed = (self.chain[level].shape().candidate_lists().get(site))
             .map(|(_, list)| list.candidates)
             .expect("a keyworded use's candidate list is recorded at its node");
         let mut passes = BumpVec::with_capacity_in(selection.candidates.len(), self.scratch);
@@ -3112,7 +2617,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
         });
         let question = SiteQuestion {
-            segment: self.chain[level].shape.segment(),
+            segment: self.chain[level].shape().segment(),
             site,
             layout: SiteLayout::Selection(selection.layout),
             asks: lay.fill(rigid.len(), |at| SiteAsk {
@@ -3337,7 +2842,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// body surfaces the member read it names of its operand ([`member_read`]), an arm's `it` the
     /// interval its `MATCH` typed it at, and `[Never, Any]` for a local its unit sets.
     fn seeded(&self, level: ChainLevel, slot: Slot, entering: Entering) -> Bound<'o> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         if let (Entering::Arm(it, _), BinderSymbol::Value(_)) = (entering, shape.slot_name(slot)) {
             return Bound::Type(it);
         }
@@ -3409,7 +2914,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// ([`members`](Self::members)), so no member's type depends on the order the members are
     /// typed in. A component of type binders is the type channel's.
     fn component(&mut self, level: ChainLevel, index: usize) -> Result<(), ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let component = &shape.components()[index];
         if let Some(first) = shape.declarations(component.members[0]) {
             // A nominal declared where it runs, a fresh identity each time its unit does.
@@ -3418,7 +2923,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let closed = (component.members.iter())
                 .all(|member| matches!(self.declared_cell(shape, *member), Static::Closed(_)));
             if nominal && !closed {
-                self.record_minting(level, self.node_site(level, first));
+                self.record_minting(level, self.node_site(level, first), false);
             }
             return Ok(());
         }
@@ -3450,9 +2955,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 self.set_binder(level, *member, seed);
             }
         }
-        self.components.push((level, component.members));
-        let typed = self.members(level, component.members);
-        self.components.pop();
+        let typed = Demand::within(
+            self,
+            |pass| &mut pass.demand,
+            (level, component.members),
+            |pass| pass.members(level, component.members),
+        );
         for (member, typed) in typed?.iter() {
             self.set_binder(level, *member, *typed);
         }
@@ -3478,7 +2986,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// signature a `MODULE` or `GROUP` body is at most, or `[Never, Any]`. `None` for a member
     /// that births a callable, which is its declared type already.
     fn seed(&self, level: ChainLevel, member: Slot) -> Option<Bound<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let body = shape.births(member);
         if body.is_some_and(|body| body.form().is_some()) {
             return None;
@@ -3504,7 +3012,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         members: &[Slot],
     ) -> Result<BumpVec<'p, (Slot, Bound<'o>)>, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let mut typed = BumpVec::with_capacity_in(members.len(), self.scratch);
         for member in members {
             let annotation = shape.annotation(*member);
@@ -3614,14 +3122,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The index of the statement that binds `member` in the shape at `level`, where one does.
     fn statement_of(&self, level: ChainLevel, member: Slot) -> Option<usize> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         shape.position_of(member).statement_index()
     }
 
     /// The type the statement at `index` of the shape at `level` is wanted at: a callable body's
     /// declared return for its last statement, whose value is the body's.
     fn tail(&self, level: ChainLevel, index: usize) -> Option<Parametric> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         if index + 1 != shape.body().len() {
             return None;
         }
@@ -3630,7 +3138,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let outer = level
                 .outer()
                 .expect("an arm is nested in its `MATCH`'s body");
-            let around = self.chain[outer].shape.body().len();
+            let around = self.chain[outer].shape().body().len();
             return self.tail(outer, around - 1);
         }
         if shape.kind() != ShapeKind::Callable {
@@ -3653,7 +3161,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         body: &'graph BodyShape<'graph>,
         (scheme, rebounds): (Scheme, crate::scope::Rebounds<'o>),
     ) -> Result<Bound<'o>, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let held = Bound::Scheme(scheme, rebounds);
         let Some(index) = self.statement_of(level, member) else {
             return Ok(held);
@@ -3764,7 +3272,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let Some(asked) = asked else {
             return;
         };
-        let segment = self.chain[level].shape.segment();
+        let segment = self.chain[level].shape().segment();
         let layout = SiteLayout::InstanceAtFunction;
         let mut scan = ScanSite::new(segment, site, layout, self.scratch);
         let instanced = scan.arm();
@@ -3809,8 +3317,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> ShapeError<'o> {
         let (mut level, mut part) = (level, operand);
         // A `LET` binds an earlier statement's value, so the chain ends within the body's binders.
-        for _ in 0..self.chain[level].shape.body().len() {
-            let shape = self.chain[level].shape;
+        for _ in 0..self.chain[level].shape().body().len() {
+            let shape = self.chain[level].shape();
             let Form::Name(name) = of_part(shape, part) else {
                 break;
             };
@@ -3819,7 +3327,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             else {
                 break;
             };
-            let Some(rhs) = self.chain[home].shape.rhs(slot) else {
+            let Some(rhs) = self.chain[home].shape().rhs(slot) else {
                 break;
             };
             (level, part) = (home, rhs);
@@ -3850,37 +3358,37 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// Where the part at `site` of the shape at `level` is written.
     fn source(&self, level: ChainLevel, site: Site) -> SourceRef {
         let statement = self.statement_holding(level, site);
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         source_of(shape, &shape.body()[statement], site)
             .expect("a part lies in its shape's statements")
     }
 
     /// The site of `part` in the shape at `level`.
     pub(super) fn site(&self, level: ChainLevel, part: &ExpressionPart<'_>) -> Site {
-        self.chain[level].shape.site(part)
+        self.chain[level].shape().site(part)
     }
 
     /// The site of `node` in the shape at `level`.
     pub(super) fn node_site(&self, level: ChainLevel, node: &KExpression<'_>) -> Site {
-        self.chain[level].shape.site_of_node(node)
+        self.chain[level].shape().site_of_node(node)
     }
 
     /// The first slot of the shape at `level` whose binder births `body`, a body nested in it.
     pub(super) fn birthing(&self, level: ChainLevel, body: Segment) -> Option<Slot> {
         let (_, statement) = self.shapes.parent(body)?;
-        (self.chain[level].shape).birthing(statement as usize, body)
+        (self.chain[level].shape()).birthing(statement as usize, body)
     }
 
     /// The statement of the shape at `level` holding the part at `site`.
     pub(super) fn statement_holding(&self, level: ChainLevel, site: Site) -> usize {
-        self.chain[level].shape.sites().statement_of(site)
+        self.chain[level].shape().sites().statement_of(site)
     }
 
     /// Refuse the read `mention`, at `site` of the shape at `level`, of a binder holding a scheme
     /// where it is read as a value and may not be: the binder is call-only — a keyworded form's
     /// name, or a name a `USING … SCOPE` body surfaces, which has no statement — or the read is a
     /// fellow member's of its own component, before any instance exists. A `$` read of a
-    /// call-only name is the program's error, not its quote's ([`escaped`](Pass::escaped)).
+    /// call-only name is the program's error, not its quote's, so it names the quote it left.
     fn scheme_read(
         &mut self,
         level: ChainLevel,
@@ -3893,7 +3401,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let call_only = match self.statement_of(home, slot) {
             Some(index) => matches!(
-                self.chain[home].shape.statement_form(index),
+                self.chain[home].shape().statement_form(index),
                 Some(
                     BuiltinShapeId::CombinedQuantifiedExpression
                         | BuiltinShapeId::CombinedExpression
@@ -3903,12 +3411,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         let at = self.source(level, site);
         if call_only {
-            if let Some(entered) = followed.entered {
-                self.escaped = Some(entered.segment);
-            }
             return Err(ShapeError::QuantifiedRead {
                 name: mention.name,
                 site,
+                left: followed.entered.map(|entered| entered.segment),
                 at,
             });
         }
@@ -3923,17 +3429,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The instance site `part` of the shape at `level` is, through one-part parentheses: a name
     /// bound to a quantified function, or a quantified `FN` written in place; beside its scheme and
-    /// where it is written. `None` for any other part.
+    /// where it is written. `None` for any other part. Beside it, the operand of a member read it
+    /// typed ahead, for the part's own typing.
     fn instance_site(
         &mut self,
         level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
-    ) -> Result<Option<InstanceAt<'graph, 'o>>, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
-        Ok(match of_part(shape, part) {
+    ) -> Result<InstanceAhead<'graph, 'o>, ShapeError<'o>> {
+        let shape = self.chain[level].shape();
+        let mut ahead = None;
+        let site = match of_part(shape, part) {
             Form::Name(leaf) => {
                 let Some(mention) = shape.mention(shape.site(leaf)) else {
-                    return Ok(None);
+                    return Ok((None, None));
                 };
                 let at = self.source(level, self.site(level, leaf));
                 match self.read_declared(level, mention.coordinate) {
@@ -3953,7 +3461,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Form::Lambda(node) => {
                 let Some(body) = shape.site_of_body(node).and_then(|site| shape.nested(site))
                 else {
-                    return Ok(None);
+                    return Ok((None, None));
                 };
                 match self.callable(body) {
                     Bound::Scheme(scheme, rebounds) => Some((
@@ -3971,10 +3479,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 operand,
                 label,
             } => {
-                let peeked = match self.peek(level, operand) {
-                    None => self.typed_ahead(level, operand)?,
-                    peeked => peeked,
-                };
+                let (peeked, operand_ahead) = self.peeked_or_ahead(level, operand, None)?;
+                ahead = operand_ahead;
                 match self.peeked_member_scheme(level, operand, peeked, label)? {
                     Some((scheme, None)) => Some((
                         Instanced::Member(node),
@@ -3986,7 +3492,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         // Its read is narrowed as any other member read's, which the run
                         // re-stamps by.
                         Some(instancing) => {
-                            self.narrow(level, node, list)?;
+                            self.narrow(level, node, list, ahead)?;
                             Some((Instanced::Member(node), instancing, node.source))
                         }
                         None => None,
@@ -3994,7 +3500,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
             }
             _ => None,
-        })
+        };
+        Ok((site, ahead))
     }
 
     /// The static type a `LET` holding the member read `rhs` of the shape at `level` holds, where
@@ -4006,7 +3513,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         rhs: &'graph ExpressionPart<'graph>,
     ) -> Option<Interval> {
-        let Form::Member { operand, label, .. } = of_part(self.chain[level].shape, rhs) else {
+        let Form::Member { operand, label, .. } = of_part(self.chain[level].shape(), rhs) else {
             return None;
         };
         let peeked = self.peek(level, operand);
@@ -4018,26 +3525,43 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Some(typed)
     }
 
-    /// The static type of `operand`, a call or an `EVAL` an argument's member read reads, where the
-    /// walk holds it in place: typed ahead of the read, so the read is an instance site as a read
-    /// of a binder is, and kept for the read's own typing of it. `None` for any other part.
+    /// The static type of `operand`, a member read's, as a [peek](Self::peek) reads it, beside the
+    /// operand typed ahead of the read: `ahead` where it is already, or typed now where no peek
+    /// reads it.
+    fn peeked_or_ahead(
+        &mut self,
+        level: ChainLevel,
+        operand: &'graph ExpressionPart<'graph>,
+        ahead: Option<Ahead>,
+    ) -> Result<(Option<Interval>, Option<Ahead>), ShapeError<'o>> {
+        if let peeked @ Some(_) = self.peek(level, operand) {
+            return Ok((peeked, ahead));
+        }
+        let ahead = match ahead {
+            None => self.typed_ahead(level, operand)?,
+            ahead => ahead,
+        };
+        let held = ahead.and_then(|_| self.held_part(level, operand));
+        Ok((held, ahead))
+    }
+
+    /// `operand`, a call or an `EVAL` a member read reads, typed ahead of the read: where the walk
+    /// holds it in place, the read is an instance site as a read of a binder is. `None` for any
+    /// other part.
     fn typed_ahead(
         &mut self,
         level: ChainLevel,
         operand: &'graph ExpressionPart<'graph>,
-    ) -> Result<Option<Interval>, ShapeError<'o>> {
+    ) -> Result<Option<Ahead>, ShapeError<'o>> {
         if !matches!(
-            of_part(self.chain[level].shape, operand),
+            of_part(self.chain[level].shape(), operand),
             Form::Call(..) | Form::Eval(_)
         ) {
             return Ok(None);
         }
         let site = self.site(level, operand);
         let typed = self.part(level, operand)?;
-        self.chain[level].ahead.push(site);
-        Ok(self
-            .held_part(level, operand)
-            .inspect(|held| debug_assert_eq!(*held, typed)))
+        Ok(Some(Ahead { site, typed }))
     }
 
     /// The static type of `part` of the shape at `level` where the walk held it in place: the
@@ -4048,7 +3572,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<Interval> {
-        (self.chain[level].tables).held_part(self.site(level, part), self)
+        (self.chain[level].tables()).held_part(self.site(level, part), self)
     }
 
     /// What the member read `label` off an operand [peeked](Self::peeked) as `peeked` instances,
@@ -4151,14 +3675,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Option<Interval> {
         let site = self.site(level, part);
         let Ok(peeked) = self.memoized(
-            |pass| &pass.chain[level].peeks,
+            |pass| pass.chain[level].peeks(),
             site,
             |pass| {
                 let peeked = pass.peeked(level, part);
                 // A part held in place peeks once the walk has typed it, so a miss before is not
                 // kept.
                 let held = matches!(
-                    of_part(pass.chain[level].shape, part),
+                    of_part(pass.chain[level].shape(), part),
                     Form::Call(..) | Form::Eval(_)
                 );
                 Ok::<_, Infallible>(match peeked {
@@ -4180,7 +3704,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     ) -> Option<Interval> {
         #[cfg(test)]
         count(|counts| counts.peeks += 1);
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         match of_part(shape, part) {
             Form::Name(leaf) => {
                 let mention = shape.mention(shape.site(leaf))?;
@@ -4849,7 +4373,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// own statements bind through its ends ([`at_entry`](Self::at_entry)).
     fn returns(&mut self, level: ChainLevel) -> Result<(), ShapeError<'o>> {
         let at = &self.chain[level];
-        let shape = at.shape;
+        let shape = at.shape();
         if shape.body().is_empty() {
             return Ok(());
         }
@@ -4962,7 +4486,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The type name the quote's code at `level` reads the type its `EVAL` declares through, bound
     /// at its entry ([`BodyShape::returned`]).
     fn declared_result(&self, level: ChainLevel) -> Option<Parametric> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let (slot, name) = shape.returned()?;
         let unknown = Unknown {
             segment: shape.segment(),
@@ -4990,20 +4514,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         part: &'graph ExpressionPart<'graph>,
         wanted: Option<Parametric>,
     ) -> Result<Interval, ShapeError<'o>> {
-        // A part typed ahead of the member read reading it is typed once ([`typed_ahead`]).
-        let site = self.site(level, part);
-        if let Some(at) = self.chain[level]
-            .ahead
-            .iter()
-            .position(|ahead| *ahead == site)
-            && let Some(typed) = self.part_type(level, site)
-        {
-            self.chain[level].ahead.swap_remove(at);
-            return Ok(typed);
-        }
-        let shape = self.chain[level].shape;
-        let form = of_part(shape, part);
-        let typed = self.form(level, form, wanted)?;
+        self.part_after(level, part, wanted, None)
+    }
+
+    /// [`part_at`](Self::part_at), where `ahead` is what typing its part as an argument typed ahead:
+    /// the operand of the member read it is.
+    fn part_after(
+        &mut self,
+        level: ChainLevel,
+        part: &'graph ExpressionPart<'graph>,
+        wanted: Option<Parametric>,
+        ahead: Option<Ahead>,
+    ) -> Result<Interval, ShapeError<'o>> {
+        let form = of_part(self.chain[level].shape(), part);
+        let typed = match form {
+            Form::Member { .. } => self.member_type(level, form, wanted, ahead)?,
+            _ => self.form(level, form, wanted)?,
+        };
         let typed = self.viewed_tree(level, form, Written::Part(self.site(level, part)), typed)?;
         self.record_part(level, self.site(level, part), typed);
         Ok(typed)
@@ -5016,7 +4543,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         node: &'graph KExpression<'graph>,
         wanted: Option<Parametric>,
     ) -> Result<Interval, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let form = of_node(shape, node);
         let typed = self.form(level, form, wanted)?;
         self.viewed_tree(
@@ -5041,7 +4568,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         typed: Interval,
     ) -> Result<Interval, ShapeError<'o>> {
         let held = self.held_in_place(level, form, written, typed);
-        let shape = self.chain[level].shape;
+        // Marked first, so its tree is first read as its holder's, and that read gathers it.
+        if let Some((site, _)) = held {
+            self.chain[level].hold_in_place(site);
+        }
+        let shape = self.chain[level].shape();
         let named = match held {
             Some((site, _)) => Some(BinderAt::Held(site)),
             None => (self.binding_whole(level, written))
@@ -5052,7 +4583,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let Some((site, source)) = held else {
             return Ok(viewed);
         };
-        let tree = self.tree_form(trees::Scope::Chain(level), form, written, named)?;
+        let tree = self.tree_form(trees::Scope::Chain(level), form, written)?;
         Ok(self.hold_in_place(level, (site, source), viewed, tree))
     }
 
@@ -5099,7 +4630,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         tree: Tree<'o>,
     ) -> Interval {
         let unknown = Unknown {
-            segment: self.chain[level].shape.segment(),
+            segment: self.chain[level].shape().segment(),
             at: Address::Held(site),
         };
         let held = self.held_at(unknown, Carrier::Written(source), typed, tree);
@@ -5142,8 +4673,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         {
             return Ok(typed);
         }
-        // The binder holding the part whole keys a leaf its tree falls back to.
-        let tree = self.tree_form(trees::Scope::Chain(level), form, written, named)?;
+        let tree = self.tree_form(trees::Scope::Chain(level), form, written)?;
         // A closed header is exactly the type the load computed for it with the run's own fit.
         if let Tree::Retyped { carried, .. } = tree
             && tree.closed()
@@ -5173,14 +4703,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // application, at every binding.
         let root = match named {
             Some(at) => Some(Root::Binder(Binder {
-                body: self.chain[level].shape.segment(),
+                body: self.chain[level].shape().segment(),
                 at,
             })),
             None if matches!(form, Form::Ascribe(..)) => {
                 let site = written.site();
                 let statement = self.statement_holding(level, site) as u32;
                 Some(Root::Inline {
-                    body: self.chain[level].shape.segment(),
+                    body: self.chain[level].shape().segment(),
                     site,
                     statement,
                 })
@@ -5242,7 +4772,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The binder whose whole right-hand side the part `written` of the shape at `level` is.
     fn binding_whole(&self, level: ChainLevel, written: Written) -> Option<Slot> {
         match written {
-            Written::Part(site) => self.chain[level].shape.binding_whole(site),
+            Written::Part(site) => self.chain[level].shape().binding_whole(site),
             Written::Node(_) => None,
         }
     }
@@ -5261,7 +4791,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return Ok(typed);
         };
         let binder = Binder {
-            body: self.chain[level].shape.segment(),
+            body: self.chain[level].shape().segment(),
             at,
         };
         self.at_its_paths(level, Root::Binder(binder), &[], typed.upper, typed)
@@ -5276,7 +4806,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         form: Form<'graph>,
         wanted: Option<Parametric>,
     ) -> Result<Interval, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         Ok(match form {
             Form::Leaf(part) => self.leaf(level, part, wanted)?,
             Form::Name(part) => self.name(level, part, wanted)?,
@@ -5306,60 +4836,65 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Form::Except(node) => self.excepted(level, node)?,
             Form::Using(node) => self.using(level, node)?,
             Form::Match { node, under } => self.matched(level, node, under)?,
-            Form::Member {
-                node,
-                list,
-                operand,
-                label,
-            } => {
-                // An operand held in place is typed ahead of the read, so the read is typed as a
-                // read of a binder is.
-                let ahead = self.chain[level].ahead.len();
-                let peeked = match self.peek(level, operand) {
-                    None => self.typed_ahead(level, operand)?,
-                    peeked => peeked,
-                };
-                let scheme = self.peeked_member_scheme(level, operand, peeked, label)?;
-                match scheme {
-                    Some(scheme) => {
-                        self.chain[level].ahead.truncate(ahead);
-                        self.member_instance(level, node, label, scheme, wanted)?
-                    }
-                    None => {
-                        let typed = self.narrow(level, node, list)?;
-                        // An operand `peeked` cannot read is typed by the read's use.
-                        let site = self.site(level, operand);
-                        let operand_type = (peeked.is_none())
-                            .then(|| self.part_type(level, site))
-                            .flatten()
-                            .map(|typed| typed.upper);
-                        let scheme = match operand_type {
-                            Some(upper) => self.member_scheme(level, operand, upper, label)?,
-                            None => None,
-                        };
-                        match scheme {
-                            Some(scheme) => {
-                                self.member_instance(level, node, label, scheme, wanted)?
-                            }
-                            None => match self.unseen_read(peeked, label) {
-                                Some(Instancing::Member {
-                                    name,
-                                    carried,
-                                    typed,
-                                }) => {
-                                    let site = self.node_site(level, node);
-                                    let member = (name, carried, typed);
-                                    self.member_instanced(level, site, member, wanted, node.source)?
-                                }
-                                _ => self.read_through_paths(level, operand, label, typed)?,
-                            },
-                        }
-                    }
-                }
-            }
-            Form::Call(node, list) => self.narrow(level, node, list)?,
+            Form::Member { .. } => self.member_type(level, form, wanted, None)?,
+            Form::Call(node, list) => self.narrow(level, node, list, None)?,
             Form::Apply(node) => self.apply(level, node)?,
             Form::Unevaluable(_) => unknown(),
+        })
+    }
+
+    /// The static type of the member read `form`, wanted at `wanted`, whose operand `ahead` is,
+    /// where it was typed already.
+    fn member_type(
+        &mut self,
+        level: ChainLevel,
+        form: Form<'graph>,
+        wanted: Option<Parametric>,
+        ahead: Option<Ahead>,
+    ) -> Result<Interval, ShapeError<'o>> {
+        let Form::Member {
+            node,
+            list,
+            operand,
+            label,
+        } = form
+        else {
+            unreachable!("a member read is a `Form::Member`")
+        };
+        // An operand held in place is typed ahead of the read, so the read is typed as a
+        // read of a binder is.
+        let (peeked, ahead) = self.peeked_or_ahead(level, operand, ahead)?;
+        let scheme = self.peeked_member_scheme(level, operand, peeked, label)?;
+        Ok(match scheme {
+            Some(scheme) => self.member_instance(level, node, label, scheme, wanted)?,
+            None => {
+                let typed = self.narrow(level, node, list, ahead)?;
+                // An operand `peeked` cannot read is typed by the read's use.
+                let site = self.site(level, operand);
+                let operand_type = (peeked.is_none())
+                    .then(|| self.part_type(level, site))
+                    .flatten()
+                    .map(|typed| typed.upper);
+                let scheme = match operand_type {
+                    Some(upper) => self.member_scheme(level, operand, upper, label)?,
+                    None => None,
+                };
+                match scheme {
+                    Some(scheme) => self.member_instance(level, node, label, scheme, wanted)?,
+                    None => match self.unseen_read(peeked, label) {
+                        Some(Instancing::Member {
+                            name,
+                            carried,
+                            typed,
+                        }) => {
+                            let site = self.node_site(level, node);
+                            let member = (name, carried, typed);
+                            self.member_instanced(level, site, member, wanted, node.source)?
+                        }
+                        _ => self.read_through_paths(level, operand, label, typed)?,
+                    },
+                }
+            }
         })
     }
 
@@ -5371,7 +4906,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         head: &'graph ExpressionPart<'graph>,
     ) -> Result<Bound<'o>, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let read = match of_part(shape, head) {
             Form::Name(name) => shape
                 .mention(self.site(level, name))
@@ -5393,16 +4928,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     Some((scheme, None)) => Some(Bound::scheme(scheme)),
                     // A scheme over a parameter the load cannot name: the run solves the call.
                     Some((_, Some(_))) => {
-                        let typed = self.narrow(level, node, list)?;
+                        let typed = self.narrow(level, node, list, None)?;
                         self.record_part(level, self.site(level, head), typed);
                         return Ok(Bound::Type(unknown()));
                     }
                     // Any other member is read as it is, as `part` reads a member short of its
                     // instance, a member of a module the load cannot see included.
                     None => {
-                        let typed = self.narrow(level, node, list)?;
+                        let typed = self.narrow(level, node, list, None)?;
                         let typed = self.read_through_paths(level, operand, label, typed)?;
-                        let form = of_part(self.chain[level].shape, head);
+                        let form = of_part(self.chain[level].shape(), head);
                         let typed = self.viewed_tree(
                             level,
                             form,
@@ -5452,20 +4987,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let typed = self.part_at(level, &operand_part.value, declared)?;
         if mode == Ascription::Opaque {
             // An opaque view hides each unpinned head parameter behind a carrier it mints.
-            self.record_minting(level, self.node_site(level, node));
             let tree = self.tree(level, &operand_part.value)?;
+            self.record_minting(level, self.node_site(level, node), tree.closed());
             let tree = resident(self.lay, tree);
             let site = self.node_site(level, node);
             // A view is typed by the view rule over the paths through its tree, which a binding of
             // a name the tree reads through closes ([`viewed_tree`](Self::viewed_tree)). A module
             // binder the operand names is gathered where it is read.
             self.note_named_of(*tree);
-            if tree.closed() {
-                self.chain[level].closed += 1;
-                if let Some(unit) = self.fixing() {
-                    unit.closed += 1;
-                }
-            }
             if let Some(declared) = declared {
                 // What the operand carries, read off its tree, beside the view's tree: an open
                 // view over an application written over names, which a binding substitutes.
@@ -5559,7 +5088,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Whether a `LET` of the shape at `level` binds the ascription `node` whole.
     fn binds_whole(&self, level: ChainLevel, node: &'graph KExpression<'graph>) -> bool {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let statement = shape.sites().statement_of(shape.site_of_node(node));
         shape.statement_slots(statement).iter().any(|slot| {
             (shape.rhs(*slot)).is_some_and(|part| match of_part(shape, part) {
@@ -5766,7 +5295,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         annotation: &'graph ExpressionPart<'graph>,
         typed: Interval,
     ) -> Result<Interval, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let binder = Binder::at_slot(shape.segment(), member);
         let site = self.site(level, annotation);
         // An annotation states the type a binder is held at: never one that erases what it holds.
@@ -6054,7 +5583,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         restamped: Restamped,
     ) -> Option<Restamp> {
         let (types, scratch) = (self.types, self.scratch);
-        let segment = self.chain[level].shape.segment();
+        let segment = self.chain[level].shape().segment();
         let mut scan = ScanSite::new(segment, site, SiteLayout::HoldRetype, scratch);
         let never = Question::NeverSatisfies {
             value: typed,
@@ -6089,7 +5618,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             unreachable!("a `USING … SCOPE` has its keyword, its module, `SCOPE` and a body")
         };
         let typed = self.part(level, &operand.value)?;
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let Some(body) = shape.site_of_body(node).and_then(|site| shape.nested(site)) else {
             return Ok(unknown());
         };
@@ -6115,7 +5644,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let picks = self.laid_picks(&picks);
             self.record_picks(level, self.node_site(level, node), picks);
         }
-        let tag = self.innermost();
+        let tag = self.units.innermost();
         let site = self.site(level, &operand.value);
         Ok(self
             .block(level, body, Entering::Surfaced(typed, tag, site))?
@@ -6158,7 +5687,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         site: Site,
         at: SourceRef,
     ) -> Result<(), ShapeError<'o>> {
-        for (name, offer) in self.chain[level].shape.offers(site) {
+        for (name, offer) in self.chain[level].shape().offers(site) {
             if let Offer::Name(coordinate) = offer
                 && let Bound::Scheme(..) = self.read_declared(level, *coordinate)
             {
@@ -6209,7 +5738,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // Code states no result, so the `EVAL` declares the one it checks and stamps, as a return
         // does: never a type that erases what it holds, nor `Module`.
         if let Some(closed) = judge::static_of(types, declared) {
-            let shape = self.chain[level].shape;
+            let shape = self.chain[level].shape();
             let at = source_of(shape, node, self.site(level, written)).unwrap_or(at);
             if crate::values::erasing(types, scratch, closed) {
                 return Err(ShapeError::Erasing {
@@ -6234,7 +5763,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         {
             // A result no binding could make fit is refused here, whether or not a call reaches the
             // `EVAL`. One in a quote's code is refused where that code runs.
-            if !self.shapes.in_code(self.chain[level].shape.segment())
+            if !self.shapes.in_code(self.chain[level].shape().segment())
                 && let Some(value) = self.result_of(code)
                 && let Some(refused) =
                     judge::never_satisfies(&judge::NoMarks, types, scratch, value, declared)
@@ -6275,7 +5804,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Some(Static::Rigid { value, .. }) => Some(value),
             Some(Static::Unknown) => None,
             // A name no declaration binds, a type parameter among them, reads as a run binds it.
-            None => crate::elaborate::named(self, self.tools(), self.chain[level].shape, part),
+            None => crate::elaborate::named(self, self.tools(), self.chain[level].shape(), part),
         })
     }
 
@@ -6314,7 +5843,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
                 Some(Some(None)) => return Ok(None),
                 _ => {
-                    let shape = self.chain[level].shape;
+                    let shape = self.chain[level].shape();
                     let at = match wanted.get(slot) {
                         Some(Wanted::Evaluated(part)) => {
                             source_of(shape, node, self.site(level, part))
@@ -6339,7 +5868,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         part: &'graph ExpressionPart<'graph>,
     ) -> Option<Parametric> {
-        self.declared_in(self.chain[level].shape, part)
+        self.declared_in(self.chain[level].shape(), part)
     }
 
     /// The type the type expression `part` of `shape` names, as the walk typed it, whether or not
@@ -6366,7 +5895,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         part: &'graph ExpressionPart<'graph>,
         wanted: Option<Parametric>,
     ) -> Result<Interval, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let (types, scratch) = (self.types, self.scratch);
         Ok(match part {
             ExpressionPart::Literal(KLiteral::Number(_)) => Interval::point(KType::NUMBER.into()),
@@ -6589,7 +6118,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         wanted: Option<Parametric>,
     ) -> Result<Interval, ShapeError<'o>> {
         let site = self.site(level, part);
-        let Some(mention) = self.chain[level].shape.mention(site) else {
+        let Some(mention) = self.chain[level].shape().mention(site) else {
             return Ok(unknown());
         };
         Ok(match self.read_declared(level, mention.coordinate) {
@@ -6691,8 +6220,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     fn follow(&self, level: ChainLevel, coordinate: Coordinate) -> Followed {
         let mut entered = None;
         let landed = follow(self, level, coordinate, |at, capture| {
-            if self.chain[at].shape.kind() == ShapeKind::Code && entered.is_none() {
-                let segment = self.chain[at].shape.segment();
+            if self.chain[at].shape().kind() == ShapeKind::Code && entered.is_none() {
+                let segment = self.chain[at].shape().segment();
                 entered = Some((
                     at,
                     Unknown {
@@ -7036,7 +6565,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut whole = None;
         // What the call asks, in the order it is read ([`SiteRule::ByName`]): its fixed arms
         // first, then each instance slot check's refusal, in its own arm.
-        let segment = self.chain[level].shape.segment();
+        let segment = self.chain[level].shape().segment();
         let site = self.site(level, argument);
         let mut scan = ScanSite::new(segment, site, SiteLayout::ByName, self.scratch);
         for _ in 0..=Contributing::NEVER_CALLED {
@@ -7236,8 +6765,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let mut typed = BumpVec::with_capacity_in(fields.len(), scratch);
         let mut sites = BumpVec::new_in(scratch);
         for (name, value) in fields.iter() {
-            let Some((instanced, instancing, at)) = self.instance_site(level, value)? else {
-                typed.push(Some(self.part(level, value)?));
+            let (instance, operand) = self.instance_site(level, value)?;
+            let Some((instanced, instancing, at)) = instance else {
+                typed.push(Some(self.part_after(level, value, None, operand)?));
                 continue;
             };
             // A field naming no parameter refuses the call below, before it is made.
@@ -7430,7 +6960,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         head: &'graph ExpressionPart<'graph>,
     ) -> Option<StaticType<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         match head {
             ExpressionPart::Type(_) => {
                 let coordinate = shape.mention(shape.site(head))?.coordinate;
@@ -7441,7 +6971,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     };
                 }
                 let (at, slot) = self.landed_slot(level, coordinate)?;
-                let holder = self.chain[at].shape;
+                let holder = self.chain[at].shape();
                 holder.declarations(slot)?;
                 Some(self.declared_cell(holder, slot))
             }
@@ -7572,27 +7102,26 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// its rule too, over what each slot holds as written — and the use narrowed, or a candidate
     /// selected, where no *maybe* one is left and one ranks first. Its static type is
     /// [`selection_type`](Self::selection_type)'s: each candidate's return on what it does at the
-    /// call as every binding agrees, so it is the same at load and under every binding.
+    /// call as every binding agrees, so it is the same at load and under every binding. `ahead` is
+    /// the argument typed already, where one is.
     fn narrow(
         &mut self,
         level: ChainLevel,
         node: &'graph KExpression<'graph>,
         list: &'graph CandidateList<'graph>,
+        ahead: Option<Ahead>,
     ) -> Result<Interval, ShapeError<'o>> {
         let mut uppers = BumpVec::new_in(self.scratch);
-        // A part this use typed ahead and did not take again is typed afresh by any other.
-        let ahead = self.chain[level].ahead.len();
-        let narrowed = self.narrow_arriving(level, node, list, &mut uppers);
-        self.chain[level].ahead.truncate(ahead);
-        Ok(self.arriving(&uppers, narrowed?))
+        let narrowed = self.narrow_arriving(level, (node, list), ahead, &mut uppers)?;
+        Ok(self.arriving(&uppers, narrowed))
     }
 
     /// [`narrow`](Self::narrow) where its arguments arrive, their upper ends pushed to `uppers`.
     fn narrow_arriving(
         &mut self,
         level: ChainLevel,
-        node: &'graph KExpression<'graph>,
-        list: &'graph CandidateList<'graph>,
+        (node, list): (&'graph KExpression<'graph>, &'graph CandidateList<'graph>),
+        ahead: Option<Ahead>,
         uppers: &mut BumpVec<'_, Parametric>,
     ) -> Result<Interval, ShapeError<'o>> {
         let (types, scratch) = (self.types, self.scratch);
@@ -7601,13 +7130,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // Each argument that is an instance site is typed per candidate, at the slot it fills.
         let mut sites = BumpVec::new_in(scratch);
         for (position, wanted) in wanted.iter().enumerate() {
-            let site = match wanted {
+            let (instance, operand) = match wanted {
                 Wanted::Evaluated(part) => {
-                    self.instance_site(level, part)?.map(|site| (part, site))
+                    let (instance, operand) = self.instance_site(level, part)?;
+                    (instance.map(|instance| (part, instance)), operand)
                 }
-                Wanted::Label(_) => None,
+                Wanted::Label(_) => (None, None),
             };
-            if let Some((part, (instanced, instancing, at))) = site {
+            if let Some((part, (instanced, instancing, at))) = instance {
                 sites.push(InstanceArgument {
                     position,
                     part,
@@ -7633,7 +7163,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     names: Some(std::slice::from_ref(scratch.alloc(*name))),
                 },
                 Wanted::Evaluated(part) => Given {
-                    typed: self.part(level, part)?,
+                    typed: match ahead.filter(|ahead| ahead.site == self.site(level, part)) {
+                        Some(ahead) => ahead.typed,
+                        None => self.part_after(level, part, None, operand)?,
+                    },
                     names: written_names(part, scratch),
                 },
             };
@@ -7647,7 +7180,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             && judge::read_licensed(self, types, scratch, receiver.typed.upper, *name)
                 == Some(false)
         {
-            let shape = self.chain[level].shape;
+            let shape = self.chain[level].shape();
             let written = judge::lexical_level(types, receiver.typed.upper).and_then(|variable| {
                 (self.shapes).written_bound(shape.segment(), LexicalLevel::of_node(variable))
             });
@@ -7716,7 +7249,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             });
         }
         let minted_free = minted_free.leak();
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let index = shape
             .candidate_lists()
             .position(self.node_site(level, node))
@@ -7750,7 +7283,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 *each |= *solves;
             }
         }
-        let segment = self.chain[level].shape.segment();
+        let segment = self.chain[level].shape().segment();
         let site = self.node_site(level, node);
         let mut scan = ScanSite::new(segment, site, SiteLayout::Contribution, scratch);
         scan.arm();
@@ -8350,7 +7883,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 .map(|restamp| Answer::Restamps(restamp.how)),
             _ => judge::rigid(self, types, scratch, &Question::Restamp { declared }),
         };
-        let segment = self.chain[level].shape.segment();
+        let segment = self.chain[level].shape().segment();
         let mut scan = ScanSite::new(segment, site, SiteLayout::MemberRetype, scratch);
         if let Some(verdict) = verdict {
             let rigid = judge::rigid(self, types, scratch, &verdict);
@@ -8374,7 +7907,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         node: &KExpression<'graph>,
     ) -> Option<Option<Parametric>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let owner = self.shapes.tail_owner(shape)?;
         if owner.kind() != ShapeKind::Callable {
             return None;
@@ -8385,7 +7918,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         let owned = level
             .down_to_root()
-            .find(|at| self.chain[*at].shape.segment() == owner.segment())?;
+            .find(|at| self.chain[*at].shape().segment() == owner.segment())?;
         Some(self.in_body(owned, Part::Return))
     }
 
@@ -8461,7 +7994,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let Some(returns) = self.tail_returns(level, node) else {
             return;
         };
-        let (shape, types, scratch) = (self.chain[level].shape, self.types, self.scratch);
+        let (shape, types, scratch) = (self.chain[level].shape(), self.types, self.scratch);
         let hop = self.shapes.hops_by_name(shape, &node.parts[0].value);
         let mut asks = crate::scope::RoutingAsks::new(scratch);
         let rigid =
@@ -8596,12 +8129,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     fn received(&mut self, level: ChainLevel, part: &'graph ExpressionPart<'graph>) -> bool {
         let site = self.site(level, part);
         let Ok(received) = self.memoized(
-            |pass| &pass.chain[level].received,
+            |pass| pass.chain[level].received(),
             site,
             |pass| {
                 #[cfg(test)]
                 count(|counts| counts.receipts += 1);
-                let form = of_part(pass.chain[level].shape, part);
+                let form = of_part(pass.chain[level].shape(), part);
                 Ok::<_, Infallible>(Missed::Keep(pass.received_form(level, form)))
             },
         );
@@ -8610,7 +8143,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// [`received`](Self::received) over what the evaluator reads as `form`.
     fn received_form(&mut self, level: ChainLevel, form: Form<'graph>) -> bool {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let name = match form {
             Form::Name(name) => name,
             // A registration at `ATTR`'s key may hand back anything its body reaches.
@@ -8635,7 +8168,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// `LET` bound bare to such a value, which holds that very value. A fellow read is the cyclic
     /// rule's, and is no such value.
     fn received_binder(&mut self, at: ChainLevel, slot: Slot, frame: ChainLevel) -> bool {
-        let shape = self.chain[at].shape;
+        let shape = self.chain[at].shape();
         if at < frame || (at == frame && shape.position_of(slot) == Position::PARAMETER) {
             return true;
         }
@@ -8690,7 +8223,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if judge::kind_above(self, types, scratch, typed.upper) != KKind::Signature {
             return Ok(false);
         }
-        let tree = self.tree_form(trees::Scope::Chain(level), form, written, None)?;
+        let tree = self.tree_form(trees::Scope::Chain(level), form, written)?;
         Ok(!self.reaches_minted(level, &tree))
     }
 
@@ -8701,7 +8234,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         part: &'graph ExpressionPart<'graph>,
         typed: Interval,
     ) -> Result<bool, ShapeError<'o>> {
-        let form = of_part(self.chain[level].shape, part);
+        let form = of_part(self.chain[level].shape(), part);
         self.holds_nothing_minted(level, form, Written::Part(self.site(level, part)), typed)
     }
 
@@ -8730,7 +8263,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     let shape = self.shape_at(body);
                     // A body's class is a load fact no binding changes, so the read gathers
                     // nothing.
-                    let mints = self.module_mints.get(&ShapeAddress::of(shape)).copied();
+                    let mints = self.module_mints.get(&shape.segment()).copied();
                     // A read of the program's top level is no capture the tree holds; it is the
                     // program's own where the program is the frame body.
                     let reads_top = frame == ChainLevel::ROOT
@@ -8749,7 +8282,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }) => {
                     let at = level
                         .down_to_root()
-                        .find(|at| self.chain[*at].shape.segment() == binder.body);
+                        .find(|at| self.chain[*at].shape().segment() == binder.body);
                     // A part held in place is received only from outside the frame.
                     let received = at.is_some_and(|at| match binder.at {
                         BinderAt::Slot(slot) => self.received_binder(at, slot, frame),
@@ -8793,7 +8326,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
         levels.into_iter().all(|variable| {
             let home = level.down_to_root().find_map(|at| {
-                match self.shapes.home(self.chain[at].shape.segment(), variable)? {
+                match self
+                    .shapes
+                    .home(self.chain[at].shape().segment(), variable)?
+                {
                     crate::scope::Target::Local(slot) => Some((at, slot)),
                     crate::scope::Target::Capture(_) => None,
                 }
@@ -9016,13 +8552,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         operand: &'graph ExpressionPart<'graph>,
     ) -> Option<&'graph BodyShape<'graph>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let traced = match operand {
             ExpressionPart::QuotedExpression(_) => shape.nested(shape.site(operand)),
             ExpressionPart::Identifier(_) => {
                 let coordinate = shape.mention(shape.site(operand))?.coordinate;
                 let (at, slot) = self.landed_slot_ungathered(level, coordinate)?;
-                let holder = self.chain[at].shape;
+                let holder = self.chain[at].shape();
                 let rhs = holder.rhs(slot)?;
                 traced_quote(rhs)?;
                 holder.nested(holder.site(rhs))
@@ -9056,7 +8592,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             return None;
         };
         let (at, slot) = self.landed_slot_ungathered(level, coordinate)?;
-        self.chain[at].shape.registration(slot)?.surfaced
+        self.chain[at].shape().registration(slot)?.surfaced
     }
 
     /// What the load knows of `candidate`'s registered shape, read from the shape at `level`, where
@@ -9084,7 +8620,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let Landing::Slot { level: at, slot } = self.read_follow(level, coordinate).landing else {
             return Known::Unknown;
         };
-        let holder = self.chain[at].shape;
+        let holder = self.chain[at].shape();
         if holder.registration(slot).is_none() {
             return Known::Unknown;
         }
@@ -9224,6 +8760,8 @@ pub(super) fn unnarrowed<R>(load: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct LoadCounts {
+    /// Content trees worked out, past the memo that keeps each.
+    pub tree_reads: usize,
     /// Reads of what a view binds ([`view_of`](Pass::view_of)).
     pub view_reads: usize,
     /// Fits the walk computed for a `:|`'s view.

@@ -73,9 +73,12 @@ impl<'a> BuildLayer<'a> {
         held.sort_unstable();
         held.dedup();
         debug_assert!(
-            held.windows(2).all(|pair| pair[0].0 != pair[1].0),
-            "each fact lies in one unit's record"
+            (held.windows(2))
+                .all(|pair| pair[0].0 != pair[1].0 || matches!(pair[0].0, Held::Path(..))),
+            "each fact but a path lies in one unit's record"
         );
+        // A path two units resolved is found in the first: its entry reads alike in each.
+        held.dedup_by_key(|(key, _)| *key);
         if cfg!(debug_assertions) {
             for (id, facts) in typed(units) {
                 let placed =

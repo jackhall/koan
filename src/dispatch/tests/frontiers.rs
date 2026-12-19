@@ -145,6 +145,37 @@ fn a_path_through_a_module_parameter_waits_on_the_parameter() {
     });
 }
 
+/// What each seed of an entry fixes is in the entry unit's record — the path and the question it
+/// pinned its binder by — while each seed waits on its own binder alone.
+#[test]
+fn an_entrys_record_keeps_what_its_seeds_fix() {
+    let source = format!("{COUNTER}LET f = (FN :{{m :Counter g :Module}} -> Number = #(1))");
+    loaded(&source, |program| {
+        let f = body(program, program.shape(), "f");
+        let (segment, unit) = entry_of(f);
+        let (facts, _) = (program.facts().unit(UnitId { segment, unit })).expect("the entry ran");
+        assert_eq!(facts.paths.entries().len(), 1, "`m`'s seed resolves a path");
+        assert_eq!(facts.posed.len(), 1, "`m`'s seed poses a question");
+        for name in ["m", "g"] {
+            let (_, waits) = (facts.seeds.get(slot(program, f, name))).expect("the entry seeds it");
+            assert_eq!(waits.unknowns(), [unknown(program, f, name)], "`{name}`");
+        }
+    });
+}
+
+#[test]
+fn a_read_of_one_parameter_waits_on_its_seed_alone() {
+    let source = format!(
+        "{COUNTER}LET f = (FN :{{m :Counter n :Counter}} -> Number = #(\n  \
+         LET k = m.zero\n  LET j = n.zero\n  1\n))"
+    );
+    loaded(&source, |program| {
+        let f = body(program, program.shape(), "f");
+        assert_eq!(waits(program, f, "k"), [unknown(program, f, "m")]);
+        assert_eq!(waits(program, f, "j"), [unknown(program, f, "n")]);
+    });
+}
+
 #[test]
 fn an_eval_s_declared_type_is_fixed_however_wide() {
     let source = "LET q = #(1)\nEXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Number = #(\n  \

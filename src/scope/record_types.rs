@@ -612,6 +612,7 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
         | ShapeError::QuantifiedRead {
             name: _,
             site: _,
+            left: _,
             at: _,
         }
         | ShapeError::QuantifiedPassed {

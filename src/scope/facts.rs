@@ -13,7 +13,7 @@
 //! since `elaborate` and `dispatch` both name it and neither names `build`; the walk computes it,
 //! and `build` folds what a frame's entry and seams bind.
 
-use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect};
+use crate::memory::{BumpVec, Lays, collect};
 use crate::type_lattice::{DeclaredType, KType, Parametric, TypeDigest};
 use crate::values::Chain;
 
@@ -364,52 +364,6 @@ impl<'a> Frontier<'a> {
     /// something afresh, so two distinct frontiers that hold something never share both.
     pub(crate) fn identity(self) -> (usize, usize) {
         (self.own.as_ptr().addr(), self.reads.as_ptr().addr())
-    }
-}
-
-/// Each frontier's marks laid flat — its own and each read's past its cut, transitively, settled
-/// by [`settle_marks`] — memoized by identity in `scratch`: what the load's folds read, each
-/// frontier flattened once.
-pub(crate) struct Flattened<'x> {
-    scratch: BumpAllocator<'x>,
-    flat: BumpBackedMap<'x, (usize, usize), &'x [Noted]>,
-}
-
-impl<'x> Flattened<'x> {
-    /// A flattener memoizing in `scratch`.
-    pub(crate) fn new(scratch: BumpAllocator<'x>) -> Self {
-        Flattened {
-            scratch,
-            flat: bump_table(scratch),
-        }
-    }
-
-    /// `frontier`'s marks laid flat: a frontier met before, as itself or as a read, is not walked
-    /// again.
-    pub(crate) fn of(&mut self, frontier: Frontier<'_>) -> &'x [Noted] {
-        // A post-order over the reads: each frontier laid once its reads are.
-        let mut stack = BumpVec::new_in(self.scratch);
-        stack.push((frontier, false));
-        while let Some((at, expanded)) = stack.pop() {
-            if self.flat.contains_key(&at.identity()) {
-                continue;
-            }
-            if !expanded {
-                stack.push((at, true));
-                stack.extend((at.reads().iter()).map(|cut| (cut.frontier, false)));
-                continue;
-            }
-            let mut noted = BumpVec::new_in(self.scratch);
-            noted.extend(at.own().iter().copied());
-            for cut in at.reads() {
-                let read = self.flat[&cut.frontier.identity()];
-                noted.extend((read.iter()).filter(|noted| noted.unknown.segment >= cut.from));
-            }
-            settle_marks(&mut noted);
-            let laid = collect(self.scratch, noted.iter().copied());
-            self.flat.insert(at.identity(), laid);
-        }
-        self.flat[&frontier.identity()]
     }
 }
 

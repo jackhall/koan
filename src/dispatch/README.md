@@ -1213,10 +1213,10 @@ each group in an owner type with private fields and a file of its own: the
 units and their gatherings, the holders of module trees, the built trees, the
 views read, the demand bookkeeping, and the path tables. Tables that must
 agree are written through one door of their owner, and only the walk's façade
-names an owner's type. A memoized read's hit gathers what its miss
-gathered. A read that crosses a capture into a quote's code notes the capture
-as its giver says, and one ending at a hole notes nothing, since no frame
-binds it
+names an owner's type. A memo table an owner hands out is written only where a
+miss ends. A memoized read's hit gathers what its miss gathered. A read that
+crosses a capture into a quote's code notes the capture as its giver says, and
+one ending at a hole notes nothing, since no frame binds it
 ([the giver](../../design/binding-graph.md#which-bind-site-owns-a-question)).
 
 Each fact the walk keeps rests beside the unit that fixed it, save three kinds:
@@ -1250,7 +1250,8 @@ elaborator to reaching no lattice judgement but through a door
 seed note **named** each variable the types they fix hold. A callable's entry
 seeds each binder in a gathering of its own, its **seed**, which a read of the
 binder gathers alone, so a reader of one parameter waits on that parameter's
-type only; the entry unit's frontier reads every seed. A run-bound type name's
+type only; the entry unit's frontier reads every seed. A seed has no record of
+its own: what it fixes is written in its entry unit's. A run-bound type name's
 seed is the [derived name](../build/README.md#derived-names) decided on the
 kind its binding has, a type value of that kind, so it is one type at load and
 under every binding and marks nothing; a module binder's seed is the binder
@@ -1466,16 +1467,18 @@ reading as a leaf. Each binder's tree is built once per binding, wherever it
 is read: on the chain, and through a body's tree once per that tree's
 captures. So a module binder read from many sites, by name or through the
 module around it, lays its body's captures once. A tree something besides the
-text shaped is kept only while that stands: one a cycle cut on an outer binder
-shaped, while that binder's read runs; one a fallback the walk's progress could
-still sharpen shaped, until the walk next finishes a body. Such a fallback is a
-module body not yet walked, a closure not yet typed, a type not yet closed, or a
-call leaf whose candidate's registration is not typed yet; a candidate across a
-frame boundary, or no callable, is settled. So no memo freezes a tree a later
-body could sharpen, and a chain of reads through such a tree reads each step
-once. A part held in place reads as one tree whoever reads it first: its holder
-is read off the text — the `LET` binder binding it whole, else the part itself —
-and the part is marked held before its tree is first read.
+text shaped is kept only while that stands. One a cycle cut on an outer binder
+shaped stands while that binder's read runs. One that falls back on a closure
+still being typed stands until that closure closes, so a chain of reads over the
+closure reads each step once, whatever is typed between two steps. Whatever else
+a tree reads is typed before it, since a [unit](../scope/README.md#units)
+follows every unit that binds what it reads and no module is in a
+[cycle](../scope/README.md#visibility). Whatever is worked out from a kept tree,
+a path's resolution among them, stands no longer than the tree does, so no memo
+freezes a tree the walk could still sharpen. A part held in place reads as one
+tree whoever reads it first: its holder is read off the text — the `LET` binder
+binding it whole, else the part itself — and the part is marked held before its
+tree is first read.
 A call **unfolds** where the load knows its callee: a keyworded use selected at
 one registration whose `FOR ALL` variables solve to closed points, or a call by
 name of an unquantified closure over a record literal. Its tree is the callee's
@@ -2378,12 +2381,6 @@ tutorial snippet is checked against its shown output by
 
 ## Open work
 
-- [A seed's writes reach its entry unit through one door](../../roadmap/module-tracing/seed-writes-one-door.md)
-  — one door from a seed to its entry unit's record.
-- [One owner per group of the walk's tables](../../roadmap/module-tracing/walk-state-owners.md)
-  — the walk's state as owner types with private fields, frontiers alike in
-  whatever order a body's independent statements are written, and the givers of
-  one path class held interchangeable at run.
 - [An `EVAL` types its code before it runs](../../roadmap/one-build/eval-typed-at-entry.md)
   — each name an entry binds typed there, the code's own calls followed, and a
   typing refusal's `kind` apart from `Shape`.

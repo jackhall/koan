@@ -97,9 +97,17 @@ impl<'to, L: Lays<'to>> Relay<L> {
                 key: self.copied(key),
                 at,
             },
-            ShapeError::QuantifiedRead { name, site, at } => {
-                ShapeError::QuantifiedRead { name, site, at }
-            }
+            ShapeError::QuantifiedRead {
+                name,
+                site,
+                left,
+                at,
+            } => ShapeError::QuantifiedRead {
+                name,
+                site,
+                left,
+                at,
+            },
             ShapeError::QuantifiedPassed { name, site, at } => {
                 ShapeError::QuantifiedPassed { name, site, at }
             }

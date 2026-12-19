@@ -84,7 +84,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         level: ChainLevel,
         block: &BodyShape<'graph>,
     ) -> Option<(&'graph KExpression<'graph>, bool)> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let (_, statement) = self.shapes.parent(block.segment())?;
         // A node grouping the `MATCH` alone is read as the `MATCH` it groups.
         let arms_of = |node: &'graph KExpression<'graph>| match of_node(shape, node) {
@@ -108,7 +108,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         node: &'graph KExpression<'graph>,
         under: bool,
     ) -> Option<(ArmClause, BumpVec<'p, ArmGuard>)> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let clause = match under {
             true => match self.clause_of(self.declared(level, &node.parts[3].value)?) {
                 Clause::Family(union) => ArmClause::Family(union),
@@ -161,7 +161,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         clause: Option<Parametric>,
         under_union: bool,
     ) -> Result<Interval, ShapeError<'o>> {
-        let shape = self.chain[level].shape;
+        let shape = self.chain[level].shape();
         let (types, scratch) = (self.types, self.scratch);
         let arms: BumpVec<'_, &'graph BodyShape<'graph>> = {
             let mut arms = BumpVec::new_in(scratch);
@@ -192,7 +192,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Stamp::At(declared) => {
                     let rigid = judge::restamp(self, types, scratch, declared)
                         .map(|restamp| Answer::Restamps(restamp.how));
-                    let segment = self.chain[level].shape.segment();
+                    let segment = self.chain[level].shape().segment();
                     let scan = ScanSite::new(segment, site, SiteLayout::ArmRestamp, scratch);
                     if let Some(retype) = self.restamped(scan, declared, rigid) {
                         self.record_retype(level, site, retype);
@@ -211,7 +211,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             reads.push(read);
         }
         // Each arm typed as a block entered with its `it`.
-        let tag = self.innermost();
+        let tag = self.units.innermost();
         let mut typed = BumpVec::with_capacity_in(arms.len(), scratch);
         for (arm, read) in arms.iter().zip(reads.iter()) {
             let last = |pass: &mut Self, at: ChainLevel| Ok(pass.last_statement(at));
@@ -459,7 +459,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
         });
         let question = SiteQuestion {
-            segment: self.chain[level].shape.segment(),
+            segment: self.chain[level].shape().segment(),
             site: self.node_site(level, node),
             layout: SiteLayout::ArmsRun(choice.layout),
             asks,
@@ -733,7 +733,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// The site of the arm `arm` in the shape at `level`.
     fn arm_site(&self, level: ChainLevel, arm: &BodyShape<'graph>) -> crate::scope::Site {
-        (self.chain[level].shape.nesting(arm.segment())).expect("an arm is nested in its shape")
+        (self.chain[level].shape().nesting(arm.segment())).expect("an arm is nested in its shape")
     }
 }
 

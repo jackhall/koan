@@ -1249,18 +1249,16 @@ PRINT "done"
 
 /// `Ord`, a signature over its `Carrier`, a module fitting it, and `SAME`, which asks its two
 /// arguments to be of one type.
-const ORD_SAME: &str = r##"SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+pub(super) const ORD_SAME: &str = r##"SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Zeroed = #[(VAL zero :Any)]
 MODULE ints = (LET zero = 0)
 LET fixed = (ints :| Ord)
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #("same")
 "##;
 
-/// A view written over a part held in place reads as a view over its `LET` binder: its carrier is
-/// named through the holder, so `SAME` is selected where the load can name both carriers, and
-/// refused at the run where they differ.
-#[test]
-fn a_view_over_a_part_held_in_place_reads_as_its_let_spelling() {
+/// Programs writing a view over a part held in place, each beside its `LET` spelling: over one part,
+/// over two, and over one of two beside a binder of the other's view.
+pub(super) fn views_in_place() -> [(String, String); 3] {
     let one = r##"EXPR #(CHECK code :Expression) -> Str = #(
   LET built = (EVAL code -> Zeroed)
   SAME ((built :| Ord).zero) (fixed.zero)
@@ -1310,9 +1308,36 @@ PRINT (CHECK #(MODULE made = (LET zero = 0)) #(MODULE made = (LET zero = 1)))
             ],
         ),
     ];
-    for (held, written) in pairs {
-        alike(ORD_SAME, &[(held, &in_place(held, written))]);
+    pairs.map(|(held, written)| (held.to_string(), in_place(held, written)))
+}
+
+/// A view written over a part held in place reads as a view over its `LET` binder: its carrier is
+/// named through the holder, so `SAME` is selected where the load can name both carriers, and
+/// refused at the run where they differ.
+#[test]
+fn a_view_over_a_part_held_in_place_reads_as_its_let_spelling() {
+    for (held, inline) in views_in_place() {
+        alike(ORD_SAME, &[(&held, &inline)]);
     }
+}
+
+/// The view over a part held in place in a `MODULE` body, read through the body's record once it is
+/// off the chain, is a view over its own holder, as its `LET` spelling is over the binder's.
+pub(super) const VIEW_IN_A_MODULE: &str = r##"EXPR #(CHECK code :Expression) -> Str = #(
+  MODULE made OVER #[code] = (LET view = ((EVAL code -> Zeroed) :| Ord))
+  SAME (made.view.zero) (made.view.zero)
+)
+PRINT (CHECK #(MODULE made = (LET zero = 0)))
+"##;
+
+#[test]
+fn a_part_held_in_a_module_body_reads_through_its_record_as_its_let_spelling() {
+    let held = VIEW_IN_A_MODULE.replace(
+        "(LET view = ((EVAL code -> Zeroed) :| Ord))",
+        "((LET built = (EVAL code -> Zeroed)) (LET view = (built :| Ord)))",
+    );
+    assert_ne!(held, VIEW_IN_A_MODULE);
+    ran_alike(ORD_SAME, &[(&held, VIEW_IN_A_MODULE)]);
 }
 
 /// A quantified member read off a part held in place is instanced as one read off its `LET`

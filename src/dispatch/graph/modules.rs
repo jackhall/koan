@@ -15,10 +15,10 @@ use std::cell::Cell;
 
 use crate::elaborate::judge::{Derives, Marks};
 use crate::knot::module::view::{Exposure, Operand};
-use crate::memory::{BumpAllocator, bump_table, resident};
+use crate::memory::{BumpAllocator, BumpVec, bump_table, resident};
 use crate::scope::{
-    Binder, BinderAt, Bound, Closed, Identity, Leaf, LoadFacts, NameAddress, OpenKind, Root,
-    Segment, ShapeError, Site, Slot, StaticCallable, StaticType, Tree, Unknown, rebound,
+    Address, Binder, BinderAt, Bound, Closed, Identity, Leaf, LoadFacts, NameAddress, OpenKind,
+    Root, Segment, ShapeError, Site, Slot, StaticCallable, StaticType, Tree, Unknown, rebound,
     tree_types,
 };
 use crate::type_lattice::{DeclaredType, KType, Parametric, PathClass};
@@ -132,6 +132,27 @@ pub(super) struct Substituting<'f, 'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
 impl<'f, 'w, 'n, 'g: 'x, 'x, 'tier: 'x, 'pair, 'reg>
     Substituting<'f, 'w, 'n, 'g, 'x, 'tier, 'pair, 'reg>
 {
+    /// The identity of each open tree a slot the binding binds holds, sorted, beside the type the
+    /// first such slot's module carries.
+    fn holding(&self) -> BumpVec<'x, (Identity, KType)> {
+        let load = self.modules.load;
+        let mut holding = BumpVec::new_in(self.scratch);
+        for named in self.writes.named {
+            if let NameAddress::Site(unknown) = named.address
+                && let Address::Slot(slot) = unknown.at
+                && let Some(tree) = load.content(load.shapes().shape_at(unknown.segment), slot)
+                && let identity @ Identity::Open(_) = tree.identity()
+                && let Some(carried) = named.content.and_then(|held| held.carries(self.types))
+            {
+                holding.push((identity, carried));
+            }
+        }
+        // Stable, so the first of one identity stays first.
+        holding.sort_by_key(|(identity, _)| *identity);
+        holding.dedup_by_key(|(identity, _)| *identity);
+        holding
+    }
+
     /// Tree application over the laid facts and the binding.
     fn applying(&self) -> Applying<'f, 'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
         Applying {
@@ -174,6 +195,13 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
 
     fn carried(&self, unknown: Unknown) -> Option<KType> {
         self.writes.given(self.types, unknown)
+    }
+
+    /// Two binders of one open tree hold one module in a run; two of one unnamed tree hold two.
+    fn carried_holding(&self, identity: Identity) -> Option<KType> {
+        let holding = self.writes.kept.holding(|| self.holding());
+        let at = holding.binary_search_by_key(&identity, |(held, _)| *held);
+        at.ok().map(|at| holding[at].1)
     }
 
     fn rebind(&self, _: Segment, ty: DeclaredType<Parametric>) -> Closed {
@@ -409,7 +437,9 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
 
     fn close_entry(&mut self) {}
 
-    fn refiled(&mut self, (): ()) {}
+    fn stands(&mut self, (): ()) -> bool {
+        true
+    }
 }
 
 /// The suite's oracle for a tree under a binding: the load's tree, read in the body this

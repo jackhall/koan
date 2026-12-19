@@ -516,6 +516,19 @@ PRINT (outer {m = ints})
 "#,
     ),
     (
+        "two statements name the type of one value of a class",
+        &[COUNTER],
+        r#"LET g = (FN :{m :Counter} -> Number = #(
+  LET v = (m :| Counter)
+  LET z :(LIST OF (v.Carrier)) = [v.zero]
+  LET one :(LIST OF (TYPE OF z)) = [z]
+  LET two :(LIST OF (TYPE OF z)) = [z]
+  1
+))
+PRINT (g {m = ints})
+"#,
+    ),
+    (
         "a path through a record's field types two uses",
         &[COUNTER],
         r#"EXPR FOR ALL #[Elt] #(NAMED y :Elt) -> Str = #("other")

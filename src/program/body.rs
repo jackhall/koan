@@ -87,7 +87,9 @@ use crate::scope::Encloser;
 use crate::scope::{Address, AtRun, Bare, Bound, Sealing, Tree, UnitIndex, Unknown};
 use crate::scope::{Binding, CaptureSlot, CodeRefused, EntryKind, EntryRefusal, Shapes};
 use crate::scope::{BodyShape, Component, Position, ShapeKind, Site, Slot, Unit, UnitWork};
-use crate::scope::{CaptureSource, ClosureBindings, Code, CodeSyntax, ComposedRoot, Facts};
+use crate::scope::{
+    CaptureSource, ClosureBindings, ClosureCapture, Code, CodeSyntax, ComposedRoot, Facts,
+};
 use crate::scope::{CoercionRefused, Fault, Inner, Line, Trace, Untieable};
 use crate::scope::{Coordinate, ParameterBinding, Retypes, SeamKind, Static, Target};
 use crate::scope::{IMPLICIT, Payload, ShapeError, relaid_error};
@@ -1851,17 +1853,15 @@ fn frame_binding<'graph, 'here>(
                         Link::Value(value) => Some(value),
                         Link::Edge(_) => None,
                     };
-                    // A type capture past the builder captures holds the name of the body around
-                    // it its closure layout reads, at that name's own unknown; a binder capture
-                    // past those, the binder it reads.
-                    let past = (capture.index()).checked_sub(shape.captures().len());
-                    let layout = shapes.layout(segment);
-                    let unknown = match past {
-                        None => Some(Unknown { segment, at }),
-                        Some(past) => match layout.get(past) {
-                            Some((level, _)) => shapes.unknown_of_level(segment, *level),
-                            None => facts.capture_binder(shape, past - layout.len()),
-                        },
+                    // A type capture holds the name of the body around it its closure layout
+                    // reads, at that name's own unknown; a binder capture, the binder it reads.
+                    let unknown = match shapes.capture_place(segment, capture) {
+                        ClosureCapture::Builder(_) => Some(Unknown { segment, at }),
+                        ClosureCapture::Type(index) => {
+                            let (level, _) = shapes.layout(segment)[index];
+                            shapes.unknown_of_level(segment, level)
+                        }
+                        ClosureCapture::Binder(index) => facts.capture_binder(shape, index),
                     };
                     (held, unknown)
                 }
@@ -1914,8 +1914,7 @@ fn frame_binding<'graph, 'here>(
             // rooting its chain. A binder capture of a quote's code's capture lands where that
             // capture does, so a callable inside the code reads the same binder.
             let layout = matches!(at, Address::Capture(capture)
-                if (capture.index().checked_sub(shape.captures().len()))
-                    .is_some_and(|past| past < shapes.layout(segment).len()));
+                if matches!(shapes.capture_place(segment, capture), ClosureCapture::Type(_)));
             if !layout
                 && let Address::Capture(taken) = unknown.at
                 && let Some(binder) = facts.capture_lands(code.shape(unknown.segment), taken)

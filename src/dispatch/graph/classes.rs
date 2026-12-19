@@ -39,6 +39,10 @@ pub trait ClassFacts<'p, 'o>: Derives {
     /// The type the binding gives `unknown`: a type name's type, a module binder's carried type.
     fn carried(&self, unknown: Unknown) -> Option<KType>;
 
+    /// The type carried by the module the binding gives a binder whose content tree is
+    /// `identity`'s, where that names one module at every run: whichever such binder it binds.
+    fn carried_holding(&self, identity: Identity) -> Option<KType>;
+
     /// `ty`, written over the names of `segment`'s chain, with the binding written in.
     fn rebind(&self, segment: Segment, ty: DeclaredType<Parametric>) -> Closed;
 
@@ -249,11 +253,21 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
             return Err(None);
         };
         let mut lacks = None;
-        // A root the binding binds, itself or through another holder of its tree, is exactly the
-        // module it carries, whatever its tree's leaves read: the path is read off that, as a
-        // fresh load with the root declared reads it.
-        if let Some(carried) = self.bound_root(of.entry.root) {
-            let entry = of.entry;
+        // A root the binding binds is exactly the module it carries, whatever its tree's leaves
+        // read: the path is read off that, as a fresh load with the root declared reads it. Else
+        // any binder it binds that holds the class's tree does, which is the module at the end of
+        // the path's chain. So which of a class's paths its recipe is turns on no statement's
+        // order, save where the module is bound only as another's member.
+        let at_root = (self.bound_root(of.entry.root)).map(|carried| (carried, of.entry));
+        let held = || {
+            let carried = (self.facts).carried_holding(of.resolution.tree.identity())?;
+            let entry = PathEntry {
+                chain: &[],
+                ..of.entry
+            };
+            Some((carried, entry))
+        };
+        if let Some((carried, entry)) = at_root.or_else(held) {
             let closed = match of.entry.through {
                 None => Some(None),
                 Some(through) => match self.facts.rebind(segment, through.into()) {

@@ -6,6 +6,7 @@ use crate::type_lattice::KType;
 
 use super::super::{
     Address, Binding, BodySignature, Bound, Cut, Frontier, Noted, Segment, Slot, Unknown,
+    settle_marks,
 };
 
 // `scope` holds no heap outside its tests, so the flattening every test reads lives here.
@@ -33,10 +34,10 @@ impl<'a> Frontier<'a> {
         unknowns
     }
 
-    /// Its marks, flattened as [`unknowns`](Self::unknowns) flattens its unknowns.
+    /// Its marks, flattened as [`unknowns`](Self::unknowns) flattens its unknowns, and settled.
     pub fn marks(self) -> Vec<Noted> {
         let mut widest = std::collections::HashMap::<(usize, usize), Segment>::new();
-        let (mut stack, mut marks) = (vec![(self, Segment(0))], Vec::new());
+        let (mut stack, mut marks) = (vec![(self, Segment(0))], Vec::<Noted>::new());
         while let Some((frontier, from)) = stack.pop() {
             match widest.get(&frontier.identity()) {
                 Some(walked) if *walked <= from => continue,
@@ -45,8 +46,11 @@ impl<'a> Frontier<'a> {
             marks.extend((frontier.own().iter()).filter(|noted| noted.unknown.segment >= from));
             stack.extend((frontier.reads().iter()).map(|cut| (cut.frontier, cut.from.max(from))));
         }
-        marks.dedup();
-        marks
+        let bump = Bump::new();
+        let mut settled = BumpVec::new_in(&bump);
+        settled.extend(marks);
+        settle_marks(&mut settled);
+        settled.to_vec()
     }
 
     /// Whether `binding` binds some unknown here: whether it wakes the unit's record.

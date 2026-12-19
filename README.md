@@ -226,7 +226,7 @@ src/
 │   ├── shape/build/digest.rs   a body's code digest, its code as resolved: a top-level read named by its binding, a keyworded use by its candidates, nested bodies by their own digests
 │   ├── shape/build/surface.rs  what a USING … SCOPE operand surfaces: its names, its operator groups, and each keyworded head it declares under every key
 │   ├── shape/build/threaded.rs the threaded set a callable's or code body's last statement hands on that its frame built: its binders and argument parts, less what the frame received
-│   ├── shapes.rs         Shapes — the shape table: every shape one load builds by segment beside its encloser, and the text facts that span bodies: bind sites, the levels a chain numbers its type names and path identities at, closure layouts and each capture's source
+│   ├── shapes.rs         Shapes — the shape table: every shape one load builds by segment beside its encloser, and the text facts that span bodies: bind sites, the levels a chain numbers its type names and path identities at, closure layouts, each capture's source and the one rule for a capture's place in its body's closure
 │   ├── shapes/tails.rs   which callables escape and each body's tail statements; every call site of each callable and which bodies lie in a quote's code
 │   ├── shapes/memos.rs   where a content digest's memos sit: the slots a `:|` reads a module's captures from, and each call handing one on bare
 │   ├── facts.rs          the solver's vocabulary — Unknown, each gathered beside its Mark (named, or open with the judgement left undecided), Frontier, UnitId, Bound, Binding — and the Store trait the load's walk runs over
@@ -358,9 +358,14 @@ src/
     ├── walk/types.rs     the walk as the type half's TypeContext, and a unit's declarations, type expressions, registrations and births
     ├── walk/trees.rs     a module-valued expression read as its content tree, a call unfolded into its callee's summary, and what each call the load resolves to one callable passes at its callee's slots
     ├── walk/paths.rs     each path resolved at load, closed or to its class; the crossing rule; member reads under transient pins
+    ├── walk/paths/table.rs  PathTables — each chain's path entries, their resolutions, and what the walk read of each class of them
     ├── walk/lookups.rs   the load's side of a read: typed from both ends of the head's static type, and refused where its argument never reads it
     ├── walk/views.rs     the load's half of a view: what each nested module carries, read off the operand's tree, and the types the run's view would intern laid in the root
-    ├── walk/indices.rs   the walk's index spaces as types: a chain level, a shape's address, a unit it ran or only read, and the chain and units indexed by them alone
+    ├── walk/units.rs     Units — the units the walk ran, the gathering of each one running and of each memo's miss, and the drafts their records are laid from
+    ├── walk/holders.rs   Holders — who holds each module's content tree, and which path classes a shape reaches through them
+    ├── walk/built.rs     BuiltTrees — the content trees the walk built, and Standing, how long each one kept stands
+    ├── walk/seen.rs      ViewReads — what the walk read of the members a view shows
+    ├── walk/demand.rs    Demand — which callable bodies the walk has entered, and the components their calls close
     ├── rules.rs          each native's type rule: from what a call's slots hold, the type each argument needs and the call's return interval
     ├── graph.rs          koan's fact domain over the binding graph (GraphDomain): Content, what a binding gives a name; ask, a question asked of names bound to content; apply, a term with a binding written in; the run's instance door and the load's refusals through the graph
     ├── graph/classes.rs  module substitution: what a binding makes a path class's variable, and what a path reads off a module's content tree

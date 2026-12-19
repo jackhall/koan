@@ -15,7 +15,7 @@ use crate::values::BuildBudget;
 use crate::values::tests::reading;
 
 /// Load `source` under dispatch and hand `inspect` its program, or the load's refusal.
-pub(super) fn loaded<R>(source: &str, inspect: impl FnOnce(&Program<'_>) -> R) -> R {
+pub(in crate::dispatch) fn loaded<R>(source: &str, inspect: impl FnOnce(&Program<'_>) -> R) -> R {
     let mut substrate =
         CellSubstrate::load::<Koan>(source, "<test>", 8, BuildBudget::default(), output())
             .unwrap_or_else(|error| panic!("the program loads: {error}"));
@@ -862,8 +862,8 @@ proptest::proptest! {
     }
 
     /// 10b. Reordering independent statements of a callable's body changes no fact but where each
-    /// statement sits: so a class's variable reaches a callable whatever order its paths are
-    /// resolved in.
+    /// statement sits, and no record's frontier: so a class's variable reaches a callable whatever
+    /// order its paths are resolved in.
     #[test]
     fn reordering_independent_statements_of_a_body_changes_no_fact(case in super::generate::independent()) {
         let (written, swapped) = (case.render(false, true), case.render(true, true));
@@ -873,6 +873,8 @@ proptest::proptest! {
             facts
         };
         proptest::prop_assert_eq!(facts(&written), facts(&swapped), "in\n{}\nswapped as\n{}", written, swapped);
+        let apart = super::order::apart(&written, &swapped);
+        proptest::prop_assert!(apart.is_empty(), "{:#?} in\n{}\nswapped as\n{}", apart, written, swapped);
     }
 }
 

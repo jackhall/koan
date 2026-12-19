@@ -3,7 +3,8 @@
 //! An entry rests beside what its owner **files** with it: the walk's, what computing the entry
 //! gathered ([`MemoKept`](super::walk)), which a hit gathers again; the binding graph's domain, `()`,
 //! since a binding reads laid records alone. A hit hands back both, so a reader cannot take a value
-//! without what it read.
+//! without what it read. The walk files how long the entry stands too, and works out again one that
+//! no longer does.
 //!
 //! Under test, `cold` loads a program with every lookup of the walk's tables missing: the cold law
 //! (`tests::memos`) compares the frontiers of a program so loaded with those of one loaded warm.
@@ -70,9 +71,9 @@ impl<'p, K: Eq + Hash, V: Copy, T: Copy> Memo<'p, K, V, T> {
         held
     }
 
-    /// Keep `value` at `key` beside `filed`, where nothing is held.
+    /// Keep `value` at `key` beside `filed`, in place of what was held there.
     pub fn file(&self, key: K, value: V, filed: T) {
-        self.kept.borrow_mut().entry(key).or_insert((value, filed));
+        self.kept.borrow_mut().insert(key, (value, filed));
     }
 
     /// Which of the walk's tables this is.
@@ -100,12 +101,13 @@ pub enum MemoName {
     Received,
     Captures,
     Through,
+    Resolutions,
 }
 
 #[cfg(test)]
 impl MemoName {
     /// Every table, in the order each indexes a count by.
-    pub const ALL: [MemoName; 15] = [
+    pub const ALL: [MemoName; 16] = [
         MemoName::Reached,
         MemoName::Trees,
         MemoName::Binders,
@@ -121,6 +123,7 @@ impl MemoName {
         MemoName::Received,
         MemoName::Captures,
         MemoName::Through,
+        MemoName::Resolutions,
     ];
 
     /// Whether the table's miss reads nothing a binding changes, so gathers nothing.

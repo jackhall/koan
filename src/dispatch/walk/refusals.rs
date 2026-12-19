@@ -174,7 +174,7 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         site: Site,
         layout: SiteLayout,
     ) -> Refusals<'p, 'p, 'o> {
-        let segment = self.chain[level].shape.segment();
+        let segment = self.chain[level].shape().segment();
         Refusals::new(segment, site, layout, self.scratch)
     }
 }

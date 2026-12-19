@@ -81,7 +81,7 @@ pub struct TreeMemos<'p, 'o, T> {
     /// The fit of each `:|` over closed types, by its application and its source's identity.
     fits: Memo<'p, (KType, Identity), Fit, T>,
     /// What each closed view binds, by its identity.
-    pub views: Memo<'p, Identity, Option<Exposure<'o, 'p>>, T>,
+    views: Memo<'p, Identity, Option<Exposure<'o, 'p>>, T>,
     /// Each closed building re-stamped, by its identity and the type it is seen at then: every field
     /// it hides is gone from what it is re-stamped to, so its identity says all that is read.
     restamps: Memo<'p, (Identity, KType), Tree<'o>, T>,
@@ -104,6 +104,12 @@ impl<'p, 'o, T: Copy> TreeMemos<'p, 'o, T> {
             views: Memo::named(scratch, MemoName::Views),
             restamps: Memo::named(scratch, MemoName::Restamps),
         }
+    }
+
+    /// What the closed view of `identity` binds, beside what was filed with it, where an
+    /// application worked it out.
+    pub fn view(&self, identity: Identity) -> Option<(Option<Exposure<'o, 'p>>, T)> {
+        self.views.held(&identity)
     }
 }
 
@@ -181,8 +187,9 @@ pub trait TreeFacts<'p, 'o>: Derives {
     /// End the entry's miss begun last, whatever it came to: what to file beside the entry.
     fn close_entry(&mut self) -> Self::Filed;
 
-    /// Gather what reading an entry filed beside `filed` reads.
-    fn refiled(&mut self, filed: Self::Filed);
+    /// Whether the entry filed beside `filed` still stands, gathering what reading it reads where it
+    /// does.
+    fn stands(&mut self, filed: Self::Filed) -> bool;
 
     /// The binder birthing the `MODULE` body `body`, where the load settled it as given at its
     /// statement and it lies on the reader's chain: the run binds it at its statement.
@@ -1060,11 +1067,11 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, L: Lays<'o>, F: TreeFacts<'p, '
         Ok(viewed)
     }
 
-    /// What a memo `entry` holds, what it was filed beside gathered.
+    /// What a memo `entry` holds, what it was filed beside gathered: `None` where it no longer
+    /// stands.
     fn read_entry<T>(&mut self, entry: Option<(T, F::Filed)>) -> Option<T> {
         let (held, filed) = entry?;
-        self.facts.refiled(filed);
-        Some(held)
+        self.facts.stands(filed).then_some(held)
     }
 
     /// `callee`'s summary with `arguments` and `solution` substituted, for a call at `site`:

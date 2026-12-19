@@ -425,19 +425,13 @@ impl From<std::convert::Infallible> for Unwalked {
     }
 }
 
-/// A path a walk's reader met before the walk held it. The walk resolves it and types again, so a
-/// walk never reads a path it holds no entry for.
+/// A path a walk's reader met before the walk resolved it: the path `index` of
+/// [`BodyShape::spelled`](super::BodyShape::spelled) of the shape at `segment`. The walk resolves it
+/// and types again, so a walk never reads a path it has not resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unresolved {
-    /// The path `index` of [`BodyShape::spelled`](super::BodyShape::spelled) of the shape at
-    /// `segment`, which the walk resolves.
-    Spelled { segment: Segment, index: u32 },
-    /// A path of `class` whose root the shape at `segment` reaches, through which a `TYPE OF` in
-    /// it reads the class's variable: the walk mints it.
-    Class {
-        segment: Segment,
-        class: crate::type_lattice::PathClass,
-    },
+pub struct Unresolved {
+    pub segment: Segment,
+    pub index: u32,
 }
 
 /// Where a type that erases what it holds, or `Module`, was written on a binder or a return, which
@@ -894,12 +888,10 @@ pub enum Variable {
     /// A type name's lexical variable at `level`: `at` is the coordinate, in the shape the value
     /// was typed in, that holds its type.
     Type { level: usize, at: Coordinate },
-    /// A path class's variable, read through the path `entry` of the chain the body `root` roots:
-    /// `at` is the coordinate, in the shape the value was typed in, of the module the path's root
-    /// names — `None` for a root written in place.
+    /// A path class's variable, whose content the path `entry` of the chain the body `root` roots
+    /// gives: whichever of the class's paths it is, the class reads alike.
     Path {
         class: PathClass,
-        at: Option<Coordinate>,
         root: Segment,
         entry: PathName,
     },

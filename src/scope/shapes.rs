@@ -617,10 +617,20 @@ fn own_quantifiers(form: &KExpression<'_>, into: &mut BumpVec<'_, BinderSymbol>)
     }
 }
 
+/// Which capture of a body's closure one of its slots holds, by its place among its own kind: the
+/// captures the builder resolved, then the type captures the body's [layout](Shapes::layout) lists,
+/// then the binder captures its folds add ([`Folds::binders`](super::Folds::binders)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClosureCapture {
+    Builder(usize),
+    Type(usize),
+    Binder(usize),
+}
+
 impl Shapes<'_> {
-    /// The closure layout of `segment` past its builder captures, a callable's, a `MODULE` body's or
-    /// a written quote's code's: entry `i` is closure slot `captures().len() + i`. Empty for any
-    /// other kind, and for composed code, which roots a chain of its own.
+    /// The type captures of `segment`, a callable's, a `MODULE` body's or a written quote's code's:
+    /// entry `i` is [`ClosureCapture::Type`] `i`. Empty for any other kind, and for composed code,
+    /// which roots a chain of its own.
     pub fn layout(&self, segment: Segment) -> &[(LexicalLevel, Coordinate)] {
         self.levels[segment.index() as usize].layout
     }
@@ -629,12 +639,39 @@ impl Shapes<'_> {
     /// capture, a hop per block around it, or a slot of its closure's layout. `None` past the chain
     /// root, and for a level no body around it binds when it runs.
     pub fn coordinate_of(&self, segment: Segment, level: LexicalLevel) -> Option<Coordinate> {
-        let table = Table {
+        self.table().coordinate_of(segment, level)
+    }
+
+    /// Which capture the closure slot `capture` of `segment` holds.
+    pub fn capture_place(&self, segment: Segment, capture: CaptureSlot) -> ClosureCapture {
+        let (builders, types) = self.table().closure_parts(segment);
+        let at = capture.index();
+        if at < builders {
+            ClosureCapture::Builder(at)
+        } else if at < builders + types {
+            ClosureCapture::Type(at - builders)
+        } else {
+            ClosureCapture::Binder(at - builders - types)
+        }
+    }
+
+    /// The closure slot of `segment` holding the capture `place`.
+    pub fn capture_at(&self, segment: Segment, place: ClosureCapture) -> CaptureSlot {
+        self.table().capture_at(segment, place)
+    }
+
+    /// How many closure slots a birth of `segment` fills, whose folds add `binders` binder captures.
+    pub fn capture_count(&self, segment: Segment, binders: usize) -> usize {
+        self.capture_at(segment, ClosureCapture::Binder(binders))
+            .index()
+    }
+
+    fn table(&self) -> Table<'_, '_> {
+        Table {
             bodies: self.bodies,
             parents: self.parents,
             levels: self.levels,
-        };
-        table.coordinate_of(segment, level)
+        }
     }
 }
 
@@ -689,6 +726,23 @@ impl<'graph> Table<'_, 'graph> {
         collect(writer, entries.iter().copied())
     }
 
+    /// How many builder captures and how many type captures the closure of `segment` holds.
+    fn closure_parts(&self, segment: Segment) -> (usize, usize) {
+        let types = self.levels[segment.index() as usize].layout.len();
+        (self.shape_at(segment).captures().len(), types)
+    }
+
+    /// See [`Shapes::capture_at`].
+    fn capture_at(&self, segment: Segment, place: ClosureCapture) -> CaptureSlot {
+        let (builders, types) = self.closure_parts(segment);
+        let at = match place {
+            ClosureCapture::Builder(index) => index,
+            ClosureCapture::Type(index) => builders + index,
+            ClosureCapture::Binder(index) => builders + types + index,
+        };
+        CaptureSlot(at as u32)
+    }
+
     fn coordinate_of(&self, segment: Segment, level: LexicalLevel) -> Option<Coordinate> {
         let mut at = segment;
         let mut hops = 0;
@@ -707,11 +761,10 @@ impl<'graph> Table<'_, 'graph> {
                     let index = (levels.layout)
                         .binary_search_by_key(&level, |(held, _)| *held)
                         .ok()?;
+                    let capture = self.capture_at(at, ClosureCapture::Type(index));
                     return Some(Coordinate::Activation {
                         hops,
-                        target: Target::Capture(CaptureSlot(
-                            (shape.captures().len() + index) as u32,
-                        )),
+                        target: Target::Capture(capture),
                     });
                 }
                 ShapeKind::Program => return None,
@@ -788,12 +841,13 @@ impl Shapes<'_> {
     }
 
     /// The source of capture `capture` of `segment`: a builder capture's own, or a type capture
-    /// of its layout, which reads its coordinate outside.
+    /// of its layout, which reads its coordinate outside. A binder capture has none: the folds say
+    /// what it reads.
     pub fn capture_source(&self, segment: Segment, capture: CaptureSlot) -> CaptureSource {
-        let builder = self.shape_at(segment).captures();
-        match builder.get(capture.index()) {
-            Some(spec) => spec.source,
-            None => CaptureSource::Read(self.layout(segment)[capture.index() - builder.len()].1),
+        match self.capture_place(segment, capture) {
+            ClosureCapture::Builder(index) => self.shape_at(segment).captures()[index].source,
+            ClosureCapture::Type(index) => CaptureSource::Read(self.layout(segment)[index].1),
+            ClosureCapture::Binder(_) => unreachable!("a binder capture's source is the folds'"),
         }
     }
 
