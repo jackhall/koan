@@ -56,7 +56,7 @@ use crate::scope::{
     Coordinate, Elaboration, Holder, Identity, Leaf, PathEntry, PathName, Position, Reach,
     Registered, Resolution, Resolved, Root, Segment, ShapeError, ShapeKind, Site, SiteLayout, Slot,
     SpelledRoot, Static, StaticCallable, StaticRegistered, StaticType, Store, Target, Tree,
-    Unknown, Unresolved, Variable as Located, Visited, path_spelling, source_of,
+    Unknown, Unresolved, Variable as Located, Visited, path_spelling, source_of, tree_own_types,
 };
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, HeadRead, TypeSymbol, ValueSymbol};
@@ -64,6 +64,7 @@ use crate::type_lattice::{
     DeclaredType, Interval, KType, MeetMember, Parametric, PathClass, Side, TypeNode, Variable,
     substitute_paths,
 };
+use crate::values::Chain;
 
 use super::super::graph::classes::{ClassFacts, ClassOf, Classes};
 use super::super::graph::trees::leaves_unpinned;
@@ -575,15 +576,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Err(lacks) => {
                     // A path whose tree holds a leaf no binder names is read through its root
                     // binder, as a parameter's is: a binding of the root gives it whole. So is
-                    // one off a closed tree whose module the load does not know exactly — a body
-                    // over a call returning a union — which no binding of names would close: the
-                    // run binds the root at its statement, its carried module the path's.
+                    // one off a tree reading no name whose module the load does not know exactly —
+                    // a body over a call returning a union, a view of a functor's body — which no
+                    // binding of names would close: the run binds the root at its statement, its
+                    // carried module the path's.
                     let tree = match entry.root {
                         Root::Binder(binder) if matches!(tree.identity(), Identity::Unnamed(_)) => {
                             Tree::bound(binder, entry.chain, None)
                         }
                         Root::Binder(binder)
-                            if tree.closed() && held.is_none() && view.is_none() =>
+                            if held.is_none() && view.is_none() && nameless(types, tree) =>
                         {
                             self.note_named_unknown(binder.unknown());
                             Tree::bound(binder, entry.chain, None)
@@ -1651,4 +1653,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> ClassFacts<'p, 'o>
 
     /// The walk binds nothing, so it renames no class.
     fn file_class(&self, _: PathClass, _: ClassOf<'o>) {}
+}
+
+/// Whether `tree` reads no name, so no binding of one writes anything into it: it holds no leaf and
+/// no type written over a name. A closed tree, or one open since the load does not know what it
+/// shows, as a view of a body it cannot sign.
+fn nameless(types: &Chain<'_, '_, '_, '_>, tree: Tree<'_>) -> bool {
+    !tree.reach(|tree| {
+        if tree.closed() {
+            return Reach::Skip;
+        }
+        let mut reads = matches!(tree, Tree::Leaf(_));
+        tree_own_types(tree, &mut |ty| {
+            reads |= judge::static_declared(types, ty).is_none()
+        });
+        match reads {
+            true => Reach::Stop,
+            false => Reach::Enter,
+        }
+    })
 }

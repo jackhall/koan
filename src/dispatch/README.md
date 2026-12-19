@@ -492,9 +492,9 @@ fixed:
   exact and the binder's carried name on any other, so a binding and a fresh
   load type it alike. The run binds such a binder at its statement, whatever
   content tree the load built for it, as it binds a holder. A member typed over
-  a name the body binds, such as a nested module binder's carried name, is read
-  through its ends, so a nested module the load cannot sign leaves its encloser
-  unsigned too. A body's members are its text's, whatever they carry: a value
+  a name the body binds, such as a nested module binder's carried name, or over
+  a path off a module no name outside the body shows, is read through its ends,
+  so a nested module the load cannot sign leaves its encloser unsigned too. A body's members are its text's, whatever they carry: a value
   member read through a module body that binds no such member, or through a
   module whose computed signature declares none, refuses the load, so
 
@@ -1405,7 +1405,10 @@ tree** of the module its root names, walked through its member chain:
   every walk names a class alike whatever it resolved before; a path whose tree
   holds a leaf no binder names is read through its root binder, in the class
   of the path through that binder, as a parameter's path is, and written in
-  place it is alone in its class. Paths of one class are
+  place it is alone in its class. A path whose tree reads no name at all, off a
+  module the load does not know, as a functor's view of a closed module is, is
+  read through its root binder too, since no binding of names would close it.
+  Paths of one class are
   one type, so a call solving one variable from two of them is *always*; paths
   of two classes are *maybe*; carriers over two different closed trees are
   *never*.
@@ -1492,7 +1495,10 @@ keeps has closed and is trivial: a callee not yet walked is walked on demand
 before its first kept call, and one on the walk's demand stack is in a cycle
 with its caller and never unfolds
 ([recursion](../build/README.md#recursion)), so whether a call unfolds does
-not turn on declaration order. Wherever the run retypes a knot
+not turn on declaration order. Nor does a call unfold whose tree would hold
+another call that the callee's own locals choose among candidates: no binding
+of the caller's names chooses it, so the result is a leaf on its holder.
+Wherever the run retypes a knot
 member — a `:!`, an annotated binder, an unfolded call's parameter or return, a
 member read — the tree is a **retype** of the member's tree at the type the
 run stamps, digested as the run digests a header; where the load cannot say

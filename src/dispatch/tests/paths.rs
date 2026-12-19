@@ -927,6 +927,187 @@ fn a_record_a_path_is_rooted_at_is_bound_at_its_statement() {
     );
 }
 
+/// `SUBJECT`, whose body is `statements`, run over `base`, a module of a `Number`, beside `other`,
+/// one of a `Str`, and `WRAP`, which returns a view of its parameter.
+fn subject(head: &str, statements: &[&str], call: &str) -> String {
+    let statements = statements.join("\n  ");
+    run(&format!(
+        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n\
+         EXPR #(WRAP p :Counter) -> Counter = #(\n  \
+         (MODULE built OVER #[p] = (LET zero = p.zero))\n  \
+         (built :| Counter)\n)\n\
+         MODULE base = (LET zero = 41)\n\
+         MODULE other = (LET zero = \"o\")\n\
+         EXPR #({head}) -> Str = #(\n  {statements}\n  \"done\"\n)\n\
+         {call}"
+    ))
+}
+
+/// A frame binds a record at what each module it holds pins, however the record reaches it and
+/// whatever its field is declared: its type says `Counter` alone.
+#[test]
+fn a_record_is_bound_at_what_the_modules_it_holds_pin() {
+    let parameter = "SUBJECT r :{a :Counter}";
+    let nested = "SUBJECT r :{b :{a :Counter}}";
+    let made = "SUBJECT mk :(FN :{} -> :{a :Counter})";
+    let given = "(SUBJECT (FN :{} -> :{a :Counter} = #({a = other})))";
+    for (head, statements, call) in [
+        (
+            parameter,
+            &["LET n :(r.a.Carrier) = r.a.zero", "(PRINT n)"][..],
+            "(SUBJECT {a = other})",
+        ),
+        (
+            nested,
+            &["LET n :(r.b.a.Carrier) = r.b.a.zero", "(PRINT n)"],
+            "(SUBJECT {b = {a = other}})",
+        ),
+        (
+            made,
+            &[
+                "LET r = (mk {})",
+                "LET n :(r.a.Carrier) = r.a.zero",
+                "(PRINT n)",
+            ],
+            given,
+        ),
+        (
+            made,
+            &["LET r = (mk {})", "(PRINT (SAME r.a.zero AND r.a.zero))"],
+            given,
+        ),
+        // The function captures the record, which holds no module itself.
+        (
+            made,
+            &[
+                "LET r = (mk {})",
+                "LET f = (FN :{n :Number} -> (r.a.Carrier) = #(r.a.zero))",
+                "(PRINT (f {n = 1}))",
+            ],
+            given,
+        ),
+    ] {
+        assert_eq!(subject(head, statements, call), "o", "{statements:?}");
+    }
+    let mixed = subject(
+        "SUBJECT r :{a :Counter, b :Counter}",
+        &["(PRINT (SAME r.a.zero AND r.b.zero))"],
+        "(SUBJECT {a = other, b = base})",
+    );
+    assert!(
+        mixed.contains("no overload of `SAME _ AND _` admits"),
+        "{mixed}"
+    );
+}
+
+/// A path through a member of a module, where no name outside the module's body shows what the
+/// member is, is read through the module, which the frame binds at its statement.
+#[test]
+fn a_path_through_a_modules_member_is_read_through_the_module() {
+    let called = |statements: &[&str]| subject("SUBJECT m :Counter", statements, "(SUBJECT base)");
+    let same = "(PRINT (SAME box.inner.zero AND box.inner.zero))";
+    let over = "MODULE box OVER #[m] = (LET inner = (WRAP m))";
+    for statements in [
+        &["MODULE box = (LET inner = (WRAP base))", same][..],
+        &[over, same],
+        &[
+            over,
+            "LET i = box.inner",
+            "(PRINT (SAME i.zero AND i.zero))",
+        ],
+        &[
+            over,
+            "LET z :(box.inner.Carrier) = box.inner.zero",
+            "(PRINT z)",
+        ],
+        &[
+            over,
+            "LET f = (FN :{n :Number} -> (box.inner.Carrier) = #(box.inner.zero))",
+            "(PRINT (f {n = 1}))",
+        ],
+        &[
+            "MODULE outer OVER #[m] = (MODULE box OVER #[m] = (LET inner = (WRAP m)))",
+            "(PRINT (SAME outer.box.inner.zero AND outer.box.inner.zero))",
+        ],
+    ] {
+        assert_eq!(called(statements), "Carrier(41)", "{statements:?}");
+    }
+    let mixed = called(&[
+        over,
+        "MODULE mixed = (LET inner = (WRAP other))",
+        "(PRINT (SAME box.inner.zero AND mixed.inner.zero))",
+    ]);
+    assert!(
+        mixed.contains("no overload of `SAME _ AND _` admits (Carrier, Carrier)"),
+        "{mixed}"
+    );
+}
+
+/// A path through a view a functor's body makes reads no name a binding writes, so it is read
+/// through the binder holding the view: a quantified member wanted at it is refused.
+#[test]
+fn a_path_through_a_functors_view_is_read_through_its_binder() {
+    for statements in [
+        &["LET w = (WRAP base)", "LET g :(w.Carrier) = picks.pick"][..],
+        &["(PRINT (SAME (WRAP base).zero AND picks.pick))"],
+    ] {
+        let picks = "MODULE picks = (LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))";
+        let statements: Vec<_> = std::iter::once(picks)
+            .chain(statements.iter().copied())
+            .collect();
+        let ran = subject("SUBJECT n :Number", &statements, "(SUBJECT 1)");
+        assert!(
+            ran.contains("Carrier does not fix `Elt`"),
+            "{statements:?}: {ran}"
+        );
+    }
+}
+
+/// A call whose unfold leaves a call chosen over the callee's own locals is read through its
+/// binder: no binding of the caller's names chooses it.
+#[test]
+fn a_call_chosen_inside_a_callee_is_read_through_its_holder() {
+    let f = "LET f = (FN :{n :Number} -> Counter = #(\n    \
+             (MODULE box OVER #[f m] = ((LET g = f) (LET zero = m.zero)))\n    \
+             (WRAP box)\n  ))";
+    let make = "EXPR #(MAKE n :Number) -> Counter = #(\n    \
+                (MODULE box OVER #[f m] = ((LET g = f) (LET zero = m.zero)))\n    \
+                (WRAP box)\n  )";
+    for held in [
+        "LET a = (f {n = 1})",
+        "LET a = (WRAP (f {n = 1}))",
+        "LET a = (MAKE 1)",
+    ] {
+        let statements = [f, make, held, "LET p :(a.Carrier) = a.zero", "(PRINT p)"];
+        assert_eq!(
+            subject("SUBJECT m :Counter", &statements, "(SUBJECT base)"),
+            "Carrier(41)",
+            "{held}"
+        );
+    }
+}
+
+/// Two mutually recursive functions bind at one statement, which gives each what it holds.
+#[test]
+fn mutually_recursive_functions_over_a_module_bind_at_one_statement() {
+    let function = |name: &str, other: &str| {
+        format!(
+            "LET {name} = (FN :{{n :Number}} -> Str = #(\n    \
+             (MODULE box OVER #[{other} m] = ((LET k = {other}) (LET zero = m.zero)))\n    \
+             (LET v = (box :| Counter))\n    \
+             (LET x :(v.Carrier) = v.zero)\n    \
+             (PRINT x)\n    \"{name}\"\n  ))"
+        )
+    };
+    let (f, g) = (function("f", "g"), function("g", "f"));
+    let statements = [&f, &g, "(PRINT (f {n = 1}))", "(PRINT (g {n = 1}))"];
+    assert_eq!(
+        subject("SUBJECT m :Counter", &statements, "(SUBJECT base)"),
+        "Carrier(41)\nf\nCarrier(41)\ng"
+    );
+}
+
 /// A quote's code that reads a type name it leaves open and a path past its chain in one type
 /// leaves that type for its `EVAL`, marking nothing: the composed code decides it in its own graph.
 #[test]

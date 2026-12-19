@@ -64,7 +64,7 @@
 //! through itself.
 
 use crate::elaborate::judge::{self, NoMarks};
-use crate::memory::{BumpVec, collect, resident};
+use crate::memory::{BumpVec, bump_set, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::Built as Building;
 use crate::scope::{
@@ -948,7 +948,19 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             body: shape.segment(),
             at,
         });
+        let unfolded = unfolded.filter(|tree| !self.chosen_inside(*tree, callee));
         Ok(unfolded.map(|tree| self.applying().held(tree, holder)))
+    }
+
+    /// Whether `tree`, a call of `callee` unfolded, holds a call chosen over the callee's own
+    /// locals: no binding of the caller's names chooses it, so the caller reads the result as it
+    /// reads an expression the load cannot see ([`fallback`](Self::fallback)).
+    fn chosen_inside(&self, tree: Tree<'o>, callee: &BodyShape<'_>) -> bool {
+        let mut chosen = false;
+        self.call_unknowns(&tree, &mut bump_set(self.scratch), &mut |unknown| {
+            chosen |= self.shapes.encloses(callee.segment(), unknown.segment);
+        });
+        chosen
     }
 
     /// The tree of the keyworded use `node` of the shape at `level`, whose call an answer selects
@@ -1609,7 +1621,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             arguments.push((parameter, self.tree(level, value)?));
         }
         let site = self.node_site(level, node);
-        self.applying().unfold(callee, &arguments, solution, site)
+        let unfolded = (self.applying()).unfold(callee, &arguments, solution, site)?;
+        Ok(unfolded.filter(|tree| !self.chosen_inside(*tree, callee)))
     }
 
     /// Whether the callable body `body` is typed, walking it now where the walk has not reached

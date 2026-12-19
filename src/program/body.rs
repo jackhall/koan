@@ -99,7 +99,7 @@ use crate::type_lattice::{
     Variance, solve_by_name, substitute_quantified,
 };
 use crate::values::{
-    CALL_ONLY, Chain, ContentDigest, DepotRef, Link, List, Record, Retype, TypeValue, Value,
+    CALL_ONLY, Chain, ContentDigest, DepotRef, Link, List, Record, Retype, Seen, TypeValue, Value,
     binding_at,
 };
 
@@ -1761,8 +1761,11 @@ fn at_entry<'graph, 'here>(
 /// What a frame's slot holding `value` binds its unknown to: a type value its type, a module value
 /// its carried type over its bare member's content, by digest, beside that member as a view over
 /// it reads it ([`Bare`]), retyped where a header carries it: a view over it reads the bare
-/// member, as the run's does. Any other value, the type it carries, where it carries one. `memo`, the slot's digest memo where the load marked it digested, holds the digest
-/// of the value the slot holds: it is read for a bare member and filled where it is empty.
+/// member, as the run's does. Any other value, the type a path through it reads
+/// ([`Seen::path_type`]): the one it carries, where it carries one, with each module a record holds
+/// at what the module pins. `memo`, the slot's digest memo where the load marked it digested, holds
+/// the digest of the value the slot holds: it is read for a bare member and filled where it is
+/// empty.
 pub(crate) fn bound_of<'o>(
     lay: impl Lays<'o>,
     value: KValue<'_, '_>,
@@ -1775,7 +1778,7 @@ pub(crate) fn bound_of<'o>(
     }
     // A quantified callable carries a scheme, no type: no name stands for it.
     if value.as_module().is_none() {
-        return value.ktype().as_type().map(Bound::Carried);
+        return (Seen::of(value).path_type(types, scratch)).map(Bound::Carried);
     }
     let member = value.knot_member()?;
     let carried = value.concrete_ktype();
@@ -1887,9 +1890,20 @@ fn frame_binding<'graph, 'here>(
                     Address::Capture(capture) => {
                         let named = facts.binds_capture(shape, capture);
                         // The law: a capture the load names holds a module at run, or its entry
-                        // waits on it.
+                        // waits on it, or it reads a rooted seam, which need hold none.
+                        let source = || match unknown.at {
+                            Address::Capture(taken) => facts.capture_lands(shape, taken),
+                            _ => Some(unknown),
+                        };
+                        let rooted = || {
+                            source().is_some_and(|source| {
+                                matches!(source.at, Address::Slot(slot)
+                                    if facts.statement_seam(code.shape(source.segment), slot)
+                                        == Some(SeamKind::Rooted))
+                            })
+                        };
                         debug_assert!(
-                            !named || waited || value.as_module().is_some(),
+                            !named || waited || value.as_module().is_some() || rooted(),
                             "the load names {capture:?} of {segment:?}, which holds no module"
                         );
                         named

@@ -23,7 +23,7 @@
 //! `seen_at` retypes by. Where the load closes a retype's declared type it records the
 //! [`Retype`], and the run re-stamps by it ([`Seen::seen_by`]) without computing the target.
 
-use crate::memory::{Bump, BumpAllocator, BumpVec, Edge, Writer};
+use crate::memory::{Bump, BumpAllocator, BumpBackedMap, BumpVec, Edge, Writer, bump_table};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol};
 use crate::type_lattice::{
     DeclaredType, FitsFailure, Interval, KType, Members, Parametric, TypeNode, bound_above, fits,
@@ -286,6 +286,57 @@ impl<'cell, X: Knotted + 'cell> Seen<'cell, X> {
             return Some(Seen::of(Value::Null));
         }
         Some(Seen::of(cells.get(held_at(names, name))).seen_at(declared, types, scratch))
+    }
+
+    /// The type a path rooted at this value reads a module's type out of: its seen type, with each
+    /// field of a record at the type a read of the field sees it at. A record is seen at its record
+    /// type itself, `:{a :Counter}`, which says nothing of what its module pins; the field read
+    /// does. `None` where the value is seen at a scheme.
+    pub fn path_type(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+    ) -> Option<KType> {
+        self.path_type_in(types, scratch, &mut bump_table(scratch))
+    }
+
+    /// [`path_type`](Self::path_type), each record `read` holds at the type it is seen at taken
+    /// from there, so a record many fields share is read once.
+    fn path_type_in(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        read: &mut BumpBackedMap<'_, (usize, KType), KType>,
+    ) -> Option<KType> {
+        let own = self.ktype.as_type()?;
+        let (Some((_, Raw::Record(_, cells))), TypeNode::Record { fields }) =
+            (raw(self.value), types.node(own))
+        else {
+            return Some(own);
+        };
+        let key = (cells.address(), own);
+        if let Some(held) = read.get(&key) {
+            return Some(*held);
+        }
+        let mut shown = BumpVec::with_capacity_in(fields.len(), scratch);
+        for (name, declared) in fields.iter() {
+            // Every other field's read says no more of a module than its declared type.
+            let reads = match types.node(declared) {
+                TypeNode::Record { .. } | TypeNode::Union { .. } => true,
+                _ => {
+                    retyped_kind(types, declared.into()) == Some(Kind::Module)
+                        && !pins_every_parameter(types, declared.into())
+                }
+            };
+            let field = (reads
+                .then(|| self.field(name.symbol(), types, scratch))
+                .flatten())
+            .and_then(|field| field.path_type_in(types, scratch, read));
+            shown.push((name, field.unwrap_or(declared)));
+        }
+        let shown = types.record(scratch, &shown);
+        read.insert(key, shown);
+        Some(shown)
     }
 }
 
@@ -634,6 +685,16 @@ impl<'a, X: Knotted> Cells<'a, X> {
             Cells::Linked(cells, holder) => cells[at].resolve(holder),
             Cells::List(list) => list.get(at),
             Cells::Knotted(list, holder) => list.link(at).resolve(holder),
+        }
+    }
+
+    /// Where the cells rest, one address per run of them.
+    fn address(self) -> usize {
+        match self {
+            Cells::Plain(cells) => cells.as_ptr().addr(),
+            Cells::Linked(cells, _) => cells.as_ptr().addr(),
+            Cells::List(list) => std::ptr::from_ref(list).addr(),
+            Cells::Knotted(list, _) => std::ptr::from_ref(list).addr(),
         }
     }
 

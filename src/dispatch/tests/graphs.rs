@@ -914,7 +914,7 @@ PRINT (USE 1)
     };
     assert_eq!(
         questions_reading(&source, "Selection"),
-        [read(&["m Carried"]), read(&["r Carried", "r Content"])]
+        [read(&["m Carried"]), read(&["r Carried"])]
     );
 }
 

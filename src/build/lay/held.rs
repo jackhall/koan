@@ -26,7 +26,8 @@ use crate::scope::{
 use crate::type_lattice::{Interval, TypeNode};
 
 impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
-    /// Lays each holder's arrival and onward call: run once every call is laid.
+    /// Lays the onward call of each statement holders bind at, which gives each its arrival: run
+    /// once every call is laid.
     pub(super) fn lay_holders(&mut self) {
         let mut holders = BumpVec::new_in(self.scratch);
         for (&(unknown, kind), &name) in self.named.iter() {
@@ -35,12 +36,25 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             }
         }
         holders.sort_unstable_by_key(|(_, name)| name.index());
+        // Mutually recursive `LET`s are one unit, so their holders bind at one statement.
+        let mut arrivals: BumpVec<'_, (GraphSite, BumpVec<'_, (NameId, TermId)>)> =
+            BumpVec::new_in(self.scratch);
         for (unknown, holder) in holders.iter().copied() {
             let Some(term) = self.arrival(unknown) else {
                 continue;
             };
             let at = self.bound_at(unknown);
-            self.text.arrives(at, vec![(holder, term)]);
+            match arrivals.iter_mut().find(|(site, _)| *site == at) {
+                Some((_, mapping)) => mapping.push((holder, term)),
+                None => {
+                    let mut mapping = BumpVec::new_in(self.scratch);
+                    mapping.push((holder, term));
+                    arrivals.push((at, mapping));
+                }
+            }
+        }
+        for (at, mapping) in &arrivals {
+            self.text.arrives(*at, mapping.to_vec());
             self.calls.push(super::LaidCall {
                 callee: at.body(),
                 written: None,

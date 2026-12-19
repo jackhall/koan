@@ -382,7 +382,7 @@ pub enum Bound<'a> {
     /// A module binder: the closed content tree the load computes, and the exact type it carries.
     Module { carried: KType, tree: &'a Tree<'a> },
     /// A value binder that holds no module, such as a call's holder: the exact type its value
-    /// carries, which has no content.
+    /// carries, each module a record holds at what it pins, which has no content.
     Carried(KType),
 }
 

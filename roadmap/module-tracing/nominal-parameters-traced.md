@@ -72,14 +72,13 @@ A newtype parameter's field is read the same way: with
 `NEWTYPE Hop = :{c :Counter}`, `EXPR #(GO h :Hop) -> Number = #(ECHO h.c)` is
 refused at load too.
 
-A record carries its declared field type, `Counter`, where it is bound to a
-parameter or returned from a call the load cannot unfold, and not what the
-module it holds pins. The run's path binding (`path_binding` in
-[paths.rs](../../src/elaborate/paths.rs)) reads a path off the carried type, so
-a written `:(rr.c.Carrier)` faults at run with
+A path written through a newtype parameter's field does not bind at run. The
+frame reads what a record's fields pin off the record value
+(`Seen::path_type` in [surface.rs](../../src/values/surface.rs)), so a written
+`:(rr.c.Carrier)` binds, but it does not read through a tagged value: with
+`h :Hop`, a written `:(h.c.Carrier)` faults at run with
 `` `Carrier` names no binding visible here ``, and a build with debug
-assertions panics. With `(LET i = rr.c)` first, `ECHO i` prints `0` and
-`:(i.Carrier)` binds.
+assertions panics. With `(LET i = h.c)` first, `:(i.Carrier)` binds.
 
 **Acceptance criteria.**
 
@@ -91,7 +90,7 @@ assertions panics. With `(LET i = rr.c)` first, `ECHO i` prints `0` and
   `UNDER Option` and under `UNDER :(Option {Elem = Holder})`.
 - `PRINT (GO {c = ints})` over `ECHO rr.c` above prints `0`, decided at load,
   as does `ECHO h.c` over a newtype parameter `h :Hop`, and a written
-  `:(rr.c.Carrier)` binds at run.
+  `:(rr.c.Carrier)` and `:(h.c.Carrier)` each bind at run.
 - The property laws hold unchanged
   ([properties](../../src/build/README.md#properties)).
 

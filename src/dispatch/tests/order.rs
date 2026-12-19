@@ -278,8 +278,11 @@ const CALLS: &str = "MODULE base = (\n  (LET zero = 41)\n  \
     (SUBJECT \"t\" WITH other AND base BY given)\n";
 
 /// Where a drawn statement reads a module: two holders of one call, two of one record's field, two
-/// views and two calls of one module, an alias, and the parameters.
-const ROOTS: [&str; 11] = ["a", "b", "r.a", "s.a", "v", "w", "m", "k", "c", "d", "e"];
+/// views and two calls of one module, an alias, the parameters, and a member of each of two modules
+/// holding one call.
+const ROOTS: [&str; 13] = [
+    "a", "b", "r.a", "s.a", "v", "w", "m", "k", "c", "d", "e", "g.inner", "h.inner",
+];
 
 /// A body's statements, and two orders to write them in, each a key per statement.
 #[derive(Clone, Debug)]
@@ -338,27 +341,6 @@ impl Drawn {
             })
             .collect();
         self.showing(which, &shown) + CALLS
-    }
-
-    /// Whether the body holds no statement that faults at the run in any order, whose order law is
-    /// then its fault's: one whose type reads a path through the module a record's field holds, and
-    /// a use solved over a parameter's member beside another root's.
-    fn runs(&self) -> bool {
-        (self.statements.iter()).all(|(_, _, text)| {
-            let solved = text.contains("SAME") || text.contains("FIRST");
-            let typed = solved || text.contains(".Carrier)");
-            let operand = |roots: &[&str]| {
-                (roots.iter()).any(|root| {
-                    ["(SAME ", "(FIRST ", "AND "]
-                        .iter()
-                        .any(|before| text.contains(&format!("{before}{root}.zero")))
-                })
-            };
-            let through_field = typed && text.contains(".a.");
-            let parameter_beside =
-                solved && operand(&["m", "k"]) && operand(&["a", "b", "v", "w", "c", "d", "e"]);
-            !through_field && !parameter_beside
-        })
     }
 }
 
@@ -420,6 +402,8 @@ fn drawn() -> impl Strategy<Value = Drawn> {
             statement("c", &[], "LET c = (WRAP m)"),
             statement("d", &[], "LET d = (WRAP m)"),
             statement("e", &["v"], "LET e = v"),
+            statement("g", &[], "MODULE g OVER #[m] = (LET inner = (WRAP m))"),
+            statement("h", &[], "MODULE h OVER #[m] = (LET inner = (WRAP m))"),
             statement("p", &["a"], "LET p :(a.Carrier) = a.zero"),
             statement("q", &["b"], "LET q :(b.Carrier) = b.zero"),
         ];
@@ -446,18 +430,22 @@ proptest! {
         prop_assert!(apart.is_empty(), "{:#?} in\n{}\nand\n{}", apart, one, two);
     }
 
-    /// Two valid orders of one body print alike, at each type it is called at.
+    /// Two valid orders of one body print alike, at each type it is called at: where one is
+    /// refused the other is, and two refused at run are refused past the same output. Which of a
+    /// body's statements refuses first, and whether at load or at run, is its order's.
     #[test]
-    fn two_orders_of_a_body_print_alike(
-        case in drawn().prop_filter("the body runs", Drawn::runs),
-    ) {
+    fn two_orders_of_a_body_print_alike(case in drawn()) {
         let (one, two) = (case.called(0), case.called(1));
         let (ran, swapped) = (run(&one), run(&two));
-        let refused = |ran: &str| ran.starts_with("load:");
-        prop_assert!(
-            ran == swapped || (refused(&ran) && refused(&swapped)),
-            "{}\nand\n{}\nin\n{}\nand\n{}", ran, swapped, one, two
-        );
+        let at_load = |ran: &str| ran.starts_with("load:");
+        let printed = |ran: &str| ran.split_once("error: ").map(|(printed, _)| printed.to_string());
+        let alike = match (printed(&ran), printed(&swapped)) {
+            _ if at_load(&ran) => at_load(&swapped) || printed(&swapped).is_some(),
+            _ if at_load(&swapped) => printed(&ran).is_some(),
+            (None, None) => ran == swapped,
+            (one, two) => one == two,
+        };
+        prop_assert!(alike, "{}\nand\n{}\nin\n{}\nand\n{}", ran, swapped, one, two);
     }
 }
 

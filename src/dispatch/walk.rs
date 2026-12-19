@@ -1707,8 +1707,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// Whether `variable` reads a name the body `segment` binds: a lexical variable at one of
-    /// `levels`, its own, or the type a module binder of it carries; or a derived name whose term,
-    /// through the derived names it reads in turn, names one.
+    /// `levels`, its own, or the type a module binder of it carries; a path only a binder of the
+    /// body closes ([`class_stays`](Self::class_stays)); or a derived name whose term, through the
+    /// derived names it reads in turn, names one.
     fn reads_own(&self, variable: Variable, segment: Segment, levels: &[LexicalLevel]) -> bool {
         let (types, scratch) = (self.types, self.scratch);
         let (mut pending, mut seen) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
@@ -1718,6 +1719,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 Variable::Lexical { level, .. }
                     if levels.contains(&LexicalLevel::of_node(level)) =>
                 {
+                    return true;
+                }
+                Variable::Path { class, .. } if self.class_stays(variable, class, segment) => {
                     return true;
                 }
                 Variable::Derived { term, .. } if !seen.contains(&term) => {
@@ -1738,6 +1742,33 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
         }
         false
+    }
+
+    /// Whether the paths of `class`, whose variable is `variable`, stay in the body `segment`: the
+    /// class reads a name the body binds, or no binding of names outside the body shows the module
+    /// its tree is. Read off the tree alone, never the class's root, which is whichever of its
+    /// paths the walk resolved first and so turns on statement order.
+    fn class_stays(&self, variable: Variable, class: PathClass, segment: Segment) -> bool {
+        let inside = |body: Segment| self.shapes.encloses(segment, body);
+        let mut reads = false;
+        self.each_unknown_of(segment, variable, &mut |unknown| {
+            reads |= !matches!(unknown.at, Address::Capture(_)) && inside(unknown.segment);
+        });
+        let shown = |tree: Tree<'_>| match tree.bare() {
+            Tree::Leaf(Leaf::Bound {
+                binder,
+                within: None,
+                ..
+            }) => !inside(binder.body),
+            Tree::Digest(..) => true,
+            Tree::Body { body, .. } => self.signature_of(self.shape_at(body)).is_some(),
+            _ => false,
+        };
+        reads
+            || (self.paths.class_read(class)).is_some_and(|of| match of.resolution.tree.bare() {
+                Tree::View { underlying, .. } => !shown(*underlying),
+                tree => !shown(tree),
+            })
     }
 
     /// Keep `signature`, the exact signature of the `MODULE` or `GROUP` body `segment` just typed,
