@@ -21,10 +21,10 @@ use super::judge::{self, Derives, NoMarks};
 use super::members::{SignatureMember, schema_of, signature_member};
 
 /// The application a path is read through: `declared`, a root's declared type, walked through the
-/// value members `chain` names, where the walk ends at an application of a signature naming
-/// `label` a head parameter. A `FOR ALL` name's variable is read through its bound, which every
-/// binding fits. `None` where it ends anywhere else, and the path reads the module's own type
-/// member.
+/// value members and record fields `chain` names, where the walk ends at an application of a
+/// signature naming `label` a head parameter. A `FOR ALL` name's variable is read through its
+/// bound, which every binding fits. `None` where it ends anywhere else, and the path reads the
+/// module's own type member.
 pub fn declared_through<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -54,8 +54,9 @@ pub fn declared_through<U>(
     member(schema.parameters, label).is_some().then_some(held)
 }
 
-/// `declared`, a root's declared type, walked through the value members `chain` names: a `FOR ALL`
-/// name's variable read through its bound. `None` where a step names no member at one type.
+/// `declared`, a root's declared type, walked through the value members and record fields `chain`
+/// names: a `FOR ALL` name's variable read through its bound. `None` where a step names no part at
+/// one type.
 fn walked<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -68,15 +69,35 @@ fn walked<U>(
         None => declared,
     };
     for step in chain {
-        match signature_member(marks, types, scratch, held, BinderSymbol::Value(*step))? {
-            SignatureMember {
-                declared: DeclaredType::Type(inner),
-                unpinned: None,
-            } => held = inner,
+        held = match stepped(marks, types, scratch, held, *step)? {
+            (inner, None) => inner,
             _ => return None,
-        }
+        };
     }
     Some(held)
+}
+
+/// The type a step `step` of a path reads off `held`, a declared type: a record's field or a
+/// module's value member, as [`member_module`] steps where the path runs, beside the head
+/// parameter the member names that `held` leaves unpinned. `None` where it has no such part at a
+/// type.
+fn stepped<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    held: Parametric,
+    step: ValueSymbol,
+) -> Option<(Parametric, Option<TypeSymbol>)> {
+    if let Some(TypeNode::Record { fields }) = judge::node_unless_variable(types, held) {
+        return fields.get(step.symbol()).map(|field| (field, None));
+    }
+    match signature_member(marks, types, scratch, held, BinderSymbol::Value(step))? {
+        SignatureMember {
+            declared: DeclaredType::Type(inner),
+            unpinned,
+        } => Some((inner, unpinned)),
+        _ => None,
+    }
 }
 
 /// The meet a path through `declared`, walked through the value members `chain` names, reads its
@@ -105,9 +126,9 @@ pub fn unsure_through<U>(
 }
 
 /// The bound of the `FOR ALL` name `declared` is, where a path through it, walked through the
-/// value members `chain` names, reads a `label` the module signature the walk ends at neither
-/// names a head parameter nor declares: no binding of the name has the member. `None` for any
-/// other root, and where a step names no member, which the read refuses on its own.
+/// value members and record fields `chain` names, reads a `label` the module signature the walk
+/// ends at neither names a head parameter nor declares: no binding of the name has the member.
+/// `None` for any other root, and where a step names no member, which the read refuses on its own.
 pub fn lacks_through<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -122,13 +143,7 @@ pub fn lacks_through<U>(
     }
     let mut held: Parametric = bound.into();
     for step in chain {
-        match signature_member(marks, types, scratch, held, BinderSymbol::Value(*step))? {
-            SignatureMember {
-                declared: DeclaredType::Type(inner),
-                ..
-            } => held = inner,
-            _ => return None,
-        }
+        held = stepped(marks, types, scratch, held, *step)?.0;
     }
     let module = matches!(
         judge::node_unless_variable(types, held),

@@ -1204,6 +1204,54 @@ fn a_path_through_a_bound_without_its_label_refuses_at_load() {
     );
 }
 
+/// A path through a `FOR ALL` name bounded by a record steps through the bound's fields as through
+/// a module's members, so each binding closes it to what the module its record holds pins; one
+/// naming a label the field's signature lacks has none at any binding, and the load refuses it.
+#[test]
+fn a_path_through_a_for_all_name_steps_through_its_bounds_fields() {
+    let go = |bound: &str, body: &str, calls: &str| {
+        run(&format!(
+            "{ZERO_COUNTER}MODULE strs = ((LET zero = \"a\"))\n\
+             SIG Box = #[(VAL rec :{{a :Counter}})]\n\
+             MODULE box = ((LET rec = {{a = ints}}))\n\
+             PRINT \"ran\"\n\
+             EXPR FOR ALL #{{Elt: {bound}}} #(GO r :Elt) -> Str = #(\n  {body}\n  \"done\"\n)\n\
+             {calls}"
+        ))
+    };
+    let record = ":{a :Counter}";
+    let read = "LET n :(r.a.Carrier) = r.a.zero\n  (PRINT n)";
+    assert_eq!(
+        go(record, read, "(GO {a = ints})\n(GO {a = strs})"),
+        "ran\n0\na"
+    );
+    // The function captures the record, and its return is the path.
+    let returned = "LET f = (FN :{n :Number} -> (r.a.Carrier) = #(r.a.zero))\n  \
+                    (PRINT (f {n = 1}))";
+    assert_eq!(go(record, returned, "(GO {a = strs})"), "ran\na");
+    assert_eq!(
+        go(
+            ":{b :{a :Counter}}",
+            "LET n :(r.b.a.Carrier) = r.b.a.zero\n  (PRINT n)",
+            "(GO {b = {a = strs}})"
+        ),
+        "ran\na"
+    );
+    assert_eq!(
+        go(
+            "Box",
+            "LET n :(r.rec.a.Carrier) = r.rec.a.zero\n  (PRINT n)",
+            "(GO box)"
+        ),
+        "ran\n0"
+    );
+    let lacking = go(record, "LET n :(r.a.Nope) = r.a.zero", "(GO {a = ints})");
+    assert!(
+        lacking.starts_with("load: ") && lacking.ends_with("has no member Nope"),
+        "{lacking}"
+    );
+}
+
 /// `SIG Shaped`, `WIDE`, returning `Number | Str`, `READ`, solving `Sh` off a `Shaped` module's
 /// member, and `MODULE ma`, whose member `s` is a `WIDE` call: a closed content tree whose module
 /// the load does not know exactly.
