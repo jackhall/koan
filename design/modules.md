@@ -227,29 +227,32 @@ read through the call is one type wherever it is written.
 
 A slot takes a module at a signature, at `Module` or at a `FOR ALL` name. A
 slot declared at a signature or at `Module` is a module binder, and a
-`:Module` slot takes any module, which the body narrows with `:!`. A slot
-declared at a `FOR ALL` name is a module binder where the call's binding binds
-the name to a module type, so a module passed through it is traced as one
-passed through a signature slot is. This refuses the load and prints nothing,
-since under the binding `VIA strs` gives, `USE` reads `strs.zero`, a `Str`,
-where `NEEDS` takes a `Number`:
+`:Module` slot takes any module, which the body narrows with a `MATCH … WITH`
+guard naming a signature. A slot declared at a `FOR ALL` name is a module binder
+where the call's binding binds the name to a module type, so a module passed
+through it is followed as one passed through a signature slot is. This refuses
+the load and prints nothing, since `VIA strs` gives back `strs`, whose `zero` is
+a `Str`:
 
 ```koan
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE strs = ((LET zero = "a"))
-EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
-EXPR FOR ALL #[Elt] #(VIA o :Elt) -> Number = #(USE o)
+EXPR #(USE m :(Counter WITH {Carrier = Number})) -> Number = #(m.zero)
+EXPR FOR ALL #{Elt: Counter} #(VIA o :Elt) -> Elt = #(o)
 PRINT "start"
-PRINT (VIA strs)
+PRINT (USE (VIA strs))
 ```
+
+What a declared type leaves open, a body may not assume: `USE m :Counter` over
+the same body is refused where it is written, since nothing says `m.zero` is a
+`Number`
+([quantified types](quantified-types.md#what-a-body-may-ask-of-a-for-all-name)).
 
 A module read out of a field, an element or a `VAL` member declared `Any` is
 opaque: the load holds it at `Any`, and refuses narrowing it with `:!` or a
-`MATCH … WITH` guard, since the module so held would be a module binder no
-name reaches. A program that holds one of a closed set of types declares their
-union, and one that holds any of an open set declares a signature the modules
-fit.
+`MATCH … WITH` guard, since the program chose to hide what it is. A program that
+holds one of a closed set of types declares their union, and one that holds any
+of an open set declares a signature the modules fit.
 
 ## Applicative by content, generative by effect
 
@@ -287,35 +290,26 @@ what the load cannot see:
 | a value the load can compute, such as a literal | its digest |
 | a name bound by `LET m = e` or `MODULE m = …` | the tree of what it is bound to |
 | a record `{inner = e}`, or a construction `(Next.More e)` | a **building** node: the record or variant over the trees of its parts |
+| a list literal `[e f]`, or a dict literal | a building node with one part, its elements or its values, which may be any of theirs |
 | a member chain, `e.inner` | through a body, the tree of the member's binding; through a building node, the tree of the field's part |
 | a value name `USING e SCOPE (…)` surfaces | the member it names, read as a member chain through the tree of `e` |
 | `it` in an arm of `MATCH s …` | an **arm** node over the tree of `s`: the payload of the arm's variant under `UNDER`, `s` at the arm's guard under `WITH` |
+| a `MATCH` | the tree of its arm, where the static type of `s` decides the arm or every arm's tree is the same; otherwise a leaf |
 | a call, `(MAKESET ints)` | the tree the function builds, [unfolded](#a-call-unfolds) |
-| a parameter `p`, or a member chain through one, `p.inner` | a **leaf**, keyed on the binder and the chain |
+| a parameter `p`, or a member chain through one, `p.inner`, through a record's field or a newtype's as through a module's member | a **leaf**, keyed on the binder and the chain |
 | anything else | a leaf, keyed on the binder of the `LET` that names it |
 
-A leaf no binder names — a `MATCH` written inline, a module read out of a list —
+A leaf no binder names — a `MATCH` over a value, written inline —
 is unlike every tree, its own text written elsewhere included. A knot holding
 anything but closures — a data node, a quote — is a leaf.
 
 A building node is closed where its parts are, and digests as the run digests
-the record or variant at the type it is built at. An arm node is never closed,
-since the run picks the arm from the scrutinee's value; its identity is keyed
-on the arm and the scrutinee's tree, as a leaf's is on its binder.
-[Tree application](../src/dispatch/graph/README.md#the-domain) evaluates one over closed
-content, and only where the run would take that arm: under `UNDER`, it is the
+the record or variant at the type it is built at. An arm node is keyed
+on the arm and the scrutinee's tree, as a leaf is on its binder.
+[Tree application](../src/dispatch/graph/README.md#the-domain) gives its content
+where the scrutinee's static type decides the arm: under `UNDER`, the
 payload of the building node's variant; under `WITH`, the scrutinee retyped to
 the guard.
-
-A list or dictionary literal is no node, so a tree's **horizon** stops at a
-list or a dictionary, a parameter and a call the load does not unfold. A module
-past it — one read out of a list — is known only by the exact type the load
-gives it, and where that type is a view's, the view's own members only as its
-signature declares them. A member declared at an application that fixes each
-parameter of its signature is read as a module of that application, at any
-depth; one whose application leaves a parameter open the load cannot read
-further. The load does not look into a list or a dictionary: what lies past
-the horizon, the run reads off the values.
 
 The load computes a node's digest through the run's own recipe for it, read
 over the digests of the node's parts, so the load and the run cannot key one
@@ -335,40 +329,101 @@ whose callee is read this way passes its callee's names as a call by name
 does ([edges](binding-graph.md#edges)), and a path steps through a record
 value's field as it does through a module's member.
 
-A **holder**, a bind site of its own that the run binds as the value lands
-([the binding graph's text](../src/build/README.md#the-binding-graphs-text)),
-stands only at the horizon: a call the load does not unfold, or an `EVAL`
-typed at a module type. A `MODULE` binder whose signature the load cannot compute
-keeps its body's tree, so the load reads what it knows of the content — which
-members the body binds, the pins a retype over it shows — but is exactly the
-type it carries, which the run binds at its statement, whatever tree the load
-built.
+A **holder**, a bind site of its own
+([the binding graph](binding-graph.md#which-bind-site-owns-a-question)), stands where a
+module's content is not written: the result of an `EVAL` typed at a module type,
+or a value the load follows no further. What is known of it is its declared
+type, between its bounds.
+
+### How far a value is followed
+
+The load follows a module, or a type, through the values that hold it, as far
+as the text writes them. It never runs the program to learn which element an
+index reads or which arm a number picks: that would be interpreting it. Each
+part of a value is followed, under four rules:
+
+- **A record's fields, a newtype's payload, a union member's payload and a
+  module's members** are each a part of their own.
+- **A list literal's elements are one part**, and so are a dict literal's
+  values. A list built any other way, one with a splice among them, is known by
+  its element type alone.
+- **A `MATCH` over types, or over a union's members, gives what its arm
+  gives**, where the scrutinee's static type decides the arm. Any other
+  `MATCH`, one over values among them, gives a module or a type only where every
+  arm gives the same one.
+- **A path enters a recursive type once.** Where it comes back to a type it
+  has been through, all that lies below is one part.
+
+So a value has at most as many parts as its type has paths, however much of it
+the text writes, and a chain written 128 links deep is followed as far as one
+written four deep.
+
+A part that stands for several modules or types lies between two bounds, the
+meet and the join of theirs, and a use of it is judged on both. Under
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+MODULE strs = (LET zero = "a")
+NEWTYPE Chain = :{head :Counter, tail :(Chain | Null)}
+EXPR #(USE m :(Counter WITH {Carrier = Number})) -> Number = #(m.zero)
+LET two = (Chain {head = strs, tail = null})
+LET three = (Chain {head = ints, tail = (Chain {head = ints, tail = two})})
+```
+
+`(USE three.head)` loads, and `USE` of any head below the first is refused,
+since they are one part that may be `ints` or `strs`. The refusal says that the
+load cannot tell which module this is. Declared
+`head :(Counter WITH {Carrier = Number})`, every head is known by its type, and
+`two` is refused where it is built.
+
+**Following says what a call is given.** It never excuses a body what its
+declared types do not allow.
+
+**A type an `EVAL` gives is a value.** The load knows that it is a type, and
+no more. It prints, it is passed, and code another `EVAL` runs may use it as
+a type, since that code is typed once it is known. Written as a type in the
+program, in an annotation or as the argument of a `:Type` parameter a body
+annotates with, it is refused, unless its bounds allow the use.
 
 ### A call unfolds
 
 A call is typed by the signature its function declares
-([declaring a module's type](#declaring-a-modules-type)), and its tree is what
-the body builds. The load summarizes each function by the tree of the module
-its body returns, its parameters as leaves. At a call it substitutes the
-arguments' trees for those leaves and the call's solution for the function's
-type parameters, so
-`(MAKESET ints)` is the tree `MAKESET` builds over `ints`. The load reads a
-functor through its body, not its signature alone, as the run identifies a
-module by its content. A tree's types may be written over the names a run
-binds: a type name the body captures is the type value it names, into which
-the call writes its solution, and a binding writes its types in as it
-substitutes the tree's leaves.
+([declaring a module's type](#declaring-a-modules-type)), and what that signature leaves open, it takes
+from what the body builds. Over `EXPR #(SAME m :Counter) -> Counter = #(m)`,
+`(SAME ints)` promises a `Counter`, and is one whose `Carrier` is `Number`.
 
-A keyworded call whose text selects no one overload is a leaf keyed on the
+The load summarizes each function by the tree of the module its body returns,
+its parameters as leaves. The summary's parts are names of the callee's body,
+answered under the view the call passes: the arguments' trees for the
+parameters, the call's solution for the type parameters, and the captures of the
+body for what it reads from around it. So `(MAKESET ints)` is the tree `MAKESET`
+builds over `ints`, and a member of a module built over a captured name is read
+under what the name holds there. The load reads a functor through its body, not
+its signature alone, as the run identifies a module by its content.
+
+A keyworded call whose candidate a binding picks is a leaf keyed on the
 call — its candidates and its arguments' trees — so two writes of one call are
 one tree at load and under every binding, and a binding that selects one
-overload unfolds it there as a load with that binding declared does. Two
-`LET` binders holding the call hold one tree, so a binding of either gives
-both that content: a path read through one is answered by whichever of the two
-the run has bound. Any
-other call that does not unfold is a leaf too: one of a function a parameter
-holds, one of a recursive function, or one whose result is chosen by a `MATCH`
-or read out of a list or a dictionary. Bound by a `LET`, it is keyed on that
+candidate unfolds it there. Two `LET` binders holding the call hold one tree, so
+a binding of either gives both that content.
+
+A recursive function gives one type, whichever of its bodies is asked first: a
+result that only hands round what it was given has the type that enters from
+outside, as [a knot that carries one type](../bindgraph/README.md#instances)
+does. So after
+
+```koan
+EXPR #(AGAIN m :Counter n :Number) -> Counter = #(
+  MATCH n WITH #{0: (m), _: (AGAIN m (n - 1))}
+)
+```
+
+`(AGAIN ints 2)` is a `Counter` at `Number`, since every way out gives `m`. Any
+other recursive result is known by its declared type.
+
+A call of a function a parameter holds has no body to read, so it is what its
+function type promises. Bound by a `LET`, it is a leaf keyed on that
 binder, so after `LET s = (make p)` over a function parameter `make`, `s.zero`
 and `s.succ` share a type; written inline, it is unlike every tree.
 
@@ -398,7 +453,7 @@ rule reads the two trees:
 |---|---|
 | the same member of identical trees, each leaf keyed alike | *always* one type |
 | two carriers over closed trees, where the trees differ or the carriers name two parameters of one view | *never* one type |
-| otherwise | *maybe*, and the run compares carriers |
+| otherwise | *maybe*: a check that needs them one type is refused, and which candidate takes a value is a binding's to pick |
 
 A tree with no leaf is a **closed** tree: the load computes the digest the run
 keys the carrier on, so the load's type is the run's carrier. A tree with a leaf
@@ -412,8 +467,7 @@ a callable, the callable keeps the variable only where a binder it reaches —
 one of its own text's, or one it captures — holds a module of the class's
 tree, itself or as a member ([paths](../src/dispatch/README.md#paths)). So two paths over
 trees with leaves are *maybe* wherever their trees differ, even in content.
-Every equality the load draws holds at the run, and a *maybe* the run settles
-either way contradicts nothing the load said.
+Every equality the load draws holds at the run.
 
 A type expression reads a path as a member read does, a call in it unfolded, so
 `:((MAKESET ints).Set)` written at two sites is one type. One rooted at an
@@ -441,7 +495,7 @@ equal content give two types; koan keys it on content, so they give one.
 - [A module is followed through a value, to a bound](../roadmap/module-tracing/followed-to-a-bound.md)
   — a module read out of a record, a union, a list literal or a `MATCH`.
 - [One tree application](../roadmap/one-build/one-tree-application.md) — a path
-  through a record's field.
+  through a record's field, and a member read under its body's captures.
 - [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
   — a view's barrier made of its types, and every nested module member a
   view, whether or not its signature hides a parameter.

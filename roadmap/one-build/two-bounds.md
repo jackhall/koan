@@ -6,22 +6,23 @@ The graph keeps one: `GraphName` holds an `upper` alone
 ([`lay.rs`](../../src/build/lay.rs)), and an open, a rigid, a decided and a
 carried name each read back `Never` as the lower
 (`carried_ends` in [`derived.rs`](../../src/scope/derived.rs)). So a check
-that fails for every binding is laid as one a binding may decide. This
-prints `start` and then faults inside `GO`, though `v` is always a `Number`
-or a `Bool`:
+that fails for every binding is laid as one a binding may decide. Neither `PICK`
+below returns a `LIST OF Str`, so `GO` works for no argument, yet this
+prints `start` and then faults inside `GO`:
 
 ```koan
-EXPR #(NEEDS s :(LIST OF Str)) -> Str = #("strings")
-EXPR FOR ALL #[Elt] #(PICK x :Elt) -> :(Number | Bool) = #(
-  MATCH x WITH #{:Number: (1), _: (true)}
-)
-EXPR FOR ALL #[Elt] #(GO x :Elt) -> Str = #(
-  LET v = (PICK x)
-  NEEDS [v]
-)
+EXPR #(NEEDS xs :(LIST OF Str)) -> Str = #("strings")
+EXPR #(PICK n :Number) -> :(LIST OF :(Number | Str)) = #([1 "a"])
+EXPR #(PICK s :Str) -> :(LIST OF :(Number | Bool)) = #([1 true])
+EXPR FOR ALL #{Elt: :(Number | Str)} #(GO x :Elt) -> Str = #(NEEDS (PICK x))
+EXPR #(OUTER code :Block) -> Str = #(GO (EVAL code -> :(Number | Str)))
 PRINT "start"
-PRINT (GO 1)
+PRINT (OUTER #(1))
 ```
+
+The load sees a result that is at most `LIST OF (Number | Str | Bool)`, under
+which a `LIST OF Str` lies. Its lower bound, the meet of the two returns, is
+`LIST OF Number`, which lies under no `LIST OF Str`.
 
 **Acceptance criteria.**
 

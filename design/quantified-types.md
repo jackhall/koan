@@ -18,7 +18,7 @@ sealed home.
 Three declarations write one: a callable (`FN FOR ALL`, `EXPR FOR ALL`), a
 signature's head (`SIG Stack FOR ALL #{Elt: Any}`), and a signature's member.
 Everything else is refused. A callable is quantified where its type is a
-scheme, and the load's walk decides every refusal about where one is read from
+scheme, and the load decides every refusal about where one is read from
 that type ([static types](../src/dispatch/README.md#static-types)). The
 binder's kind decides which names of a quantified callable are **call-only**,
 read only at the head of a call: a name a keyworded expression shape binds,
@@ -151,6 +151,10 @@ other value, and every reader but a call's head takes `Value::concrete_ktype`.
 ## What a body may ask of a `FOR ALL` name
 
 A body knows of its `FOR ALL` name what the bound declares, and nothing more.
+The load judges the body once, where it is written, and holds it to that: it
+loads where it would run at every type the bound allows, and is refused
+otherwise, called or not.
+
 A spelling over the name — a projection off it, an application with it as
 head, a `MATCH … UNDER` clause naming it — loads only where the bound
 guarantees it at every binding. A binding then writes a type in. It never
@@ -282,9 +286,55 @@ pins — is that closed type. A type declared in a body over a `FOR ALL` name,
 `UNION Chain = #{Link: :{v :Elt}, …}`, is no run-bound name: its declaration
 licenses what it shows, each spelling checked at load against it.
 
-The rule is about what a spelling is. Whether a check over the name holds, and
-which candidate a use selects, are a binding's to answer
-([the load and the run agree](gradual-typing.md#the-load-and-the-run-agree)).
+A check over the name is held to the bound as a spelling is: a declared
+return, an annotation, an ascription, an argument, a read. Under
+`#{Elt: :{size :Any}}` this is refused, and the refusal asks for the bound
+`:{size :Number}`, under which it loads:
+
+```koan
+EXPR FOR ALL #{Elt: :{size :Any}} #(GROW x :Elt) -> Elt = #(
+  LET n :Number = (x.size)
+  x)
+```
+
+| Body | The load |
+|---|---|
+| `EXPR FOR ALL #[Elt] #(BAD x :Elt) -> Number = #(x)` | refuses: `Elt` may be more than `Number` |
+| `EXPR FOR ALL #{Elt: :{size :Number}} #(FRESH x :Elt) -> Elt = #({size = 1})` | refuses: a bound caps a name from above, so nothing says a value built here lies under `Elt` |
+| `EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])` | loads: `[x]` is at most `LIST OF Elt`, whatever `Elt` is |
+
+A keyworded use over the name is covered: its candidates together take
+everything the bound allows, and a binding picks among them. `SHOW x` at a
+`SHOW` over `Number` and one over `Str` loads under `#{Elt: :(Number | Str)}`,
+and is refused under `#[Elt]`. A body that wants to handle any value tests it,
+as `SIZEOR` does above.
+
+Every unknown type has two bounds, and a check reads both. What `x :Elt`
+carries is a name of its own, at most `Elt`, and narrows as `Elt` is bound;
+where one `FOR ALL` name lies under another, its bound names the other
+([bounds](binding-graph.md#every-name-has-two-bounds)).
+
+**A module's carrier is held to the same rule.** A parameter `m :Counter` whose
+signature leaves `Carrier` open says nothing of `Carrier` but its bound. Under
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
+```
+
+`USE` is refused where it is written. It loads where the parameter pins the
+carrier, `m :(Counter WITH {Carrier = Number})`, where it names it under a
+bound, `FOR ALL #{Cr: Number}` over `m :(Counter WITH {Carrier = Cr})`, and
+where `Counter` itself declares `#{Carrier: Number}`. A body that uses the
+carrier only as itself needs none of these:
+`EXPR #(SAME m :Counter) -> Counter = #(m)` loads as written.
+
+**A `:Type` parameter has no bound.** A check over `Ty` is judged where a call
+gives `Ty` its type, and refused there where it does not hold. The type is
+followed to the call as a module is
+([how far a value is followed](modules.md#how-far-a-value-is-followed)), and a call whose type the
+load cannot tell is refused.
 
 ## A `FOR ALL` name bound to an erasing type
 
@@ -297,11 +347,11 @@ erased type, at load and at run alike, never to the type the value carries.
 Under
 
 ```koan
-EXPR #(SHOW n :Number) -> Str = #("number")
-EXPR #(SHOW s :Str) -> Str = #("string")
-EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
+EXPR FOR ALL #[Elt] #(SIZEOR x :Elt) -> Number = #(
+  MATCH x WITH #{Number: (it), _: (0)}
+)
 EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)
-EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
+EXPR #(RELAY box :{p :Any}) -> Number = #(SIZEOR box.p)
 ```
 
 `KEEP box.p` binds `Elt` to `Any` whether `box.p` holds a `Number` or a `Str`,
@@ -309,11 +359,9 @@ so one instance of `KEEP` serves both.
 
 A slot declared at a name bound so is opaque in the callee's instance, and the
 instance refuses what an opaque value is refused, located in the body with the
-call beneath it. `RELAY` is refused at load in `TELL`'s body: under
-`Elt := Any`, neither `SHOW` admits `x`. With
-`EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #("any")` beside the two
-`SHOW`s, `RELAY {p = 1}` loads and returns `"any"`, as `SHOW box.p` written in
-`RELAY` does.
+call beneath it. `RELAY` is refused at load in `SIZEOR`'s body: under
+`Elt := Any`, a guard would read what `box` chose to hide. A name with a bound
+takes no opaque value at all, since `Any` lies outside the bound.
 
 A slot or a return spelled at a `FOR ALL` name holds an opaque value only
 where the call's binding makes the name erasing. Where an earlier class
@@ -399,10 +447,8 @@ parameter as the [path](modules.md#carriers-and-paths) through the operand,
 declaring `VAL apply :(FN FOR ALL #[Elt] :{x :Carrier, y :Elt} -> Elt)`,
 `LET go :(FN :{x :(m.Carrier), y :Number} -> Number) = m.apply` loads. Only a
 read whose path the load cannot name — one reaching across a quote's code — is
-refused anywhere but a call's head, where the run solves the call. A read
-the load cannot see into, off a module whose signature only the run gives, is
-an instance site too, answered where the module binder is bound: its scheme is
-what the binding gives.
+refused anywhere but a call's head, where the run solves the call. A member the
+module's bounds do not declare is refused as any such read is.
 
 Call-only is a fact about how a name resolves, so a member read instantiates
 a function a keyworded expression shape binds like any other. This prints
@@ -425,20 +471,17 @@ instance, so `:(FN :{x :Number} -> Any)` fixes `Elt` to `Number`. A
 quantified callee's other arguments solve its group first, a variable a class
 ranked before the slot's solves taken as the call solves it, and the slot is
 read through that solve. The candidates a keyworded use keeps must agree on
-each instance once its overloads are picked: at the load where the text fixes
-which it keeps, and otherwise under each binding, which refuses where the
-overloads it keeps want the instance at different types.
+each instance once its overloads are picked, under every binding the bounds
+allow: where the overloads kept want the instance at different types, the load
+refuses.
 
 The instance is made where the solve that fixes it is decided
 ([where a solve is decided](binding-graph.md#where-a-solve-is-decided)):
 
-- by the load, where the wanted type is closed;
-- at the type each run binds, where the wanted type names a type a run binds,
+- at one closed type, where the wanted type is closed;
+- at a type written over names, where the wanted type names one a binding gives,
   such as an enclosing `EXPR FOR ALL #[Outer]`'s `Outer`, whether the lattice
-  spells the solution over `Outer` or each binding of `Outer` solves it;
-- where a module binder is bound, for a member the load cannot see into: the
-  scheme is what the binding gives, and its instance is what the selection
-  over it answers.
+  spells the solution over `Outer` or each binding of `Outer` solves it.
 
 A site nothing wants at a type, one wanted at a union or `Any`, one whose
 solving argument is itself an instance site, and one with an argument the
@@ -556,10 +599,10 @@ module's exact content.
   variable, so the meet cannot be taken at load, and no intersection type keeps
   it symbolic. A meet of signature types is a set of applications, so
   `(Counter WITH {Carrier = Elt}) & Tally` stays symbolic.
-- **A body asks only what the bound declares.** A projection off a `FOR ALL`
-  name, in a body or a head, needs a bound declaring the field, and no bound
-  licenses a variant read, an `UNDER` clause or a head
-  ([above](#what-a-body-may-ask-of-a-for-all-name)).
+- **A body asks only what the bound declares.** A check holds at every type the
+  bound allows, a projection off a `FOR ALL` name, in a body or a head, needs a
+  bound declaring the field, and no bound licenses a variant read, an `UNDER`
+  clause or a head ([above](#what-a-body-may-ask-of-a-for-all-name)).
 - **A union binds every member that admits.** A union in a declaration's
   parameter, slot or variant is admitted through its most specific member, so
   `(Elt | (LIST OF Key))` over `[1]` binds `Key`. Where two members neither of
@@ -571,11 +614,14 @@ module's exact content.
 - **A nominal type is never generic over a run-bound name.** A `NEWTYPE` over
   a `FOR ALL` name is a different type each call, since substitution never
   enters a sealed nominal.
-- **A surfaced head is typed only through a closed signature.** Under a rigid
-  ascription or a meet, the `USING … SCOPE` registration is unknown to the
-  load, and each use is decided by the call.
+- **A `USING … SCOPE` operand states its members.** A block's uses are judged
+  against the heads its module's signature declares, each head parameter at its
+  pin or under its bound. Where a binding may make two of those members one,
+  which function answers a use is a question of
+  [the binding graph](binding-graph.md#instances).
 - **An instance is made only where the program loads.** A site whose wanted
-  type the load does not know is refused; nothing is solved at run time.
+  type the load does not know is refused; nothing is solved at run time but in
+  the code an `EVAL` runs.
 - **A wanted type is a function type itself.** A union, `Any` or anything else
   fixes nothing, and is never split. A container literal passes a type to its
   parts only where that type is the container's own, and a keyworded argument
@@ -618,11 +664,10 @@ Each rule above is a known one, and the source says what it buys and costs.
 | An unpinned head parameter: one rigid unknown offered, one solved variable asked | an existential type, packed on one side and opened on the other | the same |
 
 Two departures matter when reading those sources. Koan solves a group at the
-call, from the upper end of each argument's static type and from the type it
-*carries* where the load knows nothing of it, each read at the types the run
-binds, so a solve always has concrete types to read and never infers a
-scheme. And its `Any` is the top of a
-lattice, not an unknown type, so nothing here is checked by consistency.
+call, from the upper end of each argument's static type, read at the types the
+caller's names are bound to, so a solve always has concrete types to read and
+never infers a scheme. And its `Any` is the top of a lattice, not an unknown
+type, so nothing here is checked by consistency.
 
 ## Open work
 
@@ -634,8 +679,9 @@ lattice, not an unknown type, so nothing here is checked by consistency.
   — a body returning a value it builds at the name.
 - [What a `FOR ALL` group states of its names](../roadmap/types/group-constraints.md)
   — the constraints a group declares, past one upper bound.
-- [Unplanned work](../roadmap/types/README.md#unplanned-work) — a use's
-  candidates checked for coverage at load; the call-only split and the fellow
-  refusal, both lifted once every binding is made at load; a scheme with a
-  slot-bound or piece variable as an instance site; and a generic callable
-  inside another type.
+- [Every unknown type has two bounds](../roadmap/one-build/two-bounds.md) —
+  what a parameter at a `FOR ALL` name carries, as a name of its own.
+- [Unplanned work](../roadmap/types/README.md#unplanned-work) — the call-only
+  split and the fellow refusal, both lifted once every binding is made at load;
+  a scheme with a slot-bound or piece variable as an instance site; and a
+  generic callable inside another type.

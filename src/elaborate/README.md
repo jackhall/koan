@@ -3,13 +3,13 @@
 Type expressions and type declarations turned into
 [type lattice](../../lattice/src/types/README.md) handles, where the program loads.
 `elaborate` sits above [`scope`](../scope/README.md) and below
-[`knot`](../knot/README.md): [the type half of the load's walk](#the-type-channel-at-load)
-types every type expression, callable signature and component of type binders in
-a loaded program, a component through [one door](#declarations), and writes
-what names a type a run binds over that name, or as a question an instance of
-the [binding graph](../../design/binding-graph.md) answers, so the run
-elaborates no type. Nothing below `scope` can read a
-name.
+[`knot`](../knot/README.md):
+[the type half of the load's pass](#the-type-channel-at-load) types every type expression, callable signature
+and component of type binders in a loaded program, a component through
+[one door](#declarations), and writes what names a type a run binds over that name,
+or as a question an instance of the
+[binding graph](../../design/binding-graph.md) answers, so the run elaborates no type.
+Nothing below `scope` can read a name.
 
 ## What a type expression is
 
@@ -148,7 +148,7 @@ registry's own doors:
   a chain of member reads rooted at one, never a call. Over a parameter of the
   head it is written in it is a [head read](#a-head-reading-its-parameters),
   elaborated with that head's group. Over any other operand, an eager mention of
-  the shape holding the type, it is the static type the walk fixed for the
+  the shape holding the type, it is the static type the load fixed for the
   operand, where that is one point — closed, or rigid where it names a type a
   run binds: a lexical variable, a derived name, or a
   [path variable](#the-type-channel-at-load) read through a path of its class
@@ -251,7 +251,7 @@ interned type's `quantifiers` cannot stand in for the declaration's names,
 because alpha-variants intern to one node and it carries whichever spelling
 interned first.
 
-The load's walk types every callable where the program loads and rests the
+The load types every callable where the program loads and rests the
 result in the unit record of the unit that births it, and each registration's
 expression shape in that of the unit that binds it
 ([below](#the-type-channel-at-load)). A birth reads that type rather
@@ -692,13 +692,13 @@ shape and the untyped bucket a node probes with cannot drift apart.
 
 ## The type channel at load
 
-[`unit`](unit.rs) holds the type half of [the load's one walk](../build/README.md#the-one-walk):
-the rules that type a unit's type channel — a component of type binders, each
-recorded type expression and guard, each registration, each callable's type
-and its own group — run unit by unit, where the program loads and before
-anything runs, **a quote's code included**. Each entry point types one fact
-through the one load-time reader, `Reader`, over a `TypeContext` the walk
-implements, and leaves every unknown it read in the context's gathering. The
+[`unit`](unit.rs) holds the type half of
+[the load's one pass](../build/README.md#the-one-pass): the rules that type a unit's type
+channel — a component of type binders, each recorded type expression and guard,
+each registration, each callable's type and its own group — run unit by unit,
+where the program loads and before anything runs, **a quote's code included**.
+Each entry point types one fact through the one load-time reader, `Reader`, over
+a `TypeContext`, which it asks for each type and judgement it needs. The
 fact rests in the unit record. A load-time type is one of three:
 
 - **closed** — it names only builtins and closed type binders, so it is the same
@@ -709,9 +709,10 @@ fact rests in the unit record. A load-time type is one of three:
   holds over a rigid variable holds for every type the run can put there; where
   it runs it is the handle with each variable replaced by what its coordinate
   reads, one [substitution](../../lattice/src/types/solving.md#substitute-then-ask);
-- **unknown** — what no binding of the names it reads decides, such as a
-  surfaced key whose operand declares several heads, where the function the
-  key's list holds answers each call: the run reads the value.
+- **unknown** — what no binding of the names it reads decides, as the type
+  behind an `EVAL`'s result is. A value typed so is held and passed, and a use
+  of it as a type is refused
+  ([how far a value is followed](../../design/modules.md#how-far-a-value-is-followed)).
 
 **What a run binds.** A type-channel slot whose value only a run supplies: a
 callable's `FOR ALL` parameter, a `:Type` parameter, a head read's hidden slot
@@ -736,7 +737,7 @@ that declares a name lists its level beside the slot or capture its
 activation holds the bound type at (its **homes**), so a use nested deeper can
 find where a run reads the variable. Past every level the shape numbers, the
 load numbers each [derived name](../build/README.md#derived-names) of the
-chain, in the order its walk meets them.
+chain by the content of its term.
 
 A level is no identity beyond its chain. Two bodies neither of which encloses
 the other number their names alike, and equal content is one node, so typing a
@@ -789,14 +790,11 @@ application, read off a parameter's type or an annotated binder's
 through the name's bound: the entry records the bound where it names the label
 a head parameter, and nothing where it declares the label a manifest member,
 which the module's own member answers at every binding; a bound declaring
-neither refuses the path as `NoSuchMember`. Dispatch's
-[walk](../dispatch/README.md#paths) resolves every path a unit spells, before
-the unit's declarations, to a closed type or a class off the module's content
+neither refuses the path as `NoSuchMember`. Dispatch
+[resolves](../dispatch/README.md#paths) every path a type spells, as
+the type is asked for, to a closed type or a class off the module's content
 tree, and the reader reads each through that resolution: closed as it is, and
-in `Typing` mode a class as its class's variable. A path the walk has not
-resolved, which the reader can meet inside a root written in place, stops the
-entry point with a request (`Stop::Unresolved`): the walk resolves the path and
-types the fact again. A path variable
+in `Typing` mode a class as its class's variable. A path variable
 is closed by its root's binding: a module binder's binding is written into the
 variables of the classes its paths read
 ([module substitution](../build/README.md#derived-names)), each through
@@ -808,15 +806,14 @@ the resolution is closed, and its class's variable otherwise.
 
 **A surfaced key.** A `USING … SCOPE` block's
 [surfaced key](../scope/README.md#names-that-arrive-at-run-time) is typed by the
-one head its operand declares there, and left unknown where it declares
-several. A signature's head is typed by the shape its `SIG` declares for it:
-the load reads the ascription's type through the walk, so the head waits on
-whatever the ascription waits on, takes it only where it is a
-closed signature or application, re-reads the `SIG` where it is declared, and
+heads its operand declares there, each a candidate of a use at the key. Where a
+binding may make two of them one member, which function answers is a question of
+the binding graph. A signature's head is typed by the shape its `SIG` declares
+for it: the load reads the ascription's type, takes it where it is a signature
+or an application of one, re-reads the `SIG` where it is declared, and
 substitutes each head parameter by its pin or, unpinned, by the block's own
 type name for it — a lexical variable, so the registration is rigid. The shape
-is ranked as the registration is. Anything else — a rigid ascription, a meet —
-leaves the registration unknown. A `MODULE` or `GROUP` body's definition is
+is ranked as the registration is. A `MODULE` or `GROUP` body's definition is
 typed where the body is, so its closed registered shape is the entry. The
 function the key's list holds where the block runs answers each call, so the
 entry carries no quantifier map and binds no parameter.
@@ -872,8 +869,8 @@ question over the recipe builds the scheme with the binding written in
 A `FOR ALL` bound inside a type — a `SIG`'s `VAL` scheme or a `SIG`'s own
 group — that names a run-bound name is refused, `BoundOverRunBound`.
 
-**Order.** Within a unit the type half runs in the walk's second and third
-steps, after the paths the unit spells are resolved:
+**Order.** A type is elaborated when it is asked for, and a unit asks for its
+own in this order, after the paths it spells:
 
 1. a component of type binders, through [the declaration door](#declarations),
    so a component reads the binders of the units before it;
@@ -885,8 +882,7 @@ steps, after the paths the unit spells are resolved:
 3. each registration the unit binds, through [`callable_type`](signature.rs)
    or through its signature for a surfaced head;
 4. the type of each callable the unit births, through the enclosing shape's
-   reader, and its own group's levels; its body is walked after the unit, with
-   every binder of every enclosing shape it reads already typed.
+   reader, and its own group's levels.
 
 **Guards.** Two guards of one `MATCH … WITH` arm set that type to one handle —
 `Number` and `:(Number)`, an alias and what it names, `:(Number | Str)` and
@@ -942,14 +938,11 @@ in the code's closing record instead, and the `EVAL` that runs the code
 reports it, since a quote is checked where its code runs
 ([quotes](../scope/README.md#building-code)).
 
-**Frontiers.** The reader reads every fact through its
-`TypeContext`, which gathers each unknown it reads
-([what a fact waits on](../build/README.md#the-store)): every name in
-[what a run binds](#the-type-channel-at-load) — a `FOR ALL` name, a `:Type`
-parameter, a surfaced type name, a quote's hole, mark or `$` name — in either
-mode, and a derived name reads as the names its term reads, so a type binder
-declared over a run-bound name waits on it. The rules hold no writer, lay every fact through
-the walk's `lay` and every other value in the scratch they are handed, which
+**What a fact waits on.** The reader reads every fact through its `TypeContext`
+and never says what it read: a question's reads are the names its asks mention
+([stored questions](../build/README.md#stored-questions)). A derived name reads
+as the names its term reads, so a type binder declared over a run-bound name
+reads it. The rules hold no writer and lay every fact through the context, which
 [`tests::boundary`](tests/boundary.rs) holds them to.
 
 ## Refusals
@@ -1023,14 +1016,10 @@ never a guess:
   is: [`!=` is rewritten, never declared](../scope/README.md#operator-groups).
 
 A type the elaborator cannot know where no binding is written in is
-`Unknown`, never reported. `Unknown` carries an `Unwalked` token, which only a
-reader outside a walk, whose namer names no derived name, and a path whose root
-lands past the reader's chain (`Shapes::path_level`) construct. A walk's namer
-is total (its `Derives::Unwalked` is `Infallible`), so over a run-bound name the
-walk's elaborator gives a type, a derived name or a refusal. It leaves a type
-unknown only past its chain, as in a quote's code over a name the quote leaves
-open. `OpenAtRun` is the run's refusal for a type the load left open that no
-binding closed.
+`Unknown`, never reported. Over a run-bound name the load's elaborator gives a
+type, a derived name or a refusal, so it leaves a type unknown only past its
+chain, as in a quote's code over a name the quote leaves open. `OpenAtRun` is
+the run's refusal for a type the load left open that no binding closed.
 
 Elaboration writes nothing to a region: its transient runs live in the scratch
 arena it is handed, and every node it builds is interned in the registry. A
@@ -1087,29 +1076,30 @@ each family refusal, and a payload union whose members tie binding both.
 overload erases to the entry it came from, a bucket interns one handle per
 overload and a reserved bucket none, and the one union a builtin slot names
 interns as the union of its three members.
-The type half runs only inside the walk, which `dispatch` drives, so its suite
-is dispatch's [`tests/types.rs`](../dispatch/tests/types.rs): it loads whole
-programs and reads back each type the walk fixed — a closed binder, ring and
+The type half runs only inside the load's pass, so its suite is dispatch's
+[`tests/types.rs`](../dispatch/tests/types.rs): it loads whole
+programs and reads back each type the load fixed — a closed binder, ring and
 callable equal to what elaborating through an activation gives; a `FOR ALL`
 name at one level, in its callable's body and in a callable nested in it;
 sibling bodies numbering their own names alike; a nested `FOR ALL` callable
-rigid over its enclosing names, and one whose bound names a run-bound name
-left to the run; a `:Type` parameter, an outer quantifier inside an inner group,
-a quote's hole and a `$` name crossing into code each as a lexical variable; a
-path through a module name one variable past every name level, two spellings
-sharing it, and one through a parameter reading through its declared
-application; each non-commuting spelling as a derived name; a type binder
-over a closed path declared closed; a nominal over a run-bound type and each
-reader of it rigid; each repeated guard; a refusal refusing the load, or kept in its
-quote's code's closing record; and the frontier of the unit holding each fact.
-[`tests/variants.rs`](tests/variants.rs) reads a union's variants and the
-member each label names, a family's application by its constructor's name and a
-structural member by none.
+rigid over its enclosing names, and one whose bound names a run-bound name; a
+`:Type` parameter, an outer quantifier inside an inner group, a quote's hole and
+a `$` name crossing into code each as a lexical variable; a path through a
+module name one variable past every name level, two spellings sharing it, and
+one through a parameter reading through its declared application; each
+non-commuting spelling as a derived name; a type binder over a closed path
+declared closed; a nominal over a run-bound type and each reader of it rigid;
+each repeated guard; a refusal refusing the load, or kept in its
+quote's code's closing record. [`tests/variants.rs`](tests/variants.rs) reads a
+union's variants and the member each label names, a family's application by its
+constructor's name and a structural member by none.
 [`tests::boundary`](tests/boundary.rs) also holds the type half to reading
 every fact through its `TypeContext`.
 
 ## Open work
 
+- [Elaboration builds the graph](../../roadmap/one-build/elaborate-into-the-graph.md)
+  — every typing rule here, asking the graph's builder.
 - [Families as parameters](../../roadmap/features/families-as-parameters.md) —
   higher-kinded head parameters, and a constructor application leaving a
   parameter unpinned.

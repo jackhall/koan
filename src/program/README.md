@@ -75,18 +75,17 @@ owner's bump, resting on the [builtin image](../builtin_image.rs), and builds
 every load-time type through one chain over it — the builtin types are the
 image's, so the load builds none of them — has `L` lay the builtin table down,
 builds the program's shapes over that table,
-has `L` run [its walk](../build/README.md#the-one-walk) over them into the
+has `L` run [its pass](../build/README.md#the-one-pass) over them into the
 load's store — the [type half](../elaborate/README.md#the-type-channel-at-load)
-and the value half unit by unit — and folds the unit and closing records, lays
+and the value half together, writing the program's
+[binding graph](../build/README.md#the-binding-graphs-text) as it goes — lays
 the `LoadFacts` the program and every activation read them through over the
-load's base layer, lays the program's
-[binding graph](../build/README.md#the-binding-graphs-text) and makes the
-instances its text reaches from the root, refusing the load where one
-refuses, their types interned through the load's chain, freezes the types' load so no step
-can intern into it and the interner's load table so a later name lands in its
-overlay, lays the agent tier in its own bump, and lays the program record down
-beside the [output sinks](#faults-and-output) the embedder hands `load`. All of
-that runs before the graph stands: the scheduler's
+load's base layer, finishes the graph and makes its instances, refusing the load
+where one refuses, their types interned through the load's chain, freezes the
+types' load so no step can intern into it and the interner's load table so a
+later name lands in its overlay, lays the agent tier in its own bump, and lays
+the program record down beside the [output sinks](#faults-and-output) the
+embedder hands `load`. All of that runs before the graph stands: the scheduler's
 [load door](../scheduler/README.md#the-drain) runs the load, then stands the
 graph up over one slab root, the run root, handing it the load's facts and
 the door a composition's miss [composes](#compositions-and-bind-sites)
@@ -130,12 +129,12 @@ born holding `KBirth::Evaluate`, whose step is the body runner's.
 **`Language` is a trait**, with three methods generic over `'graph`: `builtins`,
 which lays the table down through program storage's writer, `evaluator`, the
 function the evaluation stack calls on a node, and `facts`, the language's
-[walk](../build/README.md#the-one-walk) over the program's shapes into any
+[pass](../build/README.md#the-one-pass) over the program's shapes into any
 store it is handed — the load's, or a test's over the load's unit and closing
 records — which may refuse the program, as dispatch's
 [overlap check](../dispatch/README.md#the-overlap-check) does, and records
 what it decides in the store, as dispatch's
-[static types](../dispatch/README.md#static-types) are. Its default walks
+[static types](../dispatch/README.md#static-types) are. Its default types
 nothing, so a language without one loads with no facts and its run reads
 every type where it runs. A struct of function pointers ranked over `'graph`
 cannot name the bundle's projections (rustc #100013); a method generic over
@@ -368,9 +367,9 @@ statements have effects and no data dependency takes source order without
 interleaving. Per unit:
 
 - **A component of type binders** is bound to the handles the
-  [load's walk](../elaborate/README.md#the-type-channel-at-load) fixed for it,
+  [load](../elaborate/README.md#the-type-channel-at-load) fixed for it,
   or a layer the frame reads fixed under its binding — a nominal an
-  activation's walk declared, interned through the frame's chain — or raises
+  activation declared, interned through the frame's chain — or raises
   the refusal every run of it meets.
 - **A module binder's body runs inline.** Its activation is laid down in the
   running region, the enclosing body's place is kept in an `Outer` written
@@ -584,11 +583,11 @@ with the frame body that owns them, so they cache where it does:
   scratch, and writes the scratch;
 - the region chain in every other body.
 
-The frame reads its body's caching bit from the folds once, at its first step.
-The `caches` and `routes` bits of the `Within` on each node and block of the
-frame's stack carry that bit and the frame's routing down, so nothing on the
-stack reads the folds again. A caching frame mints every type it builds into
-its scratch.
+The frame reads its body's caching bit from its closing record once, at its
+first step. The `caches` and `routes` bits of the `Within` on each node and
+block of the frame's stack carry that bit and the frame's routing down, so
+nothing on the stack reads the record again. A caching frame mints every type it
+builds into its scratch.
 
 A caching body asks for its blocks and its yielding statement with `Keeps`
 rather than `Forwards`, so a value leaves it only through an **exit**
@@ -618,25 +617,26 @@ lambda births in the frame, its blocks included, is born under it. The top
 level and a module's closure run under the root, and an `EVAL` of composed
 code, or a call of a function whose body is untraced code, under its
 composition. A composition's miss builds it through [`composed`](compose.rs):
-its shapes built alone over a copy of its syntax, walked as the load walks the
-program's, its folds, its binding graph and the instances frames under it make.
+its shapes built alone over a copy of its syntax, typed as the load types the
+program's, its binding graph and the instances its `EVAL`s make.
 
 At each **bind site** of its body — its entry, a holder, an `EVAL`'s result, a
 `USING`'s surfaced names — the runner reads what its slots and captures bind
-where the load names them, its entry's waits, its statement seams and its
-capture gate ([the folds](../build/README.md#the-folds)) (`frame_binding`,
+where the load names them
+([what a frame binds](../build/README.md#what-a-frame-binds)) (`frame_binding`,
 `bound_of`: a type value as its type, a module value by its content digest
-beside the module as a view reads it), and finds or makes the
-instance of the site's node through the instances of its base's graph the step
-lends, its handle written into the frame's slab
+beside the module as a view reads it), and writes the handle of the site's
+instance into the frame's slab: the one the call handed it, the one laid for
+what the value it tests turns out to be, or, at an `EVAL`'s entry, the one found
+or made through the instances of its base's graph the step lends
 ([instances at run](../build/README.md#instances-at-run)). Every node and
 block on its stack reads a stored question's answer through those handles,
-and closes a base record's type under that binding. A refusal the instance
-answers faults the frame there, worded as a load with the binding declared
-words it. At a statement seam, and at a part held in place that no node sits
-at, the runner makes no instance and takes the frame's binding anew from its
-slots and held slots (`bound_at_seams`, `woke`), so a base record's type read
-through the part closes under what the part holds.
+and closes a base record's type under that binding. A refusal an instance of an
+`EVAL`'s code answers refuses the code at its entry, worded as a load with the
+binding declared words it. At a statement that binds no such name, and at a part
+held in place that no node sits at, the runner makes no instance and takes the
+frame's binding anew from its slots and held slots (`bound_at_seams`, `woke`),
+so a base record's type read through the part closes under what the part holds.
 
 ### Faults and output
 

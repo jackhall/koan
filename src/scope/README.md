@@ -165,7 +165,7 @@ synthesized block are not, and neither is an `EXCEPT` block
 (`BodyKind::Excepted`), which carries no `Arm`. A label, a value guard or `_` written twice in one
 arm set is refused as `RepeatedGuard` where the builder reads the set, a value
 guard compared by value, so `1` and `1.0` are one; a type written twice is
-refused where the walk types it, by handle
+refused where the load types it, by handle
 ([guards](../elaborate/README.md#the-type-channel-at-load)). A tail arm's last
 statement is one of its owner's tail statements (`Shapes::tail_owner`, through
 every tail arm out to the callable or code body the `MATCH` ends): its calls
@@ -207,7 +207,7 @@ the closure is `capture_count()` slots long. The closure's digest and equality
 compose a type capture only where its **contract** names it: where a
 [contribution](../dispatch/README.md#static-types) or an instance's solution
 in the body, or in a callable nested in it, names the variable
-([the folds](../build/README.md#the-folds)). A type capture is never merged
+([what a frame binds](../build/README.md#what-a-frame-binds)). A type capture is never merged
 with a builder capture of the same name.
 
 **A module body is held to its capture contract**
@@ -223,7 +223,7 @@ listing. The first outer name the list leaves out refuses the body,
 `` `x` is read from outside this module; list it under its `OVER`, as
 `OVER #[x]` ``, a registration named by its key; a body with no list captures
 nothing from outside. A type capture the body's contract composes must be
-listed too, which the load's [walk](../dispatch/README.md#static-types) checks.
+listed too, which the [load](../dispatch/README.md#static-types) checks.
 An entry the body never reads is captured all the same, and a top-level entry
 is recorded by its binding (`BodyShape::listed_top`), since the run never reads
 one through a capture. An entry naming nothing visible is `Unbound`. Inside a
@@ -279,7 +279,7 @@ of its type, which no shape holds, so scope classifies no read by it: each
 mention records its coordinate, its class, whether it is a call's head
 (`Mention::head`) and whether it reads a fellow member of its own component
 with no callable between (`Mention::fellow`). From those and the binder's type
-the [load's walk](../dispatch/README.md#static-types) decides every rule about
+the [load](../dispatch/README.md#static-types) decides every rule about
 where a quantified callable may be read: which names are read only at the
 head of a call, a read inside its own cycle, a `$` read, a splice, an `EVAL`'s
 offer and a body's value. A read of a quantified function is classified as any
@@ -287,12 +287,12 @@ read is, so a module member that reads a function written after it, as a list
 element, reads it deferred, and the units type the function first.
 
 A quantified member read through its module, `m.pick`, is no name: the read is
-an `ATTR` call, and the load's walk makes it an instance site where it sees the
+an `ATTR` call, and the load makes it an instance site where it sees the
 member's scheme ([static types](../dispatch/README.md#static-types)).
 
 A quantified `FN` literal is written anywhere; outside a call's head, the
-load's walk instantiates it where it is written. A keyworded hole filled from a module and
-the candidates an `EVAL` offers are lists, not names, so either may hold a
+load instantiates it where it is written. A keyworded hole filled from a module
+and the candidates an `EVAL` offers are lists, not names, so either may hold a
 quantified registration; such a list is typed `List<Any>` without reading its
 functions' types ([values](../values/README.md#the-type-memo-and-satisfies)),
 and dispatch reads each function by its own. Every other value's type is
@@ -504,14 +504,13 @@ holds the body's last statement, whose value a called body's is.
 Before them stands the body's **entry unit**, `UnitIndex::ENTRY`, which the
 run never runs: it holds every slot bound before a statement runs — the
 parameters, the body's own `FOR ALL` names, its `:Type` parameters, its hidden
-binders, a block's surfaced names, a code shape's captures — and the load's
-walk types it first.
-`UnitIndex(i + 1)` is `units()[i]`, and two dense tables give the unit of each
-slot and of each statement (`unit_of_slot`, `unit_of_statement`); `nested_in`
-lists the bodies each statement births or runs inline, in program order; and
-`holds` gives each unit's own entries — the slots it binds, the paths its
-statements spell and their type expressions in program order — so a unit's
-work walks those and never the whole body.
+binders, a block's surfaced names, a code shape's captures. `UnitIndex(i + 1)`
+is `units()[i]`, and two dense tables give the unit of each slot and of each
+statement (`unit_of_slot`, `unit_of_statement`); `nested_in` lists the bodies
+each statement births or runs inline, in program order; and `holds` gives each
+unit's own entries — the slots it binds, the paths its statements spell and
+their type expressions in program order — so a unit's work walks those and never
+the whole body.
 
 A statement containing `EVAL` is ordered like any other: the code an `EVAL`
 runs reads no name of the body around it by symbol ([quotes](#quotes)), so its
@@ -650,7 +649,7 @@ tied.
 A shape holds no fact a type decides: it is a function of the text, the
 builtin table and the operator claims alone, and holds
 no cell, so `BodyShape` is covariant in its lifetime and `Sync`. What
-[the load's walk](../build/README.md#the-one-walk) decides rests in unit and
+[the load's pass](../build/README.md#the-one-pass) decides rests in unit and
 closing records off the shape, and the facts of the text that span bodies rest
 in the **shape table**.
 
@@ -659,12 +658,11 @@ by segment, beside the statement of its encloser it sits in, laid once where
 the root's shape is built. It answers every text fact that reads more than one
 body:
 
-- `bind_site`, where an unknown binds — its body's entry, or the unit binding
-  it ([seams](../build/README.md#frontiers-and-seams));
+- `bind_site`, where a name binds — its body's entry, or the unit binding
+  it ([what a frame binds](../build/README.md#what-a-frame-binds));
 - `encloses`, whether one body is another or encloses it, read off the
   segments: a body's nested bodies take the segments before its own, so a
-  body's segment exceeds every body's it encloses, the order a frontier's
-  [cut](../build/README.md#frontiers-and-seams) reads;
+  body's segment exceeds every body's it encloses;
 - which unit record holds a fact the shape places: a slot's (`slot_unit`), a
   statement's (`running`) and a callable's or a quote's code's birth
   (`birth_unit`), an inline body's facts resting in the unit running the
@@ -675,7 +673,7 @@ body:
   (`Mention::fellow`). A capture is followed by one rule, [`follow`](shape.rs)
   over a `CaptureChain`: the builder follows it over its drafts by level, the
   table over the sealed shapes by segment (`Shapes::follow`) and the load's
-  walk over its chain by level, so a `Lands` names its body by either. A
+  pass over its chain by level, so a `Lands` names its body by either. A
   capture's source is a builder capture's own or, past those, its layout
   entry's coordinate outside (`Shapes::capture_source`);
 - the **levels** of a chain: every run-bound type name of every body along it,
@@ -701,18 +699,17 @@ body:
   **call sites**, every keyworded use listing it, every
   head mention of its binder and every offer of it to code an `EVAL` runs,
   and which bodies lie in a quote's code, which
-  [the binding graph's fold](../build/README.md#the-binding-graphs-text)
+  [the binding graph's text](../build/README.md#the-binding-graphs-text)
   reads;
 - the **digest memos** ([`memos`](shapes/memos.rs)): the slots that keep one,
   each `:|` over a module binder read bare that reads them (`view_slots`), and
   which digested slot each call passes bare (`handoffs`).
 
-**Unit and closing records.** The walk keeps one unit record per unit
+**Unit and closing records.** The load keeps one unit record per unit
 ([`records`](records.rs)): a `UnitFacts`, which holds one `Typed` per body the
 unit typed — the unit's own body and each inline body it ran — what it births,
-the path entries it resolved first on its chain, and what the folds read; one
-closing record per owning body, a `Closing`; and, once the walk ends, the
-`Folds` per body ([the folds](../build/README.md#the-folds)). A `Typed`
+and the path entries its types spell; and one closing record per owning body, a
+`Closing` ([the store](../build/README.md#the-store)). A `Typed`
 holds, each table sorted by its key:
 
 - the type channel's facts: each type binder's declaration and each
@@ -757,16 +754,15 @@ holds, each table sorted by its key:
   names, its body's entry or its statement, beside its content tree and the
   name of the type it carries where it has one; each **traced call**, a
   call the load resolves to one callable body, which the binding graph's
-  fold maps — a keyworded use with one
-  candidate selected, by its node's site, or a call by name whose head is a
-  knot member, by its head's site: the callee's segment, whether the call is
-  by name, where the call is written, and, per slot, what the site passes
-  there. A type is load content — a `FOR ALL` name's closed point or a
-  closed type value — or a type name of the site's own body passed on bare.
-  A module is the content tree its callee's parameter binds: the argument's
-  tree retyped to the parameter's closed declared type, over load content or
-  one leaf on a binder of the site's lexical chain or a call's holder;
-  and each minting site;
+  text maps — a keyworded use with one candidate selected, by its node's site,
+  or a call by name whose head is a knot member, by its head's site: the
+  callee's segment, whether the call is by name, where the call is written, and,
+  per slot, what the site passes there. A type is load content — a `FOR ALL`
+  name's closed point or a closed type value — or a type name of the site's own
+  body passed on bare. A module is the content tree its callee's parameter
+  binds: the argument's tree retyped to the parameter's closed declared type,
+  over load content or one leaf on a binder of the site's lexical chain or a
+  call's holder; and each minting site;
 - what an inline body folds into its owner's closing: its exits, its minting
   sites and a `MODULE` or `GROUP` body's exact signature.
 
@@ -837,22 +833,18 @@ one lookup (`path`).
 The load's is laid in program storage before the program is, and indexes every
 closed content tree its units computed by its **identity**, the digest the run
 computes for that content (`tree_of`), as a composition's facts index
-theirs. A body the walk has not typed — a quote's
-code it refused — has no static types, every candidate of every use in it is
-*maybe*, and no ascription in it is settled.
+theirs. A body the load refused, a quote's code, has no static types, and no
+frame runs it.
 
-**What a fact waits on.** [`facts`](facts.rs) holds the solver's
-vocabulary, beside the shape whose sites, slots and segments it keys on
-([the store](../build/README.md#the-store)): an `Unknown`, a name a binding
-may remove, by its lexical address — the declaring body's segment and the slot
-or capture its activation holds the name at; a `Frontier`, what a unit waits
-on — the unknowns it gathered itself beside a `Cut` read of each ended
-frontier it read whose cut keeps one of its unknowns, never laid flat and
-compared only by identity; a `UnitId`, a body's segment and a unit's index in
-it; a `Bound`, what a binding gives an unknown — a type, or, for a module
-binder, a module's closed content tree beside the exact type it carries; a
-`Binding`, unknowns sorted beside their bounds; and the `Store` trait the walk
-runs over. A parameter declared at a `FOR ALL` name is a module binder under a
+**A binding's vocabulary.** [`facts`](facts.rs) holds what a binding is written
+in, beside the shape whose sites, slots and segments it keys on
+([the store](../build/README.md#the-store)): a name, by its lexical address —
+the declaring body's segment and the slot or capture its activation holds the
+name at; a `UnitId`, a body's segment and a unit's index in it; a `Bound`, what
+a binding gives a name — a type, or, for a module binder, a module's closed
+content tree beside the exact type it carries; a `Binding`, names sorted beside
+what they are bound to; and the `Store` trait the load's pass writes through. A
+parameter declared at a `FOR ALL` name is a module binder under a
 binding that binds the name to a module type, which `Question::Module` over
 the name asks.
 [`writes`](writes.rs) is the table the load's store keeps its writes in, one
@@ -867,7 +859,7 @@ the trees of what it composes, a knot of closures, an opaque view over its
 operand's tree and its underlying's,
 a retype — a knot member under a header — over its bare member's tree, a
 **building** — a record value or a variant over its parts' trees, each beside
-the type the walk typed it at — an **arm** — a `MATCH` arm's `it` over its
+the type the load typed it at — an **arm** — a `MATCH` arm's `it` over its
 scrutinee's tree — or a
 **leaf** for what the load cannot see: a binder and a value-member chain read
 through it (`Leaf::Bound`), keyed too on which run of the binder's body holds
@@ -878,16 +870,16 @@ type the run sees it at, and its digest is the run's, computed through the
 run's own [recipes](../values/README.md#content-digests). `Tree::same_as` is the one
 equality: closed trees by digest, any other structurally. A tree holding an
 unnamed leaf has a digest too, over its every field, those the other digests
-leave out included: it keys what a walk works out of the tree, and never makes
+leave out included: it keys what the load works out of the tree, and never makes
 the tree like another. Trees are `Copy`, and
 a tree names a body, and a binder its body, by segment.
 
 **Covariant facts.** Every fact — static types, trees, path entries,
-resolutions, `UnitFacts`, `Closing`, `Folds` — names a body by its segment and
+resolutions, `UnitFacts`, `Closing` — names a body by its segment and
 a path by its chain root's segment and level, never by a reference into
 program storage, and holds no cell, so each is `Copy` and covariant in its one
 lifetime: a fact laid in program storage reads as one laid in any
-shorter-lived region. The walk lays every value a fact keeps where the
+shorter-lived region. The load lays every value a fact keeps where the
 fact rests, through its store's `lay`, so nothing is copied out after it.
 
 ## Names that arrive at run time
@@ -1212,7 +1204,7 @@ callable's body, and alone, by `EVAL` or `BUILD`.
   ([the build module](../build/README.md#where-facts-are-decided)). The
   build refuses nothing where the program
   loads: an error in it is kept and reported by the `EVAL` that runs it. The
-  load refuses a quote for two things its walk finds: a recursion that builds a
+  load refuses a quote for two things its pass finds: a recursion that builds a
   type over itself, as outside a quote
   ([refusal](../build/README.md#refusal)), and a result that can never satisfy
   what an `EVAL` the load traces to it declares
@@ -1548,13 +1540,13 @@ list leaves out, a call-only name read anywhere but the head of a call, through
 `$` included, or a quantified function spliced or offered by an `EVAL`
 (**quantified read**), a body's last statement binding a keyworded quantified
 function (**quantified value**), a quantified function read as a value by a
-fellow member of its own component (**fellow instance**), and the load walk's
+fellow member of its own component (**fellow instance**), and the load's
 other checks; **no admitting arm**, a
 `MATCH` every arm of which the load drops, and **ambiguous arms**, a `MATCH`
 whose arms all always admit with none ranking first, each naming the
 scrutinee's static type ([matching](../dispatch/README.md#matching));
 
-five the [walk's type half](../elaborate/README.md#the-type-channel-at-load)
+five the [load's type half](../elaborate/README.md#the-type-channel-at-load)
 finds — a **type** that does not elaborate, carrying the elaborator's refusal;
 a **repeated guard**, two guards of one `MATCH … WITH` arm set that type to
 one handle, naming both; and, where a `MATCH … UNDER`'s clause closes
@@ -1586,8 +1578,8 @@ malformed form, a group claim — points at the node. A rebind points at the
 second binding and names the first. A parameter is bound where the node
 declaring it is written: the `FN`, `EXPR` or `OP`, the `MATCH` whose arm or
 the `EVAL … EXCEPT` whose block binds `it`, the `USING` that surfaces it. An eager cycle is found at the
-statement of the member declared first. The walk records a part by its address, so a part's location is
-found by searching its statement, on the error path only
+statement of the member declared first. The load records a part by its address,
+so a part's location is found by searching its statement, on the error path only
 ([build/locate.rs](shape/build/locate.rs)): a shape that builds locates nothing.
 
 Each renders with the names a user needs spelled through the symbol interner,

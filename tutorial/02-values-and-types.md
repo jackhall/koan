@@ -431,8 +431,9 @@ views the value at the member that fits it: after
 `:(LIST OF Any)`. A type with no list member — `Any` itself — leaves a list's
 type as it was.
 
-A value that does not satisfy the type is an error. Where koan can tell before
-running that it never could, it refuses the program when it loads:
+A value that may not satisfy the type is refused when the program loads, before
+anything runs. To tell a wide type's members apart, use a
+[`MATCH`](06-pattern-matching.md) instead:
 
 ```koan
 PRINT ("s" :! Number)

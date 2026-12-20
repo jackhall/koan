@@ -185,6 +185,16 @@ a member is unhandled from the run that meets it.
   is refused at load.
 - A check over a value whose static type is unknown is refused at load, a
   `MATCH … UNDER` scrutinee among them.
+- A construction's payload is a check like any other. After
+  `NEWTYPE Distance = Number`, `Distance "far"` is refused at load, and so is
+  `Distance v` over `v :(Number | Str)`. Both load today and fault as the
+  program runs.
+- Each program the [tutorial](../../tutorial/README.md) shows as refused prints
+  its refusal there, and `tools/verify_snippets.py` checks it: in
+  [functions](../../tutorial/04-functions.md),
+  [pattern matching](../../tutorial/06-pattern-matching.md) and
+  [errors](../../tutorial/09-errors.md) the programs this item refuses are shown
+  with no output yet.
 - A check only a wider value would pass is refused at load: `v :{x :Number}`
   handed to a slot `:{x :Number, y :Number}`, which `v` satisfies only where
   it carries a `y`.

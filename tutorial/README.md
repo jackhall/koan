@@ -52,8 +52,8 @@ Read them in order the first time through — each builds on the last.
    record projection.
 8. [Newtypes](08-newtypes.md) — fresh nominal identities over a representation,
    and mutually recursive types.
-9. [Errors](09-errors.md) — errors and their traces, values the program holds
-   at `Any` and never reads, and `Result`.
+9. [Errors](09-errors.md) — what koan refuses before a program runs, the errors
+   a run raises and their traces, and `Result`.
 10. [Quoting and evaluating](10-quoting.md) — capturing an expression as data
     with `#`, running it with `EVAL`, binding its names with `$`, `\` and
     `USING`, passing code to a function you wrote, splicing, reading and

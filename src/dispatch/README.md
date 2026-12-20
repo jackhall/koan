@@ -228,12 +228,17 @@ its type. Every other builtin wins what it ties with, and the
 
 ## Selection
 
-A keyworded call evaluates its slots — an `ATTR` label written bare is read as
-the name it is, not evaluated — and reads each operand's **carried type**, a bare
-label's the code kind of its name. [`select`](select.rs) then:
+Which candidate a use runs is decided where the program loads, and for an
+`EVAL`'s code at its entry: by the text, or by an
+[instance](../../design/binding-graph.md#instances) where a binding changes the
+answer. No frame admits or ranks a candidate. Where the members of a union pick
+different ones, the frame tests the value and runs the one laid for what it
+finds. A call evaluates its slots — an `ATTR` label written bare is read as the
+name it is, not evaluated — and hands them to that candidate. To decide,
+[`select`](select.rs):
 
 1. **admits** each candidate whose registered shape — a builtin's own type, or
-   the shape a registration's function carries — admits the carried types
+   the shape a registration's function carries — admits the arguments' types
    class by class, solving a quantified candidate's group as it goes, each
    slot that solves reading its argument's [contribution](#static-types)
    where the load recorded one; a spread
@@ -242,7 +247,7 @@ label's the code kind of its name. [`select`](select.rs) then:
 2. **ranks** the admitting candidates by elimination class by class: off the
    elimination table the load recorded for a list of closed candidates, which
    keeps each pair's answer at each class, or, for a list the load left open —
-   a rigid or a spread candidate — off a table built at the call from the
+   a rigid or a spread candidate — off a table its instance builds from the
    lattice's per-class verdicts, which the registry records the first time a
    pair meets, so dispatch compares no slot types of its own;
 3. runs a **lone survivor**; where several survive, a **builtin** among them
@@ -255,41 +260,41 @@ label's the code kind of its name. [`select`](select.rs) then:
    no-overload refusal candidate by candidate ([verdicts](#static-types)).
 
 A typed argument a candidate does not admit is a non-match that falls through to
-the others, never a bind-time error. The candidate list is fixed per site, and
-each call admits the candidates on it and reads the recorded verdicts.
+the others, never a bind-time error. The candidate list is fixed per site.
 
 **Static selection** gives each candidate a verdict where the shape is built, by
 the arguments' [static types](#static-types): *never*, *always* or *maybe*. A
 *never* candidate can never admit what the call passes, and is dropped; a use
-left with none refuses the load, as a statically typed language refuses it. A
-*maybe* candidate an *always* one strictly outranks at the first class, both
-closed, is dropped too: whenever it admits, elimination drops it at that class
-(the selection's decision, [`site.rs`](../scope/site.rs), asks the lattice's
-`outranks`, the strict win `select_by_class` eliminates by).
-A use left with no *maybe* candidate is ranked there when it holds one
-candidate or every one is closed. Its winner is selected, and the call runs it
-without admitting or ranking ([`chosen`](select.rs)), a quantified candidate
-reading the **points** the load solved its group to — closed, rigid over the
-run's lexical variables, or an argument's carried type — rather than solving
-again. A variable's point is an argument's carried type only where that
-argument's slot solves it alone: the variable is the slot's whole type, and no
-other slot of its class or an earlier one names it, since admission solves a
-variable jointly at the first class naming it. A use none of whose candidates
-ranks first refuses the load as an ambiguity. A use keeps at most sixty-four
-candidates, and its selection asks at most 65,535 questions, since its
+left with none refuses the load, as a statically typed language refuses it. So
+does a use its candidates do not **cover**: every type the arguments' bounds
+allow, each member of a union among them, must have a candidate that admits it.
+Under `EXPR #(SHOW n :Number) -> Str` alone,
+`EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(SHOW v)` is refused, naming
+`Str`, and with a `SHOW` at `Str` beside it, it loads. A *maybe* candidate an
+*always* one strictly outranks at the first class, both closed, is dropped too:
+whenever it admits, elimination drops it at that class (the selection's
+decision, [`site.rs`](../scope/site.rs), asks the lattice's `outranks`, the
+strict win `select_by_class` eliminates by). A use left with no *maybe*
+candidate is ranked there when it holds one candidate or every one is closed.
+Its winner is selected, and the call runs it without admitting or ranking
+([`chosen`](select.rs)), a quantified candidate reading the **points** the load
+solved its group to — closed, or written over names — rather than
+solving again. A use none of whose candidates ranks first refuses the load as an
+ambiguity. A use keeps at most sixty-four candidates, and its selection asks at
+most 65,535 questions, since its
 [stored question](../build/README.md#stored-questions) keeps a bit per kept
 candidate: past either, the use refuses the load in words that name the limit.
 A call whose candidate a binding selects is typed by a decided name per
 candidate, and each name holds the selection: the types its candidates rank by,
 a pair's question built as it is read. A binding decides the selection once,
 for every candidate, and each of those names reads that decision; a `MATCH`'s
-arms are decided the same way. Any other call admits its *maybe* candidates,
-takes each *always* one as admitted, its points read as a selected one's are,
+arms are decided the same way. The binding takes each *always* candidate as
+admitted, its points read as a selected one's are, asks of each *maybe* one,
 ranks as above, and chooses what selection over the full list would: a law
 holds every subset of a recorded table to the lattice's own elimination.
-Several rigid candidates are ranked at the call: a relation between shapes over
-a lexical variable holds at every run, but its absence need not — `INNER y
-:Elt` strictly outranks `INNER y :Number` over a rigid `Elt` bounded by
+Several rigid candidates are ranked under each binding: a relation between
+shapes over a lexical variable holds at every run, but its absence need not —
+`INNER y :Elt` strictly outranks `INNER y :Number` over a rigid `Elt` bounded by
 `Number`, and ties with it where `Elt` is `Number`.
 
 **A keyworded call binds by the registration.** The argument record binds each
@@ -315,17 +320,17 @@ parameter.
 
 ## Static types
 
-The value half of [the load's one walk](../build/README.md#the-one-walk)
-([`walk`](walk.rs), run as `Language::facts`) types every unit of the
-program's shape and every shape nested in it, a quote's code included. It
-gives every value expression and value binder a **static type**: an
+The value half of [the load's one pass](../build/README.md#the-one-pass) types
+every unit of the program's shape and every shape nested in it, a quote's code
+included. It gives every value expression and value binder a **static type**: an
 [interval](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind)
 within which every type the run carries there lies — its upper end `Any` where
 the load cannot bound it from above, its lower end `Never` where it cannot bound
 it from below — save where it holds an [opaque](#erasing-types) value at its
 erased type, the type the program holds that value at. A static type is
 **exact** where its ends meet: the run carries that very type, each lexical
-variable in it bound as the run binds it, save where it holds an opaque value. The walk reads each node through the evaluator's own reading of
+variable in it bound as the run binds it, save where it holds an opaque value.
+The load reads each node through the evaluator's own reading of
 it, so the load types a node as it evaluates, and it builds on what
 [its type half](../elaborate/README.md#the-type-channel-at-load)
 fixed:
@@ -416,8 +421,8 @@ fixed:
   an unpinned head parameter, the call is at most the head's return, though
   the run retypes it there too.
   A surfaced key is a spread over every function the module offers there, so
-  its verdict is at most *maybe*, and *never* only where one body definition or
-  one closed signature head is the whole of the key;
+  a candidate at it is *always* or *never* only where the heads the operand
+  declares at the key decide it for every one;
 - a list literal with a spread item types each spread by its list's element
   type, read at each end of the spread's static type — `Never` below and `Any`
   above where that end is no list — and refuses the load where the lower end
@@ -450,7 +455,7 @@ fixed:
   whatever the load knows of the callee. A construction is exactly what it
   builds, whatever path spells its head — `(Maybe.Some 3)` is `Some` and
   `(Option.Some 3)` is `Some {Elem = Number}`, the type the value carries —
-  and a misfit's upper end is the bare head, since it faults
+  and a payload that does not satisfy the head's representation refuses the load
   ([a union's variants](../elaborate/README.md#a-unions-variants));
 - `ATTR` over a record value is the named field's type in the record value's
   static type, read at each end: exactly that type where both ends name the field at one type
@@ -602,7 +607,7 @@ is no bind site of its own: under `SIG Outer = #[(VAL inner :Counter)]`, over
 one type, as over a parameter `o :Outer`, and so they are inside a callable
 that captures `o`. A binder the binding binds is exactly the
 module it carries, so its paths pin nothing. A value retyped in place has no
-binder through which every walk reaches its path's class, so it stays at most
+binder through which its path's class is reached, so it stays at most
 the signature type, and `ECHO (rr.c :! Counter)` over a parameter
 `rr :{c :Module}` is refused at load. A path through a binder whose content
 tree and declared application are closed but whose module the load does not
@@ -665,9 +670,9 @@ a call's head reads and solves, and the statement binding it is at most `Any`.
 A part's or a statement's static type is never a scheme. A statement written
 in parentheses, `((LET pick = …))`, is read as the statement it wraps.
 
-**Where a quantified callable is read.** The walk is the one home of every
-rule about where a quantified callable may be read, each keyed on the binder's
-type and, for the call-only rule, on the binder's kind;
+**Where a quantified callable is read.** The typing rules are the one home of
+every rule about where a quantified callable may be read, each keyed on the
+binder's type and, for the call-only rule, on the binder's kind;
 [scope](../scope/README.md#resolution) records each read's coordinate and
 whether it is a call's head or a fellow member's, and decides nothing. A call's
 head reads a scheme freely. A name read anywhere else that lands at a binder
@@ -721,7 +726,7 @@ names, or one an untraced callable body is offered
 callable's, a block's, a quote's code — takes its last statement's, so where
 that statement, read through any parentheses, binds a quantified function by a
 keyworded definition — a `LET … = FN EXPR …`, or a bare `EXPR …` whose callable
-is quantified — the body's value would be a call-only function, and the walk
+is quantified — the body's value would be a call-only function, and the load
 refuses it as `QuantifiedValue`. A plain `LET` there is an instance site.
 
 A member read, `m.pick`, is no name. Call-only is a fact about how a name
@@ -775,10 +780,8 @@ with `m :Mapper` declaring
 opaque view's barrier the run builds the instance as a barrier of its own
 around the same function (`barrier_instance`). Only where no path through the
 operand is reachable — a name read across a quote's code — does the read refuse
-the load as `UnpinnedMember` anywhere but a call's head; at a call's head the
-run solves the call, as a call by name of a scheme. A read whose operand the
-load cannot see into is no instance site, and the run faults where it reads a
-scheme there.
+the load as `UnpinnedMember`. A read off an operand whose type declares no such
+member is refused as any read is.
 
 A wanted type is never split: a union or `Any` fixes nothing. The site is
 instantiated at the least instance of its scheme under the wanted type
@@ -810,8 +813,8 @@ and `NoInstance` where the scheme does not fit the wanted type or the wanted
 type reaches some variable with nothing, so
 `:(FN FOR ALL #[Elt] :{x :Number} -> Number)` has no instance under
 `:(FN :{x :Number} -> Number)`. Whether a type a binding writes is a function
-type is that binding's to decide: wanted at a bare `FOR ALL` name, the
-instance is stored whole and each binding solves it or refuses it. A
+type is no body's to assume: a site wanted at a bare `FOR ALL` name is refused
+as `NoInstance`, since nothing the bound says puts the function under it. A
 quantified callee's slot is read through its group solved from its **other**
 arguments first, each read as the call's solve reads it: one at a slot that
 solves, whose argument contributes, exactly at its upper end. So under
@@ -914,32 +917,23 @@ type, the
 of the pair its arguments solve it to.
 
 **Contributions.** A call solves a quantified candidate's group from what the
-load knows of each argument, and from what the run carries only where the load
-knows nothing. At a slot that
+load knows of each argument, never from the type a value carries. At a slot that
 [solves](../../lattice/src/types/solving.md#priority-classes) — one typed at a variable
 its own class is the first to be typed at — an argument **contributes** the upper end
-of its static type, or its carried type where its static type is unknown,
-since an unknown static type constrains nothing. An
-[opaque](#erasing-types) argument contributes its erased type, exactly, so a
-`FOR ALL` name it solves is bound to that type at load and at run alike. Every
-other slot admits its argument's carried type, as an unquantified slot does.
+of its static type. One whose static type is unknown refuses the use,
+since it constrains nothing. An [opaque](#erasing-types) argument contributes
+its erased type, exactly, so a `FOR ALL` name it solves is bound to that type.
+Every other slot admits its argument at both ends, as an unquantified slot does.
 So under `EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str`,
 `PAIR a WITH b` over parameters `a :(Number | Str)` and `b :(Number | Str)`
 binds `Elt` to `Number | Str` whatever they hold, and `PAIR box.p WITH a` over
-`box :{p :Any}` binds it to `Any` whatever `box.p` carries, while
-`PAIR e WITH a`, `e` a value the load knows nothing of, solves `Elt`
-from what `e` carries and admits `a` against it. Under
+`box :{p :Any}` binds it to `Any` whatever `box.p` carries. Under
 `EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt = #(x)`, `KEEP box.p` is one
 instance of `KEEP` whatever `box.p` carries, and is itself opaque. A
-programmer moves an unknown argument to the load's side with `:!`. A static type
-that cannot fit its slot contributes all the same, so the solve fails at every
-run and the load refuses the use: under
+static type that cannot fit its slot contributes all the same, so the solve
+fails and the load refuses the use: under
 `EXPR FOR ALL #[Elt] #(FIRST xs :(LIST OF Elt)) -> Elt`, `FIRST m` over a
-parameter `m :((LIST OF Number) | Null)` refuses the load, where an
-unquantified slot of that type would be *maybe*. An instance argument and an
-`ATTR` label written bare contribute their carried types. A static solve may
-bind what the carried one would not, and the call runs what it binds; a
-no-overload fault still names the carried types.
+parameter `m :((LIST OF Number) | Null)` refuses the load.
 
 A contribution holding a lexical variable is read where the call runs, at the
 type the run binds the variable to. The use records where it reads each
@@ -948,13 +942,9 @@ variable — a hop per block, and a
 between the use and the body declaring the variable — so a callable nested in a
 generic body solves as that body itself would, and a closure's digest and
 equality compose a type capture only where one of its calls or instance sites
-reads it. The walk computes a
-contribution only at a position some candidate's slot solves, whether or not
-the load keeps that candidate, since a call runs what selection over the full
-list would and a candidate the load judged *never* from a contribution must stay
-*never* there. The unit record
-keeps each use's contributions, which the call resolves and hands selection
-beside the carried types.
+reads it. The load computes a contribution only at a position some candidate's
+slot solves, whether or not the load keeps that candidate, since a candidate
+judged *never* from a contribution must stay *never* under every binding.
 
 **Lexical variables.** A static type may hold the
 [lexical variables](../elaborate/README.md#the-type-channel-at-load) of the
@@ -996,7 +986,9 @@ born under.
   [*fits*](../../lattice/src/types/relations.md#the-relations), so a module argument at
   most a signature declaring all of `Boxes`'s members and more is *always* at a
   slot `:Boxes`;
-- *maybe* — any other, and every candidate the load cannot read.
+- *maybe* — any other. Which types it takes is a binding's or a value's to
+  pick, so it is kept only beside candidates that take the rest
+  ([selection](#selection)).
 
 A slot typed at a variable an earlier
 [class](../../lattice/src/types/solving.md#priority-classes) solved is read through that
@@ -1004,25 +996,24 @@ variable's interval: at its least instance for *always*, at its greatest for
 *never*. So under `EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str`,
 `PAIR 1 WITH 2` is *always*, and so is `PAIR a WITH b` over parameters
 `a :(Number | Str)` and `b :(Number | Str)`, since `a` contributes
-`Number | Str` and `b` lies under it, while `PAIR a WITH e`, `e` unknown as
-above, is *maybe*: `e` may carry a type `Elt` does not admit. `PAIR a WITH box.p`
-is *never*: `box.p` is exactly `Any`, which lies outside the `Number | Str` `a`
-solves `Elt` to, so the use refuses the load, naming `box.p`. An argument whose static type is `Never` never arrives,
-so its use drops and ranks nothing and its own static type is `Never`. A use
-left with no candidate refuses the load (`ShapeError::NoAdmittingCandidate`),
-one line for each candidate with a shape. A line names a lone argument beside
-its slot where that argument alone refuses the candidate, else every argument
-beside every slot, each by the end that decides as `never_satisfies` names it;
-a quantified candidate's slots read its group, so its line names its arguments
-beside its whole shape. For `"a" + 1`:
+`Number | Str` and `b` lies under it. `PAIR a WITH box.p` is *never*: `box.p` is
+exactly `Any`, which lies outside the `Number | Str` `a` solves `Elt` to, so the
+use refuses the load, naming `box.p`. An argument whose static type is `Never`
+never arrives, so its use drops and ranks nothing and its own static type is
+`Never`. A use left with no candidate refuses the load
+(`ShapeError::NoAdmittingCandidate`), one line for each candidate with a shape.
+A line names a lone argument beside its slot where that argument alone refuses
+the candidate, else every argument beside every slot, each by the end that
+decides as `never_satisfies` names it; a quantified candidate's slots read its
+group, so its line names its arguments beside its whole shape. For `"a" + 1`:
 
 ```text
 no overload of `_ + _` admits these arguments:
   Str, which can never satisfy Number
 ```
 
-The run's fault for a use it finds no candidate for lists the arguments' types
-instead ([errors](#errors)).
+An `EVAL`'s refusal of a use it finds no candidate for lists the arguments'
+types instead ([errors](#errors)).
 
 A use whose last candidate a builtin's need dropped refuses it in the native's
 own words (`ShapeError::NoField`):
@@ -1048,17 +1039,25 @@ ambiguous call of `PICK _`: 2 overloads admit (Number) and none ranks first
 An instance argument is listed at its scheme, since no instance of it is made.
 The unit record keeps the candidate selected with its points, or each
 candidate kept beside its verdict and points with the list's elimination
-table, in one entry per use beside the use's contributions (above), which the
-call reads by its expression node's site (`Facts::use_statics`); a use the load narrowed
-nothing at and recorded no contributions for has no entry, and the call
-selects over its whole list from the carried types. An instance site's type is
-recorded too, closed or rigid over the run's variables, and the run reads it
-rather than instantiating.
+table, in one entry per use, which the call reads by its expression node's site
+(`Facts::use_statics`). An instance site's type is recorded too, closed or rigid
+over the run's variables, and the run reads it rather than instantiating.
+
+**A check holds at every type its operand may carry.** A declared return, an
+annotation, an ascription, an argument a call by name passes, a read's argument,
+a spread, a comparison, and an `EVAL`'s operand and result are each checked over
+the whole of the operand's static type: every member of a union, and every type
+a `FOR ALL` name's or a module carrier's bound allows. One that fails at any of
+them refuses the load, whether or not the body is ever called, and so does one
+over a value whose static type is unknown. A value declared at a union is read
+through a `MATCH … WITH`, the one place a body narrows
+([what a body may ask](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name)). A
+check over a `:Type` parameter, which declares no bound, is judged under each
+type a call gives it.
 
 **The return check.** A callable body whose static type — its last statement's
-— can never satisfy its declared return refuses the load
-(`ShapeError::ReturnNeverSatisfied`), since every call of it would fault on its
-contract:
+— does not satisfy its declared return refuses the load
+(`ShapeError::ReturnNeverSatisfied` where it never can):
 
 ```text
 this body returns Number, which can never satisfy its declared return Str
@@ -1067,13 +1066,11 @@ this body returns Number, which can never satisfy its declared return Str
 A body whose static type is `Never` never arrives, and is not checked. A
 callable declared to return `Never` is checked like any other, so its body must
 itself be `Never`-typed — every other body meets `Never` at `Never`, and refuses
-the load. The check is `never_satisfies`, not an order: a body whose static
-type is at most `Any` loads, and the run holds what it returns to the contract.
-A quote's code is checked against the declared return of the `EVAL` running it
-the same way, as its own return check: the declared return is a type name the
-code's entry binds (`BodyShape::returned`), and the check is decided there,
-before any of the code runs. It so reads each name a statement of the code
-binds, and each path off a module one does, through its ends, above at the
+the load. A quote's code is checked against the declared return of the `EVAL`
+running it the same way, as its own return check: the declared return is a type
+name the code's entry binds (`BodyShape::returned`), and the check is decided
+there, before any of the code runs. It so reads each name a statement of the
+code binds, and each path off a module one does, through its ends, above at the
 upper and below at the lower. Where the load traces the `EVAL` to a written
 quote and the `EVAL` has no `EXCEPT`, the check refuses the load, located at
 the `EVAL` (`ShapeError::EvalNeverSatisfied`): after `LET q = #("a")`,
@@ -1083,32 +1080,32 @@ the `EVAL` (`ShapeError::EvalNeverSatisfied`): after `LET q = #("a")`,
 this `EVAL`'s code returns Str, which can never satisfy its declared return Number
 ```
 
-An `EVAL` outside a quote's code whose result fits under no binding is refused
-whether or not a call reaches it. Any other `EVAL`'s check — one with an
-`EXCEPT`, one over code the load does not trace, or one in a quote's code no
-traced `EVAL` runs — refuses at the code's entry.
+Any other `EVAL`'s check — one with an `EXCEPT`, one over code the load does not
+trace, or one in a quote's code no traced `EVAL` runs — refuses at the code's
+entry.
 
-An `EVAL` whose operand can never be code refuses the load
-too (`ShapeError::NotCode`):
+An `EVAL` whose operand may be no code refuses the load too
+(`ShapeError::NotCode`):
 
 ```text
 this value is Number, which can never be code for `EVAL` to run
 ```
 
 **The ascription check.** An ascription is checked the same way: one whose
-operand can never satisfy its type refuses the load
-(`ShapeError::AscriptionNeverSatisfied`), located at the ascription node, both
-read through `bound_above`:
+operand does not satisfy its type refuses the load
+(`ShapeError::AscriptionNeverSatisfied` where it never can), located at the
+ascription node, both read through `bound_above`:
 
 ```text
 this value is Str, which can never satisfy its ascription Number
 ```
 
-One whose operand's upper end [fits](../../lattice/src/types/relations.md#the-relations)
-its type is **settled**: every value the run carries there satisfies it, so the
-run retypes without checking. *Fits* is rigid-aware, so an operand typed by a
-lexical variable settles an ascription to that variable. The unit record keeps
-each settled ascription by site.
+It loads where its operand's upper end
+[fits](../../lattice/src/types/relations.md#the-relations) its type: every value
+the run carries there satisfies it, so the run retypes without checking. *Fits*
+is rigid-aware, so an operand typed by a lexical variable may be ascribed to
+that variable. An ascription never narrows: `v :! Number` over
+`v :(Number | Str)` is refused.
 
 **Retypes.** Where the load closes a retype's declared type — at a `:!`, an
 annotated binder, a knot annotation, a member read over an exact module, each
@@ -1122,8 +1119,7 @@ re-stamps by what the load recorded; debug builds check it against the
 computed target.
 
 An annotated binder, `LET <name> <type> = <value>`, is held to its type the same
-way, refused `ShapeError::AnnotationNeverSatisfied` at its statement and settled
-by its type part's site:
+way, refused `ShapeError::AnnotationNeverSatisfied` at its statement:
 
 ```text
 this value is Str, which can never satisfy its annotation Number
@@ -1151,17 +1147,17 @@ names only the callee: `… which can never satisfy the parameters of
 :(FN FOR ALL #[Elt] :{x :Elt y :Elt} -> Str)`.
 
 So under `LET which = FN EXPR #(WHICH x :(LIST OF Number)) -> Str`, `which {x = x}`
-over a parameter `x :(LIST OF Any)` refuses the load as `WHICH x` does, while
-under `LET f = FN :{x :Number, y :Str} -> Str`, `f (g {})` over a parameter
-`g :(FN :{} -> :{y :Str})` loads: a record value under `g`'s return may name
-`x`. A field whose static type is `Never` never arrives, so the call is `Never`. A
-callee the load knows only at most, such as a parameter of function type, may
-bind a function admitting more or naming other parameters: its call is the
-call's to admit, at most its return. A callee whose function type returns an
-erasing type makes the call [opaque](#erasing-types), whatever the load knows
-of it. A callable with a slot binding a variable, `TWICE` above,
-solves that variable from the field a record literal writes there, which is
-written as a type as a keyworded argument there is, so under
+over a parameter `x :(LIST OF Any)` refuses the load as `WHICH x` does, and
+under `LET f = FN :{x :Number, y :Str} -> Str`, so does `f (g {})` over a
+parameter `g :(FN :{} -> :{y :Str})`: nothing says the record value `g` returns
+names `x`. A field whose static type is `Never` never arrives, so the call is
+`Never`. A callee the load knows only at most, such as a parameter of function
+type, may bind a function admitting more. Its call is judged against the
+function type it is declared at, and is at most its return. A callee whose
+function type returns an erasing type makes the call [opaque](#erasing-types),
+whatever the load knows of it. A callable with a slot binding a variable,
+`TWICE` above, solves that variable from the field a record literal writes
+there, which is written as a type as a keyworded argument there is, so under
 `LET twice = FN EXPR #(TWICE body :Expression AS Ty :Type) -> Ty = …`,
 `twice {body = #(1 + 2), Ty = Number}` is exactly `Number`.
 
@@ -1199,71 +1195,26 @@ typed. A callable body nested in a member is typed after the component and
 reads the fellow's own type. So in `LET a = {next = b, v = x}` and
 `LET b = {next = a, v = 1}`, `b` is typed over `a`'s seed alone.
 
-**Frontiers and stored questions.** The walk's rules reach every load-time fact
-through its façade ([`reads`](walk/reads.rs)), which gathers what each unit
-reads ([the store](../build/README.md#the-store)): a lexical variable's home,
-a type binder the type half left unknown, and a module binder whose content
-tree a fact reads — through a view, a path rooted at it or an unfold over it —
-each beside a read of the frontier of every unit or closing record the unit
-read, cut to its chain. While a shape is on the chain, the facts the walk fixed
-of it rest in tables private to one file ([`level`](walk/level.rs)), whose read
-doors gather the unit that fixed each fact; a read that gathers nothing is a
-door named for it, with its reason. The walk's other tables rest the same way,
-each group in an owner type with private fields and a file of its own: the
-units and their gatherings, the holders of module trees, the built trees, the
-views read, the demand bookkeeping, and the path tables. Tables that must
-agree are written through one door of their owner, and only the walk's façade
-names an owner's type. A memo table an owner hands out is written only where a
-miss ends. A memoized read's hit gathers what its miss gathered. A read that
-crosses a capture into a quote's code notes the capture as its giver says, and
-one ending at a hole notes nothing, since no frame binds it
-([the giver](../../design/binding-graph.md#which-bind-site-owns-a-question)).
+**What a rule asks and records.** A rule types its operands by asking for their
+types, asks each judgement through one door
+([`judge`](../elaborate/judge.rs)), and returns its own type. A judgement that
+holds at every binding leaves nothing. Any other is kept in the
+[question](../build/README.md#stored-questions) the rule leaves in the graph,
+which takes its reads from what its asks mention, so no rule says what a fact
+waits on. A rule holds no writer and never asks which store it runs over
+([`tests::boundary`](tests/boundary.rs)).
 
-Each fact the walk keeps rests beside the unit that fixed it, save three kinds:
+A run-bound type name is the [derived name](../build/README.md#derived-names)
+decided on the kind its binding has, a type value of that kind, so it is one
+type at load and under every binding; a module binder is the binder itself,
+every read of which is a read of its content. A read that crosses a capture into
+a quote's code is a read of the capture as its giver says, and one ending at a
+hole reads no name, since no frame binds it
+([the giver](../../design/binding-graph.md#which-bind-site-owns-a-question)). A path
+class is a name of the graph, whose content the reader's own path gives it, so
+reordering a body's independent statements changes no question.
 
-- A body's class is a load fact no frontier tracks, read off its minting
-  sites: each kept once, beside whether it is a view over a closed tree.
-- The table of path classes ([`paths`](walk/paths.rs)) keeps one path of each
-  class, its recipe, and no unit. A path's resolution is kept beside what
-  resolving it gathered, and each reader of the path gathers that again, never
-  the unit that resolved it first. A class gives its reader the names its
-  content reads alone; the reader's own path names its root, and the `LET`
-  binder holding its call. So no frontier names another path's root or holder,
-  and reordering a body's independent statements changes none.
-- The type captures each body composes (`composed` in [`walk`](walk.rs)) are
-  kept beside no unit. Several statements may compose one capture, and gathering
-  the first to do so would have a reader's marks turn on the order the
-  statements are written in. That a reader misses no name by this is observed,
-  and no law holds it.
-
-Every rule that reads a variable through its ends — a verdict, a *fits*, a
-solve, an end read, a piece read through a bound, two parametric types
-compared, a retype of the bare name — reads it through one of the walk's
-judgement doors, which marks the unknowns of what it judged open, beside the
-judgement's kind, the slot and the judged type, unless its answer holds at
-every binding within their ends, and lays the rule whole as a stored site
-question beside its rigid answer
-([stored questions](../build/README.md#stored-questions)); the elaborator
-marks through its type context. [`tests::boundary`](tests/boundary.rs) holds the walk and the
-elaborator to reaching no lattice judgement but through a door
-([`judge`](../elaborate/judge.rs)). A unit record, a closing record and a
-seed note **named** each variable the types they fix hold. A callable's entry
-seeds each binder in a gathering of its own, its **seed**, which a read of the
-binder gathers alone, so a reader of one parameter waits on that parameter's
-type only; the entry unit's frontier reads every seed. A seed has no record of
-its own: what it fixes is written in its entry unit's. A run-bound type name's
-seed is the [derived name](../build/README.md#derived-names) decided on the
-kind its binding has, a type value of that kind, so it is one type at load and
-under every binding and marks nothing; a module binder's seed is the binder
-itself, every read of which is a read of its content. A name a
-`USING … SCOPE` surfaces waits on what its module's static type waits on. The
-walk runs once, at the load: what a binding decides is an instance of the
-[binding graph](../build/README.md#the-binding-graphs-text) answering the
-stored questions, never a walk under the binding. A rule holds no writer and never asks which store it runs over:
-[`tests::boundary`](tests/boundary.rs) holds every file of the walk but the
-façade to reaching no store door.
-
-What the walk fixes rests in the unit records off the shape, which the call
+What the pass fixes rests in the unit records off the shape, which the call
 reads through [`LoadFacts`](../scope/README.md#load-time-types).
 Inside a quote's code a refusal is kept in the code's closing record, and the
 `EVAL` running it reports it. Debug builds check the load's
@@ -1313,7 +1264,7 @@ not opaque. An expression is opaque where it is
 - in a callee's instance, a slot or a field declared at a `FOR ALL` name the
   binding binds to an erasing type.
 
-The walk's static type for a part carries a mark naming the read that made it
+The load's static type for a part carries a mark naming the read that made it
 opaque, `box.p` here, and each refusal below names that read.
 
 **Held, never read.** An opaque value is held: bound by a `LET`; built into a
@@ -1325,10 +1276,8 @@ to one. Every other use refuses the load: a field or member read off it, an
 application of it, an `==` over it, a `MATCH … WITH` guard over it, a `:!` over
 it, and passing, annotating or returning it at any other type — a `FOR ALL`
 name an earlier priority class solved to a type that is not erasing, and a
-return whose name a binding narrows, among them. A use whose judgement the
-load would leave to the run is refused all the same where an opaque argument
-is involved. A module read out of an `Any` field is opaque as any value is, so
-narrowing it to a signature is refused.
+return whose name a binding narrows, among them. A module read out of an `Any`
+field is opaque as any value is, so narrowing it to a signature is refused.
 
 **How the load decides.** An opaque value is exact at its erased type, so
 the doors the load already uses decide most uses.
@@ -1339,11 +1288,10 @@ outside `Number`: a keyworded use left with no candidate refuses as
 `ShapeError::ReturnNeverSatisfied` and `ShapeError::AnnotationNeverSatisfied`.
 A slot that is a bare `FOR ALL` name is *always* over it, its name solved to
 exactly the erased type, so a selection keeps a generic candidate that admits
-it. Five uses are refused outright, as a read of an opaque value naming the
+it. Four uses are refused outright, as a read of an opaque value naming the
 read: an application and a `:!`, whose opacity is asked before their other
-checks, an `==`, which admits `Any` as `PRINT` does, a `MATCH … WITH` guard,
-and a use the load leaves to the run, once some candidate admits its
-arguments. Where a binding may make a value opaque, its site's stored question
+checks, an `==`, which admits `Any` as `PRINT` does, and a `MATCH … WITH` guard.
+Where a binding may make a value opaque, its site's stored question
 asks whether it is, so an annotation, a return and a use no candidate admits
 name the read under that binding as a fresh load with it declared does.
 
@@ -1352,20 +1300,18 @@ that binds a `FOR ALL` name to an erasing type re-decides its stored site
 questions with that binding written in, and refuses where they refuse, located
 in the body with the call beneath it. Under
 
-```text
-EXPR #(SHOW n :Number) -> Str = #("number")
-EXPR #(SHOW s :Str) -> Str = #("string")
-EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
-EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
+```koan
+EXPR FOR ALL #[Elt] #(SIZEOR x :Elt) -> Number = #(
+  MATCH x WITH #{Number: (it), _: (0)}
+)
+EXPR #(RELAY box :{p :Any}) -> Number = #(SIZEOR box.p)
 ```
 
-`RELAY` is refused at load in `TELL`'s body: under `Elt = Any`, `SHOW x` admits
-neither `SHOW`. With `EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #("any")`
-beside them, selection keeps that `SHOW`, and `RELAY {p = 1}` returns `"any"`,
-as `SHOW box.p` written in `RELAY` does. The refusal reaches what the body
-builds over the slot: under `EXPR #(SUM xs :(LIST OF Number)) -> Number` and
-`EXPR FOR ALL #[Elt] #(TOTAL x :Elt) -> Number = #(SUM [x])`, `TOTAL box.p` is
-refused, since `[x]` is exactly `LIST OF Any` there.
+`RELAY` is refused at load in `SIZEOR`'s body: under `Elt = Any`, the guard
+would read what the program chose to hide. A name with a bound takes no opaque
+value in the first place, since `Any` lies outside the bound: under
+`EXPR FOR ALL #{Elt: Number} #(TOTAL x :Elt) -> Number`, `TOTAL box.p` is
+refused at the call.
 
 ### Paths
 
@@ -1373,14 +1319,10 @@ A **path** reads a type member through a module-valued expression —
 `m.Carrier`, `p.inner.Carrier`, `(MAKESET ints).Set` — as the
 [module design](../../design/modules.md#carriers-and-paths) has it. The type
 half types each path a shape spells as a
-[path variable](../elaborate/README.md#the-type-channel-at-load), and the walk
-resolves each one ([`paths`](walk/paths.rs)) in the first step of the unit
-spelling it, before its declarations, a root written in place after the paths
-its own types spell. A reader that still meets a path the walk has not
-resolved returns a request (`scope::Unresolved`); the walk's `typing` loop
-resolves it (`resolve_asked`), refusing one met while it is itself being
-resolved, and types the fact again. Each path resolves off the **content
-tree** of the module its root names, walked through its member chain:
+[path variable](../elaborate/README.md#the-type-channel-at-load), and the pass
+resolves each one when a rule asks for it, refusing one met while it is itself
+being resolved. Each path resolves off the **content tree** of the module its
+root names, walked through its member chain:
 
 - **closed**, where the load knows that module's signature exactly — the
   root's exact static type, or a closed opaque view's — and reads the path off
@@ -1402,7 +1344,7 @@ tree** of the module its root names, walked through its member chain:
   `:(o.inner.Carrier)` is the class `ECHO o.inner` solves against; where that
   type is a `FOR ALL` name, it is the name's bound (below). A class's variable
   is a lattice variable of its own kind, named by a digest of that content, so
-  every walk names a class alike whatever it resolved before; a path whose tree
+  every pass names a class alike whatever it resolved before; a path whose tree
   holds a leaf no binder names is read through its root binder, in the class
   of the path through that binder, as a parameter's path is, and written in
   place it is alone in its class. A path whose tree reads no name at all, off a
@@ -1448,7 +1390,7 @@ reads that path through the bound under each binding of `Outer`, its ends
 ([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)).
 
 A path entry is named along its chain by its spelling or its content: a path
-a type spells by the level the shape numbers it at, and one the walk mints —
+a type spells by the level the shape numbers it at, and one the pass mints —
 to pin a module's type, or to root a class's variable — by a digest of its
 root, member chain, label and application. So a chain's path table opens
 empty.
@@ -1462,43 +1404,21 @@ refuses the load as `ShapeError::OpenPathInType`:
 this type reads a member of a module built by a call written in place, and a call in a type is never made; bind the call with `LET` to name its type
 ```
 
-**Content trees.** The walk reads a module-valued expression's tree
-([`trees`](walk/trees.rs)) as the
-[module design](../../design/modules.md#the-load-and-the-run) tables it,
-memoized per shape and site on the chain, a binder read through itself
-reading as a leaf. Each binder's tree is built once per binding, wherever it
-is read: on the chain, and through a body's tree once per that tree's
-captures. So a module binder read from many sites, by name or through the
-module around it, lays its body's captures once. A tree something besides the
-text shaped is kept only while that stands. One a cycle cut on an outer binder
-shaped stands while that binder's read runs. One that falls back on a closure
-still being typed stands until that closure closes, so a chain of reads over the
-closure reads each step once, whatever is typed between two steps. Whatever else
-a tree reads is typed before it, since a [unit](../scope/README.md#units)
-follows every unit that binds what it reads and no module is in a
-[cycle](../scope/README.md#visibility). Whatever is worked out from a kept tree,
-a path's resolution among them, stands no longer than the tree does, so no memo
-freezes a tree the walk could still sharpen. A part held in place reads as one
-tree whoever reads it first: its holder is read off the text — the `LET` binder
-binding it whole, else the part itself — and the part is marked held before its
-tree is first read.
-A call **unfolds** where the load knows its callee: a keyworded use selected at
-one registration whose `FOR ALL` variables solve to closed points, or a call by
-name of an unquantified closure over a record literal. Its tree is the callee's
-**summary** — the tree of its body's last statement, its parameters leaves —
-with each argument's tree and each variable's point substituted, and every
-other leaf of the callee's body keyed on the call. A leaf on a `MODULE` or
-`GROUP` body's binder is keyed on the body's builder captures instead, wherever
-it is read, since they say which run of the body holds it. A call unfolds only
-into a callee whose strongly connected component over the calls selection
-keeps has closed and is trivial: a callee not yet walked is walked on demand
-before its first kept call, and one on the walk's demand stack is in a cycle
-with its caller and never unfolds
-([recursion](../build/README.md#recursion)), so whether a call unfolds does
-not turn on declaration order. Nor does a call unfold whose tree would hold
-another call that the callee's own locals choose among candidates: no binding
-of the caller's names chooses it, so the result is a leaf on its holder.
-Wherever the run retypes a knot
+**Content trees.** The load reads a module-valued expression's tree as the
+[module design](../../design/modules.md#the-load-and-the-run) tables it. A
+tree's parts are names of the binding graph, each answered once under a view
+however many sites read it, so a module binder read from many sites lays its
+body once. No module is in a [cycle](../scope/README.md#visibility). A part held
+in place reads as one tree whoever reads it: its holder is read off the text —
+the `LET` binder binding it whole, else the part itself. A call **unfolds**
+where the load knows its callee: a keyworded use selected at one registration,
+or a call by name of a closure. Its tree is the callee's **summary** — the tree
+of its body's last statement, its parameters, its type parameters and its
+captures names — read under the view the call passes
+([a call unfolds](../../design/modules.md#a-call-unfolds)). A callee that recurs through
+the call gives the one type its recursion hands round, or its declared type
+([recursion](../build/README.md#recursion)), so what a call gives does
+not turn on declaration order. Wherever the run retypes a knot
 member — a `:!`, an annotated binder, an unfolded call's parameter or return, a
 member read — the tree is a **retype** of the member's tree at the type the
 run stamps, digested as the run digests a header; where the load cannot say
@@ -1514,65 +1434,51 @@ class whose variable the frame's binding closes, by
 [module substitution](graph/README.md#the-domain) over the class's recipe,
 once its root's binding is known. A law holds the run's read door never to
 yield a rigid fact: every fact a frame reads is closed at the load or under
-the frame's binding ([instances at run](../build/README.md#instances-at-run)).
-A class's **recipe** is the path of the class that its own application and
-tree name; a path reading the class off a pin of its root's application is an
-alias of it, whose application may name the class itself, and is never its
-recipe. Module substitution reads the recipe's root where the binding binds it,
-else any binder the binding binds whose content tree is the class's tree, read
-at an empty chain: holders of one open tree are one module. So which path of a
-class the lay keeps as its recipe changes no answer. Module substitution closes a class off the module the recipe's tree
-shows: a bound leaf's module by the type its binder carries under the binding,
-read through the leaf's chain; a retype's restamp target over what its source
-shows, so a header hiding a pin, `(mb :! Outer)` under
+the frame's binding
+([what a frame binds](../build/README.md#what-a-frame-binds)). A class's **recipe** is the path
+of the class that its own application and tree name; a path reading the class
+off a pin of its root's application is an alias of it, whose application may
+name the class itself, and is never its recipe. Module substitution reads the
+recipe's root where the binding binds it, else any binder the binding binds
+whose content tree is the class's tree, read at an empty chain: holders of one
+open tree are one module. So which path of a class the lay keeps as its recipe
+changes no answer. Module substitution closes a class off the module the
+recipe's tree shows: a bound leaf's module by the type its binder carries under
+the binding, read through the leaf's chain; a retype's restamp target over what
+its source shows, so a header hiding a pin, `(mb :! Outer)` under
 `SIG Outer = #[(VAL inner :Shaped)]`, shows the pin `mb`'s member carries; and
 a closed tree by the signature it shows, which the load reads too, so a path
-through a closed tree is closed at load. The walk keeps a closed retype at a
+through a closed tree is closed at load. The load keeps a closed retype at a
 header pinning every head parameter, and reads a retype of a body whose binder
 is typed as the type it carries through a leaf on that binder, which the run
 binds at its statement.
 
 A path whose root holds, at every run, a signature declaring no such member
 refuses the load as `NoSuchMember`. Where that signature is written over the
-names a binding gives, the walk lays a stored site question, `Declared`,
-beside the refusal as its payload, which module substitution answers: no
-where the module the binding gives declares no such member. So an instance
-the build makes refuses the load at the call that makes it, and one the run
-makes faults at the call, worded under the binding:
+names a binding gives, its bound is what the body may read: this is refused
+where it is written, since a `Module` declares no members, and loads where `m`
+is declared at a signature with a head parameter `Missing`:
 
 ```koan
 EXPR #(MISSING m :Module) -> Number = #(
   LET Ks = :(m.Missing)
   1)
-MODULE me = (LET s = 1)
-PRINT (MISSING me)
 ```
 
-refuses the load as `SIG (s: Number) has no member Missing`, in
-`(MISSING me)`.
-
-The walk adds no capture for a path. A class is **reachable** from a shape by its
-content alone, whatever order the walk resolved its paths in: where a binder
-the shape reaches through its blocks and builder captures holds a module of
-the class's tree — the leaf binder the tree reads through, a module binder
-whose content tree it is, or a value member of a module body or of a retyped
-module one holds, however deep they nest, as the body's unit records hold its
-members' trees and the retyped module's signature declares its members'
-types. The
+A path adds no capture to the body spelling it. A class is **reachable** from a
+shape by its content alone: where a binder the shape reaches through its blocks
+and builder captures holds a module of the class's tree — the leaf binder the
+tree reads through, a module binder whose content tree it is, or a value member
+of a module body or of a retyped module one holds, however deep they nest. The
 binders read are the shape's own text's, out to the first callable or module
 around it, then what that one captures, so what a callable reaches is fixed by
-its text. Each is found by the class's identity, never by a scan of a body's
-slots: a module binder's unit record lists the identity of each module it
-holds, its own and its members', and a level's binders are indexed by them in
-the walk. Whether a class is reachable is all the search answers: which holder
-answers it names nothing in the reader's frontier. The walk keeps each shape's
-answer for a class until a write to what the search reads — a module binder's
-content tree fixed, a module's retyped members kept, or a `MODULE` body's unit
-record written. A use records the class's variable by the class alone. A path through a record's field is rooted at the record,
-and a use reads it by the path the chain spells. A static type read across a
-callable or module boundary reads each path variable whose class is not
-reachable through its bounds, its upper end from above and its lower end from
-below.
+its text. Whether a class is reachable is all the search answers: which holder
+answers it changes no question. A use records the class's variable by the class
+alone. A path through a record's field is rooted at the binder holding the
+record value, and is read through the field as through a module's member. A
+static type read across a callable or module boundary reads each path variable
+whose class is not reachable through its bounds, its upper end from above and
+its lower end from below.
 
 **Pins are stored.** A value the run retypes by its fit is typed at its
 application [pinned at its paths](#static-types), and a member read over an
@@ -1582,34 +1488,29 @@ two read one class. The lattice reads a pin over a variable through its bounds
 by [a rule of its own](../../lattice/src/types/solving.md#substitute-then-ask),
 so such a type read through its bounds is still an upper end.
 
-**Closed views at load.** At a `:|` site over a closed tree the walk calls the
+**Closed views at load.** At a `:|` site over a closed tree the load calls the
 view door's type half,
 [`exposure`](../knot/module/README.md#the-view-door), into the root's
 registry: each carrier and the view's signature, `from*` over the underlying,
 each member's declared type under either side and the types of each nested
-module's view, at any depth ([`views`](walk/views.rs)). A view's members are
-its underlying's, so what a module carries is read off the underlying's tree: a
-`MODULE` body's exact signature, which the walk keeps by body; a closed
-retype's, the type the load computed for it; and a module a frame binds, by the
-signature its frame recorded beside its digest. A list's or dict's cells of
-several signatures are read one by one. A view is built over a module that is no
-view itself, so the load never reads a member a view rebuilt. The walk keeps
-each member read of a closed body by the body's print, and lays nothing for a
-view over an open tree, since its source or its fit is unknown and it binds
-nothing the load knows, so a chain of views, open or closed, reads each link
-once. A `:|` fits its source once: the walk keeps what each fit solves by the view's
-application and its source's print, beside the type the source carries, and
-builds each view's tree over its own source, so two sources of one content
-share a fit but not a tree. The one fit that keys the tree also gives what a
-closed view binds. Where no tree shows a member — one written in a container
-literal, bound to a parameter or returned by a call the load does not unfold —
-its exact type stands for it
-([the content tree's horizon](../../design/modules.md#the-load-and-the-run)).
+module's view, at any depth. A view's members are its underlying's, so what a
+module carries is read off the underlying's tree: a `MODULE` body's exact
+signature; a closed retype's, the type the load computed for it; and a module a
+frame binds, by the signature its frame recorded beside its digest. A list's or
+dict's cells of several signatures are read one by one. A view is built over a
+module that is no view itself, so the load never reads a member a view rebuilt.
+It lays nothing for a view over an open tree, since its source or its fit is
+unknown, so a chain of views, open or closed, reads each link once. A `:|` fits
+its source once, and two sources of one content share a fit but not a tree. The
+one fit that keys the tree also gives what a closed view binds. Where no tree
+shows a member — one written in a container literal, bound to a parameter or
+returned by a call the load does not unfold — its exact type stands for it
+([how far a value is followed](../../design/modules.md#how-far-a-value-is-followed)).
 A member declared at an application fixing each parameter of its signature is
 read as if it carried that application, its own members at their declared
 types under the pins. A type says neither whether a module is a view nor what
 its content is, but a nested slot whose application pins every parameter views
-any module alike: there the walk lays the nested view of a module it knows by
+any module alike: there the load lays the nested view of a module it knows by
 its type alone (`pinned_view`). A slot leaving a parameter unpinned, or one
 whose sides read alike but that hands out a module at a signature leaving a
 parameter of its own unpinned, is laid over a module whose tree the load sees
@@ -1621,12 +1522,12 @@ run carries it, else that nested view tree retyped to the slot's type, its
 digest the run's nested view's ([`trees.rs`](graph/trees.rs) `view_member`). An exact `:!` of a module lays each declared
 type a member read through it reads (`lay_carried`). The run's view door then
 interns none of the types of a view the load laid, and asserts in debug builds
-that the closed tree's digest is the view's; the walk asserts that what the
+that the closed tree's digest is the view's; the load asserts that what the
 tree shows the operand carries is its exact static type, where it has both.
 
 ### Body classes
 
-The walk classes every frame body — the program, a callable, a quote's code,
+The load classes every frame body — the program, a callable, a quote's code,
 counted with the blocks and module bodies it runs — **sealed** or **porous**
 ([type tiers](../../design/type-tiers.md#two-classes-of-body)): porous where a
 porous value leaves it at a porous slot, at its return or as an argument of a
@@ -1637,20 +1538,18 @@ through the builtin `ATTR`; a record
 literal written in place whose every field holds nothing minted; or a module
 whose content tree ([paths](#paths)) reaches no view, no closure, no module body
 holding a minting site and no leaf but a value the body received
-([`holds_nothing_minted`](walk.rs)). A sealed
-callable or quote's code
-that mints at run **caches**: its types live in a scratch tier
+(`holds_nothing_minted`). A sealed callable or quote's code that mints at run
+**caches**: its types live in a scratch tier
 ([where each body interns](../../design/type-tiers.md#where-each-body-interns)).
 A `:|` over a closed content tree mints nothing at run, since the load laid its
 types in the root.
 
-Each body gets a caching record, which [the folds](../build/README.md#the-folds)
-lay over the walk's closing records once it ends: whether its frame caches,
-as its closing class says. Whether a body escapes is a text fact of its shape,
-read off the shape table ([`tails`](../scope/shapes/tails.rs)): a callable
-whose name is read as a value, or which is born in a `MODULE` or `GROUP` body
-or written in place, **escapes**, since a frame of it may be born from
-anywhere.
+Each body's closing record says whether its frame caches, as its class says
+([the store](../build/README.md#the-store)). Whether a body escapes is a text
+fact of its shape, read off the shape table
+([`tails`](../scope/shapes/tails.rs)): a callable whose name is read as a value,
+or which is born in a `MODULE` or `GROUP` body or written in place, **escapes**,
+since a frame of it may be born from anywhere.
 
 **Digest memos.** The shape places the memos a content digest is kept in
 ([`memos`](../scope/shapes/memos.rs)), off the text. At a `:|` over a module
@@ -1704,25 +1603,25 @@ re-stamps `it` at the type the load closed: under a bare family clause read
 off an application, at the representation of the application the scrutinee
 carries.
 
-**The load narrows the arms** ([`walk/arms.rs`](walk/arms.rs)) against the
-scrutinee's static type, as [static selection](#selection) narrows a keyworded
-use's candidates. Each arm's verdict is *never* where its guard can admit no
-value of that type — it meets the upper end at `Never`, or the lower end, which
-every type the scrutinee carries lies above, lies outside it — *always* where
-it admits every one — a value guard never does — and *maybe* otherwise. A
-*never* arm is dropped, not refused, since
+**The load narrows the arms** against the scrutinee's static type, as
+[static selection](#selection) narrows a keyworded use's candidates. Each arm's verdict
+is *never* where its guard can admit no value of that type — it meets the upper
+end at `Never`, or the lower end, which every type the scrutinee carries lies
+above, lies outside it — *always* where it admits every one — a value guard
+never does — and *maybe* otherwise. A *never* arm is dropped, not refused, since
 coverage forces arms a narrow scrutinee never reaches; a *maybe* arm an
 *always* guarded one outranks is dropped where every guard is closed, and `_`
-beside an *always* guarded arm. No arm left refuses the load, and so do arms
-that all always admit with none ranking first. A `MATCH … WITH` guard over an
+beside an *always* guarded arm. The arms **cover** the scrutinee: each member of
+its static type has an arm that admits it, or the `MATCH` has `_`, and one that
+does not is refused, naming the member left over. Arms that all always admit
+with none ranking first refuse the load too. A `MATCH … WITH` guard over an
 [opaque](#erasing-types) scrutinee refuses the load, naming the read that made
 it opaque, since a guard would narrow what the program erased. Where every arm left always
-admits, the one they rank first is recorded as the arm the run takes; a lone
-*maybe* arm is not, since the scrutinee may miss it. A `MATCH` has at most
-sixty-four arms, its `_` among them, since its stored question keeps a bit per
-arm: one with more refuses the load in words that name the limit. Where every
-guard is closed, the ranking is laid as an elimination table. A guard over a
-`FOR ALL` name ranks at the run, off the guards themselves
+admits, the one they rank first is recorded as the arm the run takes. A `MATCH`
+has at most sixty-four arms, its `_` among them, since its stored question keeps
+a bit per arm: one with more refuses the load in words that name the limit.
+Where every guard is closed, the ranking is laid as an elimination table. A
+guard over a `FOR ALL` name ranks under each binding, off the guards themselves
 ([`first_ranked`](select.rs)), since its relation to another guard need not
 hold under every binding. The unit
 record's entry, [`Arms`](../scope/typed.rs), is keyed by the `MATCH`'s site.
@@ -1737,11 +1636,10 @@ reader who wants one checked ascribes it, `(MATCH …) :! Str`.
 [`select::arm`](select.rs) picks the arm the load chose, else, among the kept
 arms that admit — each *always* one taken as admitting — the one the recorded
 table, or the guards themselves under an open ranking, rank first, else `_`
-where it admits. No arm admitting, or several ranking none first, is a fault,
-worded by the formatter the load's refusal shares,
-[`arm_refused`](../scope/shape.rs). **`it` is held where its scrutinee rests**:
-as a restamp of the scrutinee's kept part, or, under a label, that part with a
-payload segment appended
+where it admits. Coverage leaves no value without an arm. The load's refusal and
+an `EVAL`'s are worded by one formatter, [`arm_refused`](../scope/shape.rs).
+**`it` is held where its scrutinee rests**: as a restamp of the scrutinee's kept
+part, or, under a label, that part with a payload segment appended
 ([kept and held values](../scheduler/README.md#kept-and-held-values)). The
 arm's block keeps it in a chain beside the arms around it,
 [`ArmKept`](../program/bundle.rs), so a name read of `it` is held as a frame's
@@ -1823,8 +1721,8 @@ knows several — a typing refusal, an overlap, a name nothing binds — the ent
 refuses for the one the code's own syntax writes first (`BodyShape::place`): a
 part spliced in from another quote counts where it was spliced, and a bare name
 among a list, dict or record literal's items where the literal starts. Of
-several typing refusals, or several overlaps, the one among them is the first
-the walk meets, as for a program's own text. A refusal only a binding decides —
+several typing refusals, or several overlaps, the one among them is the one
+written first, as for a program's own text. A refusal only a binding decides —
 of a `$` name's value, or the declared result — comes after all of those,
 wherever it is written. Code that cannot be built reports the error in how it
 is written alone, since none of its names are resolved.
@@ -1832,10 +1730,9 @@ is written alone, since none of its names are resolved.
 The frame owes `<Type>` — the type the type part denotes, read as an
 ascription's is — as a called frame owes its return: its value is checked
 against it and retyped to it, and a tail in the code hops as a called frame's
-does ([tails](#tails-under-a-contract)). A miss only the value decides is a
-fault naming the code,
-`` `EVAL`'s code returned Str, which does not satisfy Number ``. An operand
-that is no code is a fault, `` Number is not code for `EVAL` to run ``.
+does ([tails](#tails-under-a-contract)). Code whose result does not satisfy
+`<Type>` is refused at the entry, before any of it runs. Where no `EXCEPT` takes
+the refusal, it is a fault.
 
 ## Errors
 
@@ -1844,8 +1741,10 @@ one of a closed set of kinds, each carrying the fields its message renders
 from, and it ends the program with `error: <message>` and its trace: no
 expression shape catches a fault raised as code runs
 ([catching](#catching)). The kinds and their wording are
-[`scope`'s](../scope/README.md#faults), beside the load's refusals; the run
-raises these:
+[`scope`'s](../scope/README.md#faults), beside the load's refusals. Each is a
+refusal the load makes of the program's own text, located at `path:line:col`,
+and one an `EVAL`'s entry makes of its code, where it is a fault unless an
+`EXCEPT` takes it:
 
 | Situation | Message |
 |---|---|
@@ -1878,21 +1777,11 @@ arguments, an argument a call by name does not fit
 group, a callee that is no function, a type expression that does not
 elaborate, and an `EVAL`'s refusal.
 
-A no-overload miss, an ambiguity, a `MATCH` no arm of which admits or whose
-arms rank none first, a return miss, an ascription miss, a read or
-a spread its argument can never satisfy, a view of
-what is never a module or at what is no signature, an `EVAL` of what is never
-code or an `EVAL` whose code can never meet its return the load can already see
-is no fault: it refuses the load, located at `path:line:col`
-([static types](#static-types)). A refused selection and a refused view are
-worded by one formatter each, `selection_refused` and `view_refused` in
-[`scope`](../scope/shape.rs): a view's for the load's refusal and the run's
-fault alike, a selection's for the run's fault and the load's ambiguity, since
-the load names a no-overload miss candidate by candidate.
-The run meets only those whose static types are too wide to tell — an argument
-whose static type the load leaves unknown, say, or a type a run binds. A use
-over an [opaque](#erasing-types) value is never one: what the load would leave
-to the run there, it refuses.
+Outside an `EVAL` no type is left to the run, so a program that loads raises
+none of these. A refused selection and a refused view are worded by one
+formatter each, `selection_refused` and `view_refused` in
+[`scope`](../scope/shape.rs), the load naming a no-overload miss candidate by
+candidate ([static types](#static-types)).
 
 ## Catching
 
@@ -1950,8 +1839,8 @@ type ascribes it.
 A user overload may not take operands a builtin overload at its key already
 takes, since the builtin would win every such call and the overload would be
 dead there. [`check::overlap`](check.rs) runs where a registration is typed:
-in the load's walk, as a fact of the unit binding the registration — a
-stored question each instance answers where the shape is rigid — over every body short of a quote's
+at load, as a fact of the unit binding the registration — a stored question each
+instance answers where the shape is rigid — over every body short of a quote's
 code, and over a quote's code once its units close, recorded for the `EVAL`
 that runs it to report; composed code's is its composition's, and one a `$`
 name's binding closes is checked in the `EVAL` frame's activation. It reads each
@@ -1980,9 +1869,8 @@ Outside `#[cfg(test)]` this module names `crate::builtin_image`,
 `crate::program`, `crate::scheduler`,
 `crate::scope`, `crate::symbols`, `crate::type_lattice` and `crate::values`;
 [`tests::boundary`](tests/boundary.rs) reads the source to hold it there,
-and holds the walk's rules to reaching the store only through its façade,
-[`walk/reads.rs`](walk/reads.rs). A level's tables are private to
-[`walk/level.rs`](walk/level.rs), so the compiler holds the rules to its doors.
+and holds the typing rules to asking a judgement only through a door and to
+reaching no store.
 
 ## Testing
 
@@ -2393,9 +2281,14 @@ tutorial snippet is checked against its shown output by
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
 - [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)
-  — a check a binding or a union's member decides, refused at load.
+  — a check a binding or a union's member decides, refused at load, and a use's
+  candidates and a `MATCH`'s arms held to covering what they read.
+- [A small union split where it is bound](../../roadmap/one-build/small-unions-split.md)
+  — no candidate admitted or ranked by a frame.
+- [Elaboration builds the graph](../../roadmap/one-build/elaborate-into-the-graph.md)
+  — the typing rules asking the graph, in
+  [`elaborate`](../elaborate/README.md).
 - [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)
-  — a use's candidates checked for coverage at load; the call-only split and
-  the `FellowInstance` refusal lifted once every binding is made at load; a
-  scheme with a slot-bound or piece variable as an instance site; and a
-  generic callable inside another type.
+  — the call-only split and the `FellowInstance` refusal lifted once every
+  instance is made at load; a scheme with a slot-bound or piece variable as an
+  instance site; and a generic callable inside another type.

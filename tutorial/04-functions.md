@@ -88,38 +88,40 @@ WRONG 5
 error: <input>:1:35: this body returns Number, which can never satisfy its declared return Str
 ```
 
-A parameter declared at a `FOR ALL` name takes whatever its argument is, and
-the body is checked again for each call, against the type that argument has.
-`LOOSE 5` hands `x` a `Number`, so for that call the body is refused as
-`WRONG`'s is for every call:
-
-```koan
-EXPR FOR ALL #[Elt] #(LOOSE x :Elt) -> Str = #(x)
-LOOSE 5
-```
-
-```text
-error: <input>:1:47: this body returns Number, which can never satisfy its declared return Str
-  in (LOOSE 5) at <input>:2:1
-```
-
-The line beneath the message names the call the body was checked for. Where
-the body's type is only known once it runs — here `box.x`, a record field
-declared `Number | Str`, may hold either — its value is checked every time the
-function returns, and a mismatch is an error:
+A body is checked against everything its parameters may hold, whether or not
+anything calls it. Here `box.x`, a record field declared `Number | Str`, may
+hold either, so a body that returns it as a `Str` is refused:
 
 ```koan
 EXPR #(LOOSE box :{x :(Number | Str)}) -> Str = #(box.x)
-LOOSE {x = 5}
+```
+
+A [`MATCH`](06-pattern-matching.md) tells the two apart, and gives each an
+answer:
+
+```koan
+EXPR #(LABEL box :{x :(Number | Str)}) -> Str = #(
+  MATCH box.x WITH #{Number: ("a number"), Str: (it)}
+)
+PRINT (LABEL {x = 5})
+PRINT (LABEL {x = "five"})
 ```
 
 ```text
-error: :(FN :{box :{x :(Number | Str)}} -> Str) returned Number, which does not satisfy Str
-  in :(FN :{box :{x :(Number | Str)}} -> Str) (LOOSE {x = 5}) at <input>:2:1
+a number
+five
 ```
 
-The message names the function by its type, and the line beneath it the call
-the error came out of; [Errors](09-errors.md) covers what an error is.
+A parameter declared at a `FOR ALL` name takes any value at all, so its body may
+not assume what it was given. This is refused even if every call passes a `Str`:
+
+```koan
+EXPR FOR ALL #[Elt] #(LOOSE x :Elt) -> Str = #(x)
+```
+
+Returned as `-> Elt`, it loads, and each call gives back the type it was passed.
+A bound says more of the name: under `FOR ALL #{Elt: Str}` every `Elt` is a
+`Str`, and the body above loads.
 
 This has one consequence worth internalizing early: **`PRINT` evaluates to the
 string it printed**, not to null. So a function whose body is a `PRINT` returns

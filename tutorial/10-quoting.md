@@ -213,10 +213,7 @@ error: <input>:6:1: no overload of `TWICE _ AS _` admits these arguments:
 
 The message names the argument by its *type*, not by its spelling, beside the
 slot it can never satisfy — `greeting` holds a `Str`, and a `Str` can never
-match an `:Expression` slot.
-Where the argument's type is only known once it runs, the argument runs first,
-side effects and all, and the call fails when it is chosen. Write `#(…)` to pass
-the code itself.
+match an `:Expression` slot. Write `#(…)` to pass the code itself.
 
 Hence the rule for calling a form that takes code: **quote what must not run.**
 
@@ -565,20 +562,22 @@ missing
 
 The `EVAL … EXCEPT` is either what the code returns or what the block does,
 so its type spans both. Once the code starts running, `EXCEPT` takes nothing:
-an error raised as it runs stops the program, as any other does:
+an error raised as it runs stops the program, as any other does. Here the code
+is fine, but it runs a second `EVAL`, whose code is not:
 
 ```koan
+EXPR #(RUN inner :Expression) -> Number = #(EVAL inner -> Number)
 LET code = #(
-  EXPR #(WHOLE n :(Number | Str)) -> Number = #(n :! Number)
   PRINT "inside"
-  WHOLE "one")
+  $(RUN #("one")))
 PRINT (EVAL code -> Number EXCEPT #(0))
 ```
 
 ```text
 inside
-error: Str does not satisfy its ascription Number
-  in :(FN :{n :(Number | Str)} -> Number) (WHOLE "one") at <input>:4:3
+error: <input>:4:10: this `EVAL`'s code returns Str, which can never satisfy its declared return Number
+  in `EVAL` (EVAL inner -> Number) at <input>:1:44
+  in :(FN :{inner :Expression} -> Number) (RUN #("one")) at <input>:4:4
   in `EVAL` (EVAL code -> Number EXCEPT #(0)) at <input>:5:7
 ```
 

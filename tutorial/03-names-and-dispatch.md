@@ -35,7 +35,7 @@ PRINT (DESCRIBE xs)
 anything
 ```
 
-A value that can never satisfy its type is refused before the program runs:
+A value that may not satisfy its type is refused before the program runs:
 
 ```koan
 LET n :Number = "s"

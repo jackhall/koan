@@ -46,19 +46,24 @@ PRINT
 A `MATCH` declares no result type. Its type is worked out from its arms: here
 both arms produce a `Number`, so the whole `MATCH` is a `Number` and slots
 straight into `PRINT`. When the arms produce different types, the `MATCH` may
-be any of them. To check a `MATCH`'s value yourself, ascribe it with `:!`:
+be any of them, and whatever uses it must take them all. A function that returns
+a `MATCH` needs every arm to give its declared type:
 
 ```koan
-LET twice = (FN :{box :{x :(Number | Str)}} -> Number = #((MATCH box.x WITH #{Number: (it + it), Str: (it)}) :! Number))
+LET twice = (FN :{box :{x :(Number | Str)}} -> Number = #(
+  MATCH box.x WITH #{Number: (it + it), Str: (LENGTH it)}
+))
 PRINT (twice {box = {x = 4}})
 PRINT (twice {box = {x = "four"}})
 ```
 
 ```text
 8
-error: Str does not satisfy its ascription Number
-  in :(FN :{box :{x :(Number | Str)}} -> Number) (twice {box = {x = "four"}}) at <input>:3:7
+4
 ```
+
+Had the `Str` arm been `(it)`, `twice` could return a `Str`, and the program
+would be refused before it runs.
 
 ## Matching on a type or a value
 
@@ -120,9 +125,18 @@ a string
 something else
 ```
 
-A value no guard admits is an error, and so is a value admitted by two guards
-with neither more specific than the other. Where the guards and the value's type
-already show it, the error comes before the program runs:
+The arms must cover every value the `MATCH` could be handed: here a `Bool` has
+no arm, so the program is refused before it runs, whatever `KIND` is called
+with. Write an arm for it, or a `_`:
+
+```koan
+EXPR #(KIND x :(Number | Str | Bool)) -> Str = #(
+  MATCH x WITH #{Number: ("a number"), Str: ("a string")}
+)
+```
+
+Two guards that admit one value, neither more specific than the other, are
+refused too:
 
 ```koan
 MATCH 1 WITH #{:(Number | Str): (1), :(Number | Bool): (2)}
@@ -166,9 +180,9 @@ some other colour
 
 A named arm always wins over `_`, and `_` binds `it` to the payload exactly as a
 named arm does. What `_` does *not* do is widen the match: it defaults the
-union's variants, so a value that belongs to no variant of the union is still an
-error. The same check refuses a guard naming no variant of the union, and a
-`UNDER` clause that is not a union at all.
+union's variants, so matching a value that may belong to no variant of the union
+is still refused. The same check refuses a guard naming no variant of the union,
+and a `UNDER` clause that is not a union at all.
 
 ## Writing arms across lines
 

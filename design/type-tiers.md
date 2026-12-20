@@ -9,10 +9,11 @@ region's branch with the region, a scratch branch with its habitat's reset.
 
 This doc tells that story across the modules that carry it.
 [The type lattice](../lattice/src/types/identity.md#storage-a-root-and-its-branches)
-holds each tier's table and the node layout, [the load's walk](../src/dispatch/README.md#static-types)
-types every site and classifies every body, [values](../src/values/README.md#crossing)
-re-intern at a crossing and [knots](../src/knot/README.md#a-lambda) at a
-closure's birth, and [cellgraph](../cellgraph/README.md#the-contract-four-embedder-types)
+holds each tier's table and the node layout,
+[the load](../src/dispatch/README.md#static-types) types every site and classifies
+every body, [values](../src/values/README.md#crossing) re-intern at a crossing
+and [knots](../src/knot/README.md#a-lambda) at a closure's birth, and
+[cellgraph](../cellgraph/README.md#the-contract-four-embedder-types)
 brands each tier's door and owns the scratch habitat's reset.
 [Build storage](build-storage.md) says what the load and the build decide and
 where each rests it.
@@ -179,9 +180,10 @@ signature exactly, every type the door computes from types alone — what
 *fits* solves, each barrier's substitutions and each coerced member's type —
 and the root holds them. The run mints there only what *fits* solves from an
 operand the load cannot type exactly, a re-view past the tree's
-[horizon](modules.md#the-load-and-the-run) of a nested module whose declared
-application does not fix each parameter at what the module realizes, and what
-the coercion derives from a member's value, such as an empty list's type.
+[horizon](modules.md#how-far-a-value-is-followed) of a nested module whose
+declared application does not fix each parameter at what the module realizes,
+and what the coercion derives from a member's value, such as an empty list's
+type.
 
 An `EVAL … EXCEPT` builds its `Fault` value
 ([catching](../src/dispatch/README.md#catching)) in its own frame's habitat,
@@ -239,9 +241,9 @@ fit, cleared at the reset. The cache needs no count of its own and no
 
 **A memo may be shorter-lived than its value.** A caching body's values are
 laid in the region its writer lays into, and their memos in a scratch tier.
-The load's walk is what guarantees no reader of that memo outlives the
-scratch: nothing the body minted is reachable after it returns, and every
-exit adopts what it carries into the region first, walking the value and
+The load's classing of each body is what guarantees no reader of that memo
+outlives the scratch: nothing the body minted is reachable after it returns, and
+every exit adopts what it carries into the region first, walking the value and
 every value and handle its knots hold up to a settled part (below), since a
 part keeps its own memo under `Any`, a union or a carrier. The lattice does
 not check this

@@ -4,12 +4,13 @@ The build's intermediate program: what a program's text asks, grouped by where
 each question's inputs arrive. A `BindingNode` is a block of that program. Its
 parameters are the names bound at one place in the text, and its body is the
 questions waiting on them. A `PassesName` edge is its call, an `AnswerBranch`
-its branch, and a `BoundInstance` one block's result. The build executes the
-program from its root as far as the text supplies content. A run cell
-continues it wherever content arrives as the program runs, over the same
-questions and the same instances. So a block boundary sits exactly where
-content can arrive separately, and follows neither a body nor an expression.
-The story across [the build](../src/build/README.md), which types the text,
+its branch, and a `BoundInstance` one block's result. The load writes the
+program and executes all of it: from its root, and from every body whose callers
+the text cannot list. Content arriving as the program runs picks among the
+results. Only an `EVAL` adds to them, as it enters the code it runs. A block
+boundary sits exactly where content can arrive separately, and follows neither a
+body nor an expression. The story across [the build](../src/build/README.md),
+which types the text and writes the graph in one pass,
 [build storage](build-storage.md), which says what each tier holds, and
 [gradual typing](gradual-typing.md), which says what an answer may claim.
 
@@ -19,20 +20,21 @@ The story across [the build](../src/build/README.md), which types the text,
 |---|---|
 | **bind site** | a place in the text where names receive their content: a body's entry, or a place inside a body whose type the text does not fix — the run gives it, or an answer does where one can |
 | **`BindingNode`** | one bind site in the graph: the names bound there and the `SiteQuestion`s it owns |
+| **bounds** | the two terms every name lies between, a lower and an upper, each written over earlier names |
 | **answered name** | a name only an answer types: a callee's result, a solve's solution, a holder's arrival; it is bound at the `BindingNode` whose answer types it, and has no bind site of its own |
 | **holder** | a bind site inside a body: the place a value whose type the text does not fix lands, a `LET` binder or the expression's own position |
 | **arrival** | the answered name carrying what an answer gives a holder; an onward call gives it to the holder's names |
-| **`SiteQuestion`** | what the text asks at one site and cannot answer alone: which candidate runs, which arm is taken, what type a retype stamps, whether a check holds |
+| **`SiteQuestion`** | what the text asks at one site and a binding answers: which candidate runs, which arm is taken, what type a retype stamps |
 | **`SiteAnswer`** | one `SiteQuestion` answered under a binding: the candidate, the arm, the type, settled, or a refusal |
 | **`NameQuestion`** | one judgement about a bound name, or relating a few, with finitely many answers, asked while answering a `SiteQuestion`: does `Elem` fit `Number`? |
 | **`BindsAfter`** edge | this bind site binds later than that one |
 | **`PassesName`** edge | a call gives a callee's bound name its content: the caller's name itself, a type built over the caller's names, content the text fixes, or a module's content tree over the caller's names; an **onward call** gives a holder's names their arrival, into the holder's own `BindingNode` |
 | **`AnswersName`** edge | an answer gives an answered name its type: on the arm of the question that decides it, through a call, from the callee's result, or on a site, as a `MATCH` on a value gives the union of its arms |
 | **`AnswerBranch`** edge | an answer chooses which `BindingNode`s follow |
-| **`OpenCaller`** | a mark on a `BindingNode` whose callers the text cannot list: a callable that escapes, one offered to code an `EVAL` runs, a callee reached through a value |
+| **`OpenCaller`** | a mark on a `BindingNode` whose callers the text cannot list: a callable that escapes, one offered to code an `EVAL` runs, a callee reached through a value; it has an instance for every combination of answers its names' bounds allow |
 | **`BoundInstance`** | a `BindingNode` with its names given content, holding a `SiteAnswer` for each `SiteQuestion` the node owns |
-| **rigid** | the type of an answered name no answer types: a rigid variable named by the name, bounded by its declared type, standing for whatever the run binds |
-| **knot** | answers that wait on each other around a recursion; every name in one is its own rigid |
+| **rigid** | what an answered name is where no answer types it: a rigid variable named by the name, between the name's bounds |
+| **knot** | answers that wait on each other around a recursion; its names share one type where the recursion only hands it round, and each is its own rigid otherwise |
 
 The graph is two things kept apart. **Nodes, questions and edges are a
 function of the text**: which `BindingNode` owns a `SiteQuestion` never
@@ -42,32 +44,38 @@ answer.
 
 ## One program
 
-```text
-SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
+```koan
+SIG Boxed FOR ALL #{Sample: :(Number | Str)} = #[(VAL sample :Sample)]
 EXPR #(SHOW n :Number) -> Str = #("number")
 EXPR #(SHOW s :Str) -> Str = #("string")
-EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Expression) -> Str = #(
-  LET first = (SHOW x)
-  LET built = (EVAL code -> Boxed)
-  SHOW (built.sample)
+EXPR FOR ALL #{Elem: :(Number | Str)} #(REPORT x :Elem code :Block) -> Str = #(
+  (LET first = (SHOW x))
+  (LET built = (EVAL code -> Boxed))
+  (SHOW built.sample)
 )
-PRINT (REPORT 5 #(MODULE made = (LET sample = "hi")))
+PRINT (REPORT 5 #(
+  (PRINT "building")
+  (MODULE made = (LET sample = "hi"))
+))
 ```
 
 - `REPORT 5 …` is selected by the text alone, so it is no question. It
   carries a `PassesName` edge giving `Elem` the content `Number`.
-- `SHOW x` waits on `Elem`, so `REPORT`'s entry owns it. The build makes that
-  instance under `Elem := Number` before anything runs.
+- `SHOW x` waits on `Elem`, so `REPORT`'s entry owns it. The load makes that
+  instance under `Elem := Number`.
 - `built` receives its module from the `EVAL` as the program runs, and
-  `Boxed` leaves the type of its `sample` open. So `LET built = …` is a bind
-  site, and it owns `SHOW (built.sample)`. The run cell that reaches it finds
-  or makes its instance, and every module whose `sample` is a `Str` shares
-  that instance.
+  `Boxed` says only that the type of its `sample` lies under `Number | Str`. So
+  `LET built = …` is a bind site, and it owns `SHOW (built.sample)`. The bound
+  leaves the question two answers, a `SHOW` for each, so the load makes both
+  instances, and the run picks one by the type the module carries.
 - `first` is a `Str` by `SHOW`'s declaration, so `LET first = …` is no bind
   site.
 
-`REPORT`'s body is split across two `BindingNode`s, and the build reaches the
-first through a call without waiting for the second.
+`REPORT`'s body is split across two `BindingNode`s, and the load reaches the
+first through a call without waiting for the second. Were either bound left out,
+nothing would say that a `SHOW` takes the value, and the load would refuse
+`REPORT` where it is written
+([what a body may ask](quantified-types.md#what-a-body-may-ask-of-a-for-all-name)).
 
 ## Which bind site owns a question
 
@@ -75,12 +83,14 @@ A `SiteQuestion` reads names, and every name it reads is bound on the lexical
 chain of the body it sits in. Its owner is the latest bind site among them,
 reading an answered name as the bind sites its type depends on.
 
-**What the text alone decides is no question.** A call whose candidate the
-text selects, a check the text settles and a type the text fixes are laid
-with the graph and held in no instance. A `SiteQuestion` exists only where
-answering it asks a `NameQuestion`. The root `BindingNode` of a base binds no
-name of a site. It owns only the questions that read nothing but what the
-text's own calls return. It follows the calls with no input and binds what
+**What holds at every binding is no question.** The pass asks each judgement as
+it types the text. One whose answer is the same at every binding is taken then
+and leaves nothing in the graph: a call whose candidate the text selects, a type
+the text fixes, and every check, since a check that some binding fails refuses
+the load. A `SiteQuestion` exists only where an ask is left for a binding. It
+reads the names its asks and its arms mention. The root `BindingNode` of a base
+binds no name of a site. It owns only the questions that read nothing but what
+the text's own calls return. It follows the calls with no input and binds what
 they return: after a top-level `LET packed = (PACK 5)`, the root binds
 `packed`'s arrival and owns the onward call, and `LET packed`'s own
 `BindingNode` owns `SHOW (packed.sample)`.
@@ -88,21 +98,18 @@ they return: after a top-level `LET packed = (PACK 5)`, the root binds
 **Which binders are names.** A body's entry binds its parameters, its
 `FOR ALL` names and its `:Type` parameters. Inside a body, a value whose type
 the text does not fix lands at a **holder**, a bind site of its own, with a
-`LET` or without one: an `EVAL`'s result, a `USING`'s surfaced names, a module
-the run builds, a call whose result an answer decides. A `MODULE` binder the
-load cannot sign, since a member's type is not one type, is exactly the type
-it carries, and the run binds it at its statement as it binds a holder. A `LET` over a call,
+`LET` or without one: an `EVAL`'s result, a `USING`'s surfaced names, a call
+whose result an answer decides, a value
+[the load follows no further](modules.md#how-far-a-value-is-followed). A `LET` over a call,
 an `EVAL` or a `:|` typed at a **module type** — a signature, an application
 of one, a meet of those, a union of any of these, or a name bounded by any of
-these — is a holder, as the same expression written in place is: one test
-says a binder holds a module, so a union of signatures, or of names each
-bounded by one, is a holder too. A holder owns the questions
-that read it, whatever gives it its type. Where an answer through the call
-gives the type, the evaluation that follows the call makes the holder's
-instance under it, as it makes a callee's; where none does, the run binds the
-holder as the value lands. Either way a frame finds the instance by its view,
-and two values of one type share it. A `LET` is transparent: the holder is the
-same bind site written either way. A part held in place binds before the unit
+these — is a holder, as the same expression written in place is. A holder owns
+the questions that read it, whatever gives it its type. Where an answer through
+the call gives the type, the evaluation that follows the call makes the holder's
+instance under it, as it makes a callee's. Where none does, the load makes one
+for each combination of answers the holder's bounds allow, and the run picks as
+the value lands. A `LET` is transparent: the holder is the same bind site
+written either way. A part held in place binds before the unit
 holding it, inner first then left to right, and a block's or a `MODULE`
 body's units each bind at a statement of their own in the encloser, in the
 order the run reaches them, so no two holders share a statement. Written in a
@@ -113,13 +120,11 @@ at all, and a question reading it reads the names behind it.
 So each module binder — a slot, a part held in place, a quote's code's
 capture — has one **giver**, who gives it its content: the text, which built
 it closed; the other names its tree reads through; its body's entry; or its
-statement. The load decides it once, where the binder's unit settles it and a
-capture at its code's entry, and records it in the unit record
-([load-time types](../src/scope/README.md#load-time-types)); a read notes what
-the giver says it reads, and a frame binds a binder at its statement, or a
-captured module at its entry, only where the load names that bind site,
-never by testing the value it holds
-([the folds](../src/build/README.md#the-folds)).
+statement. The load decides it once and records it
+([load-time types](../src/scope/README.md#load-time-types)), and a frame binds a binder at
+its statement, or a captured module at its entry, only where the load names that
+bind site, never by testing the value it holds
+([what a frame binds](../src/build/README.md#what-a-frame-binds)).
 
 Along one chain the order is `BindsAfter`'s: an outer body's entry before an
 inner body's, a body's entry before the bind sites inside it in order, and an
@@ -132,6 +137,12 @@ an outer body's name is owned by the outer body's entry, and one body's
 questions may be split across its entry and several bind sites inside it.
 Every question still names its site and body, so the text's structure is kept
 beside the grouping.
+
+**A type a frame closes is no question.** A retype's target or a quantified
+function's instance may be written over names, and the frame writes its own
+content in. The graph records each with the body and unit that read it. That
+tells the graph which names the frame binds, and moves no owner: a call is
+placed by what its callee asks, never by what its callee closes.
 
 ## What a bind site binds
 
@@ -162,6 +173,46 @@ binding share an instance, and a frame reads the instances of every
 per type: a body whose questions read nothing of a name has one instance
 whatever the name is bound to.
 
+### Every name has two bounds
+
+A name with no content is known by its bounds, and a question about it is
+answered from them wherever one answer holds for every type between. There are
+two sorts of name:
+
+- what a call binds: a `FOR ALL` name, a `:Type` parameter, the type a module
+  carries;
+- what a value carries, where the text does not fix it: a parameter declared
+  at a union or at a `FOR ALL` name, an element read out of a list, an
+  `EVAL`'s result.
+
+**A bound is a term over earlier names.** Under
+`FOR ALL #{Elt: :(Number | Str)}`, what a parameter `x :Elt` carries is a name
+of its own, whose upper bound is `Elt`. It is not `Elt` itself, since a call may
+bind `Elt` to the union and pass a `Number`, and it is not bounded by
+`Number | Str`, since its bound narrows as `Elt` is bound.
+
+**An answered name lies between its arms**: under the join of those still
+possible, above their meet. A question reads both. Under
+
+```koan
+EXPR #(NEEDS xs :(LIST OF Str)) -> Str = #("strings")
+EXPR #(PICK n :Number) -> :(LIST OF :(Number | Str)) = #([1 "a"])
+EXPR #(PICK s :Str) -> :(LIST OF :(Number | Bool)) = #([1 true])
+EXPR FOR ALL #{Elt: :(Number | Str)} #(GO x :Elt) -> Str = #(NEEDS (PICK x))
+```
+
+the result of `PICK x` is at most `LIST OF (Number | Str | Bool)`, under which
+a `LIST OF Str` lies, and at least `LIST OF Number`, which lies under no
+`LIST OF Str`. So `NEEDS` is *never* admitted, whatever `Elt` is, and `GO` is
+refused where it is written.
+
+**An expression keeps two ends where its rule works them out apart.** Where
+both ends are one type over names, that type is the expression's. Where they
+are not, a question or a call that reads the expression reads a name between
+them.
+
+### What a module, a record and a union bind
+
 **A module binder is two names.** One is bound to the type its module
 carries, the other to its content: the value's digest beside its bare
 signature and its sealing. A question reads the content only where it reads
@@ -169,10 +220,19 @@ a view's carrier or a tree's identity over the binder, since a view over a
 module keys the carriers it hides on the module's content. So a
 `BindingNode` whose questions read only what a module carries files two
 modules of one carried type as one view: in [the program above](#one-program)
-every module whose `sample` is a `Str` finds `LET built`'s instance with no
-question asked. A `BindingNode` with a question over a view's carrier files
-each module apart, since two modules of one carried type hide their carriers
-behind two types.
+every module whose `sample` is a `Str` has one instance of `LET built`. A
+`BindingNode` with a question over a view's carrier files each module apart,
+since two modules of one carried type hide their carriers behind two types.
+
+**A record or union parameter binds one name for each part its body reads**, of
+that part's aspect: the two names of `xs.head`, the type `r.Ty` denotes, the
+member a union carries. Two record values that differ in a field no question
+reads share an instance. A part passed on whole, `xs.tail`, is no name of this
+body: the call's mapping is a term over the parameter, and the callee's own bind
+site reads its own parts. The parts are as many as the type has paths, each
+recursive type entered once
+([how far a value is followed](modules.md#how-far-a-value-is-followed)), so a function that recurs
+down a chain has the same instances however long the chain.
 
 **A bound over an encloser's name.** A `FOR ALL` bound may name a name of
 the encloser:
@@ -189,9 +249,9 @@ PRINT (OUTER "a")
 
 `INNER`'s static type carries its scheme's **recipe**: the scheme with the
 quantifier's bound written over names, `Tee: Elt`. Its body is typed once at
-the load, `Tee` bounded by the upper end of `Elt`'s bound, which holds at
-every binding. Every rule that reads a callable's static type reads the
-recipe, a selection's verdicts and ranking and a call by name's solve among
+the load, `Tee` bounded by `Elt` itself, so a `Tee` is taken wherever an `Elt`
+is. Every rule that reads a callable's static type reads the recipe, a
+selection's verdicts and ranking and a call by name's solve among
 them. A question over it holds the scheme and its bounds over names, and its
 ask writes the binding's content into the bound and builds the scheme before
 it judges. So a question reading `INNER` is owned by the bind site of `Elt`,
@@ -203,22 +263,21 @@ where the callable is born, with the encloser's content written into its
 bound.
 
 **A scheme a binding changes carries its recipe.** A value member declared
-at a scheme, read off a module whose signature the load cannot see, is typed
-alike: its type is a derived name, the member read off the type the module
-binder carries, which closes to the scheme where the binder is bound. Holding
-either value needs no instance: over a parameter `m :Module`,
-`LET f = m.identity` holds the generic value, and a call of it solves at the
-call. A scheme inside a type is a lattice node, whose bounds are closed
-types, so no recipe stands beside it: a `FOR ALL` bound inside a type, a
-`SIG`'s `VAL` scheme or a `SIG`'s own group, that names an encloser's name is
-refused at the load.
+at a scheme written over the name its module binder carries is typed
+alike: its type is a [derived name](../src/build/README.md#derived-names), the
+member read off that name, which closes to the scheme where the binder is bound.
+Holding either value needs no instance. A scheme inside a type is a lattice
+node, whose bounds are closed types, so no recipe stands beside it: a `FOR ALL`
+bound inside a type, a `SIG`'s `VAL` scheme or a `SIG`'s own group, that names
+an encloser's name is refused at the load.
 
 **A small union is split where it is bound.** A name declared at a union
 asks which member it carries, a `NameQuestion` with one answer per member, so
 its bind site has an `AnswerBranch` per member and the frame picks its
 instance by one test as it binds. A body is split while its combinations,
-across all of its bind sites, number at most twelve; past that the members are told apart as the program
-runs.
+across all of its bind sites, number at most twelve. Past that it has one
+instance, in which each use over the union has an arm laid per member, and the
+run tests the value and takes one. No run admits or ranks a candidate.
 
 **A name bound to an erasing type is opaque.** A `FOR ALL` name an opaque
 argument solves is bound to the erased type itself, and a slot declared at it
@@ -229,8 +288,8 @@ type is exactly its erased type, so the `NameQuestion`s the body's stored
 questions already ask answer it through the doors the load uses, and refuse
 where an opaque value is refused.
 
-Stepping a statement at build time to keep its value is a separate
-abstraction over this one
+Stepping a statement at build time to keep its value is a separate step over a
+finished graph, which takes nothing back from it
 ([partial evaluation](../roadmap/one-build/partial-evaluation.md)).
 
 ## Where a solve is decided
@@ -238,7 +297,7 @@ abstraction over this one
 A generic call solves its callee's group from its arguments'
 [contributions](../src/dispatch/README.md#static-types), each a type written
 over names. The solve is a closed rule like any other the graph stores, and
-it is decided in one of three places:
+it is decided in one of two places:
 
 - **By the text.** Where the load writes the solution over the names its
   contributions read, the solve is laid with the graph and is no question.
@@ -257,14 +316,14 @@ it is decided in one of three places:
     where one answers no, the solve fails at that binding. Under
 
     ```koan
-    EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Elt = #(x)
-    EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Outer = #(
-      ONLY a
-    )
+    EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Str = #("number")
+    EXPR #(ONLY x :Str) -> Str = #("string")
+    EXPR FOR ALL #{Outer: :(Number | Str)} #(WRAP a :Outer) -> Str = #(ONLY a)
     ```
 
     `ONLY a` asks whether `Outer` fits `Number` and types `Elt` as `Outer`, so
-    a call of `WRAP` solves nothing again.
+    a call of `WRAP` solves nothing again. Without the second `ONLY`, `WRAP` is
+    refused where it is written, since `Outer` may be a `Str`.
   - *Meets.* A variable answered by a meet over a name is the derived name of
     that meet, whose term is the meet of its operands.
   - *The rest is stored whole*: a solve that reads a name through its bound,
@@ -275,19 +334,15 @@ it is decided in one of three places:
     An instance of the bind site answers the question, and a frame applies the
     term: the closed solve, run with its content written in.
 
-  A ceiling the join's lower end lies outside, whatever is bound, fails at
-  every binding, so the load refuses there, as it refuses a closed solve that
-  fails.
-- **At the call.** An argument nothing names, whose static type is unknown,
-  contributes the type its value carries, so only the call can solve.
-  A call by name solves its callee's group once, in the callee's frame.
-
-So no solve is refused, or left to the call, for want of a spelling. One
-over names is closed where its owner is bound, and a closed solve is the
-call's own. An
-[instance of a quantified function](quantified-types.md#where-a-quantified-function-is-instantiated)
-is made where the solve that fixes it is decided, by the text or at a bind
-site; a solve left to the call fixes none. Under
+  A ceiling the join's lower end lies outside, whatever is bound, fails at every
+  binding, so the load refuses there, as it refuses a closed solve that fails. A
+  solve reads static types alone, never the type a value carries, so none is
+  left to a call, and none is refused for want of a spelling. One
+  over names is closed where its owner is bound, and a closed solve is the
+  call's own. A value whose static type is unknown solves nothing, and a use of
+  it is refused. An
+  [instance of a quantified function](quantified-types.md#where-a-quantified-function-is-instantiated)
+  is made where the solve that fixes it is decided. Under
 
 ```text
 EXPR #(APPLY 2 TO 1)
@@ -313,14 +368,13 @@ of `pick` wanted at `FN :{x :Elt} -> Elt`: a call binding `Outer` to
 
 **`PassesName`** is how an answer is reached through a call. It moves no
 ownership: the callee's own bind site owns its questions. It says what the
-callee's names are bound to at that call, so the build makes the callee's
-`BoundInstance` when the caller's is made, without waiting for a frame. It
-sits on the arm of the `SiteQuestion` that selects its call, or on the call's
-site where the text selects the callee. It is followed where the last of its
-inputs arrives: the names its mapping mentions, the reads of the question
-that selects it, and the names its callee reads from its lexical chain. So a
-closure called with fixed arguments still receives its encloser's names.
-Under
+callee's names are bound to at that call, so the load makes the callee's
+`BoundInstance` when the caller's is made. It sits on the arm of the
+`SiteQuestion` that selects its call, or on the call's site where the text
+selects the callee. It is followed where the last of its inputs arrives: the
+names its mapping mentions, the reads of the question that selects it, and the
+names its callee reads from its lexical chain. So a closure called with fixed
+arguments still receives its encloser's names. Under
 
 ```text
 EXPR FOR ALL #[Elem] #(KEEP x :Elem) -> Elem = #(x)
@@ -342,31 +396,24 @@ read through a `LET` alias, a capture, a member read and a name a
 slot declared at a `FOR ALL` name is such a parameter wherever the call's
 binding binds the name to a module's type, which closes its declared type, so
 a module passes through it as through a slot declared at a signature. The
-tree's one leaf, if any, is a binder of a body on the call's lexical chain, or
-the holder of a call the load does not unfold. The edge applies the tree under
-the caller's binding, so the callee's carried and content names are what a
-frame of the run binds, digest for digest. Where the binding does not close
-the tree, as over a holder, whose binding gives a carried type alone, a leaf
-read through no member passes that type, retyped as the run retypes it, to
-the callee's carried name, and its content name stays open. Under
+tree's leaves are binders of the bodies on the call's lexical chain, or holders.
+The edge applies the tree under the caller's binding, so the callee's carried
+and content names are what a frame of the run binds, digest for digest. Where
+the binding does not close the tree, as over a holder, what passes is a name
+between the bounds of what the tree may be, retyped as the run retypes it. Under
 
-```text
+```koan
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE strs = ((LET zero = "a"))
-EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
-EXPR #(VIA g :Counter) -> Number = #(
-  (LET h = g)
-  (USE h)
-)
-PRINT (VIA strs)
+EXPR #(USE m :(Counter WITH {Carrier = Number})) -> Number = #(m.zero)
+EXPR #(SAME m :Counter) -> Counter = #(m)
+PRINT (USE (SAME strs))
 ```
 
-`VIA`'s call gives `USE`'s names `strs` retyped to `Counter`, and `USE`'s
-instance refuses the load. Declared
-`EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number` over the same body, `VIA strs`
-binds `Elt` to the type `strs` carries, under which `g` is a module binder,
-and `USE`'s instance refuses the load alike.
+`SAME`'s call gives `m` the tree of `strs`, so the call's result is a `Counter`
+at `Str`, which `USE` does not take, and the load refuses the last line.
+Declared `EXPR FOR ALL #{Elt: Counter} #(SAME m :Elt) -> Elt`, it passes
+`strs` on and is refused alike.
 
 **`AnswersName`** is how a type reaches an answered name. A caller reads its
 callee's result through the name its statement binds, and never through the
@@ -375,22 +422,24 @@ callee's instance:
 - **The type a call returns** is the callee's declared return type with the
   call's mapping written in: `-> Elem` under `Elem := Number` is `Number`, and
   `-> Ty` over a `:Type` parameter is the type the argument denotes.
-- **The module a functor returns** is its last statement read as a
-  description with the parameters left open, the call's arguments written in.
+- **What a declared return leaves open** is taken from the type of the callee's
+  body, the call's arguments written in: `SAME ints` above is a `Counter` at
+  `Number`, and the module a functor returns is its last statement read as a
+  description with the parameters left open.
 - **The type a `MATCH` on a value gives** is the union of its arms' types. An
   `AnswersName` edge on the `MATCH`'s site, with no question, gives an
   answered name that union, written over the names the arms' types are.
 
-The text fixes the first two, so the caller's `LET` is no name. A callee the
-text cannot name leaves the holder to the run. A result that waits on the run,
-or on itself around a recursion, is a **rigid**: a type the run binds,
-bounded by what its declaration says. A rigid arrives at no holder, and
-neither does a union of several modules: the run binds the holder. In a knot,
-where answers wait on each other around a recursion, every name is its own
-rigid ([the crate's knots](../bindgraph/README.md#instances)). The same edge
-carries an earlier answer of one body to a later question of it: an arm that
-decides a type binds the name later questions read, and no question reads
-another's answer. Only a type crosses the edge, never a value.
+Where the text fixes the result, the caller's `LET` is no name. A callee the
+text cannot name gives what its declared type says, and the holder lies between
+that type's bounds. A result nothing types is a **rigid** between its bounds. In
+a knot, where answers wait on each other around a recursion, every name has the
+one type that enters from outside where the recursion only hands it round, and
+is its own rigid otherwise
+([the crate's knots](../bindgraph/README.md#instances)). The same edge carries an earlier
+answer of one body to a later question of it: an arm that decides a type binds
+the name later questions read, and no question reads another's answer. Only a
+type crosses the edge, never a value.
 
 **`AnswerBranch`** records that an answer changes which questions exist
 after it: which callee a call keeps, and so which body's bind sites follow;
@@ -400,63 +449,82 @@ text allows is laid with the graph, each candidate a call could select among
 them, and an answer takes one, or none while it is undecided. The graph's
 control flow is over bind sites and answers, never over statements.
 
-**`OpenCaller`** marks where the graph ends. What arrives there is not in the
-text, so its `BoundInstance`s are made as the program runs.
+**`OpenCaller`** marks a body whose callers the text cannot list. What arrives
+there is known by its names' bounds, and the load makes an instance for each
+combination of answers those bounds allow.
 
 ## Instances
 
-**Made by evaluating stored questions.** The load types the text once and
-stores each `SiteQuestion` with what answering it needs: the types it judges,
-written over names, the `NameQuestion`s it asks, and its arms. An instance is
-made by asking those `NameQuestion`s of a binding. No statement is typed
-again under a binding, at build or as the program runs.
+**Made by evaluating stored questions.** The pass types the text once and leaves
+each `SiteQuestion` in the graph with what answering it needs: the types it
+judges, written over names, the `NameQuestion`s it asks, and its arms. An
+instance is made by asking those `NameQuestion`s of a binding. No statement is
+typed again under a binding, at load or at an `EVAL`.
 
 Each rule that asks is stored as its operands written over names, the
 `NameQuestion`s it may ask, a **decision function** from their answers to its
-outcome, and a payload per outcome, laid at the load. The walk that types the
-text runs the same decision function, each door answering as it holds at
-every binding within the names' ends, so the load's outcome and an
-instance's are one function of their answers. Evaluating a stored question
-reads no binding and builds no type: it combines answers, and every type an
-outcome needs is a payload.
+outcome, and a payload per outcome. The pass runs the same decision function as
+it types the text, each ask answered as it holds at every binding within the
+names' bounds, so the outcome it takes and an instance's are one function of
+their answers. Evaluating a stored question reads no binding and builds no type:
+it combines answers, and every type an outcome needs is a payload.
 
-A run cell reads four kinds of fact. What the text fixes, it reads off the
-load's records: a body's class and its mint counts among them, the class the
-load computes holding under every binding. A discrete answer it reads as a
-`SiteAnswer` through its handle. A type or a content tree written over names
-it closes by writing its own content in. What waits on a value it reads off
-the value, as a view's picks over a module the run builds.
+A run cell reads three kinds of fact. What the text fixes, it reads off the
+load's records. A discrete answer it reads as a `SiteAnswer` through its handle.
+A type or a content tree written over names it closes by writing its own content
+in.
 
-**Made from the root.** The load makes the instances its text reaches from
-the root: it follows each edge of a call the text selects, then each arm an
-answer takes, gives each answered name its type as its answer is made, and
-follows each onward call whose holder's names arrive. An answer left
-undecided follows no arm, and a holder whose arrival is a rigid is not
-reached. A `BindingNode` no such chain reaches has no instance until a run
-cell binds it.
+**Every instance is made at load.** No answer is a type and every ask has a
+fixed number of answers, so a `BindingNode` has finitely many instances
+whatever its names are bound to, and the load can make them all:
 
-**Found by view.** An instance's **admission** is every `NameQuestion` its
-answers asked, with the answer each took. The crate files each instance under
-its `BindingNode` and its **view**: the digests of the content the names that
-`BindingNode` reads are bound to. A run cell reaching a bind site reads the
-binding off its slots, and takes the instance by one lookup where its view is
-filed. Otherwise it makes the instance by the same evaluation the load runs.
-A view whose every content the load names is kept for the agent's life. Any
-other rests in a small table of its `BindingNode`'s own, where a newer view
-may take its place, so the views a program adds as it runs stay bounded.
+- from the root, it follows each edge of a call the text selects, then each arm
+  an answer takes, gives each answered name its type as its answer is made, and
+  follows each onward call whose holder's names arrive;
+- from each `OpenCaller` and each holder whose content only the run gives, it
+  makes one for each combination of answers the bounds allow.
+
+A refusal in any of them refuses the load, whether or not the program ever
+calls the body. Under
+
+```koan
+EXPR #(SHOW n :Number) -> Str = #("number")
+EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR FOR ALL #{Elt: :(Number | Str)} #(DESCRIBE x :Elt) -> Str = #(SHOW x)
+EXPR #(FIRST xs :(LIST OF :(Number | Str))) -> Str = #(
+  MATCH (xs 0) UNDER Result WITH #{Ok: (DESCRIBE it), _: ("none")}
+)
+PRINT (FIRST [1 "a"])
+PRINT (FIRST ["a" 1])
+```
+
+`DESCRIBE` has two instances, both made at load, and the call in `FIRST` picks
+one by looking at `it`. The program prints `number`, then `string`. A body asks
+of a `FOR ALL` name only what its bound allows, so the one question left over
+such a name is which of several candidates runs, and the combinations stay few.
+
+**An `EVAL` makes its code's instances as it enters the code.** It evaluates the
+code's graph from the code's entry under the names it binds, follows every call
+the code takes, and refuses the code there if any answer refuses. The crate
+files each instance under its `BindingNode` and its **view**: the digests of the
+content the names that `BindingNode` reads are bound to. A repeated `EVAL` of
+one code under one binding takes its instances by one lookup. A view whose every
+content the load names is kept for the agent's life. Any other rests in a small
+table of its `BindingNode`'s own, where a newer view may take its place, so the
+views a program adds as it runs stay bounded.
 
 **Held by handle.** A frame holds one handle per `BindingNode` that owns a
 question in its body, taken as it reaches that bind site, and reaches its
 enclosers' handles through its closure. A handle is its instance's admission:
 one small field per `NameQuestion` its `BindingNode`'s questions can ask,
 holding the answer taken or that it was not asked. The load sizes it per
-`BindingNode`. It names no storage, so nothing a frame holds can dangle. A run cell reaches
-its agent's instances through a door its step is handed, and finds or makes
-an instance there and then, with no park.
+`BindingNode`. It names no storage, so nothing a frame holds can dangle. A call
+whose instance the load knows is entered with its handle, and where a value
+picks, the frame tests the value and takes the handle laid for what it finds.
 
 **Dropped and rebuilt.** Instances rest inside the crate. Those the load
 makes are frozen with the load, shared by every agent and never freed. Those
-a run cell makes rest in one bump its agent lends, under a budget. Past the
+an `EVAL` makes rest in one bump its agent lends, under a budget. Past the
 budget nothing more rests until the agent resets the bump, dropping them all
 at once ([where answers rest](../bindgraph/README.md#instances)). An instance is a function of its
 `BindingNode` and its admission, so a read through a handle whose answers
@@ -479,21 +547,20 @@ with it.
 
 ## Refusal
 
-A refusal is a `SiteAnswer`, found in the `BoundInstance` of the bind site
-that owns its question: where the last of its inputs arrives, and no later.
-A refusal in an instance the build makes refuses the build, worded under that
-instance's binding as a frame words it, and placed at the call that entered
-the instance. Of an instance's refusals the one reported is the one a load
-walking the text meets first; across the instances the build makes, an
-instance's own comes before its callees', and among callees the one whose
-call the walk meets first.
+Most refusals are no answer at all: the pass refuses a check that does not hold
+at every binding, where the check is written. A refusal only some binding gives
+— two candidates that tie there, a check over a `:Type` parameter — is a
+`SiteAnswer`, found in the `BoundInstance` of the bind site that owns its
+question. A refusal in an instance the load makes refuses the load, worded under
+that instance's binding as a frame words it, and placed at the call that entered
+the instance. Of an instance's refusals the one reported is the one written
+first; across the instances the load makes, an instance's own comes before its
+callees', and among callees the one whose call comes first in the text.
 
 **The build refuses what it cannot bound.** Where the build can see that a
 piece of text asks for instances without limit, it refuses the text and names
 the declaration that would bound them; it does not leave them to the run.
-Nothing else limits how many instances a body is given. What the text cannot
-show — an `OpenCaller`'s callers, a name bound by a value the run builds, a
-value whose type no caller's text fixes — is answered as the program runs.
+Nothing else limits how many instances a body is given.
 
 **A recursion that grows its type.** Around a closed walk of `PassesName`
 and `AnswersName` edges the mappings compose. A result returns only to the
@@ -526,8 +593,8 @@ declared recursive type. A parameter of that type is one type at every depth,
 and one instance serves the whole recursion. A walk that only passes names on,
 renames them, or passes fixed content somewhere around it repeats after
 finitely many turns, and is built. A call through a value lays no edge, so a
-cycle that closes through an `OpenCaller`'s callers is not in the graph, and
-is answered as the program runs.
+cycle that closes through an `OpenCaller`'s callers draws no such walk: the
+body's instances are those its bounds allow, and they are finitely many.
 
 ## The crate
 
@@ -538,6 +605,8 @@ names nothing of koan. It is generic over a **fact domain**, which says:
 - what a `SiteAnswer` and a `NameQuestion` are, how many answers a
   `NameQuestion` has, and which one a binding gives;
 - a content's digest, and whether the load names it;
+- the join and the meet of contents, and what an ask answers from a name's
+  bounds alone;
 - how the term a `PassesName` mapping or an `AnswersName` edge carries is
   applied to a binding;
 - which names a term mentions, each bare or inside a type it builds;
@@ -552,21 +621,22 @@ rule deferred over them — a piece, a meet, a nominal's declaration, a solve �
 which applying runs with the binding written in, as a load with that binding
 declared runs it, or a content tree. Applying a tree — a call's unfold, a
 view's fit, a retype's collapse — is a closed function of the trees the load
-lays and the binding's content. The walk that types the text is that
-function's oracle in the laws, never its fallback. Koan names a rigid, and a
-caller's name left open inside content it passes, by the name's address in
-its base, as a derived name is named by its term, so no two bodies' names
-meet; and an ask gives each position bound to open content or a rigid an
-unknown of its own. So an answered name whose type no lattice node spells is
-typed by its term, as a [derived name](../src/build/README.md#derived-names)
-is at the load.
+lays and the binding's content. The pass that types the text applies the same
+function with names open. Koan names a rigid, and a caller's name left open
+inside content it passes, by the name's address in its base, as a derived name
+is named by its term, so no two bodies' names meet; and an ask gives each
+position bound to open content or a rigid an unknown of its own. A type no
+lattice node spells is typed by its term, as a
+[derived name](../src/build/README.md#derived-names), which is a name of the graph like
+any other.
 
-The crate owns which bind site owns a question and binds an answered name,
-the edges, the knots, the refusal of a walk that grows, and how a
-`BoundInstance` is found, made, dropped and rebuilt. It lays what it keeps
-through `bumpstorage`, the bump tier the lattice's tables rest on too, and
-depends on nothing else. That an answer only narrows as more is bound is
-koan's law ([properties](../src/build/README.md#properties)), held by its
+The crate owns the order in which names are typed, the builder the pass asks,
+which bind site owns a question and binds an answered name, the edges, the
+knots, the refusal of a walk that grows, and how a `BoundInstance` is found,
+made, dropped and rebuilt. It lays what it keeps through `bumpstorage`, the bump
+tier the lattice's tables rest on too, and depends on nothing else. That an
+answer only narrows as more is bound is koan's law
+([properties](../src/build/README.md#properties)), held by its
 rules over the lattice. The crate does not hold it.
 
 Its laws are property tests over generated graphs and bindings. The oracle
@@ -585,6 +655,11 @@ is a reference that evaluates the same graph from scratch.
   scratch for either.
 - **Rebuilt is exact.** A read through a handle equals the read with nothing
   dropped, whatever the budget.
+- **Asked early is asked late.** An answer the builder gives while the graph is
+  being written is the one the finished graph gives at every binding, and the
+  graph does not depend on the order in which names were asked for.
+- **Bounds hold.** A name's content lies between its bounds, and an answer
+  given from bounds is the answer for every content between them.
 - **Finite.** A graph in which every name is bound through the text — no
   `OpenCaller`, no name the run binds — reaches finitely many bindings, or is
   refused. A `BindingNode` has finitely many `BoundInstance`s whatever is
@@ -611,8 +686,11 @@ is a reference that evaluates the same graph from scratch.
 - [Elaboration builds the graph](../roadmap/one-build/elaborate-into-the-graph.md)
   — the text typed and the graph built in one pass.
 - [Every instance is made at load](../roadmap/one-build/instances-at-load.md)
-  — a start from every entry, and no instance made by a run cell.
+  — a start from every entry, and no instance made by a run cell outside an
+  `EVAL`.
 - [A small union split where it is bound](../roadmap/one-build/small-unions-split.md)
+- [A module is followed through a value, to a bound](../roadmap/module-tracing/followed-to-a-bound.md)
+  — the parts a record or a union parameter binds.
 - [The run reads site answers](../roadmap/one-build/run-reads-site-answers.md)
   — the run performing a `SiteAnswer` where it now reads a node's syntax.
 - [A scheme inside a type over an encloser's names](../roadmap/types/schemes-inside-types.md)

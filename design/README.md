@@ -4,11 +4,11 @@ The designs no single module owns, and the decisions that cross more than one
 of them and are not yet made.
 
 - [Gradual typing](gradual-typing.md) follows a type from its declaration,
-  through the load, to a call.
+  through the load, to a call, and says what a load may know.
 - [Quantified types](quantified-types.md) says where a `FOR ALL` may be
   written and what a body may ask of its name.
-- [Modules](modules.md) says what a module's types are, when two are one, and
-  how the load reads a module off the text.
+- [Modules](modules.md) says what a module's types are, when two are one,
+  how the load reads a module off the text, and how far it follows one.
 - [The binding graph](binding-graph.md) says which bind site owns each
   decision and how one is reached through a call.
 - [Type tiers](type-tiers.md) says where a type the run builds lives.
@@ -137,105 +137,6 @@ is written over its own argument's type reads that type through
 **Recommendation.** The second: it needs nothing of the lattice, and the item
 exists. The first is then ruled out with the spelling a program writes
 instead, one overload per member, which is what a program writes today.
-
-### What a record or union parameter binds
-
-**Asked by** [one tree application](../roadmap/one-build/one-tree-application.md)
-(what the parameter binds),
-[types held in record values](../roadmap/types/types-in-records.md) (a type
-read off a record parameter) and
-[a small union split where it is bound](../roadmap/one-build/small-unions-split.md)
-(a parameter declared at a union).
-
-A record or union parameter binds no name of the graph, so nothing the load
-knows of the value passes through one. Three reads want it to bind something:
-
-```koan
-SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]
-MODULE ints = ((LET zero = 0) (LET succ = (FN :{x :Number} -> Number = #(x + 1))))
-NEWTYPE Chain = :{head :Counter, tail :(Chain | Null)}
-EXPR #(CARRIER m :Counter) -> Number = #((LET v = (m :| Counter)) (7))
-EXPR #(COUNT xs :Null) -> Number = #(0)
-EXPR #(COUNT xs :Chain) -> Number = #((CARRIER xs.head) + (COUNT xs.tail))
-LET two = (Chain {head = ints, tail = (Chain {head = ints, tail = null})})
-PRINT (COUNT two)
-```
-
-`xs.head` reads a module, whose carried type and content are two names
-([what a bind site binds](binding-graph.md#what-a-bind-site-binds)). A read
-`:(r.Ty)` over `r :{Ty :Type}` reads the type a type value denotes. A
-parameter declared at a union asks which member it carries. Each is an aspect
-a question already reads of a name; the parameter has no name to read it of.
-
-**Options.**
-
-1. *A projection.* The parameter binds one name for each part its body's own
-   sites read, of that part's aspect: the two names of `xs.head`, the type
-   `r.Ty` denotes, the member a union carries with a part per member beneath
-   it. A frame reads those parts off the value as it binds, and a bind site
-   files a view only on what its questions read, so two record values that
-   differ in a field no question reads share an instance. A part passed on
-   whole, `xs.tail`, is no name of this body: the call's mapping is a term
-   over the parameter, which tree application reads where the load holds the
-   binding's tree, and the callee's own bind site reads its own parts.
-2. *The record value as load content, named by its digest.* One name, and no
-   schema of parts to derive. It files a view apart for every record value
-   that differs anywhere, a field of data no question reads included, and a
-   frame digests the whole value to find its instance. Over a chain that is
-   one walk of the rest of the chain per hop, the cost
-   [a digest memo on every value](../roadmap/performance/value-digest-memos.md)
-   records as optional; `COUNT` above is that shape.
-
-**What bounds the answer.** A path through a record's field is read through
-its root ([modules](modules.md#a-read-is-read-through-its-root)), so whatever
-the parameter binds is what a field read is rooted at. A read `:(r.Ty)` over
-a parameter has no other route.
-
-**Recommendation.** The projection, taken shallowly as above: it serves all
-three reads with aspects the graph already has, and keeps the cost of a bind
-at the parts a body reads.
-
-### A member read through a body that captures
-
-**Asked by** [one tree application](../roadmap/one-build/one-tree-application.md)
-(a member through a body that captures); shared by
-[a module followed through a value](../roadmap/module-tracing/followed-to-a-bound.md),
-whose functor-built callee is read the same way once its builder's argument
-is a parameter.
-
-A member's laid tree is written over its body's own captures, and tree
-application gives it only where it is closed or the body captures nothing:
-
-```koan
-SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
-SIG Outer = #[(VAL inner :Counter)]
-MODULE strs = ((LET zero = "a"))
-EXPR #(NEEDS n :Number) -> Number = #(n)
-EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
-EXPR #(VIA o :Outer) -> Number = #(USE o.inner)
-EXPR #(BUILD m :Counter) -> Outer = #(
-  MODULE made OVER #[m] = ((LET inner = m))
-)
-LET built = (BUILD strs)
-PRINT "start"
-PRINT (VIA built)
-```
-
-**Options.**
-
-1. *Tree application writes the captures in* as it reads the member, as a
-   call's unfold writes its arguments into a summary. It works for every tree
-   an application produces, one the text never writes closed among them, and
-   lays nothing a binding does not ask for. Two terms over one tree apply it
-   twice unless the instance keeps the application.
-2. *The load lays, beside each closed tree of a capturing body, its members'
-   trees with the captures written in.* A read finds the member laid. It
-   covers only a tree the text writes closed: a builder's result under a
-   binding, closed only once the binding is written in, has nothing laid
-   beside it. And it lays every member of every such tree, read or not.
-
-**Recommendation.** The first. The second serves the program above and not
-the same program moved inside a callable.
 
 ### Program storage apart from a graph
 

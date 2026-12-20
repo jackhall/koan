@@ -3,7 +3,7 @@
 One pass that types the text and writes the binding graph as it goes.
 
 **Problem.** The load types the whole text in
-[the walk](../../src/build/README.md#the-one-walk), settles it in the folds,
+[the walk](../../src/dispatch/walk.rs), settles it in the folds,
 and lays the graph from what both recorded. Laying a question needs types, so
 the typing runs first, and it runs without the graph. The walk therefore
 keeps its own copy of what [`bindgraph`](../../bindgraph/README.md) does:

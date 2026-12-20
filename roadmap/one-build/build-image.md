@@ -4,7 +4,7 @@ What a program's text decides, written out once and read back by every run.
 
 **Problem.** Every run of a program starts from its text.
 [`CellSubstrate::load`](../../src/program/substrate.rs) parses, builds every
-shape, runs [the one walk](../../src/build/README.md#the-one-walk) and its
+shape, runs [the one walk](../../src/dispatch/walk.rs) and its
 folds, and stands the graph up, all inside one process, and nothing of that
 work outlives the process: program storage, the frozen type root and the
 agent tier are released when it exits. A program run twice loads twice.

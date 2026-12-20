@@ -1,8 +1,8 @@
 # Build storage
 
 Where the work of deciding a program lives: the frozen load every agent
-shares, the tier an agent keeps for what its run rests, the instances its
-frames make, and the depot its compositions are evicted from. The story across
+shares, the tier an agent keeps for what its run rests, and the depot that holds
+the code its `EVAL`s compose. The story across
 [the type lattice](../lattice/src/types/identity.md#storage-a-root-and-its-branches),
 which keeps each tier's table, [the build](../src/build/README.md), which
 decides, [the scheduler](../src/scheduler/README.md), which runs, and
@@ -82,14 +82,12 @@ the load never asked is recorded in the agent's tier.
 **What the load decides.** The load pushes into the frozen load as much as the
 declarations decide, in layers each agent then reads instead of recomputing:
 the load's types, schemes, signatures, shapes, builtins and symbols; a
-decision at every site whose types are all concrete, no binder reachable; the
-closed verdict table; dispatch candidates per site, narrowed by the
-load-known argument types; each judgement a binding decides, stored whole as a
-question of the program's [binding graph](binding-graph.md); and the
-instances of that graph its text reaches from the root, frozen with it and
-shared by every agent. What the frozen load cannot hold is a node that
-mentions a binding's carried type, a verdict over one, an instance a run cell
-makes, and anything `EVAL` builds.
+decision at every site whose types are all concrete; the closed verdict table;
+each judgement a binding decides, stored whole as a question of the program's
+[binding graph](binding-graph.md); and every instance of that graph, frozen with
+it and shared by every agent. What the frozen load cannot hold is a node that
+mentions a type a value carries and the text does not write, a verdict over one,
+and anything `EVAL` builds.
 
 **Covariance.** An agent's graph borrows storage at its own `'graph`, with
 `'load: 'graph`, and a node of any cell embeds load nodes through that
@@ -108,13 +106,14 @@ that a run, not the load, computed. A run's verdict over load or agent types
 interns into it, since no run may write into the load's table. So does a type
 a binding closes where its term and the binding's content are both load
 content, so a loop calling one callable under one binding closes it once for
-the agent. The instances a run cell makes under a view whose every content
-the load names are the same remainder, kept [beside](#instances-and-compositions).
-The frozen load takes no write while the program runs, so none of it folds
-there. The remainder is finite per text, which is why a tier nothing leaves
-can hold it: its budget only stops admission, and a frame then mints into its
-scratch. Every other type the run builds, one over a carried type or a
-deepening list, lives in the run's halves, and no run cell interns one here.
+the agent. The instances an `EVAL` makes of a written quote's code, under a view
+whose every content the load names, are the same remainder, kept
+[beside](#instances-and-compositions). The frozen load takes no write while the
+program runs, so none of it folds there. The remainder is finite per text, which
+is why a tier nothing leaves can hold it: its budget only stops admission, and a
+frame then mints into its scratch. Every other type the run builds, one over a
+carried type or a deepening list, lives in the run's halves, and no run cell
+interns one here.
 
 The agent's symbol overlay, the names its `EVAL`s parse, sits beside the tier
 as a structure of the agent's own: it is run content, and no part of the
@@ -125,18 +124,21 @@ image's texts, and they never disagree, since a symbol is its text's digest.
 
 **Instances.** What a binding decides is an instance of a base's
 [binding graph](binding-graph.md#instances), made by evaluating the questions
-the load stored, never by typing the text again. The instances the load makes
-are frozen with it. Those a run cell makes rest in one bump the agent lends
-its base's instances, under a budget, filed by view: the digests of the
-content the node's names are bound to. A view whose every content the load
-names is kept for the agent's life; any other rests in a small table of its
-node's own, where a newer view may take its place. A frame holds a handle per
-node, which names no storage, so nothing in a region references an instance.
+the graph holds, never by typing the text again. The load makes every instance
+the program needs outside an `EVAL`, and freezes them with the graph. An `EVAL`
+makes the instances of the code it enters, under what it binds there. Those of a
+written quote's code rest in one bump the agent lends the program's graph, and
+those of composed code in its composition, each under a budget and filed by
+view: the digests of the content the node's names are bound to. A view whose
+every content the load names is kept for the agent's life; any other rests in a
+small table of its node's own, where a newer view may take its place. A frame
+holds a handle per node, which names no storage, so nothing in a region
+references an instance.
 
 **Compositions.** The **build depot** holds one kind of slot under one root:
 a **composition**, the shape of code composed at run time, the facts that wait
-on nothing but its syntax, its own binding graph and the instances frames
-under it make, keyed on the code's syntax digest, as a module's shape is its
+on nothing but its syntax, its own binding graph and the instances its `EVAL`s
+make, keyed on the code's syntax digest, as a module's shape is its
 text while its captures bind at their statements. The drain finds it by
 digest at each `EVAL` of the code and each call of a callable born in it, and
 rebuilds it on a miss from the syntax the value carries.
@@ -144,9 +146,9 @@ rebuilds it on a miss from the syntax the value carries.
 | what decides | decided in | lives |
 |---|---|---|
 | the text alone | the load, its types in the root | the program's life |
-| a binding the text reaches from the root | an instance the load makes, frozen with it | the program's life |
-| a binding a run cell reaches | an instance in the agent's bump, filed by view | the agent's life, within its budget |
-| composed syntax | a composition | until its eviction, shared by every `EVAL` of the code |
+| a binding outside an `EVAL` | an instance the load makes, frozen with it | the program's life |
+| what an `EVAL` binds in a written quote's code | an instance in the agent's bump, filed by view | the agent's life, within its budget |
+| composed syntax, and what an `EVAL` binds in it | a composition | until its eviction, shared by every `EVAL` of the code |
 
 A depot slot holds its facts and its graph, and no type a frame reads. The
 depot is the agent's own, outside the cell graph, with a borrower count that
@@ -177,17 +179,19 @@ depot hold only what that run adds.
 ## What a build refuses
 
 A build that can tell the run will fault refuses the program. The load tells
-it from the text, and a build that also steps the program's known cells
-([partial evaluation](../roadmap/one-build/partial-evaluation.md)) tells it
-from the fault it reaches. Either way no image is written, the refusal is
-worded as the run words the fault, and nothing the program would have printed
-or sent before the fault happens. This program reads no input, so a build
-that steps it refuses it and `before` is never printed:
+it from the text, and refuses every fault a type decides. A build that also
+steps the program's known cells
+([partial evaluation](../roadmap/one-build/partial-evaluation.md)) tells the rest
+from the fault it reaches, most often in code an `EVAL` runs. Either way no
+image is written, the refusal is worded as the run words the fault, and nothing
+the program would have printed or sent before the fault happens. The load cannot
+say what code `RUN` is handed here, but the program reads no input, so a build
+that steps it refuses it, and `before` is never printed:
 
 ```koan
-EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)
+EXPR #(RUN code :Expression) -> Number = #(EVAL code -> Number)
 PRINT "before"
-PRINT (GRAB {p = {x = 1}})
+PRINT (RUN #(LENGTH 5))
 ```
 
 An exception is made only around an `EVAL`, and as few as possible.
@@ -208,6 +212,8 @@ agent, its budget and its stack
 ## Open work
 
 - [Agents](../roadmap/features/agents.md) — threads sharing the frozen load.
+- [Every instance is made at load](../roadmap/one-build/instances-at-load.md) —
+  none left for a run cell to make outside an `EVAL`.
 - [What the agent tier keeps](../roadmap/one-build/agent-tier-keeps.md) — the
   tier measured, the types a binding closes over load content resting in it,
   and a type closed over run content kept across hops.
