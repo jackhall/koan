@@ -38,6 +38,11 @@ building one content at every run.
   swaps the handler.
 - *Effect polymorphism — open.* Whether a higher-order function is polymorphic
   in its argument's row, so one `MAP` serves pure and effectful callers.
+- *When a part that gives a module runs — open.* Today it runs before
+  the parts to its left, so in
+  `(PAIR (PRINT "first") WITHMOD (EVAL code -> Counter))` what the code prints
+  comes first. Once effects are actions, the parts can run in the order they
+  are written. Recommended: that order.
 - *How two actions are sequenced — open.* A body's statements sequence the
   actions they build, in the order its units run
   ([units](../../src/scope/README.md#units)), so no program writes `BIND`; or

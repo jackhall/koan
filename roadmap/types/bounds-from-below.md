@@ -53,12 +53,10 @@ carries a bound alone.
 
 ## Dependencies
 
-How a lower bound is written and what carries it to a call are
-[what a group states of its names](group-constraints.md)'s to rule; this item
-reaches that ruling through the item below.
-
 **Requires:**
 
+- [What a `FOR ALL` group states of its names](group-constraints.md) — how a
+  lower bound is written, and what carries it to a call.
 - [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
   — the refusal a lower bound lifts.
 

@@ -53,5 +53,7 @@ the lay's tree case takes (`nested_view_tree` in
 
 **Requires:**
 
+- [One tree application](../one-build/one-tree-application.md) — the one door a
+  nested view is built through.
 
 **Unblocks:** none — a leaf.

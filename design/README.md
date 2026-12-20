@@ -140,7 +140,7 @@ instead, one overload per member, which is what a program writes today.
 
 ### What a record or union parameter binds
 
-**Asked by** [a module read out of a nominal parameter](../roadmap/module-tracing/nominal-parameters-traced.md)
+**Asked by** [one tree application](../roadmap/one-build/one-tree-application.md)
 (what the parameter binds),
 [types held in record values](../roadmap/types/types-in-records.md) (a type
 read off a record parameter) and
@@ -197,9 +197,9 @@ at the parts a body reads.
 
 ### A member read through a body that captures
 
-**Asked by** [a module passed through a member of a view or of a body that captures](../roadmap/module-tracing/view-members-traced.md)
+**Asked by** [one tree application](../roadmap/one-build/one-tree-application.md)
 (a member through a body that captures); shared by
-[a callee read by a member path](../roadmap/module-tracing/callees-read-by-path.md),
+[a module followed through a value](../roadmap/module-tracing/followed-to-a-bound.md),
 whose functor-built callee is read the same way once its builder's argument
 is a parameter.
 
@@ -235,8 +235,7 @@ PRINT (VIA built)
    beside it. And it lays every member of every such tree, read or not.
 
 **Recommendation.** The first. The second serves the program above and not
-the same program moved inside a callable, and the load does no work a run may
-never use ([an exhaustive check](../roadmap/one-build/exhaustive-check.md)).
+the same program moved inside a callable.
 
 ### Program storage apart from a graph
 
@@ -273,42 +272,6 @@ owner with it. Nothing in that is the graph's doing.
 
 **Recommendation.** The first, and drop the build image's edge: what it asks
 for holds today.
-
-### A fault the build reaches
-
-**Asked by** [partial evaluation of the top level](../roadmap/one-build/partial-evaluation.md),
-two of whose criteria the choice sets against each other.
-
-A build that steps the program's known cells can reach a fault no input
-averts. This program reads no input, prints `before` and then faults:
-
-```koan
-EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)
-PRINT "before"
-PRINT (GRAB {p = {x = 1}})
-```
-
-**Options.**
-
-1. *The fault is a refusal.* The build writes no image and the program is
-   held loaded, as a traced layer's refusal holds it
-   ([refusal](../src/build/README.md#refusal)). Nothing the program would
-   have printed, written or sent before the fault happens.
-2. *The fault rests in the image* and faults the program run's first step.
-   The run prints `before` and then faults, as a cold run does.
-
-**What bounds the answer.** The item's criteria ask that "every program's
-output equals a cold run's", which is the second, and that "a fault a build
-reached surfaces before the program runs", which is the first. Every other
-item of [one build](../roadmap/one-build/README.md) that moves a fault to the
-load states its criterion as the first does: a program that printed `start`
-and then faulted refuses the load and prints nothing.
-
-**Recommendation.** The first, with the output criterion read over the
-programs the build does not refuse, as each tracing item's is. A build that
-records a program's output to replay it has the output in hand when it meets
-the fault, and replaying it only to fault is what the project's other items
-exist to stop.
 
 ### What a view's barrier is at run
 

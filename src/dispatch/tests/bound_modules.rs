@@ -1343,7 +1343,7 @@ fn a_meet_with_a_paths_variable_is_a_derived_name_a_binding_closes() {
 /// `inner`'s content off its slot value: `activation`'s
 /// `a_type_member_of_a_body_s_module_is_checked_at_run_as_a_fresh_load_checks_it` runs it.
 #[test]
-#[ignore = "a member read through a body that captures is a tree no binder names until view-members-traced ships"]
+#[ignore = "a member read through a body that captures is a tree no binder names until one-tree-application ships"]
 fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
     let source = format!(
         "{WRAPS}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Str = #(\n  \

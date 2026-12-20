@@ -178,14 +178,10 @@ sources
 
 **Requires:**
 
-- [A module passed through a view](../module-tracing/views-traced.md) — a view's
-  judgement made at load.
-- [A module passed through a member of a view or of a body that captures](../module-tracing/view-members-traced.md)
-  — a member read past a view, typed at load.
-- [A callee read by a member path or a call's result](../module-tracing/callees-read-by-path.md)
-  — a view's function member followed at load.
-- [A module read out of a nominal parameter](../module-tracing/nominal-parameters-traced.md)
-  — a view read back out of a record or union parameter.
+- [Every instance is made at load](../one-build/instances-at-load.md) — no type
+  read off a value as the program runs.
+- [A module is followed through a value, to a bound](../module-tracing/followed-to-a-bound.md)
+  — a view read back out of a record or a union.
 - [An `EVAL` types its code before it runs](../one-build/eval-typed-at-entry.md)
   — the one typing left as the program runs.
 - [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)

@@ -604,8 +604,14 @@ is a reference that evaluates the same graph from scratch.
 
 ## Open work
 
-- [An exhaustive check](../roadmap/one-build/exhaustive-check.md) — an
-  opt-in load that also starts from every entry.
+- [Every unknown type has two bounds](../roadmap/one-build/two-bounds.md) — a
+  lower bound beside each name's upper.
+- [One tree application](../roadmap/one-build/one-tree-application.md) — every
+  derived name and path class a name of the graph.
+- [Elaboration builds the graph](../roadmap/one-build/elaborate-into-the-graph.md)
+  — the text typed and the graph built in one pass.
+- [Every instance is made at load](../roadmap/one-build/instances-at-load.md)
+  — a start from every entry, and no instance made by a run cell.
 - [A small union split where it is bound](../roadmap/one-build/small-unions-split.md)
 - [The run reads site answers](../roadmap/one-build/run-reads-site-answers.md)
   — the run performing a `SiteAnswer` where it now reads a node's syntax.
@@ -613,7 +619,3 @@ is a reference that evaluates the same graph from scratch.
   — a `FOR ALL` bound inside a type that names an encloser's name.
 - [Partial evaluation of the top level](../roadmap/one-build/partial-evaluation.md)
   — values decided at build, over this graph.
-- [Every derived name is a name of the graph](../roadmap/one-build/derived-names-in-the-graph.md)
-  — each derived name answered by the crate's evaluation.
-- [Every path class is a name of the graph](../roadmap/one-build/path-classes-in-the-graph.md)
-  — each path class's variable answered the same way.

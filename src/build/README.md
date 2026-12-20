@@ -696,15 +696,11 @@ its door and no more.
 
 - [What the agent tier keeps](../../roadmap/one-build/agent-tier-keeps.md)
   — where a type a frame closes stays warm across hops.
-- [An exhaustive check](../../roadmap/one-build/exhaustive-check.md) — an
-  opt-in load that also starts from every entry, keeping only refusals.
-- [Every derived name is a name of the graph](../../roadmap/one-build/derived-names-in-the-graph.md)
-  — each derived name answered by the crate's evaluation.
-- [Every path class is a name of the graph](../../roadmap/one-build/path-classes-in-the-graph.md)
-  — each path class's variable answered the same way.
-- [A module passed through a view](../../roadmap/module-tracing/views-traced.md)
-  — the view tree node in a call's mapping.
-- [A module passed through a member of a view or of a body that captures](../../roadmap/module-tracing/view-members-traced.md)
-  — a member chain read past both.
-- [A callee read by a member path or a call's result](../../roadmap/module-tracing/callees-read-by-path.md)
-  — a callee the text does not name reached by a call's edge.
+- [Elaboration builds the graph](../../roadmap/one-build/elaborate-into-the-graph.md)
+  — the text typed and the graph built in one pass.
+- [Every instance is made at load](../../roadmap/one-build/instances-at-load.md)
+  — a start from every entry.
+- [One tree application](../../roadmap/one-build/one-tree-application.md) —
+  every derived name and path class a name of the graph.
+- [A module is followed through a value, to a bound](../../roadmap/module-tracing/followed-to-a-bound.md)
+  — a module read out of a list literal, a `MATCH` or a record.

@@ -23,8 +23,8 @@ into an image, and nothing resumes from one.
 **Acceptance criteria.**
 
 - A build of a program writes an **image** in two layers. The **cold layer**
-  is what the text decides: program storage — the shape, the folds, the
-  closed-tree index and every layer the load laid
+  is what the text decides: program storage — the shape, the graph, every
+  instance but an `EVAL`'s, and every layer the load laid
   ([where facts are decided](../../src/build/README.md#where-facts-are-decided)) —
   and the type root above [the builtin image](../../src/builtin_image.rs). The **warm layer** is
   what one run observed and may be left out: what
@@ -36,8 +36,8 @@ into an image, and nothing resumes from one.
   text's digest.
 - A run started from an image lays each region back as one chunk, relocates
   every serialized reference and handle, and steps the top-level run cell
-  without parsing, building a shape or running the load's walk; a test
-  observes that the walk does not run and that the program's output equals a
+  without parsing, building a shape or typing the text; a test
+  observes that no typing runs and that the program's output equals a
   cold run's.
 - A run started from an image with a warm layer finds what it holds at first
   use; a test observes that a composition in it is not rebuilt and what the

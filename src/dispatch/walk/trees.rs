@@ -1806,7 +1806,7 @@ fn keeps_scheme(shape: &BodyShape<'_>, slot: Slot) -> bool {
 /// A leaf on a block's parameter — a surfaced name its operand's tree reads nothing for, an arm's
 /// `it` the walk could not build a node for — is not followed, nor is a view over a leaf, a
 /// wrapping body or knot over one, or a leaf of another run. Those are the
-/// [view](../../../roadmap/module-tracing/views-traced.md) and
+/// [tree application](../../../roadmap/one-build/one-tree-application.md) and
 /// [partial evaluation](../../../roadmap/one-build/partial-evaluation.md) items'.
 fn followed(
     types: &crate::values::Chain<'_, '_, '_, '_>,

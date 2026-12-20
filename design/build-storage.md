@@ -174,6 +174,24 @@ To the run that loads it, an image is frozen load, cold layer and warm layer
 alike: read-only, shared by every agent and never evicted. An agent's tier and
 depot hold only what that run adds.
 
+## What a build refuses
+
+A build that can tell the run will fault refuses the program. The load tells
+it from the text, and a build that also steps the program's known cells
+([partial evaluation](../roadmap/one-build/partial-evaluation.md)) tells it
+from the fault it reaches. Either way no image is written, the refusal is
+worded as the run words the fault, and nothing the program would have printed
+or sent before the fault happens. This program reads no input, so a build
+that steps it refuses it and `before` is never printed:
+
+```koan
+EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)
+PRINT "before"
+PRINT (GRAB {p = {x = 1}})
+```
+
+An exception is made only around an `EVAL`, and as few as possible.
+
 ## Agents
 
 An agent is a thread with its own cell graph, drain, build depot, agent tier
@@ -195,3 +213,5 @@ agent, its budget and its stack
   and a type closed over run content kept across hops.
 - [The build image](../roadmap/one-build/build-image.md) — the frozen load
   and program storage written out and resumed from.
+- [Partial evaluation of the top level](../roadmap/one-build/partial-evaluation.md)
+  — a build that steps the known cells, and refuses the fault it reaches.

@@ -33,9 +33,8 @@ A module's type member, by contrast, is read through a path, `m.Carrier`
   path through a record value reads its type off the record value the root
   holds at run, so a static type naming it keeps it only where the reader's
   frame reaches such a record value, as for a module's member. A record value
-  built in place over load content is closed; one over a parameter is open,
-  which needs record values to carry a content tree and identity, as modules
-  do.
+  built in place over load content is closed; one over a parameter is a name
+  with two bounds at load, known as far as the load follows the value.
 - *Whether a type-named field must hold a type — decided.* It must: `{Ty = 5}`
   is refused, as `LET Ty = 5` is.
 - *A type value under a value name — decided.* Legal, in a field as in a
@@ -47,6 +46,9 @@ A module's type member, by contrast, is read through a path, `m.Carrier`
 Where `:(r.Ty)` becomes a type, a path through a record value is reached by
 content as a module's is ([paths](../../src/dispatch/README.md#paths)).
 
-**Requires:** none — a record value's building tree node is laid.
+**Requires:**
+
+- [A module is followed through a value, to a bound](../module-tracing/followed-to-a-bound.md)
+  — a type read out of a record parameter.
 
 **Unblocks:** none.

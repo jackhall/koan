@@ -27,7 +27,6 @@ hand.
 - [What a `FOR ALL` group states of its names](group-constraints.md)
 - [A nested projection](nested-projection.md)
 - [A scheme inside a type over an encloser's names](schemes-inside-types.md)
-- [Types held in record values](types-in-records.md)
 - [A module member is born at its static union](union-members-born-at-static-type.md)
 
 ## Unplanned work
@@ -66,17 +65,11 @@ as surprises, not scheduled.
 - **A solve falls back on a length mismatch.** `solved_from`
   ([`select.rs`](../../src/dispatch/select.rs)) falls back to carried types on
   a length mismatch rather than refusing.
-- **A use's candidates are not checked for coverage at load.** A keyworded
-  use in a quantified body is selected per binding, so a binding that leaves
-  it no candidate is refused where it is bound. Under
-  `EXPR FOR ALL #{Elt: :{size :Any}} #(DESCRIBE x :Elt) -> Str = #(SHOW (x.size))`,
-  with `SHOW` at `Number` and at `Str`, `DESCRIBE {size = [1]}` is refused
-  inside `DESCRIBE`, a body its caller did not write. Where the load sees
-  every candidate, it could refuse the declaration unless the candidates'
-  slots cover the argument read through the bound, and ask for the bound
-  `:{size :(Number | Str)}` or a `SHOW` at `Any`. That is a new judgement,
-  harder over several slots, and its dual — two candidates tying at some
-  binding — has no bound that fixes it.
+- **Two candidates that tie at some binding.** A use in a quantified body may
+  have two candidates that neither rank above the other at one binding of a
+  `FOR ALL` name. The binding is refused where it is made, in a body its
+  caller did not write, and no bound the declaration could state rules it out
+  ([a check over a `FOR ALL` name](checks-at-every-binding.md)).
 - **Two quantified reads are refused until every binding is made at load.**
   A name a keyworded expression shape binds, or a `USING … SCOPE` body
   surfaces, is read
@@ -86,8 +79,9 @@ as surprises, not scheduled.
   ([quantified types](../../design/quantified-types.md#limits)). Both stand in
   for an instance the run would otherwise make before the binding it reads
   exists. The split is by name alone: `m.pick` instantiates a keyworded
-  `pick` that `[pick]` refuses. A build that makes every binding at load could
-  make that instance there, and treat every binder kind alike.
+  `pick` that `[pick]` refuses. Once
+  [every instance is made at load](../one-build/instances-at-load.md), the load
+  could make that instance there, and treat every binder kind alike.
 - **A scheme with a slot-bound or piece variable is no instance site.** A
   `FN` whose group holds a variable a slot binds (`Ty :Type` under `-> Ty`)
   or a piece of another variable (`-> m.Carrier` under `m :Outer`) is read

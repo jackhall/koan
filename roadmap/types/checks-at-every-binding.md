@@ -53,6 +53,23 @@ and fails 74 of the suite's 2,597 tests and one tutorial snippet. Refusing
 only where no derived name is involved fails 50 tests and no snippet, 21 of
 them property laws whose generated programs hold checks a binding decides.
 
+A use in such a body is left to a binding too, though no candidate takes what
+the body may hand it. This loads, and faults once a call binds `Elt` badly:
+
+```koan
+EXPR #(SHOW n :Number) -> Str = #("number")
+EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
+```
+
+So is a check over a module's carrier that the module's declared type leaves
+open. This loads, though nothing says `m.zero` is a `Number`:
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
+```
+
 A check over a value held at a union is left to the value the same way, with
 no `FOR ALL` name in sight. `box.p` may hold either record type, so the read
 of `z` loads and is decided as the program runs:
@@ -115,17 +132,27 @@ a member is unhandled from the run that meets it.
   EXPR FOR ALL #{Elt: :(Number | Str)} #(TWICE x :Elt) -> Elt = #(DOUBLE x)
   ```
 
-- Selection stays a binding's. Under
+- A keyworded use over a `FOR ALL` name loads only where its candidates cover
+  the name's bound. `TELL` above is refused at load, and loads at
+  `FOR ALL #{Elt: Number}`. Under `Elt: :(Number | Str)` it loads with a `SHOW`
+  at each, and a binding picks which one runs. So
   `EXPR FOR ALL #{Elt: :{size :Any}} #(DESCRIBE x :Elt) -> Str = #(SHOW (x.size))`,
-  with `SHOW` at `Number` and at `Str`, the declaration loads, and a binding
-  that leaves `SHOW` no candidate is refused where it is bound.
-- A check over a module binder or over a `:Type` parameter is decided where
-  that name is bound. This loads:
+  with `SHOW` at `Number` and at `Str`, is refused, and the message asks for
+  the bound `:{size :(Number | Str)}` or a `SHOW` at `Any`.
+- A check over a module's carrier is judged where the body is written, with
+  the carrier between its bounds. `USE` above is refused at load, called or
+  not. It loads at `m :(Counter WITH {Carrier = Number})`, and where `Counter`
+  bounds `Carrier` by `Number`. `EXPR #(SAME m :Counter) -> Counter = #(m)`
+  loads as written, and over `MODULE ints = (LET zero = 0)` the call
+  `(USE (SAME ints))`, with that pin on `USE`, loads: what a declared return
+  leaves open, a call takes from the callee's body.
+- `GIVE`, which returns a quantified function at a name it does not lie under,
+  is refused at load:
 
   ```koan
-  EXPR #(CAST y :(Number | Str) TO Ty :Type) -> :(Number | Str) = #(
-    LET v :Ty = y
-    v)
+  EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(
+    (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))
+  )
   ```
 - A check over a value whose static type is a union loads only where it
   holds on every member: a field or member read, a declared return, an
@@ -164,8 +191,8 @@ a member is unhandled from the run that meets it.
 - The graph lays no check question that only a `FOR ALL` name's binding
   decides: a test over the programs above counts none.
 - The property laws' generated programs hold every check that reads a
-  `FOR ALL` name or a value held at a union by construction, and still draw
-  checks a module binder or a `:Type` parameter decides.
+  `FOR ALL` name, a module's carrier or a value held at a union by
+  construction, and still draw checks a `:Type` parameter decides.
 
 **Directions.**
 
@@ -197,32 +224,25 @@ a member is unhandled from the run that meets it.
 - *A `:Type` parameter's check over a union — decided.* Judged where `Ty` is
   bound, on every member, and never left to the value there. `CAST` above
   checks `y :(Number | Str)` against `Ty`: at `Ty = Number` it holds on one
-  member alone, so that binding is refused, at load where the load makes its
-  instance and as a fault where a run computes the type.
-- *An instance wanted at a `FOR ALL` name — open.* This loads, and each
-  binding decides whether an instance lies under `Elt`
-  ([instance sites](../../src/dispatch/README.md#static-types)):
-
-  ```koan
-  EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(
-    (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))
-  )
-  ```
-
-  Read
-  through its bound `Any`, the return check is unsettled, so this item's rule
-  would refuse `GIVE` at its declaration; or the instance stays each binding's,
-  as a selection is.
-- *Selection — decided.* Left to each binding. A load-time coverage check is
-  [unplanned work](README.md#unplanned-work).
+  member alone, so that binding is refused at load. How far the load
+  follows the type, and what becomes of one it cannot, is
+  [a module followed to a bound](../module-tracing/followed-to-a-bound.md)'s.
+- *An instance wanted at a `FOR ALL` name — decided.* Refused, as `GIVE` is: a
+  body uses a name only as its bound allows at every binding.
+- *Selection — decided.* Covered at load, over the name's bound as over a
+  union's members, and which candidate runs stays a binding's. Two candidates
+  that tie at some binding are refused where that binding is made, since no
+  bound rules a tie out.
+- *A module's carrier — decided.* Judged as a `FOR ALL` name is. Otherwise a
+  body would avoid the rule by naming the carrier with an unbounded name.
 - *A requirement no bound states — decided.* Refused. `FRESH` loads under
   [a bound from below](bounds-from-below.md).
 - *A `:Type` parameter — decided.* The rule reads `FOR ALL` names alone. A
   `:Type` parameter declares no bound a message could ask for, so a check
   over one stays its binding's.
 - *Which bound licenses applying a value — open.* Whether a bound that is a
-  union of lists, dicts and function types licenses `(x 0)`, ruled with
-  [what a group states of its names](group-constraints.md).
+  union of lists, dicts and function types licenses `(x 0)`. Recommended: it
+  does, where each member takes the argument, as a union's check is judged.
 - *How the load reads a derived name from above — decided.* Each rule that
   types a derived name gives, beside its closed ends, an upper end written
   over names — `RETYPED TO Elt` at most `Elt`, a decided name at most the
@@ -233,17 +253,19 @@ a member is unhandled from the run that meets it.
 
 ## Dependencies
 
-The rule over a union reads no `FOR ALL` name, so it needs neither a group's
-constraints nor a solve's report; it ships with this item all the same, as one
-rule about what a check may leave to a value.
+A body refused here for want of a constraint no group can state yet stays
+refused until [what a group states of its names](group-constraints.md) and
+[a bound from below](bounds-from-below.md) give it one.
 
 **Requires:**
 
-- [What a `FOR ALL` group states of its names](group-constraints.md) — the
-  constraints a refusal here asks for.
+- [Every unknown type has two bounds](../one-build/two-bounds.md) — the bounds
+  a check is judged on.
 
 **Unblocks:**
 
+- [Elaboration builds the graph](../one-build/elaborate-into-the-graph.md) —
+  fewer judgements left open.
 - [A check settled arm by arm](checks-by-arm.md) — a check this item refuses
   though it holds at every binding.
 - [A `FOR ALL` name bounded from below](bounds-from-below.md) — a requirement

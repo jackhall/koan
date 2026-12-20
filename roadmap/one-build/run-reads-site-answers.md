@@ -45,6 +45,9 @@ little else: a read's rules are `walk/lookups.rs` and `lookup.rs`, a
 
 ## Dependencies
 
-**Requires:** none.
+**Requires:**
+
+- [Elaboration builds the graph](elaborate-into-the-graph.md) — where each
+  expression shape's rule lives.
 
 **Unblocks:** none — a leaf.

@@ -103,5 +103,5 @@ PRINT (GO ma)
 
 **Unblocks:**
 
-- [Every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md)
-  — an inexact module binder leaves a frame types it cannot close.
+- [Every instance is made at load](../one-build/instances-at-load.md) — an
+  inexact module binder leaves a frame types it cannot close.

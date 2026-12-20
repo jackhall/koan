@@ -24,8 +24,9 @@ though the text names both members and what each selects.
   test counts admissions of `SHOW` across calls of `DESCRIBE` and counts
   none.
 - A body is split while the combinations of its split names, across all of
-  its bind sites, number at most twelve; a body past twelve is not split, and its members are told apart as
-  the program runs, as before.
+  its bind sites, number at most twelve. A body past twelve has one instance,
+  in which each use over a split name has its arms laid at load. The run tests
+  the value and takes one arm, and admits and ranks no candidate.
 - Every program's output equals its output unsplit.
 
 **Directions.**
@@ -39,11 +40,17 @@ though the text names both members and what each selects.
   only, a field when it is bound.
 - *What counts toward twelve — decided.* The product over every bind site
   of the body, a statement's split multiplying the entry's.
-- *Past twelve — decided.* The body is not split and is not refused: its
-  instances are bounded either way, and the members are a declared type.
+- *Past twelve — decided.* The body is not split and is not refused. Each use
+  is judged once per member, and the run picks between the answers.
 
 ## Dependencies
 
-**Requires:** none.
+**Requires:**
 
-**Unblocks:** none — a leaf.
+- [Elaboration builds the graph](elaborate-into-the-graph.md) — a body typed
+  once per member.
+
+**Unblocks:**
+
+- [Every instance is made at load](instances-at-load.md) — an instance per
+  member, and the arms laid past the limit.

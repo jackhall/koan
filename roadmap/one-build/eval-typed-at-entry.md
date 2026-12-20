@@ -151,8 +151,8 @@ printed, written or sent.
   ```
 
 - A fill is typed at the static type its field has where the `USING` is
-  written. This prints `inside`, then faults as it runs, since `name + 1` over
-  `Number | Str` may hold:
+  written. This prints `0` and never `inside`, since `name + 1` does not hold
+  on every member of `Number | Str`:
 
   ```koan
   EXPR #(FILL who :(Number | Str)) -> Number = #(
@@ -175,9 +175,9 @@ printed, written or sent.
 - *Where the typing happens — decided.* At the frame's entry, before any of
   the code runs, so a handler knows nothing ran.
 - *How strictly — decided.* As the load judges the program's own text,
-  whatever that rule is where this item ships: a check left to a value in a
-  program is left to one in an `EVAL`'s code, and refused in both under
-  [a check over a `FOR ALL` name](../types/checks-at-every-binding.md).
+  under the rule that
+  [a check holds at every binding](../types/checks-at-every-binding.md), by the
+  same pass.
 - *A refusal's `kind` — decided.* `Returned` for the declared-result check,
   `Type` for every other refusal the typing makes, those the entry made before
   this item among them, and `Shape` only for code written wrong.
@@ -212,15 +212,15 @@ printed, written or sent.
   entry under the names the `EVAL` binds and follows every call the code
   takes, as the load's evaluation starts at the root and follows every call.
   The first refusal in text order is the entry's.
-- *How a value name's static type reaches the entry — open.* Retype the
-  payload of `Giver::Entry` into an enum of nothing, a module binder's carried
-  name, or the two end names of a written interval, settled by the door that
-  settles a quote's captures at its entry; or a sibling of `Giver`, if its
-  readers assume a module binder. Recommended: the retyped payload.
+- *How a value name's static type reaches the entry — decided.* As a name of
+  the graph with two bounds, the ends of the static type it was written at.
 
 ## Dependencies
 
-**Requires:** none.
+**Requires:**
+
+- [Elaboration builds the graph](elaborate-into-the-graph.md) — the pass an
+  entry runs over its code.
 
 **Unblocks:**
 

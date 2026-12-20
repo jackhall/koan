@@ -56,9 +56,10 @@ Six things a body needs of a name have no bound that says them:
 - **One of a closed set.** `Elt: :(Number | Str)` admits the union itself as
   a binding, so a body cannot be judged once per member
   ([a check settled arm by arm](checks-by-arm.md)).
-- **A use some candidate admits.** A keyworded use over the name is selected
-  per binding, and no bound says a candidate admits every binding
-  ([unplanned work](README.md#unplanned-work)).
+- **A use some candidate admits.** A body uses a keyworded expression shape
+  over the name where its candidates cover the name's bound
+  ([a check over a `FOR ALL` name](checks-at-every-binding.md)), and no bound
+  says "whatever has a candidate".
 
 **Acceptance criteria.**
 
@@ -72,10 +73,10 @@ Six things a body needs of a name have no bound that says them:
 - Each constraint ruled in has acceptance criteria in a roadmap item, a new
   one or [bounded from below](bounds-from-below.md), which admit the program
   above that needs it.
-- [A check over a `FOR ALL` name](checks-at-every-binding.md) names, for each
-  check it refuses, the constraint whose declaration admits it or says that
-  none does, and states its criterion on applying a value typed by a
-  `FOR ALL` name over the ruled constraints.
+- For each check that
+  [a check over a `FOR ALL` name](checks-at-every-binding.md) refuses, the
+  same table names the constraint whose declaration admits it or says that
+  none does, applying a value typed by the name among them.
 - Each change the ruling asks of the
   [type lattice](../../lattice/src/types/README.md) is listed beside the
   [laws](../../lattice/src/types/laws.md) it touches.
@@ -107,10 +108,9 @@ Six things a body needs of a name have no bound that says them:
   [a small union split](../one-build/small-unions-split.md) instances it; or
   the union bound kept, and a check narrowed arm by arm.
 - *A use some candidate admits — decided.* No constraint: a signature the
-  caller passes as a module, as a program writes today. Selection stays each
-  binding's ([a check over a `FOR ALL` name](checks-at-every-binding.md)), so
-  no check is refused for want of one, and a load-time coverage check is
-  [unplanned work](README.md#unplanned-work).
+  caller passes as a module, as a program writes today. A use whose candidates
+  do not cover the bound is refused
+  ([a check over a `FOR ALL` name](checks-at-every-binding.md)).
 - *A predicate type — open.* A type of the values of a base type that pass a
   check, such as a `Length` no negative `Number` inhabits. It constrains
   values and not a name, so it is no group constraint, though once declared
@@ -123,13 +123,9 @@ Six things a body needs of a name have no bound that says them:
 
 ## Dependencies
 
-[Bounded from below](bounds-from-below.md) leaves its spelling and what
-carries its bound to a call to this ruling, and reaches it through the item
-below.
-
 **Requires:** none.
 
 **Unblocks:**
 
-- [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
-  — the constraints its refusals ask for.
+- [A `FOR ALL` name bounded from below](bounds-from-below.md) — how a lower
+  bound is written, and what carries it to a call.

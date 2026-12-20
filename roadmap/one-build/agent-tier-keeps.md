@@ -50,8 +50,8 @@ slot holds no type
 - *What the tier holds — decided.* The load's remainder: what is a function
   of the text alone that a program run, not the load, computed. That is a
   verdict over two load types, a type a binding closes where its term and the
-  binding's content are load content, and beside it the instances a run cell
-  makes under a view whose every content the load names
+  binding's content are load content, and beside it the instances an `EVAL`'s
+  code makes under a view whose every content the load names
   ([instances](../../design/build-storage.md#instances-and-compositions)).
   The frozen load takes no write while the program runs, so none of it folds
   there, and the remainder is finite per text, so the tier stays insert-only
@@ -71,11 +71,12 @@ slot holds no type
 
 ## Dependencies
 
-**Requires:** none.
+**Requires:**
+
+- [Every instance is made at load](instances-at-load.md) — what is measured is
+  what an `EVAL` leaves.
 
 **Unblocks:**
 
 - [The build image](build-image.md) — which of the tier's content is the
   cold layer's and which the warm's.
-- [Every derived name is a name of the graph](derived-names-in-the-graph.md)
-  — where a type a frame closes stays warm.

@@ -6,86 +6,20 @@ each module-valued expression as a
 each binder that holds one, who gives it its content: the text, a binding of
 other names, or its own binding at its body's entry or at its statement
 ([which bind site owns a question](../../design/binding-graph.md#which-bind-site-owns-a-question)).
-The load records that decision once, as each module binder's giver in its
-unit record ([load-time types](../../src/scope/README.md#load-time-types)),
-and every reader takes it. The items here carry a module through more of the
-text: a view, a member of a view or of a body that captures, a nominal
-parameter, a callee the text does not name, a view nested in a module, and an
-opaque value a module holds. What it buys the language: a functor's call, a
-view and a member read decided at build wherever the text shows the module,
-so a refusal under one is the load's and
-its instance is made before anything runs.
+The load reads what the text writes and runs none of it. So a module is
+followed through the parts of a value, a call's body and a list literal, and
+not through what only the run can know: which element an index picks, or which
+arm a value takes. Past that a module is known by its type's two bounds, and
+the depth is bounded by type
+([a module followed to a bound](followed-to-a-bound.md)). What it buys the
+language: a functor's call, a view and a member read decided at load wherever
+the text shows the module, and a refusal that says so wherever it does not.
 
-Each tracing item adds a way for a module binder to be known, and writes
-that giver rather than one more test in each reader. What a `PassesName`
-edge carries is [the binding graph](../../design/binding-graph.md#edges)'s,
-the walk and the folds [the build](../../src/build/README.md)'s, and where
-the load's pass runs [one build](../one-build/README.md)'s.
-
-## Suggested order
-
-The `Requires:` edges fix that the second, third and fifth items below follow
-[every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md).
-The rest is a preference, chosen so no item rewrites what an earlier one
-wrote and so what another project waits on comes before a leaf.
-
-The first is written against the walk as it stands. The second, third and
-fifth each add a case to tree application under a binding, and wait on
-[a decision](#what-the-tracing-items-wait-on). The fourth follows the third,
-and the sixth shares a door with it.
-
-1. [An opaque value a module holds](opaque-module-members.md) — the one item
-   with a program that panics today, where the others' refuse late.
-2. [A module passed through a view](views-traced.md) — the view tree node the
-   next item reads members through. Waits on the decision.
-3. [A module passed through a member of a view or of a body that captures](view-members-traced.md)
-   — the member chain past a capturing body that the next item's functor
-   result is read by. Waits on the decision.
-4. [A callee read by a member path or a call's result](callees-read-by-path.md)
-   — every direction decided.
-5. [A module read out of a nominal parameter](nominal-parameters-traced.md) —
-   the largest, with what a parameter binds still open and ruled with the
-   decision. The last of the four
-   [a view hiding by type alone](../types/views-hide-by-type.md) requires.
-6. [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
-   — a leaf that starts from an attribution, and shares its nested-view door
-   with the third.
-
-### What the tracing items wait on
-
-A content tree's parts become names of the graph, each answered by the
-crate's evaluation
-([every derived name is a name of the graph](../one-build/derived-names-in-the-graph.md)).
-Two directions of that item stay open: whether a tree that tree application
-derives under a binding is answered by an evaluation under the view a call
-passes or stays the domain's, and what a building node's name is bound to.
-
-Three items here are written against tree application as the domain works it
-out ([the domain](../../src/dispatch/graph/README.md#the-domain)):
-
-- [A module passed through a view](views-traced.md) adds a view tree node
-  and applies it to a binding.
-- [A module passed through a member of a view or of a body that captures](view-members-traced.md)
-  chooses between two ways of writing a body's captures into a member's
-  tree. Under an evaluation neither is written: a member is a name answered
-  under the view its captures give.
-- [A module read out of a nominal parameter](nominal-parameters-traced.md)
-  asks what a record or union parameter binds, which is the question of a
-  building node's name asked of the same record value.
-
-Written first, each adds a case that an evaluation then restates. So the two
-directions are ruled with what a parameter binds, as one design, where that
-item is planned, and each of the three requires it. The first item is needed
-whichever way it goes.
-
-What bounds the answer: tree application has two callers. The walk applies a
-tree as it types the text, before any graph is laid (`TreeFacts` in
-[the walk's trees](../../src/dispatch/walk/trees.rs)), and the domain applies
-one under a binding (`Applying` in
-[`graph/modules.rs`](../../src/dispatch/graph/modules.rs)). An evaluation has
-to serve both, and nothing yet shows that it can. Where it cannot, a derived
-tree stays the domain's: the three items drop the edge and are written as
-they stand, ahead of that item.
+The other two items are an opaque value a module holds, and a view nested in a
+module. What a `PassesName` edge carries is
+[the binding graph](../../design/binding-graph.md#edges)'s, and the one
+evaluation that reads a content tree is
+[one build](../one-build/one-tree-application.md)'s.
 
 ## Next items
 
@@ -93,9 +27,7 @@ This project's items not marked optional with no unshipped prerequisite — read
 to start. Regenerated by `python3 tools/doclinks.py sync-next`; do not edit by
 hand.
 
-- [A callee read by a member path or a call's result](callees-read-by-path.md)
 - [An opaque value a module holds](opaque-module-members.md)
-- [An opaque view nested in a module, laid at load](opaque-views-nested-at-load.md)
 
 ## Unplanned work
 

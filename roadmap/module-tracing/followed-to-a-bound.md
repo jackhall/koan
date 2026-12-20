@@ -1,0 +1,137 @@
+# A module is followed through a value, to a bound
+
+How far the load follows a module or a type through the values that hold it,
+and what it knows past that.
+
+**Problem.** The load follows a module through a record's fields, a newtype,
+a call, a module a call builds and a view. It stops at a list, at what a
+`MATCH` gives, and at a record inside a module a call builds. The run then
+finds a fault the text decides. Under
+
+```koan
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+MODULE strs = (LET zero = "a")
+EXPR #(USE m :(Counter WITH {Carrier = Number})) -> Number = #(m.zero)
+PRINT "start"
+```
+
+each of these prints `start` and then faults:
+
+```koan
+LET ms :(LIST OF Counter) = [strs strs]
+PRINT (MATCH (ms 0) UNDER Result WITH #{Ok: (USE it), _: (0)})
+```
+
+```koan
+UNION (Elem -> Option) = #{Some: Elem, None: Null}
+EXPR #(UNWRAP o :(Option {Elem = Counter})) -> Counter = #(
+  MATCH o UNDER Option WITH #{Some: (it), None: (ints)}
+)
+PRINT (USE (UNWRAP (Option.Some strs)))
+```
+
+```koan
+SIG Boxed = #[(VAL inner :{c :Counter})]
+EXPR #(WRAP m :Counter) -> Boxed = #(
+  MODULE made OVER #[m] = (LET inner = {c = m})
+)
+LET wrapped = (WRAP strs)
+PRINT (USE wrapped.inner.c)
+```
+
+So does an annotation at a `:Type` parameter:
+
+```koan
+EXPR #(CAST y :(Number | Str) TO Ty :Type) -> :(Number | Str) = #(
+  (LET v :Ty = y)
+  (v)
+)
+PRINT (CAST 1 TO :Str)
+```
+
+Nothing says how far the load may follow, either. A function that recurs down
+a chain would have an instance per link of a chain the text writes, once
+[every instance is made at load](../one-build/instances-at-load.md).
+
+A type only an `EVAL` knows is used as any other. Over
+`EXPR #(GIVE code :Code) -> Type = #(EVAL code -> Type)`,
+`(CAST 1 TO (GIVE #(:Number)))` prints `1`, and `LET Ty = (GIVE #(:Number))`
+panics the load ([`sites.rs`](../../src/scope/shape/sites.rs)).
+
+**Acceptance criteria.**
+
+- Each of the four programs above refuses the load and prints nothing. The
+  same program over `ints`, or at `:Number`, loads and runs.
+- A path enters a recursive type once. Over
+
+  ```koan
+  NEWTYPE Chain = :{head :Counter, tail :(Chain | Null)}
+  LET two = (Chain {head = strs, tail = null})
+  LET three = (Chain {head = ints, tail = (Chain {head = ints, tail = two})})
+  ```
+
+  `(USE three.head)` loads, and
+  `(MATCH three.tail WITH #{Chain: (USE it.head), Null: (0)})` is refused,
+  since every head below the first is one part that may be `ints` or `strs`.
+- A function that recurs down a chain has the same number of instances over a
+  chain written 4 links deep and one written 128 deep.
+- The elements of a list literal are one part, and so are a dict literal's
+  values. A list or dict built any other way, one with a splice among them,
+  is known by its element type alone. Over `ms :(LIST OF Counter)` so built,
+  `USE` of an element is refused; over
+  `ms :(LIST OF (Counter WITH {Carrier = Number}))` it loads.
+- A `MATCH` whose guards are types or a union's members gives what its arm
+  gives, where the scrutinee's static type decides the arm. Any other `MATCH`,
+  one over values among them, gives a module or a type only where every arm
+  gives the same one. This is refused at `(GO 0)`, and loads where both arms
+  give `:Number`:
+
+  ```koan
+  EXPR #(GO b :Number) -> :(Number | Str) = #(
+    CAST 1 TO (MATCH b WITH #{0: (:Number), _: (:Str)})
+  )
+  PRINT (GO 0)
+  ```
+
+- Past what the load follows, a use is judged on the part's two bounds. It
+  loads where they allow it, and is refused otherwise with a message saying
+  that the load cannot tell which module or type this is.
+- A type an `EVAL` gives is a value: it prints, is passed, and is bound in
+  another `EVAL`'s code. Used as a type in the program, in an annotation say,
+  it is refused at load unless its bounds allow the use.
+  `(CAST 1 TO (GIVE #(:Number)))` is refused, and
+  `LET Ty = (GIVE #(:Number))` no longer panics.
+
+**Directions.**
+
+- *How the depth is bounded — decided.* By type, with no number: where a path
+  comes back to a type it has been through, what lies below is one part,
+  between the meet and the join of what it stands for. A limit in steps would
+  have a program stop loading as a chain gained a link.
+- *What the load works out of a value — decided.* What the text writes. A load
+  that ran the program to learn which element or arm a value picks would be
+  interpreting it, so what depends on a value is left unknown, and judged on
+  its bounds.
+- *A recursive function's result — decided.* One type, as the crate types a
+  knot.
+- *What following licenses — decided.* What a call is given, and never a body
+  its declared types do not allow. `USE m :Counter`, which reads `m.zero` as a
+  `Number` with `Carrier` left open, is refused where it is written
+  ([a check over a `FOR ALL` name](../types/checks-at-every-binding.md)).
+
+## Dependencies
+
+**Requires:**
+
+- [One tree application](../one-build/one-tree-application.md) — the one
+  evaluation that follows a module.
+
+**Unblocks:**
+
+- [Every instance is made at load](../one-build/instances-at-load.md) — a
+  bound on how many instances one value gives.
+- [Types held in record values](../types/types-in-records.md) — a type read
+  out of a record parameter.
+- [A view hides by type alone](../types/views-hide-by-type.md) — a view read
+  back out of a record or a union.
