@@ -211,12 +211,12 @@ pub fn functions_at<'graph, 'cell, 'x>(
 /// position, and the members of a type no application spells, and their order, change per
 /// binding. Over names, whether two members are one is `same`'s answer and
 /// whether a registration covers a member `covers`', as [`covered`] judges them closed: `None`
-/// where some cover is undecided, or `carried` spells no application.
+/// where some answer is undecided, or `carried` spells no application.
 pub fn header_picks<'x>(
     carried: Parametric,
     registered: &[DeclaredType<KType>],
     (types, scratch): (&Chain<'_, '_, '_, '_>, BumpAllocator<'x>),
-    same: &mut dyn FnMut(DeclaredType<Parametric>, DeclaredType<Parametric>) -> bool,
+    same: &mut dyn FnMut(DeclaredType<Parametric>, DeclaredType<Parametric>) -> Option<bool>,
     covers: &mut dyn FnMut(DeclaredType<KType>, DeclaredType<Parametric>) -> Option<bool>,
 ) -> Option<BumpVec<'x, (u16, BumpVec<'x, u32>)>> {
     let reads = keyworded_reads(carried, types, scratch);
@@ -224,10 +224,14 @@ pub fn header_picks<'x>(
         return None;
     }
     let mut members: BumpVec<'_, DeclaredType<Parametric>> = BumpVec::new_in(scratch);
-    for read in reads {
-        if !members.iter().any(|held| same(*held, read)) {
-            members.push(read);
+    'reads: for read in reads {
+        for held in &members {
+            // Where a binding makes two members one, every later member's position moves.
+            if same(*held, read)? {
+                continue 'reads;
+            }
         }
+        members.push(read);
     }
     let mut picks = BumpVec::with_capacity_in(members.len(), scratch);
     let mut decided = true;

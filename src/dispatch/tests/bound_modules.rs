@@ -1224,6 +1224,26 @@ fn header_picks_over_a_run_bound_name_are_asked() {
     assert_eq!(under, restarted);
 }
 
+/// A `USING` header whose signature has two keyworded members a binding may make one: the members
+/// after them move a place, so the load records no picks by position and each binding covers them.
+#[test]
+fn a_header_whose_members_a_binding_makes_one_covers_each_member() {
+    let source = |argument: &str| {
+        format!(
+            "SIG Two FOR ALL #[Aa Bb] = #[\n  (EXPR #(SHOW x :Aa) -> Str)\n  \
+             (EXPR #(SHOW x :Bb) -> Str)\n  (EXPR #(LAST x :Bb) -> Str)\n]\n\
+             MODULE wide = (\n  (EXPR #(SHOW x :(Number | Str)) -> Str = #(\"show\"))\n  \
+             (EXPR #(LAST x :(Number | Str)) -> Str = #(\"last\"))\n)\n\
+             EXPR FOR ALL #{{Elt: :(Number | Str)}} #(GO y :Elt) -> Str = #(\n  \
+             USING (wide :! (Two WITH {{Aa = Elt, Bb = Number}})) SCOPE (LAST 1)\n)\n\
+             PRINT (GO {argument})\n"
+        )
+    };
+    for argument in ["1", "\"a\""] {
+        assert_eq!(super::run(&source(argument)), "last");
+    }
+}
+
 /// A call that builds a module is declared at a signature, not at `Module`: `Module` names no
 /// module's type, so a view over its result could not be asked a question a binding answers.
 #[test]

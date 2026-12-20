@@ -5666,7 +5666,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 carried,
                 &registered,
                 (self.types, self.scratch),
-                &mut |a, b| judge::same(self, self.types, self.scratch, a, b),
+                &mut |a, b| judge::same_decided(self, self.types, self.scratch, a, b),
                 &mut |registered, declared| {
                     judge::fit_decided(self, self.types, self.scratch, registered, declared)
                 },
