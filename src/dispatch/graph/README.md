@@ -46,7 +46,7 @@ holds for every content between
   tree open but gives its one leaf, read through no member, a carried type
   alone, the carried name gets that type retyped as the run retypes it. Where
   the carried type does not fit the parameter's declared type, nothing
-  passes: the run refuses before the call.
+  passes: the call is refused where it is judged.
 - **Arrives.** A content arrives at a holder only where a run binding the
   holder at its site would bind exactly it, by the name's kind: a type name a
   concrete type, a carried name the type a module carries, a content name a

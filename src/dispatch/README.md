@@ -11,8 +11,9 @@ What a keyworded use may select is fixed where its shape is built
 ([keyworded uses](../scope/README.md#keyworded-uses)); how two candidates rank
 is a relation of the type lattice
 ([priority classes](../../lattice/src/types/solving.md#priority-classes)). Dispatch is
-what runs between the two: it evaluates a call's slots, admits and ranks the
-candidates by the arguments' types, and runs the one that wins.
+what lies between the two: where the program loads it admits and ranks a use's
+candidates by the arguments' static types, and as the program runs it evaluates
+the call's slots and runs the one that won.
 
 ## What dispatch runs
 
@@ -24,7 +25,7 @@ composition, where its shape lies — modules —
 a `MODULE` or `GROUP` binder, `:!` and `:|`, a member read and
 `USING … SCOPE` — `MATCH`, and faults, which stop the program, save the
 refusal an `EVAL … EXCEPT` hands its block ([catching](#catching)). A node
-dispatch has no reading for is a fault.
+dispatch has no reading for is refused.
 
 ## What a node is
 
@@ -40,8 +41,8 @@ never the parse — as one of:
   [instance door](../knot/README.md#an-instance); a quote, born through the [quote door](../knot/README.md#a-quote);
   a type expression, the type value of its
   [load-time type](../scope/README.md#load-time-types) — as it is when closed,
-  its variables substituted with what their coordinates read when rigid — or,
-  where the load left it unknown, elaborated through the view; a list, dict or record
+  its variables substituted with what their coordinates read when rigid; a
+  list, dict or record
   literal, lowered whole when every part is a literal and otherwise built from
   its parts' values — a list or dict literal the load types exactly built at
   that type, so the run fills nothing the load filled, and a list literal with
@@ -62,24 +63,23 @@ never the parse — as one of:
   one whose body is [untraced code](../scope/README.md#building-code) born over
   the value its body part evaluates to, gathered first;
 - an **ascription** `<value> :! <Type>` or `<module> :| <Sig>`, its operator read
-  with the node, so the load reads it as the run does: the operand, evaluated, checked against
-  the type its type part denotes — read as a type expression leaf's is — unless
-  the load [settled](#static-types) it, and
-  [retyped](../values/README.md#the-type-memo-and-satisfies) to it, so what
+  with the node, so the load reads it as the run does: the operand, evaluated and
+  [retyped](../values/README.md#the-type-memo-and-satisfies) to the type its type
+  part denotes — read as a type expression leaf's is — which the load
+  [checked](#static-types) the operand against, so what
   follows dispatches on the ascribed type: after
   `LET Loose = :((LIST OF Any) | Null)`, `[1] :! Loose` carries `LIST OF Any`,
   and a module ascribed a signature type is re-stamped at the application it
-  fits. A value that does not satisfy the type is a fault. An operand under
-  `:|` goes through the
+  fits. An operand under `:|` goes through the
   [view door](../knot/module/README.md#the-view-door) instead, as the load
-  reads it too, which builds the
-  view or refuses: `:|` over a value that is no module, a type naming no one
-  application of a signature, a module that does not fit it, or a member that
-  cannot take the view's type is a fault;
+  reads it too, which builds the view. The load refuses `:|` over a value that
+  is no module, a type naming no one application of a signature, a module that
+  does not fit it, and a member that cannot take the view's type;
 - an **`EVAL`** `<code> -> <Type>`: the operand, evaluated, run as code
   ([below](#running-code)) in a frame owing the type its type part denotes —
   read as an ascription's is — as a called frame owes its return. An operand
-  that is no code is a fault. Written `EVAL <code> -> <Type> EXCEPT #(<block>)`,
+  that may be no code refuses the load. Written
+  `EVAL <code> -> <Type> EXCEPT #(<block>)`,
   it runs the block in its place where the frame's entry refuses the code,
   entered on the refusal's `Fault` value ([catching](#catching));
 - a **`USING <module> SCOPE <body>`**: the operand, evaluated, and the body run
@@ -162,8 +162,8 @@ the constants it names, so laying the table interns no type.
   returning `Bool`.
 - `AND` over `Bool` and `NOT` over `Bool`. There is no builtin `OR` and no unary
   minus.
-- `==` over `Any`, structural; operands that cannot be compared are an
-  `Incomparable` fault. It admits `Any` as `PRINT` does, but a comparison reads
+- `==` over `Any`, structural; operands that cannot be compared refuse the
+  load. It admits `Any` as `PRINT` does, but a comparison reads
   its operands, so an opaque operand refuses the load. `!=` has no bucket: the
   shape rewrites `a != b` to `NOT (a == b)`.
 - `|` and `&` over types, the infix pair and the unary list form an operator run
@@ -190,11 +190,11 @@ the constants it names, so laying the table interns no type.
   type name, giving the variant; and over a module, the member at its
   [layout](../knot/module/README.md#layout-order) index, a quantified member
   made into the instance the load solved at the read — a member the module
-  lacks is a fault, and so is a quantified one read where the load recorded no
-  type to instantiate it at. `FROM` restamps a record value
+  lacks refuses the load, and so does a quantified one read where nothing gives
+  a type to instantiate it at. `FROM` restamps a record value
   at the projection of its carried type onto the fields it names, each once,
-  sharing the record value's runs; a name that type does not name is a fault,
-  as it is to `ATTR`. `USING` fills a code's holes through the
+  sharing the record value's runs; a name that type does not name refuses the
+  load, as it does under `ATTR`. `USING` fills a code's holes through the
   [`USING` door](../knot/README.md#a-quote), and answers composed code whose
   filled holes are filled marks.
 
@@ -255,7 +255,7 @@ name it is, not evaluated — and hands them to that candidate. To decide,
    survivors were declared in — no scope shadows another's overload. No
    admitting candidate is a **no-overload** error naming the arguments' types.
    That tie rule is one function, [`winner`](select.rs), which the load's
-   selection ends in too. Both run faults and the load's ambiguity are worded
+   selection ends in too. An `EVAL`'s refusals and the load's ambiguity are worded
    by one formatter, [`selection_refused`](../scope/shape.rs); the load words a
    no-overload refusal candidate by candidate ([verdicts](#static-types)).
 
@@ -299,24 +299,21 @@ shapes over a lexical variable holds at every run, but its absence need not —
 
 **A keyworded call binds by the registration.** The argument record binds each
 slot to the parameter the registration names for it — or packs every slot into
-`operands` for a unary operator — and carries each type parameter the call
-solved, by name, as a type value, which the frame binds rather than solving
-again. A builtin's native runs in the evaluation's own step. A call by name
+`operands` for a unary operator — and carries each type parameter the use's
+answer solved, by name, as a type value, which the frame binds. A builtin's
+native runs in the evaluation's own step. A call by name
 binds each parameter to the field of its argument record the parameter names,
 by name — `null` for a field a fill gave the argument record, which it does
-not store — whatever fields the argument record's type hides, and hands its
-argument record over as written, beside the contributions the load recorded
-for it — one per parameter in symbol order, as a keyworded use records one per
-slot — and the [frame](../program/README.md#the-body-runner) admits each
-argument — at its contribution where it has one — against its parameter's
-declared type and solves the callee's group against them jointly, so naming the
-callee may admit what a keyworded call of the same function refuses. The call says which it is (`CallKind`), so only a keyworded call's
-argument record is trusted to carry type parameters. A function a view carries behind a
+not store — whatever fields the argument record's type hides, and carries each
+type parameter as a keyworded call does. Its [check](#static-types) admits the
+arguments and solves the callee's group against them jointly, so naming the
+callee may admit what a keyworded call of the same function refuses. Either
+way the [frame](../program/README.md#the-body-runner) admits nothing and solves
+nothing. A function a view carries behind a
 [barrier](../knot/module/README.md#members-are-born-coerced) registers at the
 shape the barrier shows its caller and binds its slots under the names the
 function behind it registers; the [frame](../program/README.md#the-body-runner)
-crosses the barrier and calls that function by name, so it carries no type
-parameter.
+crosses the barrier and calls that function by name.
 
 ## Static types
 
@@ -382,8 +379,8 @@ fixed:
   at, which the load computes with the run's own `pinned_at_fit`, and the
   ascription refuses the load where it fits a signature type `T` not at all. An
   operand whose static type is `Never`
-  never arrives, and the ascription is `Never`; a type the load leaves unknown
-  makes it at most `Any`;
+  never arrives, and the ascription is `Never`; a type the load cannot tell
+  refuses it;
 - a keyworded call is its selected candidate's return — a builtin's as its
   [rule](#the-builtin-table) gives it, and a registration's exactly its return
   where the retype makes it so and the group is unquantified or solved to
@@ -398,8 +395,8 @@ fixed:
   `TWICE #(1 + 2) AS Number` is exactly `Number`, and a call given an erasing
   type is opaque. That argument is written as a type, a type name or a
   sigiled type, or the use refuses the load as `ComputedType`: a type value a
-  call computes would leave the call's type, and everything that reads it, to
-  the run. A `USING … SCOPE` block's
+  call computes would leave the call's type, and everything that reads it,
+  unknown. A `USING … SCOPE` block's
   [surfaced head](../scope/README.md#names-that-arrive-at-run-time) is a
   registration whose return is at most the head's whatever the solve, since the
   module's own definition answers the call — save a lone closed head of the
@@ -442,9 +439,8 @@ fixed:
   `(xs 0)` over `xs :Ll`, `Ll` bounded by `LIST OF Number`, is at most
   `Result {Ok = (ELEMENT OF Ll), Error = Number}`, and an argument that
   container refuses refuses the load, worded as over `LIST OF Number`. A head
-  typed by a signature's head parameter or a path is not read through its
-  bound, since its run-time type may be a carrier, which lies under `Any`
-  alone;
+  typed by a signature's head parameter, a path or a carrier is read so too,
+  through the bound the signature declares;
 - an application is the identity its construction builds when its head is a
   type the load knows, and its callee's return when the head is a function —
   exact by the same rule where the callee's static type is exact, a parameter
@@ -489,8 +485,8 @@ fixed:
   field makes the candidate *never*, since every record type the run can carry
   lacks it too;
 - a `MODULE` or `GROUP` binder is exactly the signature the run ties where the
-  load knows every member exactly — each value binder at a closed point or a
-  closed scheme, or annotated at a closed union, at which it is born
+  load knows every member exactly — each value binder at a closed point, a
+  closed scheme or a closed union, at which it is born
   ([where a call runs](../../design/gradual-typing.md#where-a-call-runs)), each
   type binder and registration closed — and exactly the type it carries
   otherwise: one decided name, that signature on a binding making every member
@@ -509,7 +505,7 @@ fixed:
   PRINT ma.t
   ```
 
-  refuses the load as `Module has no member t`. A
+  refuses the load as `SIG (s: :(Number | Str)) has no member t`. A
   member aliasing a quantified function, `LET also = pick` or
   `LET also = other.pick`, is signed at the scheme of the function it reads,
   through any chain of such aliases, so `m.also` is an instance site as
@@ -517,12 +513,13 @@ fixed:
   is read only at the head of a call (below). Its body runs inline, so it is
   typed where its binder is;
 - a `:|` ascription is a view, as the run reads it. A view refuses the
-  load only where every run's view door faults: an operand that can never be a
-  module (`ShapeError::NotAModule`, `Number is no module to ascribe` for
+  load where the view door would refuse it at some type its operand may carry:
+  an operand that may be no module (`ShapeError::NotAModule`,
+  `Number is no module to ascribe` for
   `1 :| Any`), a closed type that is no one application of a signature
   (`ShapeError::NotASignature`, for `m :| Any` or `m :| (A & B)`), a view of a
   view showing a part its source hides (`ShapeError::ViewReveals`), and an exact
-  operand whose signature can never fit the ascribed one, which the meet test
+  operand whose signature does not fit the ascribed one, which the meet test
   cannot say, since signatures meet to a set and never to `Never`. It is
   exactly the view's signature over an operand whose [content tree](#paths) is
   closed at a closed application, since the load computes the carriers the run
@@ -560,14 +557,27 @@ fixed:
 - a call in tail position is typed as any other call: its node never finishes,
   since the frame it tails into returns in place of the frame holding it, so
   no carried type is read against it;
-- `FROM` over a written field list is the projection of its record value's
-  static type, read at each end: the record type of the listed fields at the
+- `FROM` over a list of names is the projection of its record value's
+  static type at the names the load follows the list to, read at each end: the
+  record type of the listed fields at the
   upper end's types, `Any` where it names none, above, and the same over the
   lower end's below, so a call over an exact record value is exactly its
   projection. A lower end lacking a listed field makes the candidate *never*, so
-  `EXPR #(GET r :{a :Number}) -> :{} = #(#[b] FROM r)` refuses the load. Over a
-  list the load cannot read, `FROM` is at most `:{}`, and the run restamps its
-  record value at the projection of the record value's carried type;
+  `EXPR #(GET r :{a :Number}) -> :{} = #(#[b] FROM r)` refuses the load. A
+  written list is
+  [followed](../../design/modules.md#how-far-a-value-is-followed) through a
+  `LET` or a call to the `FROM` that reads it, as the type a `:Type` parameter
+  is given is. So a body may project by a parameter, each call judged at the
+  list it passes:
+
+  ```koan
+  EXPR #(CUT r :{a :Number} TO names :(LIST OF Name)) -> :{} = #(names FROM r)
+  PRINT (CUT {a = 1} TO #[a])
+  ```
+
+  prints `{}`, and `CUT {a = 1} TO #[z]` refuses the load, since
+  `:{a :Number}` has no field `z`. Where the load cannot follow the list to a
+  written one, as where a splice builds it, the `FROM` is refused;
 - an `EVAL <code> -> <Type> EXCEPT #(<block>)` spans the static type the `EVAL`
   has without its block and the block's, as a `MATCH` spans its arms', the
   block typed as a block entered with `it` exactly at `Fault`
@@ -575,8 +585,8 @@ fixed:
 - an `EVAL <code> -> <Type>` is its declared return as a registration's call
   is: exactly `<Type>` where the retype makes it so, since the run retypes its
   value to it, and at most `<Type>` otherwise. An operand whose static type is
-  `Never` never arrives, and the `EVAL` is `Never`; a type the load leaves
-  unknown makes it at most `Any`. An erasing type or `Module` written as the
+  `Never` never arrives, and the `EVAL` is `Never`; a declared type the load
+  cannot tell refuses it. An erasing type or `Module` written as the
   declared result refuses the load ([erasing types](#erasing-types)). The code
   checks its own result against the declared return, as the return check below
   checks a body's. A quote's code is
@@ -611,13 +621,12 @@ binder through which its path's class is reached, so it stays at most
 the signature type, and `ECHO (rr.c :! Counter)` over a parameter
 `rr :{c :Module}` is refused at load. A path through a binder whose content
 tree and declared application are closed but whose module the load does not
-know exactly, as `(ma :! Counter)` over a top-level
-`MODULE ma = (LET zero = (WIDE 1))`, `WIDE` returning `Number | Str`, is read
-through that binder, as a parameter's is: the run binds `ma` at its statement,
+know exactly is read
+through that binder, as a parameter's is: the run binds it at its statement,
 and the path is read off the module it carries. A module exact over names
 held at `Module`, as `LET q :Module = ma`, keeps its own type, since a retype
 to `Module` restamps every module at the type it carries: `q` is the type `ma`
-carries, which `ma`'s statement binds. A `:|` typed at a module type written in place is held as
+carries. A `:|` typed at a module type written in place is held as
 a part, as a call is, so a path the view's rule reads through it has a binder too. An
 annotated local is pinned by its annotation's hold alone, never through its
 right-hand side, which it binds retyped.
@@ -935,8 +944,8 @@ fails and the load refuses the use: under
 `EXPR FOR ALL #[Elt] #(FIRST xs :(LIST OF Elt)) -> Elt`, `FIRST m` over a
 parameter `m :((LIST OF Number) | Null)` refuses the load.
 
-A contribution holding a lexical variable is read where the call runs, at the
-type the run binds the variable to. The use records where it reads each
+A contribution holding a lexical variable is closed by each binding, at the
+type it gives the variable. The use records where it reads each
 variable — a hop per block, and a
 [type capture](../scope/README.md#load-time-types) in each callable or module
 between the use and the body declaring the variable — so a callable nested in a
@@ -1165,10 +1174,9 @@ A quantified callee's group is solved as a keyworded use's is, each field
 contributing as an argument does, so `pair {x = a, y = b}` under
 `FN FOR ALL #[Elt] :{x :Elt, y :Elt} -> :(LIST OF Elt)` is exactly
 `LIST OF (Number | Str)` over the parameters above. The unit record keeps the
-contributions by the argument's site for the frame, one per parameter in symbol
-order, whatever the static solve finds: a field whose static type the load
-cannot admit still contributes, and the frame solves from it as a keyworded
-call would. The judge refuses the load where a contribution the load knows —
+solution by the argument's site, a type per type parameter in symbol order,
+closed or written over names, and the call hands it to the frame. The judge
+refuses the load where a contribution the load knows —
 closed, or holding a lexical variable — does not fit its parameter, or where
 the solve over them has no solution, each where a run reproduces the solve:
 under `FN FOR ALL #{Elt: Number} :{x :Elt} -> Elt`, `only {x = a}` over
@@ -1180,7 +1188,7 @@ through the group the other fields solve, as an [instance site](#static-types)
 is. The call is exact at its return where its callee is unquantified, or where
 the solve is reproducible over exact contributions, as a keyworded one is. A
 call by name and
-its keyworded twin over one class therefore load, fault or return alike, and a
+its keyworded twin over one class therefore load, refuse or return alike, and a
 call by name is blind to the order its argument record's fields are written in.
 
 **A component.** The members of a component of value binders are typed against
@@ -1621,8 +1629,8 @@ admits, the one they rank first is recorded as the arm the run takes. A `MATCH`
 has at most sixty-four arms, its `_` among them, since its stored question keeps
 a bit per arm: one with more refuses the load in words that name the limit.
 Where every guard is closed, the ranking is laid as an elimination table. A
-guard over a `FOR ALL` name ranks under each binding, off the guards themselves
-([`first_ranked`](select.rs)), since its relation to another guard need not
+guard over a `FOR ALL` name ranks in each binding's instance, off the guards
+themselves ([`first_ranked`](select.rs)), since its relation to another guard need not
 hold under every binding. The unit
 record's entry, [`Arms`](../scope/typed.rs), is keyed by the `MATCH`'s site.
 
@@ -1633,10 +1641,10 @@ otherwise. A `MATCH` declares no result; a
 reader who wants one checked ascribes it, `(MATCH …) :! Str`.
 
 **At the run** ([`matched`](evaluate.rs)) the scrutinee is evaluated and
-[`select::arm`](select.rs) picks the arm the load chose, else, among the kept
-arms that admit — each *always* one taken as admitting — the one the recorded
-table, or the guards themselves under an open ranking, rank first, else `_`
-where it admits. Coverage leaves no value without an arm. The load's refusal and
+[`select::arm`](select.rs) picks the arm the load or the frame's instance chose,
+else tests the value and takes the arm laid for what it finds: of the kept arms
+that admit it, the one ranked first, else `_`. Coverage leaves no value without
+an arm. The load's refusal and
 an `EVAL`'s are worded by one formatter, [`arm_refused`](../scope/shape.rs).
 **`it` is held where its scrutinee rests**: as a restamp of the scrutinee's kept
 part, or, under a label, that part with a payload segment appended
@@ -1655,7 +1663,7 @@ An evaluation in a frame's [tail position](../program/README.md#frames-contracts
 owes the frame's [`Contract`](../program/record.rs). When it selects a
 registration whose declared return, substituted by the call's solution,
 satisfies the contract and drops no retype — it is one type with the frame's
-return, or the frame's return re-stamps nothing — or calls an unquantified
+return, or the frame's return re-stamps nothing — or calls a
 function by name whose return does so, the one answer
 [`Contract::kept_by`](../program/record.rs) gives both, the frame's cell tails
 into the callee's frame rather than spawning it, handing it the hop table that
@@ -1677,10 +1685,9 @@ static types decide each part of the rule — the return's fit (`Fits`), the two
 returns one type (`Same`), and the frame's return re-stamping nothing, read off
 its recorded restamp — and whether
 the call hops into the frame's own body, a self tail edge of a body whose name
-does not escape. The run reads the route only in a frame that may tail at
-all, and decides at the call only what the load left open: a builtin, a surfaced or
-retyped head, a spread or a rigid candidate, or a part of the rule its static
-types do not decide.
+does not escape. Where a binding decides a part of the rule, the route is part
+of the use's question, and each instance answers it. The run reads the route
+only in a frame that may tail at all.
 
 Every call lays a [skeleton](../program/README.md#frames-contracts-and-tails)
 beside its birth, naming each argument held beside a kept part and the callee
@@ -1694,8 +1701,8 @@ asks each argument part of the frame body's
 what the frame built and hands on is built in the loop's cell, and a tail
 marks those arguments threaded in the skeleton. Any other value it finishes
 with is delivered to the frame's runner, which holds it to the contract at the
-frame's end: checked against the callee's own return, a miss naming it, and
-retyped to it, then, where the frame was called through a wider type than its
+frame's end: retyped to the callee's own return, which the load checked the body
+against, then, where the frame was called through a wider type than its
 own, retyped to the return that type shows. A call through
 a view's barrier never tails: its value crosses the barrier where its frame
 ends.
@@ -1712,7 +1719,7 @@ composition, found by the code's syntax digest; and the facts waiting on a
 `$` name or a `\` mark are decided at the frame's entry, in its activation,
 an overlap among them included. A refusal — an overlap, the code shape's own
 error or its typing refusal, an unbound name or a required keyworded hole, a
-result that can never satisfy `<Type>` — is a fault, raised before any of the
+result that does not satisfy `<Type>` — is a fault, raised before any of the
 code runs, or, under `EXCEPT`, the value its block is entered on
 ([catching](#catching)).
 
@@ -1728,11 +1735,12 @@ wherever it is written. Code that cannot be built reports the error in how it
 is written alone, since none of its names are resolved.
 
 The frame owes `<Type>` — the type the type part denotes, read as an
-ascription's is — as a called frame owes its return: its value is checked
-against it and retyped to it, and a tail in the code hops as a called frame's
+ascription's is — as a called frame owes its return: its value is retyped to
+it, and a tail in the code hops as a called frame's
 does ([tails](#tails-under-a-contract)). Code whose result does not satisfy
 `<Type>` is refused at the entry, before any of it runs. Where no `EXCEPT` takes
-the refusal, it is a fault.
+a refusal, it is the load's where the load traces the `EVAL` to a written quote,
+and otherwise a fault.
 
 ## Errors
 
@@ -1789,7 +1797,7 @@ candidate ([static types](#static-types)).
 koan value. What its block takes is the refusal the frame's entry makes of the
 code itself ([running code](#running-code)): an unbound name or a `\` name the
 `EVAL` does not offer, a required keyworded hole left unfilled, an overlap,
-the code shape's own error, its typing refusal or a result that can never
+the code shape's own error, its typing refusal or a result that does not
 satisfy the `EVAL`'s `<Type>`. The entry decides it before
 any of the code runs, so a block that runs knows the code printed, bound and
 called nothing. Where the entry refuses nothing, the `EVAL` runs as one
@@ -1810,7 +1818,9 @@ naming the refusal's class, one of a small closed set:
 | `Unbound` | a name nothing binds, or a `\` name the `EVAL` does not offer |
 | `Unfilled` | a required keyworded hole no `USING` filled |
 | `Overlap` | registrations the entry brings together that overlap |
-| `Shape` | the code shape's own error, its typing refusal, or a result that can never satisfy the declared return |
+| `Shape` | code written wrong: the code shape's own error |
+| `Type` | code that does not type: any typing refusal but the next |
+| `Returned` | a result that does not satisfy the declared return |
 
 `span` locates the refusal in the code the `EVAL` was handed, addressed as a
 read addresses code ([what dispatch runs](#what-dispatch-runs)): `path` lists
@@ -2285,6 +2295,13 @@ tutorial snippet is checked against its shown output by
   candidates and a `MATCH`'s arms held to covering what they read.
 - [A small union split where it is bound](../../roadmap/one-build/small-unions-split.md)
   — no candidate admitted or ranked by a frame.
+- [Every instance is made at load](../../roadmap/one-build/instances-at-load.md)
+  — no argument admitted, group solved or program stopped for a type by a frame
+  outside an `EVAL`.
+- [A module member is born at its static union](../../roadmap/types/union-members-born-at-static-type.md)
+  — a module binder known exactly, its members annotated or not.
+- [A carrier lies under its declared bound](../../roadmap/types/carriers-show-their-bound.md)
+  — a member of a view read through its signature's bound.
 - [Elaboration builds the graph](../../roadmap/one-build/elaborate-into-the-graph.md)
   — the typing rules asking the graph, in
   [`elaborate`](../elaborate/README.md).

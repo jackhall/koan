@@ -160,10 +160,10 @@ scratch first.
 - A function member: the body shape it births (`Shape::births`), the
   function's type — the [load-time type](../scope/README.md#load-time-types) its
   body's shape carries, and its registration's shape beside the registration: as
-  it is when closed, with its variables substituted through the enclosing
-  activation when rigid, and elaborated from the expression shape its body sits
-  in ([A callable's type](../elaborate/README.md#a-callables-type)) only where
-  the load left it unknown — and its captures, read from the enclosing activation
+  it is when closed, and with its variables substituted through the enclosing
+  activation when rigid
+  ([A callable's type](../elaborate/README.md#a-callables-type))
+  — and its captures, read from the enclosing activation
   (`ClosureBindings::read_captures`).
 - A data member ([data.rs](data.rs)): its right-hand side walked part by part.
   A literal waits to be lowered; a mention of a fellow member is an edge; any
@@ -215,16 +215,15 @@ that node's index.
 mention reaches the node and never the slot. The tie therefore reads each
 member's `LET <name> <type> = …` annotation as its slot resolves it and births
 the member at the type a retype to it stamps
-([`retype_target`](../values/README.md#the-type-memo-and-satisfies)), where its
-value satisfies it: a function member takes it as its type and keeps the
+([`retype_target`](../values/README.md#the-type-memo-and-satisfies)), which the
+load checked its value satisfies: a function member takes it as its type and keeps the
 signature its body was checked against in its typing record, which its frame
 reads ([two types per callee](../program/README.md#the-body-runner)); a code
 member takes it as its carried type; and a data member's memo is its derived
 memo retyped to it as soon as it is derived, before any fellow derives its own.
-The slot then binds the bare member, and every mention sees the annotation. A
-member whose value misses its annotation is tied at its own memo, and its slot
-faults as an unannotated miss does. The tie hands each annotation it resolved
-back beside the knot (`Tied`), so the caller holds each slot to it without
+The slot then binds the bare member, and every mention sees the annotation. The
+tie hands each annotation it resolved
+back beside the knot (`Tied`), so the caller retypes each slot to it without
 resolving it again.
 
 **Derive memos: the nominal cut.** A function node's memo is its signature
@@ -274,7 +273,8 @@ spreads and those fellows' own runs, sharing their cells rather than copying
 them.
 
 Because nothing is written before every read and check has finished, **a
-refusal writes nothing**. The refusal is an `Untieable`:
+refusal writes nothing**. The refusal is an `Untieable`. The load refuses what
+types decide of these, so outside an `EVAL`'s code a tie meets only `Eager`:
 
 - `Opaque` — a member that is none of a function, module or data member.
 - `Eager` — a part of a data member at a site the evaluator has no value for,
@@ -286,7 +286,6 @@ refusal writes nothing**. The refusal is an `Untieable`:
 - `Construction` — a construction the rule refuses, with its site.
 - `TypeCycle` — a cycle of derived nodes, with the members holding it.
 - `NotAList` — a spread in a data member of what is no list, with its site.
-- `Type` — a member's signature the load left unknown did not elaborate.
 
 ## A lambda
 
@@ -312,15 +311,13 @@ it, and an instance keeps its function's: a call of it runs its frame under
 that depot slot ([the build depot](../scheduler/README.md#the-build-depot)),
 or under the root where it is gone. No capture it reads is an edge:
 a callable that captures a fellow member is a node of its binder's knot, which
-the tie never asks the evaluator for. Its type is read as the tie's is, and a
-signature the load left unknown that does not elaborate refuses `Type` and
-writes nothing.
+the tie never asks the evaluator for. Its type is read as the tie's is.
 
 **An untraced body.** A callable whose body is code the load could not follow
 to a written quote ([building code](../scope/README.md#building-code)) is born
 over the value its body part evaluates to: the evaluator gathers the part
 before it calls the door, and the tie asks `eager` for it beside its data
-members' parts. A value that is no code refuses `NotCode`. The function's
+members' parts. The load refuses a part whose type is no code. The function's
 closure is that code, laid flat, then the record value of the names and keys
 its declaring scope offers it, as an `EVAL` of a code parameter is offered them;
 its typing record holds the digest of the code's syntax and the callable's
@@ -352,8 +349,8 @@ one:
 A quantified member read through a header at another scheme — a module member
 whose signature declares it so — is read at an instance site as a header over
 the same node at that scheme's instance ([`header_instance`](function.rs)): no
-knot is made, and a call through it solves the node's own group, as a call by
-name past a header does.
+knot is made, and the load solves the node's own group for a call through it,
+as for a call by name past a header.
 
 ## A builtin overload
 
@@ -700,6 +697,8 @@ bound run, one binding an edge to itself.
 
 ## Open work
 
+- [Every instance is made at load](../../roadmap/one-build/instances-at-load.md)
+  — no tie refused for a type once the program runs.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) —
   union-variant construction in a cycle, and a cycle through a family
   construction, which has no cut.

@@ -182,15 +182,14 @@ parameter's bound at exactly itself.
 A module fits its signature only at a pin within the parameter's bound, or at
 the pin its own type holds. So once every variable has its answer the solve
 checks each pin it admitted over a variable: at the solution, the pin must be
-what the carried side fixed, or lie within the bound, a view's carrier read at
-the bound it was sealed under ([`within_head_bound`](unify.rs)). The variable
+what the carried side fixed, or lie under the bound, as a view's carrier does.
+The variable
 takes no bound from the pin, since its body reads only the bound its group
 declares. Under `SIG Counter FOR ALL #{Carrier: Number}`, an `x` of `"s"`
 beside `ints` is refused, since `Number | Str` lies outside `Number`. An opaque
-view of `ints` passes through `FOR ALL #[Cr]`, its carrier read at `Number`
-within the pin's bound, but not through `FOR ALL #{Cr: Number}`: `Cr` solves to
-the carrier, which lies under `Any` alone, and a body may treat `Cr` as a
-number.
+view of `ints` passes through `FOR ALL #[Cr]` and `FOR ALL #{Cr: Number}`
+alike: `Cr` solves to the carrier, which lies under `Number`, and a body may
+treat a value of it as a number.
 
 A **carried** lexical variable or [projection](vocabulary.md#the-node-vocabulary),
 at a covariant position, against a declared list, dict or record holding a
@@ -200,7 +199,8 @@ wherever every binding has that piece: an `Ll` bounded by `LIST OF Number` fills
 `:{f :Number, g :Str}` fills `:{f :Elt}` with `(FIELD f OF Rr)`. A binding of
 the carried variable lies under its bound, so pairing the declared type with it
 gives each child exactly the projection's reduction there. Any other carried rigid
-variable fills, at a covariant position, whatever its bound fills: a `Held`
+variable, and an opaque carrier, fills, at a covariant position, whatever its
+bound fills: a `Held`
 bounded by `LIST OF Number` at a declared function type's return fills it with
 `Number`, just as the monomorphic instance between the two would. Below a rigid
 variable is only itself, so at a contravariant position it fills nothing more.
@@ -267,8 +267,8 @@ over names:
 Beside them, the report holds the **conditional solution**, the solution where
 every condition holds, each meet left as the solve answered it, and its
 intervals. Where every condition holds at a binding, the conditional solution
-with that binding written in is the solve under it. Where one fails, the run's
-solve fails. A solve whose admission gave a reason has no conditional
+with that binding written in is the solve under it. Where one fails, the
+binding's solve fails. A solve whose admission gave a reason has no conditional
 solution. A solve whose admission gave no reason and with a check that fails
 at every binding has no report: it is a failure a run reproduces. So `LIST OF Elt` over `LIST OF Outer` solves `Elt`
 to `LIST OF Outer` reproducibly, and so does `LIST OF Elt` over an `Outer`
@@ -293,7 +293,7 @@ Across priority classes, a class that fails only on conditions leaves the
 later classes to read its variables at their bounds, as any failed class does,
 and lends the record its conditional solution. A later class that solves a
 variable from a slot typed at a variable answered by a condition or a meet
-marks its own variables **downstream**: a run solves them again.
+marks its own variables **downstream**: a binding solves them again.
 
 **A binding does not grow with its arguments; an interval does.** Beside the
 pair, the unifier reports an **interval** per variable

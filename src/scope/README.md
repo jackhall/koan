@@ -725,13 +725,11 @@ holds, each table sorted by its key:
   binder (by slot); what the load fixed about each keyworded use, by the site
   of its node (`UseStatics`) — its `Narrowing`, the one candidate selected or
   each candidate kept beside its verdict, *always* or *maybe*, and its
-  **contributions**, a static type per argument the call solves from,
-  `Unknown` where it reads the carried type — with a use the load fixed
-  nothing about left out, every candidate kept and every argument read as
-  carried; each use's selection, which holds the types its candidates rank and
+  **contributions**, a static type per argument the call solves from; each
+  use's selection, which holds the types its candidates rank and
   agree by and builds a pair's question as it is read, and each kept candidate,
-  beside the **points** its group solves to — closed, rigid over the run's variables, or
-  an argument's carried type — and each kept list of closed candidates beside
+  beside the **points** its group solves to — closed or rigid over the run's
+  variables — and each kept list of closed candidates beside
   its **elimination table**, which pair outranks which at each class; each
   callable's tail call's **route**, per candidate whether it keeps the frame's
   contract and whether it hops into the frame's own body; each `MATCH`'s
@@ -740,12 +738,11 @@ holds, each table sorted by its key:
   any ([matching](../dispatch/README.md#matching)); each **retype** to a
   closed declared type, what it re-stamps a value at, an arm's `it` among them
   at the arm's site;
-  the site of each **settled** `:!` or annotation, whose value's static type
-  lies under its type, so the run checks nothing there; what the load fixed at
+  what the load fixed at
   each [instance site](../dispatch/README.md#static-types) — the solution it is
   instantiated at, closed or rigid, or, for a member read at a call's head,
   that the run reads it as it is (`InstanceRead`); each call by name's
-  contributions, by its argument's site, a static type per parameter of its
+  solution, by its argument's site, a type per type parameter of its
   callee in symbol order; the **content tree** of the view each `:|`
   ascription at a closed signature builds, by its site, beside the overloads
   each keyworded member's covering picks where the module's content is closed,
@@ -799,8 +796,8 @@ the elaborator fills, `Callable`, `Registered`, `ParameterBinding`, and
 **The read door.** Every reader — the evaluator, the body runner, a callable's
 birth and the suites — reads facts through one set of readers
 ([`records`](records.rs)), each accessor taking the body's shape
-(`typed_expression`, `value_type`, `use_statics`, `settled`, `instance_at`,
-`named_contributions`, `view_tree`, `route`, `arms`, `retype`, `class`, `caching` and
+(`typed_expression`, `value_type`, `use_statics`, `instance_at`, `view_tree`,
+`route`, `arms`, `retype`, `class`, `caching` and
 the rest), so no reader names where a fact is kept. `LoadFacts` reads one
 load's unit and closing records; `Facts`, what a step's door hands it, reads
 the base layer of the [composition](composition.rs) or load it rests on
@@ -821,9 +818,9 @@ load it returns at once, since every type its facts name lies in the root or
 the agent tier.
 A reader whose fact names no type (`route`, `picks`, `view_slots`, `handoffs`,
 `caching`) takes no chain.
-`at_run` reads a fact where the cell runs — closed, refused at every run, or
-left open to the run's own door — and never yields a rigid one, since every
-variable the load left open is bound in the frame's binding, which closes it.
+`at_run` reads a fact where the cell runs, closed: never a rigid one, since
+every variable the load left open is bound in the frame's binding, which closes
+it.
 A slot's, a statement's or a birth's fact
 lies in the unit record of the unit the shape table names for it, so it reads
 that unit record directly; it indexes only each site, through and path fact,
@@ -1064,9 +1061,8 @@ anywhere under them. A splice in a group a literal's element or a
 [template](../parse/README.md#templates)'s brace holds composes as one in a
 paren group does, and so does one in a quote a builtin reads as written there,
 such as a `MATCH` arm in `#{…}`; a quote value written there composes as its
-own. Where the load can tell that
-`xs` is never a list of code it refuses the program, and otherwise a list that
-is not one is a fault where the quote is born.
+own. The load refuses the program where the static type of `xs` is no list of
+code.
 
 The level a splice acts at is read from the parts around it, never from the
 lines, since a block is any node of two or more groups
@@ -1186,16 +1182,18 @@ callable's body, and alone, by `EVAL` or `BUILD`.
   - **Untraced code.** Any other body — a parameter's code, code computed or
     composed, a member read, a call — has a shape at the body part holding no
     statements, which types and registers the callable from its signature. Its
-    code is read where the callable is born, an error there if it is no code,
-    and built at the first call as composed code whose parameters are the
+    code is read where the callable is born, and built at the first call as
+    composed code whose parameters are the
     callable's: found by a digest of its syntax and those parameter names as
     `BUILD` finds a composition, so a callable with no parameters shares
     `BUILD`'s. The call reports the composition's refusal and any name left
     unbound. Nothing searches the declaring scope at run time, so that scope
     fills only the `\` names and keys a code parameter's type lists, as an
     `EVAL` of the parameter offers them ([code parameters](#code-parameters)).
-    The parameters are of unknown type inside the composition; the call checks
-    the arguments and the result against the signature, as every call does.
+    The parameters' types are names the composition's entry binds, each at the
+    type the signature declares, so the entry types the code and checks its
+    result against the declared return, as an `EVAL`'s entry does; the arguments
+    are checked where the call is written, as every call's are.
 - **`EVAL`.** `EVAL code -> <Type>` runs a shape built from the code alone. The shape
   depends on nothing else, since a `\` mark is filled by what the `EVAL`
   offers, so a written quote's is built once, where the program loads, and every
@@ -1204,10 +1202,12 @@ callable's body, and alone, by `EVAL` or `BUILD`.
   ([the build module](../build/README.md#where-facts-are-decided)). The
   build refuses nothing where the program
   loads: an error in it is kept and reported by the `EVAL` that runs it. The
-  load refuses a quote for two things its pass finds: a recursion that builds a
+  load refuses a quote for two kinds of thing its pass finds: a recursion that
+  builds a
   type over itself, as outside a quote
-  ([refusal](../build/README.md#refusal)), and a result that can never satisfy
-  what an `EVAL` the load traces to it declares
+  ([refusal](../build/README.md#refusal)), and whatever an `EVAL` with no
+  `EXCEPT` that the load traces to it would refuse, a result that does not
+  satisfy what it declares among them
   ([the return check](../dispatch/README.md#static-types)). The frame it runs in fills no hole, so a name left unbound is an
   unbound-name error. No shape keeps a defining scope for an `EVAL` to search,
   so an `EVAL` takes no hold on a frame and waits on no binder declared before
@@ -1466,7 +1466,7 @@ program only for a `$` name nothing binds where the quote is written:
 - an **eager cycle** — a component with an eager mention of a fellow member;
 - a **mark outside a quote** — a `$`, a `\` or a `$..` splice no quote value
   holds;
-- a **splice never code** — a `$..` operand whose static type can never be a
+- a **splice never code** — a `$..` operand whose static type is no
   list of code ([splicing](#splicing));
 - a **splice in a knot** — a quote holding a splice whose `$` name names a
   fellow member of its binder's knot ([equality and knots](#equality-and-knots));
@@ -1481,7 +1481,7 @@ program only for a `$` name nothing binds where the quote is written:
   quotes, written otherwise: a bare `EXPR` head, a bare arm set, a bare `SIG`
   body. The message says how the part is written;
 - a **body never code** — a callable's body part, not written as a quote,
-  whose static type can never be code, `FN :{} -> Number = 5`, or a block the
+  whose static type is no code, `FN :{} -> Number = 5`, or a block the
   pairwise rewrite built, whose value is a `Bool`. The message says to write
   the body as a quote or to name code;
 - a **parameter outside its body** — a callable's body part, not written as a
@@ -1523,14 +1523,15 @@ where it has one:
 six [dispatch](../dispatch/README.md#the-overlap-check) finds once the shape is
 built and its types can be read — an **overlap**, a user overload taking
 operands a builtin overload at its key already takes; **no admitting
-candidate**, a keyworded use every candidate of which
-[static selection](../dispatch/README.md#static-types) drops, naming the key and
+candidate**, a keyworded use whose candidates do not
+[cover](../dispatch/README.md#selection) what it may pass, naming the key and
 its arguments' static types; an **ambiguity**, a keyworded use every candidate
 of which always admits and none of which ranks first, naming the same; and a
-**return never satisfied**, a callable body whose static type meets its declared
-return at `Never` — beside the refusals of its
+**return never satisfied**, a callable body whose static type does not satisfy
+its declared return — beside the refusals of its
 [instance sites](../dispatch/README.md#static-types), an annotated binder, an
-ascription or a call by name that can never be satisfied, a slot, a return,
+ascription or a call by name that does not hold at every type it may meet, a
+slot, a return,
 an `EVAL`'s result or an annotation declared at a bare erasing type, a return
 or an `EVAL`'s result declared `Module`, a use of an opaque value other than
 holding it, naming the read that made it opaque, a member read of a
@@ -1542,7 +1543,7 @@ list leaves out, a call-only name read anywhere but the head of a call, through
 function (**quantified value**), a quantified function read as a value by a
 fellow member of its own component (**fellow instance**), and the load's
 other checks; **no admitting arm**, a
-`MATCH` every arm of which the load drops, and **ambiguous arms**, a `MATCH`
+`MATCH` whose arms do not cover its scrutinee, and **ambiguous arms**, a `MATCH`
 whose arms all always admit with none ranking first, each naming the
 scrutinee's static type ([matching](../dispatch/README.md#matching));
 
@@ -1586,17 +1587,19 @@ Each renders with the names a user needs spelled through the symbol interner,
 and an inadmissible part's slot type through the type registry's renderer —
 `:(LIST OF Declaration)` for a signature's members. A refused view and an
 ambiguous selection are worded by `view_refused` and `selection_refused`
-([shape.rs](shape.rs)), which [dispatch](../dispatch/README.md#errors)'s run
-faults call too, so the load and the run say one thing there. A selection no
+([shape.rs](shape.rs)), which an `EVAL`'s entry
+([dispatch](../dispatch/README.md#errors)) calls too, so the two say one thing
+there. A selection no
 candidate admits is worded at load one candidate per line, each argument by
 the end of its static type that decides (`ShapeError::NoAdmittingCandidate`),
-and at run by `selection_refused`'s list of the arguments' types.
+and at an `EVAL`'s entry by `selection_refused`'s list of the arguments' types.
 
 ## Faults
 
 A running program's refusals are [faults](../program/README.md#faults-and-output),
 and their vocabulary is this module's, in `fault.rs`, beside `ShapeError`'s. A **`Fault`** is one of a closed set of kinds — one per
-refusal the run meets: dispatch's (no overload admitting the arguments, an
+refusal the run meets, which for a type is an `EVAL`'s entry's alone:
+dispatch's (no overload admitting the arguments, an
 ambiguity, no `MATCH` arm admitting its scrutinee, a missing field or member, a
 view or an ascription refused, …), the frame's (no callable, arguments that
 misname or do not fit, an unsolvable group, a return or an annotation missed, a

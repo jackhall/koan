@@ -1,11 +1,12 @@
 # Type tiers
 
-A builtin type lives in the builtin image, compiled into the binary, which
-the frozen load rests on. A type the load builds lives in the frozen load for
-the life of the program, and every agent reads it. A type the build rests lives in the agent tier for
-the life of the agent. A type the run builds lives in one of two shorter
-tiers, chosen by what can still reach it, and is released with that tier: a
-region's branch with the region, a scratch branch with its habitat's reset.
+A builtin type lives in the builtin image, compiled into the binary, which the
+frozen load rests on. A type the load builds lives in the frozen load for the
+life of the program, and every agent reads it. A type a run closes over load
+content lives in the agent tier for the life of the agent. Any other type the
+run builds lives in one of two shorter tiers, chosen by what can still reach
+it, and is released with that tier: a region's branch with the region, a
+scratch branch with its habitat's reset.
 
 This doc tells that story across the modules that carry it.
 [The type lattice](../lattice/src/types/identity.md#storage-a-root-and-its-branches)
@@ -77,9 +78,10 @@ mints, a nominal declared per call — and every type built over one is
 folded once per type at the load, beside the lattice's others.
 
 A type is **porous** where minted content can lie under it or fit it. A
-carrier is an atom of [the order](../lattice/src/types/laws.md#the-order-is-a-partial-order),
-under itself, a union holding it and `Any` alone, but a type built over one
-reaches further: a list or record type over it lies under `Value`, a record
+carrier lies in [the order](../lattice/src/types/laws.md#the-order-is-a-partial-order)
+under the bound its signature declares, and a value held at one is retyped where
+it passes to a place at the bound, whose type names no carrier. A type built
+over one reaches further: a list or record type over it lies under `Value`, a record
 type with an extra field at it lies under every record type by width, and a
 view's signature lies under `Module`, the top of the signature types, and fits
 every signature its members satisfy. At a contravariant position every type but

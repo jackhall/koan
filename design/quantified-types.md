@@ -326,12 +326,15 @@ EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 `USE` is refused where it is written. It loads where the parameter pins the
 carrier, `m :(Counter WITH {Carrier = Number})`, where it names it under a
 bound, `FOR ALL #{Cr: Number}` over `m :(Counter WITH {Carrier = Cr})`, and
-where `Counter` itself declares `#{Carrier: Number}`. A body that uses the
+where `Counter` itself declares `#{Carrier: Number}`, which an opaque view
+passed to it shows as well
+([carriers](modules.md#carriers-and-paths)). A body that uses the
 carrier only as itself needs none of these:
 `EXPR #(SAME m :Counter) -> Counter = #(m)` loads as written.
 
-**A `:Type` parameter has no bound.** A check over `Ty` is judged where a call
-gives `Ty` its type, and refused there where it does not hold. The type is
+**A `:Type` parameter has no bound.** A check or a keyworded use over `Ty` is
+judged where a call gives `Ty` its type, and refused there where it does not
+hold. The type is
 followed to the call as a module is
 ([how far a value is followed](modules.md#how-far-a-value-is-followed)), and a call whose type the
 load cannot tell is refused.
@@ -447,7 +450,8 @@ parameter as the [path](modules.md#carriers-and-paths) through the operand,
 declaring `VAL apply :(FN FOR ALL #[Elt] :{x :Carrier, y :Elt} -> Elt)`,
 `LET go :(FN :{x :(m.Carrier), y :Number} -> Number) = m.apply` loads. Only a
 read whose path the load cannot name — one reaching across a quote's code — is
-refused anywhere but a call's head, where the run solves the call. A member the
+refused anywhere but a call's head, where the entry of the `EVAL` running the
+code solves the call. A member the
 module's bounds do not declare is refused as any such read is.
 
 Call-only is a fact about how a name resolves, so a member read instantiates
@@ -515,19 +519,18 @@ question, so the order stays a partial order by handle with schemes inside.
 | | offered side | asked side |
 |---|---|---|
 | a member's own `FOR ALL` variable | solved afresh for each member, as a call solves it | rigid |
-| an unpinned head parameter | one rigid unknown per application, opaque | one variable, solved and discarded |
+| an unpinned head parameter | one rigid unknown per application, under its declared bound | one variable, solved and discarded |
 | a pinned head parameter | the pin | the pin |
 
-An offered head parameter's bound decides only which modules fit an asked
-one's bound, and reveals nothing else, as an opaque view's carrier does
-([relations](../lattice/src/types/relations.md#signature-types)). An asked
-pin lies within its parameter's bound, a view's carrier read at the bound it
-was sealed under: no module fits a signature pinned outside it. So under
-`SIG Counter FOR ALL #{Carrier: Number}`,
-`EXPR FOR ALL #[Cr] #(STEP m :(Counter WITH {Carrier = Cr}))` takes an opaque
-view of `Counter`, its carrier within `Number`, while
-`FOR ALL #{Cr: Number}` does not, since its body may treat `Cr` as a number,
-and a closed pin outside the bound refuses the load as `PinOutsideBound`.
+An offered head parameter lies under its declared bound, and so does an opaque
+view's carrier
+([relations](../lattice/src/types/relations.md#signature-types)): a reader may
+use either as the bound allows, and learns nothing more of it. An asked
+pin lies within its parameter's bound: no module fits a signature pinned
+outside it. So under `SIG Counter FOR ALL #{Carrier: Number}`,
+`EXPR #(STEP m :(Counter WITH {Carrier = Cr}))` takes an opaque view of
+`Counter` under `FOR ALL #[Cr]` and under `FOR ALL #{Cr: Number}` alike, and a
+closed pin outside the bound refuses the load as `PinOutsideBound`.
 
 So a module defining `EXPR FOR ALL #[Elt] #(BOX x :Elt) -> :(LIST OF Elt)`
 fits `SIG Boxes = #[(EXPR FOR ALL #[Elt] #(BOX _ :Elt) -> :(LIST OF Elt))]`,
@@ -538,9 +541,20 @@ must hold at every instance.
 A variable a slot binds is compared as any of a member's own variables is:
 the record of its binding slot is identity, and *fits* never reads it. So a
 module whose `TWICE` returns at a `FOR ALL` name no slot solves fits a
-signature declaring `(EXPR #(TWICE body :Expression AS Ty :Type) -> Ty)`, and
-a call through it faults at its return, which the run checks against the type
-the call was shown, as it does for a member returning at any such name.
+signature declaring `(EXPR #(TWICE body :Expression AS Ty :Type) -> Ty)`, by
+the instance whose name is `Ty`. A call through the signature runs that
+instance: it binds the member's name to the type the call was shown. After
+
+```koan
+SIG Twicer = #[(EXPR #(TWICE body :Expression AS Ty :Type) -> Ty)]
+MODULE m = (
+  EXPR FOR ALL #[Elt] #(TWICE body :Expression AS Ty :Type) -> Elt = #(EVAL body -> Elt)
+)
+```
+
+the call `TWICE #(1 + 2) AS Str`, surfaced from `m :! Twicer`, binds `Elt` to
+`Str`, and the `EVAL` refuses its code at its entry. A call of the member
+itself shows no such type, and binds `Elt` to its bound.
 
 **Three choices keep *fits* transitive.**
 
@@ -675,6 +689,10 @@ type, so nothing here is checked by consistency.
   — a body's checks held to the bound as its spellings are.
 - [A check settled arm by arm](../roadmap/types/checks-by-arm.md) — a check
   that holds on every arm of the selection it reads.
+- [A carrier lies under its declared bound](../roadmap/types/carriers-show-their-bound.md)
+  — a view passed where a body uses its signature's bound.
+- [Every instance is made at load](../roadmap/one-build/instances-at-load.md) —
+  a member's name no slot solves, bound to the type a signature shows.
 - [A `FOR ALL` name bounded from below](../roadmap/types/bounds-from-below.md)
   — a body returning a value it builds at the name.
 - [What a `FOR ALL` group states of its names](../roadmap/types/group-constraints.md)

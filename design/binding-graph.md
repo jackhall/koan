@@ -91,20 +91,17 @@ the load. A `SiteQuestion` exists only where an ask is left for a binding. It
 reads the names its asks and its arms mention. The root `BindingNode` of a base
 binds no name of a site. It owns only the questions that read nothing but what
 the text's own calls return. It follows the calls with no input and binds what
-they return: after a top-level `LET packed = (PACK 5)`, the root binds
-`packed`'s arrival and owns the onward call, and `LET packed`'s own
-`BindingNode` owns `SHOW (packed.sample)`.
+they return.
 
 **Which binders are names.** A body's entry binds its parameters, its
 `FOR ALL` names and its `:Type` parameters. Inside a body, a value whose type
 the text does not fix lands at a **holder**, a bind site of its own, with a
 `LET` or without one: an `EVAL`'s result, a `USING`'s surfaced names, a call
 whose result an answer decides, a value
-[the load follows no further](modules.md#how-far-a-value-is-followed). A `LET` over a call,
-an `EVAL` or a `:|` typed at a **module type** — a signature, an application
-of one, a meet of those, a union of any of these, or a name bounded by any of
-these — is a holder, as the same expression written in place is. A holder owns
-the questions that read it, whatever gives it its type. Where an answer through
+[the load follows no further](modules.md#how-far-a-value-is-followed). A module
+whose type the text does not fix lands at one as any such value does, and one
+whose type the text fixes lands at none. A holder owns
+the questions that read it. Where an answer through
 the call gives the type, the evaluation that follows the call makes the holder's
 instance under it, as it makes a callee's. Where none does, the load makes one
 for each combination of answers the holder's bounds allow, and the run picks as
@@ -347,7 +344,7 @@ it is decided in one of two places:
 ```text
 EXPR #(APPLY 2 TO 1)
 EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(FN :{x :Number} -> Elt)) -> Elt = #(
-  f {x = 1}
+  y {x = 1}
 )
 MODULE lib = (
   LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))

@@ -94,6 +94,18 @@ panics the load ([`sites.rs`](../../src/scope/shape/sites.rs)).
   PRINT (GO 0)
   ```
 
+- A written list of names is followed to the `FROM` that reads it. Under
+
+  ```koan
+  EXPR #(CUT r :{a :Number} TO names :(LIST OF Name)) -> :{} = #(names FROM r)
+  LET some = #[z]
+  ```
+
+  `(CUT {a = 1} TO #[a])` prints `{}`, and each of `(CUT {a = 1} TO #[z])`,
+  `(CUT {a = 1} TO some)` and `(some FROM {a = 1})` is refused at load, saying
+  that `:{a :Number}` has no field `z`. All three fault today once the program
+  has started. A `FROM` over a list the load cannot follow to a written one is
+  refused.
 - Past what the load follows, a use is judged on the part's two bounds. It
   loads where they allow it, and is refused otherwise with a message saying
   that the load cannot tell which module or type this is.
@@ -113,6 +125,9 @@ panics the load ([`sites.rs`](../../src/scope/shape/sites.rs)).
   that ran the program to learn which element or arm a value picks would be
   interpreting it, so what depends on a value is left unknown, and judged on
   its bounds.
+- *A list of names — decided.* Followed as a type is, whole: a written list
+  passed to a parameter is still the one the text writes, with nothing done to
+  it as the program runs.
 - *A recursive function's result — decided.* One type, as the crate types a
   knot.
 - *What following licenses — decided.* What a call is given, and never a body

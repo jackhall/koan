@@ -187,4 +187,7 @@ sources
 - [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
   — no check left to a value.
 
-**Unblocks:** none — a leaf.
+**Unblocks:**
+
+- [A carrier lies under its declared bound](carriers-show-their-bound.md) — a
+  carrier's value that is the source's own, with no seal to take off.

@@ -155,7 +155,7 @@ previous step parked, and exposes:
   or the composition it runs under — borrowed from the depot for the step
   alone, so what a cell parks names a segment, a site or a digest instead;
   and `instances`, the instances of that base's binding graph, a synchronous
-  door a frame finds or makes the instance of a bind site through
+  door an `EVAL`'s frame finds or makes its code's instances through
   ([the build module](../build/README.md#instances-at-run));
 - `state` and `scratch`, which take the cell's state and its parked scratch
   state, each once. A state is a projection of the step bundle, which a
@@ -576,7 +576,7 @@ The [build's](../build/README.md#where-facts-are-decided) compositions live in
 a **build depot** the graph owns beside the cell graph ([depot.rs](depot.rs)),
 so the cell graph holds run cells alone and the drain reads no cellgraph door
 between steps. A **depot slot** holds a **composition**: the facts of code
-composed at run time, its binding graph and the instances frames under it make
+composed at run time, its binding graph and the instances `EVAL`s make
 of that graph, a child of the root found by syntax digest. The root is the
 frozen load itself and no slot. Each slot carries a generation, bumped at its
 eviction, so a `DepotRef` held past it names nothing rather than the slot's

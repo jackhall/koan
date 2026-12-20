@@ -173,6 +173,8 @@ a type value) writes every part in full.
 
 ## Open work
 
+- [A carrier lies under its declared bound](../../../roadmap/types/carriers-show-their-bound.md)
+  — the order, a canonical union and *fits* reading a carrier's bound.
 - [Presizing a branch](../../../roadmap/performance/branch-presizing.md) — a
   branch's table laid at a predicted size, and the width of its slots.
 - [Recursion over run-time types](../../../roadmap/performance/recursion-over-run-time-types.md)

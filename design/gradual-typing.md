@@ -184,13 +184,13 @@ applications the module fits, pinned at what *fits* solves for each head
 parameter left open; each run pins afresh, so the load calls such a retype
 exact only where it computes the pins itself. A union keeps each variant's own
 type, and `Any` and `Value` re-stamp nothing, nor do `Module` and `Code`, which
-every module and every quote satisfies. A `MODULE` or `GROUP` member annotated
-at a union is nonetheless born at it: the module's signature declares the
-member at the union, while its value keeps its own variant, so after
-`UNION Maybe = #{Some: Number, None: Null}`,
-`MODULE m = (LET s :Maybe = (Maybe.None null))` is `SIG (s: :(None | Some))`,
+every module and every quote satisfies. A `MODULE` or `GROUP` member whose
+static type is a union is nonetheless born at it, whatever wrote the union: the
+module's signature declares the member at the union, while its value keeps its
+own variant, so after `EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)`,
+`MODULE m = (LET s = (WIDE 1))` is `SIG (s: :(Number | Str))`,
 and a retype of `m` to a signature declaring `(VAL s :Shape)` pins `Shape` at
-the union. A member annotated at `Module` or `Code` is born at what it
+the union. A member held at `Module` or `Code` is born at what it
 carries, so a member read through it loads as through a plain binder. The load
 closes a retype to an erasing type at that type itself, the value opaque
 ([below](#erasing-types-and-opaque-values)). A knot member — a function, a
@@ -200,8 +200,8 @@ a record value carries its own
 member a cyclic component ties under an annotation is born at it, so a fellow
 reaching it through the knot sees the declared type too. A callee seen at a
 type other than the one its body declares is called at the type it shows: its
-arguments are admitted and retyped there before it binds them, and its result
-is retyped to the return it shows.
+arguments are checked there where the program loads and retyped there before it
+binds them, and its result is retyped to the return it shows.
 
 ## Erasing types and opaque values
 
@@ -364,11 +364,12 @@ under `EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str`, `PAIR a WITH b`
 over parameters `a :(Number | Str)` and `b :(Number | Str)` binds `Elt` to
 `Number | Str` at every run, so it is *always*.
 
-**One judgment, one function.** Where the load and the run make the same
-judgment — which survivor a call runs, whether a retype makes a type exact,
-whether an argument's lower end lies outside a slot, whether an ascription is a
-view — both call one function, so the two cannot drift and no check holds two
-copies equal. Debug builds check the rule itself on every run: a finished
+**One judgment, one function.** Where two places make the same judgment — the
+load and an `EVAL`'s entry, of which survivor a call runs or whether an
+argument's lower end lies outside a slot; the load and the run, of what a retype
+stamps or whether an ascription is a view — both call one function, so the two
+cannot drift and no check holds two copies equal. Debug builds check the rule
+itself on every run: a finished
 value's carried type lies within its node's static type, at both ends, a node's
 whose static type's lower end is an erasing type under its upper end alone, and each
 argument a call binds carries a type under its slot at the solution. A property
@@ -428,3 +429,5 @@ changes what a reader sees and which overload runs.
   — an entry judged as the load judges the program.
 - [Every instance is made at load](../roadmap/one-build/instances-at-load.md)
   — no type judged by a run outside an `EVAL`.
+- [A module member is born at its static union](../roadmap/types/union-members-born-at-static-type.md)
+  — a member's union read off its static type, annotated or not.

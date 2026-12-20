@@ -128,12 +128,10 @@ subtree.
   the lattice never interprets
   ([module design](../../../design/modules.md#carriers-and-paths)): two views of
   equal content share one carrier, two of other content never unify. It is no
-  variable: a value carries it, so it is concrete, and the order treats it as
-  an **atom** — under itself, a union holding it and `Any`; above only itself
-  and `Never`. It records `met`, the bound its view's source met, as payload
-  rather than a child, and only a signature's fit reads it, where a solved head
-  parameter is checked against the asked bound
-  ([*fits* over signatures](relations.md#signature-types)).
+  variable: a value carries it, so it is concrete. It records the bound its
+  signature declares, as payload rather than a child, and the order puts it
+  under that bound and everything above it, and above only itself and `Never`
+  ([the relations](relations.md#the-relations)).
   A lexical variable and a derived name have a **lower end** too, a closed type under its bound:
   below it lie itself and whatever lies under that end, where below
   `Quantified`, `Path` and `Parameter` lie only themselves and `Never`. A name a

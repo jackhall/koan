@@ -19,9 +19,11 @@ above only itself, `Never` and its lower end. A
 piece of its base's lower end and the piece of its base's bound, so
 `(FIELD f OF Elt)` with `Elt` bounded by `:{f :Number}` lies under `Number` and
 over only itself and `Never`. An opaque carrier is no
-variable but an atom: it reveals no bound outside its view, so above it lie
-only itself, a union holding it, and `Any`, and below it only itself and
-`Never`. *Fits* contains the order and is
+variable, since a value carries it, but takes the same rule in the order: it
+lies under the bound its signature declares and everything above it, and above
+only itself and `Never`. A value held at it may be of any type under the bound,
+so a guard or a slot misses it only where it misses the bound. *Fits* contains
+the order and is
 reflexive and transitive, but two handles may fit each other, so nothing is
 built from it. `satisfied_by` is *fits* read from a slot's side. Each relation
 records its verdict under its own `Relation`, by handle pair, so a caller
@@ -68,9 +70,11 @@ concrete members among themselves by the order and keeps every parametric
 member beside them, even one whose bound lies under a concrete member:
 `Elt | Number | Str` stays three members with `Elt` bounded by `Number | Str`,
 and fits `Number | Str` both ways. `Any` absorbs a variable too, since that is
-the top's definition rather than the order. An opaque carrier is concrete, but
-it lies under no member but `Any`, so a union keeps it beside the members its
-source's bound would have covered: `Carrier | Number` stays two members.
+the top's definition rather than the order. An opaque carrier is concrete, and
+reduces as the order has it: bounded by `Number`, `Carrier | Number` is
+`Number`. Its bound may be a union no one member covers, so it is asked against
+the other members together, in a union and in a meet alike
+([the laws](laws.md#the-order-is-a-partial-order)).
 
 **The solver's meet** is private to the lattice. Where a solve meets two
 parametric types — a variable's least instance over its upper contributions
@@ -129,32 +133,25 @@ every member is checked under that solution. A variable is read by its side:
 | | offered side | asked side |
 |---|---|---|
 | a member's own `FOR ALL` variable | solved afresh for each member, as a call solves it | rigid |
-| an unpinned head parameter | one rigid unknown per application, bounded by `Any` | one variable, solved and discarded |
+| an unpinned head parameter | one rigid unknown per application, under its declared bound | one variable, solved and discarded |
 | a pinned head parameter | the pin | the pin |
 
-A head parameter's bound decides which modules fit and reveals nothing to a
-reader, so what stands for one opaquely lies under `Any` alone: an opaque
-carrier, and the offered side's rigid unknown for its own unpinned parameter.
-Under `SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]`,
-`Counter` offers no `Number`, and does not fit `#[(VAL zero :Number)]`. The
-one place either reads a bound is the check of a type against an asked head
-parameter's bound ([`within_head_bound`](unify.rs)) — a solved parameter's
-([`Collector::heads`](unify.rs)), an asked application's pin, and a pin a solve
-reaches — and there each reads
-as an interval, from itself up to the bound it met — a carrier's its view's
-source's, an offered unknown's the one it was declared under — taken from
-above by variance: the met bound at a covariant position, the carrier or
-unknown itself at a contravariant one. So a view fits the signature it was
-ascribed to, `Counter` fits `SIG FOR ALL #{Width: Number} = #[(VAL zero :Width)]`,
-and a view offering `k :(FN (x :Carrier) -> Null)`, which accepts only sealed
-values, does not fit one asking `k` at a bound of `(FN (x :Number) -> Null)`. A
-`FOR ALL` bound, which its body reads, takes neither. Reading the bound
-anywhere else would break transitivity: a view of `Counter` fits `Counter`, but
-its carrier lies under no `Number`.
+A head parameter's bound decides which modules fit, and is all a reader learns
+of the parameter. So what stands for one opaquely lies under that bound by the
+rigid rule: an opaque carrier, and the offered side's rigid unknown for its own
+unpinned parameter. Under
+`SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]`, `Counter`
+fits `#[(VAL zero :Number)]` and
+`SIG FOR ALL #{Width: Number} = #[(VAL zero :Width)]`, and so does every view of
+it. Neither is read as its bound, so a view offering
+`k :(FN (x :Carrier) -> Null)`, which accepts only the carrier's own values,
+does not fit one asking `k` at `(FN (x :Number) -> Null)`. The two take one
+rule because *fits* is transitive
+([the laws](laws.md#fits-is-a-preorder-and-nothing-is-built-from-it)).
 
 No module fits a signature pinned outside a parameter's bound, so each pin of
-an asked application must lie within its parameter's bound, read the same way,
-unless the offered side pins that parameter alike. Under
+an asked application must lie under its parameter's bound, unless the offered
+side pins that parameter alike. Under
 `Counter FOR ALL #{Carrier: Number}`, `Counter WITH {Carrier = (Number | Str)}`
 is fitted only by an application holding that very pin, as the order relates
 it, and the load refuses a closed pin so written
@@ -172,7 +169,7 @@ self-signature stands on the offered side like any signature, and on the asked
 side compares by handle. A member's variable may solve to any type, a signature
 holding a quantified member included: containment by instantiation is
 undecidable in general, so *fits* is what the collector answers, and a relation
-it misses is refused at load and at run alike.
+it misses is refused.
 [`fits_application`](sig_relations.rs) hands back what one application solves
 each parameter to — the pins, then the solution — which
 [the view door](../../../src/knot/module/README.md#the-view-door) reads, and

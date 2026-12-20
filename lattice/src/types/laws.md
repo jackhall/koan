@@ -95,11 +95,14 @@ are two variables, and a call may solve one to `Number` and the other to
   beat each other in a cycle eliminate each other, and no candidate survives a
   call that all three admit.
 
-An opaque carrier is an atom of the order, a concrete type and no variable: it
-lies under itself, a union holding it and `Any` alone, and above only itself
-and `Never`. Reading it through the bound its source met would put a sealed
-value under that bound outside its view, and reduce `Carrier | Number` to
-`Number`.
+An opaque carrier is a concrete type and no variable. It lies under itself,
+under the bound its signature declares and whatever that bound lies under, and
+above only itself and `Never`. It is never read *as* its bound: two carriers
+bounded by `Number` are unordered, and `Number` lies under neither. Since its
+bound may be a union, it may lie under a union and under no one member of it,
+so a canonical union asks each carrier against its other members together:
+`Carrier | Number | Str`, `Carrier` bounded by `Number | Str`, lies under
+`Number | Str` and above it, and is that one handle.
 
 **What enforces it.** `the_order_is_reflexive_and_bounded`,
 `the_order_is_antisymmetric`, `the_order_is_transitive` and
@@ -244,19 +247,16 @@ and are two types. An overload set deduplicated by *fits* would keep whichever
 was declared first and drop the other's registration; a union canonicalized by
 *fits* would have a handle that depends on the order of its members.
 
-**What breaks when a hidden bound is read.** A view of
-`SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]` fits
-`Counter`. Were `Counter`'s own `Carrier` read at its bound, `Counter` would
-fit `#[(VAL zero :Number)]`, while the view, whose carrier lies under `Any`
-alone, does not: a module passed as a `Counter` would reach a slot its own
-signature refuses. So a bound is read only where a type is checked against an
-asked head parameter's bound — a solved parameter, an asked application's pin
-and a pin a solve reaches, through one door — for a carrier and an offered
-unknown alike, and there as the upper end of an interval, by variance. Were the carrier read as its bound
-at a contravariant position too, a view offering `k :(FN (x :Carrier) -> Null)`
-would fit a signature asking `k` at `(FN (x :Number) -> Null)`, and a caller
-holding it as that signature would pass a bare `5` to a function that accepts
-only values sealed under the view.
+**What breaks when a carrier and an offered unknown read a bound differently.**
+A view of `SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]`
+fits `Counter`, and `Counter`, whose own `Carrier` lies under `Number`, fits
+`#[(VAL zero :Number)]`. Were the view's carrier to lie under `Any` alone, the
+view would not: a module passed as a `Counter` would reach a slot its own
+signature refuses. So both lie under the declared bound, everywhere, by the one
+rigid rule. Were either read *as* its bound, a view offering
+`k :(FN (x :Carrier) -> Null)` would fit a signature asking `k` at
+`(FN (x :Number) -> Null)`, and a caller holding it as that signature would pass
+a bare `5` to a function that accepts only values of the view's carrier.
 
 **What breaks when a pin's bound is not read.** Under `Carrier: Number`, no
 module fits `Counter WITH {Carrier = (Number | Str)}`: every module fitting
@@ -405,21 +405,24 @@ it carries beneath
 ([erasing types](../../../design/gradual-typing.md#erasing-types-and-opaque-values)).
 Every rule over static types maps both ends. *Always*
 means every call within the arguments' intervals is admitted, at every binding
-of every lexical and path variable; *never* means none is. Anything else is *maybe*, and the call
-decides. A run is one binding: the types it binds, read off what its values carry, lie within
+of every lexical and path variable; *never* means none is. Anything else is
+*maybe*, which a
+binding or a value's type settles. A run is one binding: the types it binds,
+read off what its values carry, lie within
 the load's ends, so the binding graph's
 [monotone law](../../../src/build/README.md#properties) — binding more names only narrows an
 answer — carries every load verdict to it.
 
 **What rests on it.** A candidate judged *never* is dropped, and a use left
 with none refuses the load. A use whose winner the load selects runs it
-[without admitting or ranking](../../../src/dispatch/README.md#selection). A settled
+[without admitting or ranking](../../../src/dispatch/README.md#selection). An
 ascription retypes without checking. Each is sound only if the verdict was.
 
 **What breaks.**
 
-- *Reading only the upper end.* Under `EXPR #(WHICH x :Number) -> Str`, the
-  call `WHICH a` over a parameter `a :(Number | Str)` is *maybe*: `a` may
+- *Reading only the upper end.* Under `EXPR #(WHICH x :Number) -> Str`, beside
+  a `WHICH` at `Str`, the call `WHICH a` over a parameter `a :(Number | Str)`
+  is *maybe*: `a` may
   carry `Number`. Treat the argument as exactly its upper end and the verdict
   is *never*, and the load drops a candidate that runs. Only where the call
   itself solves from that upper end — an argument's
@@ -433,8 +436,9 @@ ascription retypes without checking. Each is sound only if the verdict was.
   `FN :{x :Never} -> Null`, which lies above every instance.
 - *A relation that holds only at some bindings.* `Elt & Number` is `Never`
   over a rigid `Elt` and `Number` where a run binds `Elt` to `Number`. A meet
-  taken at load would refuse a program that runs, so
-  [the load leaves it unknown](../../../src/elaborate/README.md#the-type-channel-at-load).
+  taken at load would refuse a program that runs, so it is a
+  [derived name](../../../src/elaborate/README.md#the-type-channel-at-load), which
+  each binding closes.
 - *Reading a pin at its application's variance.* The order compares pins by
   identity, so `S WITH {Elt = Elt}` read from above as `S WITH {Elt = Any}`
   lies above no instance but the one at `Any`, and a judge reading it so calls

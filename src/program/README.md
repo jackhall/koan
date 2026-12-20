@@ -147,11 +147,9 @@ tests implement a [miniature](tests/evaluator.rs).
 a program's steps run over, with its three families:
 
 - **`KBirth`**, what a cell is born holding, which crosses and is covariant:
-  `Program`, the top level's root work; `Call`, a callee, a record value of
-  its arguments by name, how the call reached it — by keyword or by name — and,
-  for a call by name the load recorded contributions for, the type each
-  parameter is solved from, one per parameter in symbol order, none where it
-  reads its argument's carried type;
+  `Program`, the top level's root work; `Call`, a callee and a record value of
+  its arguments by name, the types the call solved the callee's group to among
+  them;
   `Eval`, a quote's code, a record value of the names its `EVAL` offers and
   the contract its declared return makes; `Evaluate`, a top-level statement's
   node and the view it is read through; `Composed`, a `USING` or
@@ -238,7 +236,7 @@ would cost a create, an enter, a release and a receipt slot per statement per
 call, for statements that mostly never park.
 Born as `KBirth::Program` it lays the top level's activation down; born as
 `KBirth::Call` it lays the callee's activation down in the frame's own cell and
-binds each value parameter from the argument record, which must name them
+binds each value parameter from the argument record, which names them
 exactly, **retyped** to the parameter's declared type with the call's
 type-parameter solution substituted, a digested parameter taking the digest
 memo the caller handed for it where the value it binds carries the type the
@@ -253,34 +251,17 @@ resolved to the member it names, so the run holds value words only. An unbuilt
 [code view](../knot/README.md#a-code-view) is laid flat before its frame is
 asked for.
 
-**How a frame binds depends on how the call reached it.** A keyworded call's
-arguments were admitted by the [selection](../dispatch/README.md#selection) that
-chose the callee, which also put each type parameter's solution in the
-argument record by name, so the frame trusts both. A call by name's arguments
-were written by the caller, so the frame **admits** every argument against its
-parameter's declared type under one collector —
-`:(FN :{x :Number} -> Str) cannot be called with :{x :Str}` when one does not
-fit — and, for a **quantified** callee, solves the group from that collector
-itself. The load records a call by name's
-[contributions](../dispatch/README.md#static-types) one per parameter
-in symbol order, so the frame finds a parameter's entry by how many parameters
-sort before it. The load records them only where its argument names no field
-but the parameters of the callee it saw, so a call whose contributions or
-argument record are not exactly as long as the running callee's parameters is
-no call the load admitted: it misnames before any entry is read. A parameter
-with a contribution is admitted at that type,
-resolved where the call runs, and every other at its argument's carried type,
-so the solve follows the declarations as a keyworded call's does. The
-parameters are one class, which solves no
-[piece variable](../../lattice/src/types/solving.md#a-piece-of-another-variable):
-the frame pins each to the piece of its base's solution through the lattice's
-one door (`type_lattice::piece`), then admits each parameter typed at a piece
-again with every variable fixed, and a keyworded call's frame pins its
-solution's pieces as its selection did; a type
-parameter the caller writes into the argument record names no parameter, and
-misnames the call. An
+**A frame trusts its arguments.** Every call is judged where the program loads,
+or at the entry of the `EVAL` whose code makes it: a keyworded call by the
+[selection](../dispatch/README.md#selection) that chose the callee, a call by
+name by its [check](../dispatch/README.md#static-types), whose parameters are
+one class. The same judgement solves the callee's group, pinning each
+[piece variable](../../lattice/src/types/solving.md#a-piece-of-another-variable)
+to the piece of its base's solution, and the call puts each type parameter's
+solution in the argument record by name. So the frame admits nothing and solves
+nothing. An
 [instance](../knot/README.md#an-instance) carries the solution the load made it
-at, so its frame takes that solution and solves nothing. A **`:Type` parameter** —
+at, and its frame takes that solution. A **`:Type` parameter** —
 a type-channel parameter that is no `FOR ALL` name — is an argument like any
 other: the frame binds it to the type value the call passed, by keyword or by
 name. One the head's types read is a `FOR ALL` name too, which its slot
@@ -288,7 +269,8 @@ name. One the head's types read is a `FOR ALL` name too, which its slot
 solve pins it to the type that argument names before any slot is admitted, and
 the frame binds the name once, as a parameter. Such a callable is
 [read only at a call's head](../dispatch/README.md#static-types), so no
-instance carries a solution for it. Either way a value parameter is an ascription: its argument is
+instance carries a solution for it. A value parameter is an ascription: its
+argument is
 [retyped](../values/README.md#the-type-memo-and-satisfies) to the declared
 type, the solution substituted, so the body dispatches on what the parameter
 declares rather than on the contents' further precision, and `SHOW [1]` under
@@ -314,8 +296,8 @@ declared type — is filled the same way. The frame fills every hidden slot of
 its callee's shape, and the load checked that every binding answers each
 read. A callee that is no function, an argument record
 that misnames a parameter, an argument that does not fit its parameter, and a
-group the arguments cannot solve are each a
-[fault](#faults-and-output). A block's runner, pushed onto the stack, lays the
+group the arguments cannot solve each refuse the load, or the code an `EVAL`
+enters. A block's runner, pushed onto the stack, lays the
 block's activation down beside the view it sits in, in the same cell, and
 yields its last statement's value. A block is entered as its entry's
 `Entered` says (`entered_body`). A `USING … SCOPE` body is entered on a module: its
@@ -329,11 +311,11 @@ which its one parameter binds ([matching](../dispatch/README.md#matching)).
 ([members are born coerced](../knot/module/README.md#members-are-born-coerced)) —
 crosses it both ways. The argument record crosses each stacked barrier
 inwards, unsealing what is sealed under a carrier, and the function behind them
-is then bound as a call by name, so its frame admits the arguments and solves
-its group; an argument that cannot cross is the call's misfit,
+is then bound as a call by name is. An argument that could not cross is the
+call's misfit, refused where the call is judged:
 `… cannot be called with …: it is not sealed under Carrier`. The frame's value,
-once held to its contract, crosses the barriers outwards, innermost first, and
-a value that cannot is a fault. Once out, it is retyped to the return the
+once held to its contract, crosses the barriers outwards, innermost first. Once
+out, it is retyped to the return the
 barrier shows its caller, so a field the view's signature hides is no field of
 it. Such a frame never tails, since its value crosses where the frame ends.
 
@@ -342,22 +324,17 @@ body was checked against, `Knotted::declared`. They differ where a function sits
 under a [header](../values/README.md#the-type-memo-and-satisfies) — retyped at a
 function-typed slot, or read through a signature — or was born at an annotation
 that retypes it ([the tie](../knot/README.md#the-tie)), which keeps its declared
-signature in its typing record. A call by name of such a callee admits and
+signature in its typing record. A call of such a callee is judged at the type
+it shows, and its frame
 retypes the arguments at the parameters it shows, then binds them at the ones it
-declares, a call by name past the shown type that solves the node's own
-group; a function type's parameters are a width subset of what a
-slot of it may show, so the node binds only the parameters it declares. A
-keyworded call's selection admitted its arguments at the shape shown already,
-and where that shape is quantified it carries the solution of the shape's
-group in the argument record, a type field per name of the group — a value, so
-a birth's copy adopts it — which the frame reads to solve the shown return, and
-which the node, binding only its own parameters, never sees. Where neither type
-is quantified the shown parameters lie under the declared ones, so a call by
-name past a header admits its arguments once. Its value is retyped to its
-declared return and then to the return it shows, through the contract, whose
-`retype` is the shown return; where either type is quantified the order does
-not promise the node's return lies under the shown one, so the contract checks
-the value against both (`checked`).
+declares; a function type's parameters are a width subset of what a
+slot of it may show, so the node binds only the parameters it declares. Where
+the type shown is quantified, the argument record carries the solution of its
+group, a type field per name of the group — a value, so
+a birth's copy adopts it — which the frame reads to close the shown return, and
+which the node, binding only its own parameters, never sees. The frame's value
+is retyped to its declared return and then to the return it shows, through the
+contract, whose `retype` is the shown return.
 
 It performs the units in the order the shape emitted them
 ([Units](../scope/README.md#units)), each after every unit it reads, over a
@@ -387,11 +364,10 @@ interleaving. Per unit:
 - **A lone data binder** is one evaluation of its right-hand side, asked with
   `Keeps`, and bound on the wake.
 - **An annotated binder**, `LET <name> <type> = <value>`, binds its value held
-  to the type as an ascription holds its operand: checked against it unless the
-  load [settled](../dispatch/README.md#static-types) it, and retyped to it. A
-  miss is a [fault](#faults-and-output),
-  `:{v :Any} does not satisfy its annotation :{v :Number}`. A tied member is
-  held the same way, and is already born at its annotation, so its slot binds
+  to the type as an ascription holds its operand: retyped to it, the load having
+  [checked](../dispatch/README.md#static-types) the one against the other. A tied
+  member is held the same way, and is already born at its annotation, so its
+  slot binds
   the bare member.
 - **A statement that binds nothing** is one evaluation, asked with `Reads` —
   save a frame's or a block's last statement, whose value is the body's,
@@ -470,11 +446,11 @@ it — go on a local bump for that step, never a `Vec`.
 
 A called frame owes its caller a value satisfying its callee's declared return,
 with the frame's own type-parameter solution substituted: a
-[`Contract`](record.rs), which names the callee so a miss can say whose return
-it was. The frame's value is **retyped** to the declared return, member by
-member as [any retype](../values/README.md#the-type-memo-and-satisfies) is, and
-a value that does not satisfy it is a fault
-(`:(FN :{} -> Number) returned Str, which does not satisfy Number`). Each frame
+[`Contract`](record.rs), which names the callee for the line a
+[trace](#faults-and-output) prints. The load
+[checked](../dispatch/README.md#static-types) the body against that return, so
+the frame's value is only **retyped** to it, member by
+member as [any retype](../values/README.md#the-type-memo-and-satisfies) is. Each frame
 owes its own contract: a frame called through a wider type than its own is
 then retyped to the return that type shows, the contract's `retype`
 ([a callee has two types](#the-body-runner)).
@@ -489,13 +465,13 @@ it ([tail hops](../scheduler/README.md#tail-hops)), which owes its own
 contract, so a call in tail position yields what the same call bound to a name
 and returned yields. The returns around a recursion's loop are one type, so a
 tail recursion N deep holds a constant number of cells. Whether a call keeps
-the contract is one answer, [`Contract::kept_by`](record.rs), for a keyworded call at its solved group and
-for a call by name, where only an unquantified callee keeps the contract, since
-its frame has not yet solved; any other value is delivered down the stack and
+the contract is one answer, [`Contract::kept_by`](record.rs), for a keyworded
+call and a call by name alike, at the callee's solved group; any other value is
+delivered down the stack and
 held to the contract at the frame's end. An `EVAL`'s frame owes the type the
-`EVAL` declares as a called frame owes its return; its contract names no
-callee, so a miss names the `EVAL`'s code (`` `EVAL`'s code returned Str,
-which does not satisfy Number ``). A frame called through a barrier never
+`EVAL` declares as a called frame owes its return, and its contract names no
+callee. Code whose result does not satisfy that type is refused at the frame's
+entry. A frame called through a barrier never
 tails, nor does one called through a type showing a return other than its own,
 whose value owes that return's retype too. A block is in tail
 position only as a tail `MATCH` arm: the `MATCH` in tail position runs the
@@ -645,7 +621,8 @@ each finish with a value or a fault, and a fault is no koan value. User code
 raises none — a function that can fail returns a `Result` — and nothing in
 the language catches one: a fault stops the program. The one refusal a program
 reads is the one an `EVAL`'s entry makes of its code before any of it runs,
-which an `EXCEPT` block takes as a `Fault` value ([running code](#running-code)).
+which an `EXCEPT` block takes as a `Fault` value
+([running code](../dispatch/README.md#running-code)).
 A fault travels as the runtime's own: a [`Fault`](../scope/README.md#faults), one of a
 closed set of kinds, each carrying structured fields — types, names, code, or
 a value, which lies in a frame the fault keeps — and no rendered text. A
@@ -655,9 +632,8 @@ is one kind, `Refused`, carrying the `ShapeError` itself: a composition keeps
 the refusal as it keeps its unit and closing records, its types termed beside
 them ([compositions](#compositions-and-bind-sites)), and a frame words an
 instance's refusal under its binding. Every unit that receives a fault — an evaluation's outcome, an
-eager part a tie named — stops the body with it, and so does every refusal the
-program is to blame for: a tie or a declaration refused, a callee that is no
-function, arguments that do not fit it. A part that faults stops the parts
+eager part a tie named — stops the body with it, and so does the refusal an
+`EVAL`'s entry makes. A part that faults stops the parts
 after it: a frame asks for its parts one at a time, so a part after a failing
 one is never asked, and at the top level what the same park asked for and has
 not yet run never runs ([the scheduler](../scheduler/README.md#faults)). A frame finishes with the
@@ -696,9 +672,9 @@ fault's message is every line its `ShapeError` renders, led by its
 first:
 
 ```text
-error: Str does not satisfy its ascription Number
-  in :(FN :{p :(Number | Str)} -> Number) (walk {p = rest}) at <input>:2:41 ×999
-  in :(FN :{p :(Number | Str)} -> Number) (walk {p = start}) at <input>:4:7
+error: unbound name 'missing'
+  in :(FN :{left :Number code :Block} -> Number) (DRAIN (left - 1) WITH code) at <input>:2:32 ×3
+  in :(FN :{left :Number code :Block} -> Number) (DRAIN 3 WITH #(1 + missing)) at <input>:3:7
 ```
 
 A line names the callee's type — `` `EVAL` `` for an `EVAL` frame — the call
@@ -769,8 +745,9 @@ code's syntax and the parameter names, so a callable with no parameters shares
 `BUILD`'s — and activates its root, binding each parameter as any call's frame
 does, and its captures from the code's bindings and from the record value the
 declaring scope offered where the function was born. Before it runs, the frame
-faults with the refusal its code writes first, as an `EVAL` frame refuses. Its arguments and result are checked against the callee's
-declared signature, as every call's are.
+faults with the refusal its code writes first, as an `EVAL` frame refuses, its
+result checked there against the callee's declared return. Its arguments are
+checked where the call is judged, as every call's are.
 
 ## The scheduler is a view
 
@@ -827,5 +804,7 @@ digest tree. The two-program test,
 
 ## Open work
 
+- [Every instance is made at load](../../roadmap/one-build/instances-at-load.md)
+  — a frame that admits nothing, solves nothing and checks no value's type.
 - [A refused program stays loaded](../../roadmap/one-build/refused-programs-stay-loaded.md)
   — a refused load kept, so its shape error renders on demand rather than once.

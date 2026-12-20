@@ -129,17 +129,28 @@ released with the hop. A transparent
 ascription, `m :! Counter`, is no view but a retype: it shows what each
 parameter solves to, and hides every member `Counter` does not declare.
 
-A carrier hides the parameter's bound too. Under
-`SIG Counter FOR ALL #{Carrier: Number}`, the bound decides which modules fit,
-so a module whose `zero` is a string is refused, and nothing more: outside the
-view `m.zero` is opaque, taken by no slot but one naming its carrier and equal
-only to a value sealed under that carrier. Only the view's own functions, behind
-their barriers, see the number it seals. A `WITH` pin is held to the bound as
-well, since no module fits `Counter` outside it: the view's carrier is read
-at the bound it was sealed under, so a function over
-`m :(Counter WITH {Carrier = Cr})` and `FOR ALL #[Cr]` takes the view, while
-one over `FOR ALL #{Cr: Number}`, whose body may treat `Cr` as a number, does
-not.
+A carrier shows the bound its signature declares, and nothing else of the type
+it hides. Under `SIG Counter FOR ALL #{Carrier: Number}`, a module whose `zero`
+is a string does not fit, and `m.zero` read off an opaque view is a `Number` to
+any reader, as a value at a `FOR ALL` name bounded by `Number` is:
+
+```koan
+SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
+PRINT (USE ints)
+PRINT (USE (ints :| Counter))
+```
+
+loads, and prints `0` twice. So a body checked over `m :Counter` holds for a
+view as for a plain module. What stays hidden is which type under the bound the
+carrier is: a slot naming the carrier takes no other number. An unbounded
+parameter's carrier shows nothing, and lies under `Any` alone. A signature that
+means to hide that its carrier is a number declares no bound. A `WITH` pin lies
+within the bound, since no module fits `Counter` outside it, and a view's
+carrier does, so a function over `m :(Counter WITH {Carrier = Cr})` takes the
+view under `FOR ALL #[Cr]` and under `FOR ALL #{Cr: Number}` alike.
 
 A **path type** names a type member through a module-valued expression:
 `m.Carrier` through a name, `p.Carrier` through a parameter, `(MAKESET ints).Set`
@@ -354,6 +365,11 @@ part of a value is followed, under four rules:
 - **A path enters a recursive type once.** Where it comes back to a type it
   has been through, all that lies below is one part.
 
+A list of names the text writes, `#[x y]`, is followed as a type is, whole:
+the names a `FROM` projects are known wherever a call or a `LET` hands the
+written list on. One built any other way is not, and a `FROM` over it is
+refused ([static types](../src/dispatch/README.md#static-types)).
+
 So a value has at most as many parts as its type has paths, however much of it
 the text writes, and a chain written 128 links deep is followed as far as one
 written four deep.
@@ -499,3 +515,5 @@ equal content give two types; koan keys it on content, so they give one.
 - [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
   — a view's barrier made of its types, and every nested module member a
   view, whether or not its signature hides a parameter.
+- [A carrier lies under its declared bound](../roadmap/types/carriers-show-their-bound.md)
+  — a view's member used as its signature's bound allows.

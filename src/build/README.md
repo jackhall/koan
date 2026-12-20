@@ -372,11 +372,12 @@ does the same over its own code when it is composed.
   passes
   ([edges](../../design/binding-graph.md#edges)), and a record or union
   parameter's parts by one term each.
-- **Holders** ([`held`](lay/held.rs)). A `LET` binder whose right-hand side
-  is a call, or an `EVAL` or a `:|` typed at a module type
-  ([which binders are names](../../design/binding-graph.md#which-bind-site-owns-a-question)),
-  is a **holder**: a bind site of its own, which owns the questions reading
-  it. So is a part held in place, the call, `EVAL` or `:|` written inline. Where
+- **Holders** ([`held`](lay/held.rs)). A value whose type the text does not
+  fix — an `EVAL`'s result, a call whose result an answer decides, a value
+  followed no further
+  ([which binders are names](../../design/binding-graph.md#which-bind-site-owns-a-question)) —
+  lands at a **holder**: a bind site of its own, which owns the questions reading
+  it, under a `LET` or held in place where it is written inline. Where
   the answer that selects the call's callee gives the holder its type, one
   decided name per candidate, that name is the holder's **arrival**, which an
   **onward call** on the holder's statement gives it, so the instance that
@@ -408,7 +409,7 @@ as it reaches the bind site ([`instanced`](../program/body.rs)) and writes the
 handle laid for what it finds. Its readers read a discrete answer
 through the handle, and close a type of a base record by writing the frame's
 binding in; what a binding closes a type to over content that lasts as long
-as the load is kept beside the instances, so a loop closes it once. A
+as the load rests in the agent tier, so a loop closes it once. A
 closure carries the handle words of each frame around it as they stood at its
 birth, so a frame answers a question an encloser's node owns through those
 words.
@@ -428,9 +429,10 @@ A program is refused where it loads, and only an `EVAL`'s code later, where the
   overlap in written code, a check that does not hold at every binding and a use
   its candidates do not cover refuse before anything runs. A written
   quote's code is elaborated eagerly and its refusal, or its overlap,
-  recorded, then reported where an `EVAL` runs it, save a result that can never
-  satisfy what a traced `EVAL` with no `EXCEPT` declares, which refuses the
-  load ([the return check](../dispatch/README.md#static-types)). Finishing the
+  recorded, then reported where an `EVAL` runs it, save where the load traces an
+  `EVAL` with no `EXCEPT` to it, which refuses the load, its declared result
+  among what is refused
+  ([the return check](../dispatch/README.md#static-types)). Finishing the
   graph refuses a recursion whose calls compose into a type built over itself,
   one in a quote's code no `EVAL` runs included, naming the `FOR ALL` name it
   grows, and asking for a declared recursive type. An instance the load makes
@@ -480,7 +482,7 @@ oracle.
   code's entry ([owners](../dispatch/tests/owners.rs)).
 - **An instance answers as the stored question.** Each instance the load
   makes, from the root and through every call and onward call it follows
-  ([made](../dispatch/tests/made.rs)), and each a frame makes at a bind site
+  ([made](../dispatch/tests/made.rs)), and each a frame takes at a bind site
   under a binding the law stages ([framed](../dispatch/tests/framed.rs)),
   answers every question its node owns as the stored question decides under
   the names the instance binds. The drawn programs include a view a binder
@@ -500,7 +502,7 @@ oracle.
   name open holds for every binding of it, with one carve-out: once a name is
   bound to a type no value carries, a verdict on an ask that reads that name
   may go from *always* to *never*, since no call over such a value ever runs.
-- **Confluent.** Making a frame's instances along a widening chain of
+- **Confluent.** Making a body's instances along a widening chain of
   bindings, its names in any order, reads at every step of the chain as a
   fresh store making them under that step's binding at once: nothing a store
   filed before a step changes the step's answers.

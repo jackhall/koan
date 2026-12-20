@@ -199,14 +199,16 @@ what, if anything, the run keeps of its carrier.
 
 **What bounds the answer.**
 
-- The run reads a type off a value only where the load leaves a judgement
-  open. A value no open judgement reads needs nothing of its carrier.
+- The run reads a type off a value only to tell which of the ways the load laid
+  to take, as at a union's member. A value nothing so tells apart needs nothing
+  of its carrier.
 - A value read at `Any` is already hidden by its type alone: it is held and
   never read, the run is unchanged, and it prints what it holds
   ([opaque values](gradual-typing.md#erasing-types-and-opaque-values)). It
   lies within the load's ends by an exemption of its own
   ([the load and the run agree](gradual-typing.md#the-load-and-the-run-agree)).
-- A carrier lies under `Any` alone
+- A carrier lies under the bound its signature declares, and under `Any` alone
+  where it declares none
   ([carriers and paths](modules.md#carriers-and-paths)), but `MAP` is
   covariant in its key, so `:(MAP Carrier -> Number)` passes a
   `:(MAP Any -> Number)` slot, where a raw key reads it.

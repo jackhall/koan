@@ -166,10 +166,10 @@ signature's head parameters:
   over `nums` as `Named` at `Number` does. *Fits* is transitive, so a fit the
   source admitted holds over the underlying;
 - `to` — a **carrier per unpinned parameter**, keyed on the view's own content.
-  A carrier records the declaration's bound as the bound it met, which only the
-  signature's fit reads, so the view fits what its source did; anywhere else it
-  lies under `Any` alone, so a member sealed under it is opaque outside the view
-  whatever its bound. A pinned parameter keeps its pin.
+  A carrier records the bound the signature declares and lies under it, so the
+  view fits what its source did, and a member at it is used outside the view as
+  the bound allows: one under no bound is opaque there. A pinned parameter
+  keeps its pin.
 
 Everything after that is one fit, `fitted`, and one body, [`build`](view.rs),
 which the nested case below goes through too.
@@ -356,8 +356,8 @@ run-time stopgap for a barrier made of types alone
 parameter's arm unseals a value sealed under the carrier and refuses one that
 is not (`NotSealed`). A function member's parameters are crossed by name, and a
 keyworded member's slots under the names the function behind the barrier
-registers. The function behind it is then called by name, so its own frame
-admits the arguments and solves its group. Its result crosses back
+registers. The function behind it is then called by name, its group solved
+where the call was judged. Its result crosses back
 [`outward`](coerce.rs) at the declared return. A call through a barrier never
 tails, since its value crosses where its frame ends.
 
@@ -365,7 +365,7 @@ A quantified member behind a barrier, read where the load solved its group — a
 [instance site](../../dispatch/README.md#static-types) — is a barrier of its own
 at the instance, [`barrier_instance`](../function.rs): the instance is what a
 caller sees and what its arguments cross at, and the same function stands behind
-it, solving its own group where it runs.
+it.
 
 ## Entering a `USING … SCOPE` block
 
@@ -439,5 +439,7 @@ open a module and call through a barrier are
 
 ## Open work
 
+- [A carrier lies under its declared bound](../../../roadmap/types/carriers-show-their-bound.md)
+  — a view's member used as its signature's bound allows.
 - [A view hides by type alone](../../../roadmap/types/views-hide-by-type.md)
   — a view's barrier made of its types, with no member rebuilt as the program runs.

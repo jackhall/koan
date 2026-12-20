@@ -142,7 +142,9 @@ a member is unhandled from the run that meets it.
 - A check over a module's carrier is judged where the body is written, with
   the carrier between its bounds. `USE` above is refused at load, called or
   not. It loads at `m :(Counter WITH {Carrier = Number})`, and where `Counter`
-  bounds `Carrier` by `Number`. `EXPR #(SAME m :Counter) -> Counter = #(m)`
+  bounds `Carrier` by `Number`; that call over an opaque view is
+  [a later item](carriers-show-their-bound.md)'s.
+  `EXPR #(SAME m :Counter) -> Counter = #(m)`
   loads as written, and over `MODULE ints = (LET zero = 0)` the call
   `(USE (SAME ints))`, with that pin on `USE`, loads: what a declared return
   leaves open, a call takes from the callee's body.
@@ -189,6 +191,10 @@ a member is unhandled from the run that meets it.
   `NEWTYPE Distance = Number`, `Distance "far"` is refused at load, and so is
   `Distance v` over `v :(Number | Str)`. Both load today and fault as the
   program runs.
+- What a [tie](../../src/knot/README.md#the-tie) or a dict literal refuses for a
+  type is refused at load. `LET xs = [..xs 1]`, which has no finite type, and
+  `{k: 1}` after `LET k = [1]`, whose key is no scalar, each refuse the load.
+  Both fault today once the program runs.
 - Each program the [tutorial](../../tutorial/README.md) shows as refused prints
   its refusal there, and `tools/verify_snippets.py` checks it: in
   [functions](../../tutorial/04-functions.md),
@@ -281,3 +287,5 @@ refused until [what a group states of its names](group-constraints.md) and
 - [A `FOR ALL` name bounded from below](bounds-from-below.md) — a requirement
   this item refuses for want of a bound.
 - [A view hides by type alone](views-hide-by-type.md) — a view's barrier made of its types alone.
+- [A carrier lies under its declared bound](carriers-show-their-bound.md) — a
+  body that may rely on its signature's bound.

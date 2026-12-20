@@ -799,10 +799,8 @@ LET Words = (Counter WITH {Carrier = Str})
 error: <input>:2:13: Carrier is pinned at Str, outside its bound Number, so no module fits
 ```
 
-That is all the bound does. An opaque view hides the bound along with the
-type, so code using `counter` sees `counter.zero` as opaque: no `:Number` slot
-and no arithmetic takes it, and it equals only another value of the same
-`Carrier`:
+An opaque view shows the bound, since anyone can read it in the signature. Code
+using `counter` may treat `counter.zero` as a number, so this prints `1`:
 
 ```koan
 SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]
@@ -814,13 +812,25 @@ LET counter = (ints :| Counter)
 PRINT (counter.zero + 1)
 ```
 
-```text
-error: <input>:7:7: no overload of `_ + _` admits these arguments:
-  Carrier, which can never satisfy Number
+The view still hides *which* type under `Number` its `Carrier` is. A slot
+declared at `Carrier` takes the view's own values and no other number:
+
+```koan
+SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]
+MODULE ints = (
+  (LET zero = 0)
+  (LET succ = (FN :{x :Number} -> Number = #(x + 1)))
+)
+LET counter = (ints :| Counter)
+PRINT (counter.succ {x = 5})
 ```
 
-Only the module's own functions, reached through the view, work with the
-number inside. A `NEWTYPE` constructor's parameters take no bound.
+```text
+error: <input>:7:7: this argument is :{x :Number}, which can never satisfy the parameters :{x :Carrier} of :(FN :{x :Carrier} -> Carrier)
+```
+
+To keep it a secret that the carrier is a number at all, leave the bound off. A
+`NEWTYPE` constructor's parameters take no bound.
 
 A bound also lets a head read a piece of whatever type its `FOR ALL` name
 stands for. Under `Elt: :{size :Number}`, every `Elt` has a `size` field, so

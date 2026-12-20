@@ -1,14 +1,15 @@
 # Types
 
-What a type can say, and what type a value has. Generic code is typed as far
-as its static types reach and checked by the call for the rest, so the items
-here widen what the declarations can decide — a head's type reading its own
+What a type can say, and what type a value has. Generic code is checked where
+it is written, over every type its declarations allow, so the items
+here widen what the declarations can say — a head's type reading its own
 parameters, a static type pinning a parameter to a variable, a projection by
 schema — and settle what a value carries where today's rule loses something,
 as at a view's barrier.
-What it buys the language: a program that states its types is refused early
-where they decide it, each call checking only what the load could not decide,
-and a program asking for decisions the build cannot bound is refused with the
+What it buys the language: a body that asks more of a name than its declaration
+promises is refused where it is written, a program that loads stops for no type
+outside an `EVAL`, and a program asking for decisions the build cannot bound is
+refused with the
 declaration that would bound them
 ([the binding graph](../../design/binding-graph.md#refusal)). Where the load's pass runs, and where what
 it settles lives, is [one build](../one-build/README.md)'s.

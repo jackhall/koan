@@ -284,12 +284,12 @@ first. `elem.Carrier` is, by that type:
   `elem :NumCounter` is `Number`;
 - **that member's type**, where it declares `Carrier` a manifest member;
 - a **hidden variable** of the head's own `FOR ALL` group, where it leaves
-  `Carrier` an unpinned head parameter. The variable is bounded by `Any`
-  whatever the signature bounds `Carrier` by, since a view's carrier lies
-  under `Any` alone, and `elem`'s declared type becomes that type with
-  `Carrier` pinned to the variable, beside any pins it writes. The solve still
-  keeps the pin within `Carrier`'s bound
-  ([pins](../../lattice/src/types/solving.md#a-pin-over-a-variable)), so a call
+  `Carrier` an unpinned head parameter. The variable takes the bound the
+  signature gives `Carrier`, which a view's carrier lies under too, and
+  `elem`'s declared type becomes that type with
+  `Carrier` pinned to the variable, beside any pins it writes. The solve keeps
+  the pin within that bound
+  ([pins](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind)), so a call
   whose other slots would solve it past the bound is no match. A call solves
   the variable like any other, the priority classes saying which slot solves
   it. So
@@ -450,14 +450,14 @@ spelled; a `FOR ALL` name only the return reads binds its bound
 [`self_signature`](module.rs) reads a module's own type off the activation its
 body ran in: **a value slot per value binder, at the type its value carries, and
 a manifest member per type binder, at the handle it holds**. A value binder
-whose `LET` annotates it at a union is the one exception: its slot is at that
+whose static type is a union is the one exception: its slot is at that
 union, which re-stamps no value, so the module declares the member where its
-author did while the value keeps its own variant. Nothing walks a value — a
+text does while the value keeps its own variant. Nothing walks a value — a
 slot's type is the memo the value already carries, which the tie derived — and
-nothing reads the source but such an annotation, as the run resolved it, so a
-module's type is a fact about what its body bound. One predicate,
-`born_at_annotation`, decides the exception for the run and for the load,
-which signs a member annotated at a closed union at it.
+the one thing read besides is that static type, as the load fixed it, so a
+module's type is a fact about what its body bound. One predicate
+decides the exception for the run and for the load,
+which signs a member at a closed union at it.
 
 A module's signature therefore declares no head parameter: a body binds every
 name it declares. Its **operator channel** carries the
@@ -833,10 +833,12 @@ name, and an application, a `WITH`, a `NEEDING` or an `UNBUILT` whose head is
 one, are `Unlicensed` too, each naming the bound's own spelling where it has
 one: a binding under a union may be a lone variant, and the type a value
 carries is always applied. A `MATCH … UNDER` over a bare run-bound name is
-`NotUnion`. A name with no declared bound — a `:Type` parameter, a surfaced
-name its module's signature leaves abstract, a quote's hole or `$` name, a path
-over a head parameter its signature leaves unpinned — lies under `Any`, which
-licenses nothing. A name a `USING … SCOPE` surfaces is the type its module's
+`NotUnion`. A surfaced name its module's signature leaves abstract, and a path
+over a head parameter its signature leaves unpinned, lie under the bound the
+signature declares. A name with no declared bound — either of those where the
+signature gives none, a `:Type` parameter, a quote's hole or `$` name — lies
+under `Any`, which licenses nothing. A name a `USING … SCOPE` surfaces is the
+type its module's
 static signature declares it at, where it declares it exactly: a manifest
 member, or a head parameter the signature's application pins. A type declared
 in a body over a run-bound name — `UNION Chain = #{Link: :{v :Elt}, …}` — is
@@ -981,8 +983,8 @@ never a guess:
   open beside a pin or a part leaving the label open, with no closed manifest
   member fixing it ([a path](#what-a-type-expression-is)). It names the meet;
 - `PinOutsideBound` — a closed `WITH` pin outside the bound of the head
-  parameter it pins, a view's carrier read at the bound it was sealed under,
-  so no module fits the application: `Counter WITH {Carrier = (Number | Str)}`
+  parameter it pins, so no module fits the application:
+  `Counter WITH {Carrier = (Number | Str)}`
   under `Counter FOR ALL #{Carrier: Number}`. It names the parameter, the pin
   and the bound;
 - `CycleWithoutNominal` — a type declaration that names itself through
@@ -1019,7 +1021,8 @@ A type the elaborator cannot know where no binding is written in is
 `Unknown`, never reported. Over a run-bound name the load's elaborator gives a
 type, a derived name or a refusal, so it leaves a type unknown only past its
 chain, as in a quote's code over a name the quote leaves open. `OpenAtRun` is
-the run's refusal for a type the load left open that no binding closed.
+an `EVAL`'s refusal, at its entry, for a type of its code that nothing it binds
+closes.
 
 Elaboration writes nothing to a region: its transient runs live in the scratch
 arena it is handed, and every node it builds is interned in the registry. A
@@ -1106,6 +1109,8 @@ every fact through its `TypeContext`.
 - [A scheme inside a type over an encloser's names](../../roadmap/types/schemes-inside-types.md)
   — a `FOR ALL` bound inside a type naming a run-bound name, which
   `BoundOverRunBound` refuses.
+- [A module member is born at its static union](../../roadmap/types/union-members-born-at-static-type.md)
+  — a self-signature reading each member's static type, annotated or not.
 - [Unplanned work](../../roadmap/types/README.md#unplanned-work) — a
   family's variance, which no declaration states; a scheme with a variable a
   slot binds or a piece variable, read only at the head of a call; and a

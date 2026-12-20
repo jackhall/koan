@@ -29,6 +29,18 @@ PRINT (MATCH (fs 0) UNDER Result WITH #{Ok: (it {v = 1}), _: ("none")})
 - A refusal in such an instance refuses the load, whether or not the program
   ever calls the callable.
 - Outside an `EVAL`, no program faults for a type once it has started.
+- A call through a signature binds a member's `FOR ALL` name that no slot solves
+  to the type the signature shows. This prints `start`, and then the `EVAL`
+  refuses its code at its entry, where today the fault is at `TWICE`'s return:
+
+  ```koan
+  SIG Twicer = #[(EXPR #(TWICE body :Expression AS Ty :Type) -> Ty)]
+  MODULE m = (
+    EXPR FOR ALL #[Elt] #(TWICE body :Expression AS Ty :Type) -> Elt = #(EVAL body -> Elt)
+  )
+  PRINT "start"
+  USING (m :! Twicer) SCOPE (PRINT (TWICE #(1 + 2) AS Str))
+  ```
 - The instances made and the load's time are recorded over the example
   programs, before and after.
 

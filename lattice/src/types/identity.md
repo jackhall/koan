@@ -42,7 +42,7 @@ Three things follow, and each is load-bearing:
   outside type content is an opaque view's carrier: a `Carrier` holding a
   `ContentKey`, an identity the module layer computes from the view's own
   content and the lattice never interprets, folded into the carrier's digest
-  ahead of its name and the bound it met. Two views of equal content therefore
+  ahead of its name and its declared bound. Two views of equal content therefore
   share a carrier, and two of different content never unify
   ([module design](../../../design/modules.md#carriers-and-paths)).
 

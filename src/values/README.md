@@ -136,14 +136,13 @@ that is not sealed under the carrier is `NotSealed`.
 
 **A seal is read through nowhere outside its view.** A sealed value stays a
 `Tagged` wrapper — a scalar carries no type of its own, so the carrier rides on
-the wrapper — and rendering keeps it. A carrier lies under `Any` alone
-([the order](../../lattice/src/types/relations.md#the-relations)),
-whatever bound the member declares: the bound decides which modules fit the
-signature, and nothing more. So no slot but one naming the carrier takes a
-sealed value, equality compares its identity first, as it does any tagged
-value's, and it keys no dict. A 5 sealed behind a member bounded by `Number` neither
-equals 5 nor passes a `Number` slot. Only the view's own functions, behind
-their barriers, see the payload.
+the wrapper — and rendering keeps it. A carrier lies under the bound its
+signature declares
+([the order](../../lattice/src/types/relations.md#the-relations)), and under
+`Any` alone where it declares none. So a 5 sealed under a carrier with no bound
+passes no slot but one naming the carrier, and neither equals 5 nor keys a
+dict. Sealed under a carrier bounded by `Number`, it passes a `Number` slot as
+the 5 it is, while a slot naming the carrier still takes no other 5.
 
 ## One lifetime
 
