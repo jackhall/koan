@@ -23,11 +23,45 @@ use std::mem::{align_of, size_of};
 use bumpstorage::{Bump, BumpAllocator, DigestTable, LaysRuns, Slot};
 
 use crate::domain::Kept;
-use crate::id::NodeId;
+use crate::id::{NameId, NodeId};
 
-/// A view's key: per name the node can read, its content's digest, `None` where the binding
-/// leaves it open.
-pub(super) type ViewKey = Vec<Option<u128>>;
+/// What a view's key holds of one name the node can read.
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Seen {
+    /// An answered name of the node's own, for its evaluation to compute.
+    Computed,
+    /// Its content's digest.
+    Content(u128),
+    /// Both its bounds' digests, and the unknown it is.
+    Between {
+        name: NameId,
+        lower: u128,
+        upper: u128,
+    },
+    /// No content fits it.
+    Nothing,
+}
+
+impl Seen {
+    fn words(self) -> [u64; 6] {
+        let halves = |digest: u128| [digest as u64, (digest >> 64) as u64];
+        match self {
+            Seen::Computed => [0; 6],
+            Seen::Content(digest) => {
+                let [low, high] = halves(digest);
+                [1, low, high, 0, 0, 0]
+            }
+            Seen::Between { name, lower, upper } => {
+                let ([low, high], [upper_low, upper_high]) = (halves(lower), halves(upper));
+                [2, name.index() as u64, low, high, upper_low, upper_high]
+            }
+            Seen::Nothing => [3, 0, 0, 0, 0, 0],
+        }
+    }
+}
+
+/// A view's key: what it holds of each name the node can read.
+pub(super) type ViewKey = Vec<Seen>;
 
 /// splitmix64's finalizer: spreads a word so its low bits are uniform.
 fn spread(mut z: u64) -> u64 {
@@ -53,19 +87,16 @@ pub(super) fn answer_word(node: NodeId, words: &[u64]) -> u64 {
 }
 
 /// The content word of `node`'s view `key`.
-pub(super) fn view_word(node: NodeId, key: &[Option<u128>]) -> u64 {
-    let digests = key.iter().flat_map(|digest| match *digest {
-        None => [0, 0, 0],
-        Some(digest) => [1, digest as u64, (digest >> 64) as u64],
-    });
-    fold(std::iter::once(node.index() as u64).chain(digests))
+pub(super) fn view_word(node: NodeId, key: &[Seen]) -> u64 {
+    let seen = key.iter().flat_map(|seen| seen.words());
+    fold(std::iter::once(node.index() as u64).chain(seen))
 }
 
 /// An instance's answers at rest, under its node and handle words.
 pub(super) struct AnswerEntry<'r, K: Kept> {
     node: NodeId,
     words: &'r [u64],
-    answers: &'r [K::SiteAnswer],
+    answers: &'r [Option<K::SiteAnswer>],
 }
 
 // Manual impls: `#[derive(Clone, Copy)]` would demand `F: Copy`.
@@ -84,7 +115,7 @@ impl<'r, K: Kept> AnswerEntry<'r, K> {
     }
 
     /// One answer per question the node owns.
-    pub(super) fn answers(&self) -> &'r [K::SiteAnswer] {
+    pub(super) fn answers(&self) -> &'r [Option<K::SiteAnswer>] {
         self.answers
     }
 
@@ -98,13 +129,13 @@ impl<'r, K: Kept> AnswerEntry<'r, K> {
 #[derive(Copy, Clone)]
 pub(super) struct ViewEntry<'r> {
     node: NodeId,
-    digests: &'r [Option<u128>],
+    digests: &'r [Seen],
     words: &'r [u64],
 }
 
 impl<'r> ViewEntry<'r> {
     /// Whether this is the entry of `node`'s view `key`.
-    pub(super) fn is(&self, node: NodeId, key: &[Option<u128>]) -> bool {
+    pub(super) fn is(&self, node: NodeId, key: &[Seen]) -> bool {
         self.node == node && self.digests == key
     }
 
@@ -117,7 +148,7 @@ impl<'r> ViewEntry<'r> {
     pub(super) fn laid(
         lay: impl LaysRuns<'r>,
         node: NodeId,
-        key: &[Option<u128>],
+        key: &[Seen],
         words: &[u64],
     ) -> &'r Self {
         let digests = lay.lay(key.len(), |index| key[index]);
@@ -225,13 +256,19 @@ impl<'b, K: Kept> Resting<'b, K> {
 
     /// Lays `node`'s answers under its handle `words`, homed at `word`, where they fit the budget;
     /// otherwise marks the store passed and lays nothing. The caller guarantees they are absent.
-    pub(super) fn rest(&self, word: u64, node: NodeId, words: &[u64], answers: &[K::SiteAnswer]) {
+    pub(super) fn rest(
+        &self,
+        word: u64,
+        node: NodeId,
+        words: &[u64],
+        answers: &[Option<K::SiteAnswer>],
+    ) {
         if self.passed.get() {
             return;
         }
         let mut needs = cost::<AnswerEntry<'b, K>>(1)
             + cost::<u64>(words.len())
-            + cost::<K::SiteAnswer>(answers.len());
+            + cost::<Option<K::SiteAnswer>>(answers.len());
         if (self.table.len() + 1) * 2 > self.table.slots() {
             needs += cost::<Cell<Slot<'b, AnswerEntry<'b, K>>>>(self.table.slots() * 2);
         }
@@ -266,7 +303,7 @@ impl<'b, K: Kept> Resting<'b, K> {
 pub(super) struct ViewTable<'a> {
     relevant: usize,
     width: usize,
-    digests: &'a [Cell<Option<u128>>],
+    digests: &'a [Cell<Seen>],
     words: &'a [Cell<u64>],
     occupied: &'a [Cell<bool>],
 }
@@ -283,7 +320,7 @@ impl<'a> ViewTable<'a> {
         let table = ViewTable {
             relevant,
             width,
-            digests: lay.lay(slots * relevant, |_| Cell::new(None)),
+            digests: lay.lay(slots * relevant, |_| Cell::new(Seen::Computed)),
             words: lay.lay(slots * width, |_| Cell::new(0)),
             occupied: lay.lay(slots, |_| Cell::new(false)),
         };
@@ -295,7 +332,7 @@ impl<'a> ViewTable<'a> {
     }
 
     /// Copies the words filed under view `key`, homed at `word`, into `into`; whether it is held.
-    pub(super) fn get(&self, word: u64, key: &[Option<u128>], into: &mut [u64]) -> bool {
+    pub(super) fn get(&self, word: u64, key: &[Seen], into: &mut [u64]) -> bool {
         let slot = self.home(word);
         let digests = &self.digests[slot * self.relevant..][..self.relevant];
         let held = self.occupied[slot].get()
@@ -310,7 +347,7 @@ impl<'a> ViewTable<'a> {
     }
 
     /// Files `words` under view `key`, homed at `word`, over whatever its slot held.
-    pub(super) fn put(&self, word: u64, key: &[Option<u128>], words: &[u64]) {
+    pub(super) fn put(&self, word: u64, key: &[Seen], words: &[u64]) {
         let slot = self.home(word);
         let digests = &self.digests[slot * self.relevant..][..self.relevant];
         for (held, digest) in digests.iter().zip(key) {

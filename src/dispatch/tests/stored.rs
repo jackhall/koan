@@ -370,6 +370,7 @@ fn named_at(levels: &[(usize, KType)]) -> Vec<Named<'static>> {
         .map(|(level, ty)| Named {
             variable: Some(NameVariable::Level(*level)),
             address: NameAddress::Answered(DerivedId([*level as u64 + 1, 0])),
+            lower: KType::NEVER,
             upper: KType::ANY,
             content: Some(Content::Type(Parametric::from(*ty).into())),
         })

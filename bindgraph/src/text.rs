@@ -1,8 +1,8 @@
 //! The description of a program's text the graph is laid from.
 //!
 //! The embedder names bodies and how they nest, each body's statements, the site names bound at
-//! each site and the answered names that take their content from an answer, the questions at each
-//! site with the names each reads, the asks its answer may make and the arms it can take, the
+//! each site and the answered names that take their content from an answer, each with the two bounds
+//! it lies between ([`Text::bound`]), the questions at each site with the names each reads, the asks its answer may make and the arms it can take, the
 //! calls (`PassesName` edges on an arm or on a site, and onward calls into a statement's own
 //! node), the `AnswersName` edges that type each
 //! answered name (on an arm, through a call, or on a site), and the `OpenCaller` and staged marks
@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-use crate::domain::Kept;
+use crate::domain::{Bounds, Kept};
 use crate::graph::Edge;
 use crate::id::{AnswersId, BodyId, EdgeId, NameId, QuestionId, Site};
 
@@ -98,6 +98,8 @@ pub(crate) enum SourceText<K: Kept> {
 pub struct Text<K: Kept> {
     pub(crate) bodies: Vec<BodyText>,
     pub(crate) names: Vec<NameText>,
+    /// Each name's bounds, parallel to `names`; `None` until the embedder gives them.
+    pub(crate) bounds: Vec<Option<Bounds<K::Term>>>,
     pub(crate) questions: Vec<QuestionText<K>>,
     pub(crate) edges: Vec<EdgeText<K>>,
     pub(crate) answers: Vec<AnswersText<K>>,
@@ -115,6 +117,7 @@ impl<K: Kept> Text<K> {
         Self {
             bodies: vec![root],
             names: Vec::new(),
+            bounds: Vec::new(),
             questions: Vec::new(),
             edges: Vec::new(),
             answers: Vec::new(),
@@ -153,6 +156,7 @@ impl<K: Kept> Text<K> {
         self.check_site(site);
         let name = NameId::new(self.names.len());
         self.names.push(NameText::Site(site));
+        self.bounds.push(None);
         name
     }
 
@@ -161,7 +165,22 @@ impl<K: Kept> Text<K> {
     pub fn answered_name(&mut self) -> NameId {
         let name = NameId::new(self.names.len());
         self.names.push(NameText::Answered);
+        self.bounds.push(None);
         name
+    }
+
+    /// Every name declared so far, in declaration order.
+    pub fn names(&self) -> impl Iterator<Item = NameId> + use<K> {
+        (0..self.names.len()).map(NameId::new)
+    }
+
+    /// Declares the two bounds `name` lies between, each a term over names bound no later than it:
+    /// for a site name, names visible at its site; for an answered name, names bound at or before
+    /// the node its edges place it at. An answered name a bound mentions is bound strictly
+    /// earlier. A later declaration replaces an earlier one, and laying refuses a name with none.
+    pub fn bound(&mut self, name: NameId, bounds: Bounds<K::Term>) {
+        self.check_name(name);
+        self.bounds[name.index()] = Some(bounds);
     }
 
     /// A `SiteQuestion` at `site` reading `reads`, whose answer can take one of `arms` arms.
@@ -379,7 +398,7 @@ pub enum Malformed {
     /// The question reads no name.
     ReadsNothing { question: QuestionId },
     /// The call or `AnswersName` edge on a site mentions a name whose content depends on a site
-    /// name not visible there.
+    /// name not visible there, or the bound mentions a name not bound before the one it bounds.
     MentionsOffChain { edge: Edge, name: NameId },
     /// The `AnswersName` edge types a site name.
     AnswersSiteName { edge: AnswersId, name: NameId },
@@ -401,6 +420,10 @@ pub enum Malformed {
     ArrivesTwice { edge: EdgeId },
     /// The question declares an ask over a name it does not read.
     AsksUnread { question: QuestionId, name: NameId },
+    /// The name is declared no bounds.
+    Unbounded { name: NameId },
+    /// The name's bounds mention the name itself, directly or through other names' bounds.
+    BoundsItself { name: NameId },
 }
 
 impl fmt::Display for Malformed {
@@ -458,6 +481,10 @@ impl fmt::Display for Malformed {
                 f,
                 "{question:?} declares an ask of {name:?}, which it does not read"
             ),
+            Malformed::Unbounded { name } => write!(f, "{name:?} is declared no bounds"),
+            Malformed::BoundsItself { name } => {
+                write!(f, "the bounds of {name:?} mention {name:?} itself")
+            }
         }
     }
 }

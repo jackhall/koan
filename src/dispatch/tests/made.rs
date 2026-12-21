@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bindgraph::{Binding, Bound, Domain, On, Resting};
+use bindgraph::{Binding, Bound, Domain, Known, On, Resting};
 use proptest::prelude::*;
 
 use crate::build::lay::{GraphAnswers, GraphQuestion, NameKind, NameVariable};
@@ -102,7 +102,7 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
             // The site names the instance binds, each in the variable a question reads it by: a
             // type name by its level; a module binder's names by their address alone.
             let mut site = Vec::new();
-            for (name, content) in binding.iter() {
+            for (name, known) in binding.iter() {
                 let held = facts.name(name);
                 let NameAddress::Site(unknown) = held.address else {
                     continue;
@@ -111,12 +111,8 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
                     NameKind::Type => shapes.level(unknown.segment, unknown.at),
                     NameKind::Carried | NameKind::Content => None,
                 };
-                site.push(Named {
-                    variable: variable.map(|level| NameVariable::Level(level.node_level())),
-                    address: held.address,
-                    upper: held.upper,
-                    content: Some(content),
-                });
+                let variable = variable.map(|level| NameVariable::Level(level.node_level()));
+                site.push(domain.named(name, variable, Some(known)));
             }
             for question in graph.node(node).owns() {
                 let answer = instances.answer(resting, handle, *question, &mut answers);
@@ -140,7 +136,7 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
                 };
                 let expected = decide(stored, &mut direct);
                 compared += 1;
-                if answer != expected {
+                if answer != Some(expected) {
                     drift.push(format!(
                         "{node:?} {:?} at {:?}: {answer:?}, the stored law {expected:?} under {binding:?}",
                         stored.rule(), stored.site
@@ -149,16 +145,16 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
             }
             let mut full = binding.clone();
             for name in graph.node(node).answered() {
-                let content =
+                let known =
                     instances.content(resting, node, &binding, *name, &domain, &mut answers);
-                full.bind(*name, content);
+                full.know(*name, known);
             }
             for edge in graph.node(node).follows() {
                 let taken = match graph.edge(*edge).on() {
                     On::Site(_) => true,
                     On::Arm { question, arm } => known
                         .get(&question)
-                        .and_then(|answer: &SiteAnswer| answer.arm())
+                        .and_then(|answer: &Option<SiteAnswer>| answer.and_then(SiteAnswer::arm))
                         .is_some_and(|taken| u32::from(taken) == arm),
                 };
                 if !taken {
@@ -175,6 +171,7 @@ fn instance_drift(source: &str) -> (Vec<String>, usize, usize) {
                             .filter(|name| relevant.binary_search(name).is_ok())
                             .all(|&name| {
                                 (passed.get(name))
+                                    .and_then(Known::content)
                                     .is_some_and(|content| domain.arrives(name, content))
                             });
                         if !arrived {

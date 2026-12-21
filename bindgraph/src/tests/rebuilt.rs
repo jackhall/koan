@@ -9,10 +9,12 @@ use bumpstorage::Bump;
 use super::cases::{Case, bind};
 use super::harness::{Counting, EMPTY, Kept, handle, read};
 use super::reference::reference;
-use super::toy::{Probe, Span, Step, Term, Toy, ToyAnswers, Verdict, atom, list, name, pair};
+use super::toy::{
+    Probe, Span, Step, Term, Toy, ToyAnswers, Verdict, atom, list, name, pair, union,
+};
 use crate::{
-    Answers, Binding, Bound, Domain, Doors, Frozen, Graph, Handle, LayError, Malformed, NameId,
-    NodeId, QuestionId, Resting, Site,
+    Answers, Binding, Bound, Bounds, Domain, Doors, End, Frozen, Graph, Handle, Known, LayError,
+    Malformed, NameId, NodeId, QuestionId, Read, Resting, Site,
 };
 
 const NUMBER: u8 = 0;
@@ -27,12 +29,12 @@ impl Domain for CountingToy<'_> {
     type Facts = Toy;
     type Content = Term;
 
-    fn ask(&self, question: Probe, contents: &[Option<Term>]) -> Span {
+    fn ask(&self, question: Probe, read: &[Read<Term>]) -> Span {
         self.asks.set(self.asks.get() + 1);
-        Toy.ask(question, contents)
+        Toy.ask(question, read)
     }
 
-    fn apply(&self, term: Term, binding: &Binding<Self>) -> Option<Term> {
+    fn apply(&self, term: Term, binding: &Binding<Self>) -> Option<Bounds<Term>> {
         Toy.apply(term, &toy_binding(binding.iter()))
     }
 
@@ -40,8 +42,20 @@ impl Domain for CountingToy<'_> {
         Toy.union(alternatives)
     }
 
-    fn rigid(&self, name: NameId) -> Term {
-        Toy.rigid(name)
+    fn meet(&self, left: Term, right: Term) -> Term {
+        Toy.meet(left, right)
+    }
+
+    fn under(&self, lower: Term, upper: Term) -> bool {
+        Toy.under(lower, upper)
+    }
+
+    fn end(&self, content: Term, at: End) -> Term {
+        Toy.end(content, at)
+    }
+
+    fn rigid(&self, name: NameId, bounds: Bounds<Term>) -> Term {
+        Toy.rigid(name, bounds)
     }
 
     fn digest(&self, content: Term) -> u128 {
@@ -58,27 +72,24 @@ impl Domain for CountingToy<'_> {
 }
 
 /// The toy binding of `pairs`.
-fn toy_binding(pairs: impl Iterator<Item = (NameId, Term)>) -> Binding<Toy> {
+fn toy_binding(pairs: impl Iterator<Item = (NameId, Known<Term>)>) -> Binding<Toy> {
     let mut binding = Binding::new();
-    for (name, content) in pairs {
-        binding.bind(name, content);
+    for (name, known) in pairs {
+        binding.know(name, known);
     }
     binding
 }
 
-/// The answers the oracle gives `node` under the full binding the reference reaches from
+/// The answers the reference gives `node` from
 /// `binding`.
 fn expected(
     graph: &Graph<Toy>,
     answers: &mut ToyAnswers,
     node: NodeId,
     binding: &Binding<Toy>,
-) -> Vec<Verdict> {
-    let full = reference(graph, answers, node, binding)
-        .reached
-        .swap_remove(0)
-        .full;
-    graph.afresh(&Toy, node, &full, answers)
+) -> Vec<Option<Verdict>> {
+    let mut run = reference(graph, answers, node, binding);
+    run.reached.swap_remove(0).answers
 }
 
 /// A body with entry names `x` and `y`, and a question at its entry probing `x` for its leaf and
@@ -136,8 +147,10 @@ fn an_undeclared_ask_panics() {
     graph.afresh(&Toy, graph.entry(body), &Binding::new(), &mut answers);
 }
 
-/// Two questions of one node declaring one ask share its field; a node with no ask takes no word;
-/// four asks of 17 bits take two words, since a field never straddles one.
+/// Two questions of one node declaring one ask share its field, and each has a bit of its own after
+/// the asks' fields; a question that declares no ask takes a word for its bit alone; four asks of
+/// 17 bits take two words, since a field never straddles one, and the question's bit fits the
+/// second.
 #[test]
 fn each_declared_ask_takes_one_field() {
     let mut case = Case::new();
@@ -163,11 +176,13 @@ fn each_declared_ask_takes_one_field() {
     let (graph, _) = case.lay();
 
     let node = graph.node(graph.entry(shared));
-    assert_eq!(node.fields.len(), 2);
+    assert_eq!(node.fields.len(), 4);
     assert_eq!(node.handle_width(), 1);
     assert_eq!(graph.question(first).fields, [0]);
     assert_eq!(graph.question(second).fields, [1, 0]);
-    assert_eq!(graph.node(graph.entry(silent)).handle_width(), 0);
+    assert_eq!(graph.question(first).unanswered, 2);
+    assert_eq!(graph.question(second).unanswered, 3);
+    assert_eq!(graph.node(graph.entry(silent)).handle_width(), 1);
     assert_eq!(graph.node(graph.entry(wide)).handle_width(), 2);
 }
 
@@ -232,7 +247,48 @@ fn a_taken_name_is_derived_from_a_filed_callee() {
         read,
         expected(&graph, &mut answers, graph.root(), &Binding::new())
     );
-    assert_eq!(read[0].span, Span::exact(1 + 2));
+    assert_eq!(read[0].expect("answered").span, Span::exact(1 + 2));
+}
+
+/// `x` lies under `0`, and a question probes its leaf. Bound to a list of `0`, `x` has no content,
+/// so the question asks the domain nothing and has no answer, and its bit says so: with a budget
+/// of 0 every read replays, and the replay gives no answer without running the answer function.
+/// Bound to `0`, it is answered.
+#[test]
+fn a_question_reading_a_name_with_no_content_has_no_answer() {
+    let mut case = Case::new();
+    let body = case.text.body(case.text.root());
+    let x = case.text.name(Site::Entry(body));
+    let under_zero = Bounds {
+        lower: union(&[]),
+        upper: atom(0),
+    };
+    case.text.bound(x, under_zero);
+    let question = case.ask(Site::Entry(body), &[x], &[(x, Probe::Leaf)], 0);
+    let (graph, mut answers) = case.lay();
+    let entry = graph.entry(body);
+    let lend = Bump::new();
+    let mut bound = Bound::new(&graph, &Toy, &EMPTY, &lend, None);
+    let run = Bump::new();
+    let resting = Resting::new(&run, Some(0));
+    let asks = Cell::new(0);
+    let domain = CountingToy { asks: &asks };
+    let mut counting = Counting::new(&mut answers);
+    let mut words = vec![0; graph.node(entry).handle_width()];
+    let mut outside = Binding::new();
+    outside.bind(x, list(atom(0)));
+    bound.instance(resting, entry, &outside, &domain, &mut counting, &mut words);
+    let unanswered = graph.question(question).unanswered as usize;
+    assert_eq!(graph.node(entry).fields[unanswered].read(&words), 1);
+    let handle = Handle::new(entry, &words);
+    let replayed = bound.answer(resting, handle, question, &mut counting);
+    assert_eq!((replayed, asks.get()), (None, 0));
+    assert!(counting.runs.is_empty());
+    let mut inside = Binding::new();
+    inside.bind(x, atom(0));
+    bound.instance(resting, entry, &inside, &domain, &mut counting, &mut words);
+    let answered = bound.answer(resting, Handle::new(entry, &words), question, &mut counting);
+    assert_eq!(answered.map(|verdict| verdict.span), Some(Span::exact(0)));
 }
 
 /// With a budget of 0 nothing rests, so every read replays: the answer function runs, and the
@@ -283,6 +339,7 @@ impl Answers<Toy> for Fickle {
         Verdict {
             span: doors.ask(&[self.name], probe),
             arm: None,
+            arms: 0,
         }
     }
 }
@@ -374,16 +431,19 @@ impl<'c> Domain for Scoped<'c> {
     type Facts = Toy;
     type Content = (Term, &'c Scope);
 
-    fn ask(&self, question: Probe, contents: &[Option<(Term, &'c Scope)>]) -> Span {
-        let terms: Vec<Option<Term>> = (contents.iter())
-            .map(|content| content.map(|(term, _)| term))
+    fn ask(&self, question: Probe, read: &[Read<(Term, &'c Scope)>]) -> Span {
+        let terms: Vec<Read<Term>> = (read.iter())
+            .map(|read| read.map(|(term, _)| term))
             .collect();
         Toy.ask(question, &terms)
     }
 
-    fn apply(&self, term: Term, binding: &Binding<Self>) -> Option<(Term, &'c Scope)> {
-        let terms = toy_binding(binding.iter().map(|(name, (term, _))| (name, term)));
-        Some((Toy.apply(term, &terms)?, self.scope))
+    fn apply(&self, term: Term, binding: &Binding<Self>) -> Option<Bounds<(Term, &'c Scope)>> {
+        let terms = binding
+            .iter()
+            .map(|(name, known)| (name, known.map(|(term, _)| term)));
+        let applied = Toy.apply(term, &toy_binding(terms))?;
+        Some(applied.map(|term| (term, self.scope)))
     }
 
     fn union(&self, alternatives: &[(Term, &'c Scope)]) -> (Term, &'c Scope) {
@@ -391,8 +451,20 @@ impl<'c> Domain for Scoped<'c> {
         (Toy.union(&terms), self.scope)
     }
 
-    fn rigid(&self, name: NameId) -> (Term, &'c Scope) {
-        (Toy.rigid(name), self.scope)
+    fn meet(&self, left: (Term, &'c Scope), right: (Term, &'c Scope)) -> (Term, &'c Scope) {
+        (Toy.meet(left.0, right.0), self.scope)
+    }
+
+    fn under(&self, lower: (Term, &'c Scope), upper: (Term, &'c Scope)) -> bool {
+        Toy.under(lower.0, upper.0)
+    }
+
+    fn end(&self, (term, _): (Term, &'c Scope), at: End) -> (Term, &'c Scope) {
+        (Toy.end(term, at), self.scope)
+    }
+
+    fn rigid(&self, name: NameId, bounds: Bounds<(Term, &'c Scope)>) -> (Term, &'c Scope) {
+        (Toy.rigid(name, bounds.map(|(term, _)| term)), self.scope)
     }
 
     fn digest(&self, (term, _): (Term, &'c Scope)) -> u128 {

@@ -57,7 +57,7 @@
 mod held;
 
 use bindgraph::{
-    Answers, BodyId, Doors, EdgeId, Facts, Kept, NameId, Nesting, NodeId, QuestionId,
+    Answers, BodyId, Bounds, Doors, EdgeId, Facts, Kept, NameId, Nesting, NodeId, QuestionId,
     Site as GraphSite, Text,
 };
 
@@ -67,8 +67,8 @@ use crate::scope::{
     Address, Answer, Asks, Binder, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf,
     LexicalLevel, LoadFacts, NameAddress, Passes, Passing, PathEntry, Payload, PointAsk, Question,
     Reach, Resolution, Rule, Run, Segment, Selectable, Selecting, ShapeKind, Shapes, Site,
-    SiteAnswer, SiteQuestion, SiteRule, Slot, Target, Tree, UnitIndex, Unknown, Visit, decide,
-    free_variables, tree_own_types,
+    SiteAnswer, SiteLayout, SiteQuestion, SiteRule, Slot, Target, Tree, UnitIndex, Unknown, Visit,
+    below_every, decide, free_variables, tree_own_types,
 };
 use crate::source::SourceRef;
 use crate::type_lattice::{
@@ -115,13 +115,15 @@ pub enum NameKind {
     Content,
 }
 
-/// One name of the graph: its address, which of the names there it is, and its declared bound.
+/// One name of the graph: its address, which of the names there it is, and the closed types it is
+/// declared to lie between, `lower` being `Never` where the load works none out.
 /// The variable it is in the types written over it is the reader's: a capture crossing into a
 /// quote's code is the name its source reads, spelled by a variable of the code's own.
 #[derive(Clone, Copy, Debug)]
 pub struct GraphName {
     pub address: NameAddress,
     pub kind: NameKind,
+    pub lower: KType,
     pub upper: KType,
 }
 
@@ -240,11 +242,12 @@ pub struct GraphFacts<'g> {
 }
 
 impl<'g> GraphFacts<'g> {
-    /// Hand `each` every type these facts name: each name's bound, each term's type, each ask's
+    /// Hand `each` every type these facts name: each name's bounds, each term's type, each ask's
     /// and question's, and each path class's entry and resolution.
     pub fn each_type(&self, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
         use crate::scope::Named;
         for name in self.names {
+            each(name.lower.into());
             each(name.upper.into());
         }
         for term in self.terms {
@@ -411,6 +414,24 @@ impl Facts for GraphFacts<'_> {
 
     fn arm(&self, answer: SiteAnswer) -> Option<u32> {
         answer.arm().map(u32::from)
+    }
+
+    /// A selection left to the run takes no candidate it did not keep, nor a `MATCH` an arm it did
+    /// not, each found at its arm through the question's layout. Every other arm, a refusal's
+    /// included, and every other answer say nothing of which arm.
+    fn may_take(&self, question: QuestionId, answer: SiteAnswer, arm: u32) -> bool {
+        let (Some(stored), Ok(arm)) = (self.question(question).stored(), u16::try_from(arm)) else {
+            return true;
+        };
+        match (answer, stored.layout) {
+            (SiteAnswer::Kept { kept, .. }, SiteLayout::Selection(layout)) => {
+                layout.candidate_of(arm).is_none_or(|at| kept.contains(at))
+            }
+            (SiteAnswer::ArmsKept { kept, .. }, SiteLayout::ArmsRun(layout)) => {
+                layout.match_arm_of(arm).is_none_or(|at| kept.contains(at))
+            }
+            _ => true,
+        }
     }
 
     fn answer_count(&self, ask: AskId) -> u32 {
@@ -830,7 +851,7 @@ impl<'g> Instances<'g> {
             .filter_map(|&question| {
                 match bindgraph::Bound::answer(bound, self.resting, handle, question, &mut answers)
                 {
-                    SiteAnswer::Refused(arm) => Some((question, arm)),
+                    Some(SiteAnswer::Refused(arm)) => Some((question, arm)),
                     _ => None,
                 }
             })
@@ -855,8 +876,14 @@ impl<'g> Instances<'g> {
         self.closed.insert_at(self.lend, key.word(), entry);
     }
 
-    /// The answer to `question` of the instance of `node` whose handle is `words`.
-    pub fn answer_of(&self, node: NodeId, words: &[u64], question: QuestionId) -> SiteAnswer {
+    /// The answer to `question` of the instance of `node` whose handle is `words`: `None` where
+    /// the question reads a name with no content, code no run under that instance reaches.
+    pub fn answer_of(
+        &self,
+        node: NodeId,
+        words: &[u64],
+        question: QuestionId,
+    ) -> Option<SiteAnswer> {
         let mut answers = GraphAnswers {
             facts: self.binding.facts,
         };
@@ -866,7 +893,8 @@ impl<'g> Instances<'g> {
     }
 
     /// The answer `node`'s instance, held in the slab whose word at each offset is `word`, gives
-    /// `question`: `None` where the frame holding the slab made no instance of it.
+    /// `question`: `None` where the frame holding the slab made no instance of it, or where the
+    /// instance gives the question no answer, since a name it reads has no content.
     fn held_answer(
         &self,
         node: NodeId,
@@ -880,7 +908,9 @@ impl<'g> Instances<'g> {
         let words: smallvec::SmallVec<[u64; 8]> = (laid.layout.range(laid.graph, node))
             .map(&word)
             .collect::<Option<_>>()?;
-        Some(self.answer_of(node, &words, question))
+        // An instance's question with no answer reads a name no content fits, code no run under
+        // that instance reaches: as where no instance was made, the load's record stands.
+        self.answer_of(node, &words, question)
     }
 
     /// How many edges the instances have walked.
@@ -981,6 +1011,7 @@ pub fn folded<'g>(
         }
     }
     fold.lay_holders();
+    fold.lay_bounds();
     for shape in shapes.bodies() {
         let segment = shape.segment();
         let Some(body) = fold.body(segment) else {
@@ -1352,10 +1383,30 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         self.names.push(GraphName {
             address: NameAddress::Site(unknown),
             kind,
+            lower: KType::NEVER,
             upper,
         });
         self.named.insert((unknown, kind), name);
         name
+    }
+
+    /// Declares the bounds of every name laid, each a closed type's term: run once every name has
+    /// the bound its readers know ([`site_name`](Self::site_name)).
+    fn lay_bounds(&mut self) {
+        let mut closed: BumpBackedMap<'x, KType, TermId> = bump_table(self.scratch);
+        for name in self.text.names() {
+            let GraphName { lower, upper, .. } = self.names[name.index()];
+            let bounds = Bounds { lower, upper }.map(|end| {
+                *closed.entry(end).or_insert_with(|| {
+                    self.term(GraphTerm::Type {
+                        ty: end.into(),
+                        mentions: &[],
+                        variables: &[],
+                    })
+                })
+            });
+            self.text.bound(name, bounds);
+        }
     }
 
     /// The name a call into `callee` maps at `target`: a type name bound at its entry.
@@ -2144,6 +2195,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             self.names.push(GraphName {
                 address: NameAddress::Answered(id),
                 kind: NameKind::Type,
+                lower: below_every(self.types, self.scratch, arms),
                 upper,
             });
             let decides = self.text.question(site, &reads, arms.len() as u32);

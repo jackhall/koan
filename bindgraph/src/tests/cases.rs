@@ -4,10 +4,14 @@
 use bumpstorage::Bump;
 
 use super::harness::Kept;
-use super::toy::{Probe, Span, Step, Term, Toy, ToyAnswers, atom, list, name, pair, peel, union};
+use super::reference::reference;
+use super::toy::{
+    Probe, Span, Step, Term, Toy, ToyAnswers, atom, bound_widely, list, name, pair, peel, union,
+    wide,
+};
 use crate::{
-    Answers, Binding, BodyId, Domain, Doors, Edge, EdgeId, Facts, Graph, LayError, Malformed,
-    NameId, Nesting, NodeId, OpenCaller, QuestionId, Site, Text,
+    Answers, Binding, BodyId, Bounds, Domain, Doors, Edge, EdgeId, Facts, Graph, Known, LayError,
+    Malformed, NameId, Nesting, NodeId, OpenCaller, QuestionId, Read, Site, Text,
 };
 
 /// A text under construction with its toy answer function alongside.
@@ -57,11 +61,19 @@ impl Case {
     }
 
     pub(super) fn lay(self) -> (Graph<Toy>, ToyAnswers) {
-        (self.text.lay(&Toy).expect("the case lays"), self.answers)
+        let Case { mut text, answers } = self;
+        bound_widely(&mut text);
+        (text.lay(&Toy).expect("the case lays"), answers)
     }
 
     pub(super) fn refusal(self) -> LayError {
-        self.text.lay(&Toy).err().expect("the case is refused")
+        self.refused().expect("the case is refused")
+    }
+
+    /// Why the case is refused, or `None` where it lays. A name given no bounds has the widest.
+    fn refused(mut self) -> Option<LayError> {
+        bound_widely(&mut self.text);
+        self.text.lay(&Toy).err()
     }
 }
 
@@ -81,26 +93,36 @@ fn span(lo: u32, hi: u32) -> Span {
 fn toy_domain_probes_applies_and_mentions() {
     let x = NameId::new(0);
     let y = NameId::new(1);
-    let ask = |probe: Probe, content: Option<Term>| Toy.ask(probe, &[content]);
+    // A name with no content lies between `Never` and `Any`.
+    let known = |content: Option<Term>| match content {
+        Some(content) => Read::Content(content),
+        None => Read::Between {
+            name: y,
+            bounds: wide(),
+        },
+    };
+    let ask = |probe: Probe, content: Option<Term>| Toy.ask(probe, &[known(content)]);
     assert_eq!(ask(Probe::Depth, Some(list(list(atom(3))))), span(2, 2));
     assert_eq!(ask(Probe::Depth, Some(list(name(x)))), span(1, Span::MAX));
     assert_eq!(ask(Probe::Depth, None), span(0, Span::MAX));
     assert_eq!(ask(Probe::Leaf, Some(list(atom(3)))), span(3, 3));
     assert_eq!(ask(Probe::Leaf, Some(name(x))), span(0, 255));
-    let same = |left, right| Toy.ask(Probe::Same, &[left, right]);
+    let same = |left, right| Toy.ask(Probe::Same, &[known(left), known(right)]);
     assert_eq!(same(Some(atom(1)), Some(atom(1))), span(1, 1));
     assert_eq!(same(Some(atom(1)), Some(list(atom(1)))), span(0, 0));
     assert_eq!(same(Some(name(x)), Some(name(x))), span(0, 1));
     assert_eq!(same(None, Some(atom(1))), span(0, 1));
 
+    let apply = |term, binding: &Binding<Toy>| {
+        let Bounds { lower, upper } = Toy.apply(term, binding)?;
+        assert_eq!(lower, upper);
+        Some(upper)
+    };
     let binding = bind(&[(x, list(atom(1)))]);
-    assert_eq!(
-        Toy.apply(list(name(x)), &binding),
-        Some(list(list(atom(1))))
-    );
-    assert_eq!(Toy.apply(list(name(y)), &binding), Some(list(name(y))));
-    assert_eq!(Toy.apply(peel(name(x)), &binding), Some(atom(1)));
-    assert_eq!(Toy.apply(peel(name(y)), &binding), None);
+    assert_eq!(apply(list(name(x)), &binding), Some(list(list(atom(1)))));
+    assert_eq!(apply(list(name(y)), &binding), Some(list(name(y))));
+    assert_eq!(apply(peel(name(x)), &binding), Some(atom(1)));
+    assert_eq!(apply(peel(name(y)), &binding), None);
 
     assert_eq!(Toy.mentions(atom(0)), vec![]);
     assert_eq!(Toy.mentions(name(x)), vec![(x, Nesting::Bare)]);
@@ -123,11 +145,8 @@ fn toy_domain_probes_applies_and_mentions() {
     assert_eq!(ask(Probe::Depth, Some(both)), span(0, 1));
     // Applying leaves out an alternative bound to the empty union.
     let dropped = bind(&[(x, never), (y, never)]);
-    assert_eq!(
-        Toy.apply(union(&[name(x), atom(0)]), &dropped),
-        Some(atom(0))
-    );
-    assert_eq!(Toy.apply(union(&[name(x), name(y)]), &dropped), Some(never));
+    assert_eq!(apply(union(&[name(x), atom(0)]), &dropped), Some(atom(0)));
+    assert_eq!(apply(union(&[name(x), name(y)]), &dropped), Some(never));
     let mut mentioned = Toy.mentions(union(&[name(x), list(name(y))]));
     mentioned.sort_by_key(|&(name, _)| name);
     assert_eq!(
@@ -167,7 +186,10 @@ fn keep_wrap_and_pass() {
     kept.instance(graph.entry(wrap), &Binding::new(), &mut answers);
     let open_view = bind(&[(elem, list(name(wrap_item)))]);
     let open = kept.found(keep_entry, &open_view, &mut answers);
-    assert_eq!(open.expect("made")[0].span, span(1, Span::MAX));
+    assert_eq!(
+        open.expect("made")[0].expect("answered").span,
+        span(1, Span::MAX)
+    );
 
     kept.instance(
         graph.entry(wrap),
@@ -176,7 +198,7 @@ fn keep_wrap_and_pass() {
     );
     let closed_view = bind(&[(elem, list(atom(5)))]);
     let closed = kept.found(keep_entry, &closed_view, &mut answers);
-    assert_eq!(closed.expect("made")[0].span, span(1, 1));
+    assert_eq!(closed.expect("made")[0].expect("answered").span, span(1, 1));
     assert_ne!(
         kept.instance(keep_entry, &open_view, &mut answers),
         kept.instance(keep_entry, &closed_view, &mut answers)
@@ -188,7 +210,7 @@ fn keep_wrap_and_pass() {
         &mut answers,
     );
     let passed = kept.found(keep_entry, &bind(&[(elem, atom(5))]), &mut answers);
-    assert_eq!(passed.expect("made")[0].span, span(0, 0));
+    assert_eq!(passed.expect("made")[0].expect("answered").span, span(0, 0));
 }
 
 /// `DEEPEN` binds its name one level deeper on each turn.
@@ -226,7 +248,7 @@ fn mix_is_refused_though_each_call_repeats() {
             let mapping = vec![(left, name(left)), (right, list(name(left)))];
             edges.push(case.call(last, body, mapping));
         }
-        (case.text.lay(&Toy).err(), edges, right)
+        (case.refused(), edges, right)
     };
     assert_eq!(mix(true, false).0, None);
     assert_eq!(mix(false, true).0, None);
@@ -326,7 +348,7 @@ fn peel_lays_and_terminates() {
         .into_iter()
         .map(|item_is| {
             let found = kept.found(entry, &bind(&[(item, item_is)]), &mut answers);
-            found.expect("filed")[0].span
+            found.expect("filed")[0].expect("answered").span
         })
         .collect();
     assert_eq!(depths, vec![span(2, 2), span(1, 1), span(0, 0)]);
@@ -345,7 +367,7 @@ fn pair_grows_through_its_built_arc_only() {
         let term = pair(name(x), list(name(y)));
         let mapped = if into_y { y } else { x };
         let edge = case.call(Site::Entry(body), body, vec![(mapped, term)]);
-        (case.text.lay(&Toy).err(), edge, y)
+        (case.refused(), edge, y)
     };
     // Into `x`: a bare self-arc on `x` and a built arc from `y`, which nothing maps back to.
     assert_eq!(pair(false).0, None);
@@ -643,6 +665,109 @@ fn each_malformed_text_is_refused() {
     );
 }
 
+/// `upper` as a name's upper bound, with nothing below it.
+fn at_most(upper: Term) -> Bounds<Term> {
+    Bounds { upper, ..wide() }
+}
+
+/// A name with no bounds, a bound over a name bound later, one over the name itself or round
+/// through another's, and an answered name's over one bound at its own node.
+#[test]
+fn each_malformed_bound_is_refused() {
+    let mut text: Text<Toy> = Text::new();
+    let body = text.body(text.root());
+    let unbounded = text.name(Site::Entry(body));
+    assert_eq!(
+        text.lay(&Toy).err(),
+        Some(LayError::Malformed(Malformed::Unbounded {
+            name: unbounded
+        }))
+    );
+
+    let mut case = Case::new();
+    let body = case.text.body(case.text.root());
+    let early = case.text.name(Site::Entry(body));
+    let statement = case.text.statement(body);
+    let late = case.text.name(statement);
+    case.text.bound(early, at_most(name(late)));
+    let off_chain = |bounded, name| {
+        let edge = Edge::Bound(bounded);
+        LayError::Malformed(Malformed::MentionsOffChain { edge, name })
+    };
+    assert_eq!(case.refusal(), off_chain(early, late));
+
+    let mut case = Case::new();
+    let body = case.text.body(case.text.root());
+    let x = case.text.name(Site::Entry(body));
+    case.text.bound(x, at_most(list(name(x))));
+    assert_eq!(
+        case.refusal(),
+        LayError::Malformed(Malformed::BoundsItself { name: x })
+    );
+
+    let mut case = Case::new();
+    let body = case.text.body(case.text.root());
+    let x = case.text.name(Site::Entry(body));
+    let y = case.text.name(Site::Entry(body));
+    case.text.bound(x, at_most(name(y)));
+    case.text.bound(y, at_most(name(x)));
+    assert_eq!(
+        case.refusal(),
+        LayError::Malformed(Malformed::BoundsItself { name: x })
+    );
+
+    let Answering {
+        mut case, question, ..
+    } = answering();
+    let (a, b) = (case.text.answered_name(), case.text.answered_name());
+    for typed in [a, b] {
+        case.text.answers(question, 0, typed, atom(0));
+    }
+    case.text.bound(b, at_most(name(a)));
+    assert_eq!(case.refusal(), off_chain(b, a));
+}
+
+/// A body reading a name reads what the name's bounds mention: it inherits the mentioned name, its
+/// entry binds after it, and a call into it passes it.
+#[test]
+fn a_read_reads_what_the_bounds_mention() {
+    let mut case = Case::new();
+    let outer = case.text.body(case.text.root());
+    let element = case.text.name(Site::Entry(outer));
+    let statement = case.text.statement(outer);
+    let item = case.text.name(statement);
+    case.text.bound(item, at_most(list(name(element))));
+    let inner = case.text.body(outer);
+    let question = case.ask(Site::Entry(inner), &[item], &[(item, Probe::Depth)], 0);
+    let last = case.text.statement(outer);
+    let call = case.call(last, inner, vec![]);
+    let (graph, _) = case.lay();
+    let owner = graph.question(question).owner();
+    assert_eq!(graph.node(owner).site(), statement);
+    assert_eq!(graph.relevant(owner), &[element, item]);
+    assert_eq!(graph.edge(call).passes(), &[element, item]);
+}
+
+/// A call that gives a callee's name the caller's own, where the callee's bound builds over another
+/// of its names that the caller fills with the first, builds the name over itself.
+#[test]
+fn growth_through_a_bound_is_refused() {
+    let grows = |built: bool| {
+        let mut case = Case::new();
+        let body = case.text.body(case.text.root());
+        let x = case.text.name(Site::Entry(body));
+        let y = case.text.name(Site::Entry(body));
+        let over = if built { list(name(x)) } else { name(x) };
+        case.text.bound(y, at_most(over));
+        case.call(Site::Entry(body), body, vec![(x, name(y)), (y, name(y))]);
+        (case.refused(), y)
+    };
+    assert_eq!(grows(false).0, None);
+    let (refusal, y) = grows(true);
+    let edge = Edge::Bound(y);
+    assert_eq!(refusal, Some(LayError::Grows { edge, name: y }));
+}
+
 /// A body `B` with an entry name `x`, and a question at its entry reading `x` with two arms.
 struct Answering {
     case: Case,
@@ -838,6 +963,7 @@ impl Answers<Toy> for Overreaching {
         super::toy::Verdict {
             span: doors.ask(&[self.0], Probe::Depth),
             arm: None,
+            arms: 0,
         }
     }
 }
@@ -903,4 +1029,94 @@ fn the_open_caller_mark_reads_back_from_its_entry() {
     );
     assert_eq!(graph.node(graph.entry(closed)).open_caller(), None);
     assert_eq!(graph.node(graph.root()).open_caller(), None);
+}
+
+/// What `name`, an answered name of `node`, is known as under `binding`, from a fresh load.
+pub(super) fn content_of(
+    graph: &Graph<Toy>,
+    answers: &mut ToyAnswers,
+    node: NodeId,
+    binding: &Binding<Toy>,
+    name: NameId,
+) -> Known<Term> {
+    let bump = Bump::new();
+    let kept = Kept::new(graph, &bump);
+    let mut bound = kept.bound;
+    bound.content(kept.resting, node, binding, name, &Toy, answers)
+}
+
+/// A content outside its name's declared bounds leaves the name no content, whether a binding
+/// gives it or the text does, and a name that takes or mentions it has none either: `x` and `b`
+/// lie under `0`; `a` is `x` in `x`'s body, and at the root `b` is `2` and `c` a list of `b`.
+/// With `x` bound to a list of `0`, none of the three has a content; with `x` bound to `0`, `a`
+/// is `0`.
+#[test]
+fn a_content_outside_its_declared_bounds_leaves_no_content() {
+    let mut case = Case::new();
+    let body = case.text.body(case.text.root());
+    let entry = Site::Entry(body);
+    let x = case.text.name(entry);
+    let under_zero = Bounds {
+        lower: union(&[]),
+        upper: atom(0),
+    };
+    case.text.bound(x, under_zero);
+    let [a, b, c] = [(); 3].map(|_| case.text.answered_name());
+    case.text.answers_at(entry, a, name(x));
+    case.text.answers_at(entry, b, atom(2));
+    case.text.bound(b, under_zero);
+    case.text.answers_at(entry, c, list(name(b)));
+    let (graph, mut answers) = case.lay();
+    let (node, root) = (graph.entry(body), graph.root());
+    let outside = bind(&[(x, list(atom(0)))]);
+    for (node, name) in [(node, a), (root, b), (root, c)] {
+        let known = content_of(&graph, &mut answers, node, &outside, name);
+        assert_eq!(known, Known::Nothing, "{name:?}");
+    }
+    let inside = bind(&[(x, atom(0))]);
+    assert_eq!(
+        content_of(&graph, &mut answers, node, &inside, a),
+        Known::Content(atom(0))
+    );
+}
+
+/// A call that binds a name with no content is not followed, and a name taken through it has
+/// none: `y`, the entry name of `f`, lies under `0`, and `f`'s `t` is `y`; `g`'s entry calls `f`
+/// with `y` as its own `x`, and `g`'s `r` takes `t`. With `x` bound to a list of `0`, `r` has no
+/// content and `f` is not entered; with `x` bound to `0`, `r` is `0`.
+#[test]
+fn a_call_binding_a_name_with_no_content_is_not_followed() {
+    let mut case = Case::new();
+    let root = case.text.root();
+    let f = case.text.body(root);
+    let y = case.text.name(Site::Entry(f));
+    let under_zero = Bounds {
+        lower: union(&[]),
+        upper: atom(0),
+    };
+    case.text.bound(y, under_zero);
+    let t = case.text.answered_name();
+    case.text.answers_at(Site::Entry(f), t, name(y));
+    let g = case.text.body(root);
+    let x = case.text.name(Site::Entry(g));
+    let call = case.call(Site::Entry(g), f, vec![(y, name(x))]);
+    let r = case.text.answered_name();
+    case.text.answers_through(call, r, t);
+    let (graph, mut answers) = case.lay();
+    let node = graph.entry(g);
+    for (bound, content, entered) in [
+        (list(atom(0)), Known::Nothing, false),
+        (atom(0), Known::Content(atom(0)), true),
+    ] {
+        let binding = bind(&[(x, bound)]);
+        let bump = Bump::new();
+        let kept = Kept::new(&graph, &bump);
+        let mut bound = kept.bound;
+        let known = bound.content(kept.resting, node, &binding, r, &Toy, &mut answers);
+        assert_eq!((known, bound.walked() > 0), (content, entered));
+        let reached = reference(&graph, &mut answers, node, &binding)
+            .reached
+            .len();
+        assert_eq!(reached > 1, entered);
+    }
 }

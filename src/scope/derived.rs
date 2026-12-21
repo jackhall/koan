@@ -29,8 +29,8 @@ use crate::memory::{BumpAllocator, BumpBackedSet, BumpVec, Lays, collect};
 use crate::source::SourceRef;
 use crate::symbols::{SymbolInterner, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, SpellingPiece, Variable,
-    bound_above, join,
+    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Side, SpellingPiece, Variable,
+    bound_above, join, meet, read_through,
 };
 use crate::values::Chain;
 use crate::values::digest::{DigestHasher, Tag};
@@ -140,13 +140,21 @@ pub enum DerivedTerm<'a> {
     /// to one point gives that point, as a fresh load with the binding declared types the binder.
     Carried(CarriedTerm),
     /// The rigid of the name at `name`: whatever the run binds there, where no answer gives the
-    /// name content, under `upper`. One per name, related to no other variable, so two names
-    /// numbered alike in two bodies never meet ([`NameAddress`]).
-    Rigid { name: NameAddress, upper: KType },
+    /// name content, between `lower` and `upper`. One per name and bounds, related to no other
+    /// variable, so two names numbered alike in two bodies never meet ([`NameAddress`]).
+    Rigid {
+        name: NameAddress,
+        lower: KType,
+        upper: KType,
+    },
     /// The name at `name` left open inside content a caller passes, or an ask's position whose
-    /// content is open or a rigid, under `upper`: its own unknown, apart from every name the
-    /// callee binds and every other position of the ask.
-    Open { name: NameAddress, upper: KType },
+    /// content is open or a rigid, between `lower` and `upper`: its own unknown, apart from every
+    /// name the callee binds and every other position of the ask.
+    Open {
+        name: NameAddress,
+        lower: KType,
+        upper: KType,
+    },
 }
 
 /// Where a name a rigid or an open variable stands for lies in its base, stable across loads of
@@ -157,6 +165,30 @@ pub enum NameAddress {
     Site(Unknown),
     Answered(DerivedId),
     Asked { position: u16, of: DerivedId },
+}
+
+/// A closed type under every one of `arms` at every binding: the meet of each read below its
+/// variables. `Never` for no arms, and where the meet holds an opaque carrier, since a name's bound
+/// holds none (the hidden-bound law).
+pub fn below_every(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    arms: &[Parametric],
+) -> KType {
+    let below = |arm: &Parametric| {
+        let read = read_through(types, scratch, *arm, Side::Below, &mut |variable| {
+            let ends = variable.interval();
+            Some(Interval {
+                lower: ends.lower.into(),
+                upper: ends.upper.into(),
+            })
+        });
+        (types.concrete(read)).expect("a type read at its variables' ends is concrete")
+    };
+    (arms.iter().map(below))
+        .reduce(|met, arm| meet(types, scratch, met, arm))
+        .filter(|met| !types.holds_carrier(*met))
+        .unwrap_or(KType::NEVER)
 }
 
 impl DerivedTerm<'_> {
@@ -333,15 +365,15 @@ impl<'a> DerivedTerm<'a> {
                     .feed(carried.lower.digest())
                     .feed(carried.bound.digest());
             }
-            DerivedTerm::Rigid { name, upper } => {
+            DerivedTerm::Rigid { name, lower, upper } => {
                 hasher.count(5);
                 name.fed(&mut hasher);
-                hasher.feed(upper.digest());
+                hasher.feed(lower.digest()).feed(upper.digest());
             }
-            DerivedTerm::Open { name, upper } => {
+            DerivedTerm::Open { name, lower, upper } => {
                 hasher.count(6);
                 name.fed(&mut hasher);
-                hasher.feed(upper.digest());
+                hasher.feed(lower.digest()).feed(upper.digest());
             }
         }
         let bits = hasher.finished().bits();
@@ -365,7 +397,8 @@ impl<'a> DerivedTerm<'a> {
             }
             DerivedTerm::Signature { operands, .. } => operands.iter().for_each(|ty| each(*ty)),
             DerivedTerm::Carried(_) => {}
-            DerivedTerm::Rigid { upper, .. } | DerivedTerm::Open { upper, .. } => {
+            DerivedTerm::Rigid { lower, upper, .. } | DerivedTerm::Open { lower, upper, .. } => {
+                each(lower.into());
                 each(upper.into());
             }
         }
@@ -455,9 +488,9 @@ impl<'a> DerivedTerm<'a> {
                     DeclaredType::Scheme(_) => unreachable!("an end is a type"),
                 }))
             }
-            // A rigid's and an open variable's bound is closed: no binding writes into it.
-            DerivedTerm::Rigid { name, upper } => DerivedTerm::Rigid { name, upper },
-            DerivedTerm::Open { name, upper } => DerivedTerm::Open { name, upper },
+            // A rigid's and an open variable's bounds are closed: no binding writes into them.
+            DerivedTerm::Rigid { name, lower, upper } => DerivedTerm::Rigid { name, lower, upper },
+            DerivedTerm::Open { name, lower, upper } => DerivedTerm::Open { name, lower, upper },
         };
         (term, changed)
     }
@@ -508,8 +541,8 @@ impl<'a> DerivedTerm<'a> {
             DerivedTerm::Carried(carried) => {
                 (KType::NEVER, bound_above(types, scratch, carried.bound))
             }
-            DerivedTerm::Rigid { upper, .. } | DerivedTerm::Open { upper, .. } => {
-                (KType::NEVER, upper)
+            DerivedTerm::Rigid { lower, upper, .. } | DerivedTerm::Open { lower, upper, .. } => {
+                (lower, upper)
             }
         }
     }
@@ -625,8 +658,8 @@ impl<'a> DerivedTerm<'a> {
                 operands: collect(lay, operands.iter().copied()),
             },
             DerivedTerm::Carried(carried) => DerivedTerm::Carried(carried),
-            DerivedTerm::Rigid { name, upper } => DerivedTerm::Rigid { name, upper },
-            DerivedTerm::Open { name, upper } => DerivedTerm::Open { name, upper },
+            DerivedTerm::Rigid { name, lower, upper } => DerivedTerm::Rigid { name, lower, upper },
+            DerivedTerm::Open { name, lower, upper } => DerivedTerm::Open { name, lower, upper },
         }
     }
 }

@@ -436,7 +436,26 @@ EXPR #(AGAIN m :Counter n :Number) -> Counter = #(
 ```
 
 `(AGAIN ints 2)` is a `Counter` at `Number`, since every way out gives `m`. Any
-other recursive result is known by its declared type.
+other recursive result is known by its bounds: it lies between what its ways
+out still possible declare, and never outside the function's declared type
+([a name in a recursion](../bindgraph/README.md#instances)). A way out through
+a call whose candidate is not yet known gives what each candidate it may select
+declares. After
+
+```koan
+EXPR #(FLIP m :(Counter WITH {Carrier = Number})) -> :(Counter WITH {Carrier = Str}) = #(strs)
+EXPR #(FLIP m :(Counter WITH {Carrier = Str})) -> :(Counter WITH {Carrier = Number}) = #(ints)
+EXPR #(STEP n :Number) -> Counter = #(
+  MATCH n WITH #{
+    0: (ints)
+    Number: (FLIP (STEP (n - 1)))
+  }
+)
+```
+
+`(STEP 2)` is a `Counter` whose `zero` is a `Number` or a `Str`: `ints` gives
+a `Number`, and the two `FLIP`s give a `Str` and a `Number`. Binding more never
+takes such a result outside its bounds.
 
 A call of a function a parameter holds has no body to read, so it is what its
 function type promises. Bound by a `LET`, it is a leaf keyed on that

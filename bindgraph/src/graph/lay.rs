@@ -6,34 +6,45 @@
 //!    entry, or an onward call's statement), and on an arm its mentions.
 //! 4. Each `AnswersName` edge is checked alone: what it types, its arm and mentions, that the
 //!    edges typing one name hang on different arms of one question, and the name it takes.
-//! 5. An answered name whose deciding question, call mapping or term on a site reads the name
+//! 5. Each name has bounds, over names of the text: a site name's bounds mention no site name its
+//!    site does not see, and no name's mention the name itself, through other names' bounds or
+//!    not. An answered name whose deciding question, call mapping or term on a site reads the name
 //!    itself, directly or through other answered names, is malformed. A cycle through what a
 //!    callee returns is no such read: it is a knot, which evaluation resolves.
 //! 6. **Bases**, a fixpoint over sets of site names that only grow: a site name's base is itself;
 //!    an answered name's is the union over its edges of its question's reads' bases (on an arm),
-//!    its call's inputs' bases, and its term's mentions' bases (on a site). A call's inputs are
-//!    its mentions, its question's reads, and each site name its callee **captures** that the
-//!    call's site sees. A body captures the site names bound outside it in the base of a name
-//!    some reader inside it waits on.
-//! 7. Every base a question reads, or a call or a term on a site mentions, is visible at its
-//!    site.
+//!    its call's inputs' bases, and its term's mentions' bases (on a site): its **edge base**.
+//!    Every name's base holds the bases of what its bounds mention too. A call's inputs are
+//!    its mentions, its question's reads, each site name its callee **captures** that the call's
+//!    site sees, and what the bounds of the names it binds mention, bound before its target and
+//!    seen at its site. A body captures the site names bound outside it in the base of a name
+//!    some reader inside it waits on, an edge reading the bounds of the name it types.
+//! 7. Every base a name's bounds mention is bound no later than the name, an answered name they
+//!    mention strictly earlier, so bounds move no placement: an answered name is measured from the
+//!    latest site of its edge base. Every base a question reads, or a call or a term on a site
+//!    mentions, is visible at its site.
 //! 8. The captures order each inner entry among its encloser's statements.
 //! 9. Every entry is a `BindingNode`, and so is every statement in some reader's base, a term on
-//!    a site among the readers.
+//!    a site and an answered name's bounds among the readers.
 //! 10. A question's owner, a call's owner and an answered name's node are each the latest site
 //!     in the relevant base, or the root's entry where it is empty.
-//! 11. Each body's inherited names, each node's relevant names and borrowed questions. Then each
+//! 11. A name is read with every name its bounds mention, directly or through others' bounds, and
+//!     a call with what the bounds of the names it binds mention, as its inputs take them.
+//!     Each body's inherited names, each node's relevant names and borrowed questions. Then each
 //!     **onward call**, the latest target first: it passes its mentions and each name its target
 //!     reads that is bound before the target, and is owned at the latest of those, strictly
 //!     before its target. One whose target is no node is dropped; one owned at its own target, or
 //!     binding a statement another binds, is malformed.
-//! 12. Each edge is filed on its arm, its call or its node. Each node's handle takes one field
-//!     per distinct ask its owned questions declare, in `QuestionId` then declaration order.
+//! 12. Each edge is filed on its arm, its call or its node.
 //! 13. [`grows`] refuses a closed walk that builds a name over itself; an onward call's mapping
-//!     draws arcs into the names it maps, as a term on a site does. Each statement node's chain
+//!     draws arcs into the names it maps, as a term on a site does, and a name's bounds draw one
+//!     into the name from each name they mention. Each statement node's chain
 //!     of onward calls from its body's entry, or from before it, is recorded for taking.
 //! 14. The text components ([`needs`](super::needs)): where a knot can form, the strongly
 //!     connected components of the arcs of need that hold a cycle.
+//! 15. Each node's handle takes one field per distinct ask its owned questions declare, in
+//!     `QuestionId` then declaration order, an ask told also by which of its names lie in the
+//!     question's own text component, then one bit per owned question: set, it has no answer.
 //!
 //! See [the crate's README](../../README.md#order-and-ownership).
 
@@ -44,7 +55,7 @@ use super::{
     AnswerBranch, Answered, AnswersName, Ask, BindingNode, BindsAfter, Chains, Edge, Field, Graph,
     LayError, On, OpenCaller, PassesName, SiteQuestion, Source,
 };
-use crate::domain::{Facts, Kept, Nesting};
+use crate::domain::{Bounds, Facts, Kept, Nesting};
 use crate::id::{AnswersId, BodyId, EdgeId, NameId, NodeId, QuestionId, Site};
 use crate::text::{AnswersText, EdgeText, Malformed, NameText, OnText, SourceText, Text};
 
@@ -101,6 +112,7 @@ impl<K: Kept> Text<K> {
         let Text {
             bodies,
             names: name_texts,
+            bounds,
             questions,
             edges,
             answers,
@@ -293,7 +305,49 @@ impl<K: Kept> Text<K> {
             })
             .collect();
 
-        // 5. Own reads: a cycle among the answered names each answered name reads directly.
+        // 5. Bounds alone: each name has them, over names visible at a site name's site, and none
+        // bounds itself.
+        let mut declared: Vec<Bounds<K::Term>> = Vec::with_capacity(bounds.len());
+        for (index, bounds) in bounds.into_iter().enumerate() {
+            let name = NameId::new(index);
+            declared.push(bounds.ok_or(Malformed::Unbounded { name })?);
+        }
+        let bound_mentions: Vec<Vec<(NameId, Nesting)>> = (declared.iter())
+            .map(|bounds| {
+                let mut mentioned = facts.mentions(bounds.lower);
+                mentioned.extend(facts.mentions(bounds.upper));
+                mentioned
+            })
+            .collect();
+        // An arc from each mentioned name to the name it bounds.
+        let mut bounding: Vec<Vec<usize>> = vec![Vec::new(); name_texts.len()];
+        for (index, mentioned) in bound_mentions.iter().enumerate() {
+            let bounded = NameId::new(index);
+            let at = site_name(bounded);
+            for &(name, _) in mentioned {
+                let off = name.index() >= name_texts.len()
+                    || matches!((site_name(name), at), (Some(name), Some(at)) if !chains.visible(name, at));
+                if off {
+                    let edge = Edge::Bound(bounded);
+                    return Err(Malformed::MentionsOffChain { edge, name }.into());
+                }
+                bounding[name.index()].push(index);
+            }
+        }
+        // Components are numbered so that each comes after every one with an arc into it.
+        let bound_order = grows::components(&bounding);
+        let mut members = vec![0usize; name_texts.len()];
+        for &member in &bound_order {
+            members[member] += 1;
+        }
+        for (index, bounded) in bounding.iter().enumerate() {
+            if members[bound_order[index]] > 1 || bounded.contains(&index) {
+                let name = NameId::new(index);
+                return Err(Malformed::BoundsItself { name }.into());
+            }
+        }
+
+        // Own reads: a cycle among the answered names each answered name reads directly.
         let mut direct = vec![Vec::new(); name_texts.len()];
         for (index, answer) in answers.iter().enumerate() {
             let mut reads: Vec<NameId> = Vec::new();
@@ -323,6 +377,18 @@ impl<K: Kept> Text<K> {
             }
         }
 
+        // Adds to `names` every name their bounds mention, and those names' bounds.
+        let with_bounds = |names: &mut Names| {
+            let mut pending: Vec<NameId> = names.clone();
+            while let Some(name) = pending.pop() {
+                for &(mentioned, _) in &bound_mentions[name.index()] {
+                    if insert(names, mentioned) {
+                        pending.push(mentioned);
+                    }
+                }
+            }
+        };
+
         // 6. Bases, the calls' inputs and the bodies' captures, together to a fixpoint.
         let site_of = |name: NameId| site_name(name).expect("a base holds only site names");
         let call_site = |edge: &EdgeText<K>| match edge.on {
@@ -335,10 +401,24 @@ impl<K: Kept> Text<K> {
                 site_name(name).map_or_else(Vec::new, |_| vec![name])
             })
             .collect();
+        // Where an `AnswersName` edge is written.
+        let edge_body = |answer: &AnswersText<K>| match answer.source {
+            SourceText::Arm { question, .. } => questions[question.index()].site.body(),
+            SourceText::Call { edge, .. } => call_site(&edges[edge.index()]).body(),
+            SourceText::Site { site, .. } => site.body(),
+        };
+        let mut edge_base: Vec<Names> = vec![Names::new(); name_texts.len()];
         let reads_base = |base: &[Names], reads: &[NameId]| {
             let mut set = Names::new();
             for read in reads {
                 union_into(&mut set, &base[read.index()]);
+            }
+            set
+        };
+        let bounds_base = |base: &[Names], name: usize| {
+            let mut set = Names::new();
+            for (mentioned, _) in &bound_mentions[name] {
+                union_into(&mut set, &base[mentioned.index()]);
             }
             set
         };
@@ -363,6 +443,14 @@ impl<K: Kept> Text<K> {
                         }
                     }
                 }
+                // What the bounds of the names it binds mention, bound before its target.
+                for &(mapped, _) in &edge.mapping {
+                    for &name in &bounds_base(&base, mapped.index()) {
+                        if site_of(name) != edge.target && chains.visible(site_of(name), at) {
+                            insert(&mut set, name);
+                        }
+                    }
+                }
                 changed |= union_into(&mut inputs[index], &set);
             }
             for (index, answer) in answers.iter().enumerate() {
@@ -373,7 +461,21 @@ impl<K: Kept> Text<K> {
                     SourceText::Call { edge, .. } => inputs[edge.index()].clone(),
                     SourceText::Site { .. } => reads_base(&base, &site_names[index]),
                 };
+                changed |= union_into(&mut edge_base[answer.name.index()], &set);
                 changed |= union_into(&mut base[answer.name.index()], &set);
+            }
+            for index in 0..name_texts.len() {
+                if !bound_mentions[index].is_empty() {
+                    let set = bounds_base(&base, index);
+                    changed |= union_into(&mut base[index], &set);
+                }
+            }
+            for answer in &answers {
+                if !bound_mentions[answer.name.index()].is_empty() {
+                    let set = bounds_base(&base, answer.name.index());
+                    let body = edge_body(answer);
+                    changed |= mark_outside(&chains, &mut captured, site_of, body, &set);
+                }
             }
             for question in &questions {
                 let set = reads_base(&base, &question.reads);
@@ -402,7 +504,27 @@ impl<K: Kept> Text<K> {
             }
         }
 
-        // 7. Visibility of every base a question reads, or a call or a term on a site mentions.
+        // 7. Every base a name's bounds mention is bound no later than the name, then the
+        // visibility of every base a question reads, or a call or a term on a site mentions.
+        let site_bound = |name: NameId| {
+            let edges = edge_base[name.index()].iter().map(|&name| site_of(name));
+            site_name(name)
+                .or_else(|| chains.latest(edges))
+                .unwrap_or(Site::Entry(root))
+        };
+        for (index, mentioned) in bound_mentions.iter().enumerate() {
+            let bounded = NameId::new(index);
+            for &(name, _) in mentioned {
+                let at = site_bound(bounded);
+                let late = (base[name.index()].iter())
+                    .any(|&bound| !chains.visible(site_of(bound), at))
+                    || (site_name(name).is_none() && site_bound(name) == at);
+                if late {
+                    let edge = Edge::Bound(bounded);
+                    return Err(Malformed::MentionsOffChain { edge, name }.into());
+                }
+            }
+        }
         for (index, question) in questions.iter().enumerate() {
             for &name in &question.reads {
                 if base[name.index()]
@@ -469,9 +591,14 @@ impl<K: Kept> Text<K> {
         let site_bases = (answers.iter())
             .filter(|answer| matches!(answer.source, SourceText::Site { .. }))
             .map(|answer| &base[answer.name.index()]);
+        // So are an answered name's bounds, wherever nothing reads the name itself.
+        let bounds_bases: Vec<Names> = (answers.iter())
+            .map(|answer| bounds_base(&base, answer.name.index()))
+            .collect();
         let mut statement_sites: Vec<Site> = (question_bases.iter().chain(&inputs))
             .chain(takes_bases)
             .chain(site_bases)
+            .chain(&bounds_bases)
             .flatten()
             .map(|&name| site_of(name))
             .filter(|site| matches!(site, Site::Statement(..)))
@@ -565,7 +692,7 @@ impl<K: Kept> Text<K> {
                     answered.push(None);
                 }
                 NameText::Answered => {
-                    let node = owner_of(&base[index], None);
+                    let node = owner_of(&edge_base[index], None);
                     nodes[node.index()].answered.push(NameId::new(index));
                     names.push(sites[node.index()]);
                     answered.push(Some(Answered {
@@ -592,38 +719,63 @@ impl<K: Kept> Text<K> {
         // 11. Inherited names, a fixpoint: what a reader inside a body reads from outside it,
         // and what a callee inherits that a call inside sees.
         let named = |name: NameId| names[name.index()];
+        let wide = |names: &[NameId]| {
+            let mut wide = Names::new();
+            union_into(&mut wide, names);
+            with_bounds(&mut wide);
+            wide
+        };
+        // What the bounds of the names a call binds mention, bound before its target and seen at
+        // the call's site `at`.
+        let mapped_bounds = |mapping: &[(NameId, K::Term)], target: Site, at: Site| -> Names {
+            let mut bounded = Names::new();
+            for &(name, _) in mapping {
+                insert(&mut bounded, name);
+            }
+            with_bounds(&mut bounded);
+            bounded.retain(|&name| named(name) != target && chains.visible(named(name), at));
+            bounded
+        };
         let mut inherits: Vec<Names> = vec![Names::new(); bodies.len()];
+        // What each reader that waits on no callee reads, beside its body.
+        let mut readers: Vec<(BodyId, Names)> = Vec::new();
+        for question in &questions {
+            readers.push((question.site.body(), wide(&question.reads)));
+        }
+        for (index, answer) in answers.iter().enumerate() {
+            let body = edge_body(answer);
+            let bounds = bound_mentions[answer.name.index()].iter();
+            let bounds: Vec<NameId> = bounds.map(|(name, _)| *name).collect();
+            readers.push((body, wide(&bounds)));
+            match answer.source {
+                SourceText::Call { edge, takes } => {
+                    readers.push((edges[edge.index()].callee(), wide(&[takes])));
+                }
+                SourceText::Site { .. } => readers.push((body, wide(&site_names[index]))),
+                SourceText::Arm { .. } => {}
+            }
+        }
+        for (body, read) in &readers {
+            mark_outside(&chains, &mut inherits, named, *body, read);
+        }
         loop {
             let mut changed = false;
-            for question in &questions {
-                let body = question.site.body();
-                changed |= mark_outside(&chains, &mut inherits, named, body, &question.reads);
-            }
             for (index, edge) in edges.iter().enumerate() {
                 let at = call_site(edge);
                 let mut read: Names = Names::new();
                 for &(name, _) in mentions[index].iter().flatten() {
                     insert(&mut read, name);
                 }
+                with_bounds(&mut read);
                 for &name in &inherits[edge.callee().index()] {
                     if chains.visible(named(name), at) {
                         insert(&mut read, name);
                     }
                 }
+                for name in mapped_bounds(&edge.mapping, edge.target, at) {
+                    insert(&mut read, name);
+                }
                 changed |= mark_outside(&chains, &mut inherits, named, at.body(), &read);
-            }
-            for answer in &answers {
-                if let SourceText::Call { edge, takes } = answer.source {
-                    let callee = edges[edge.index()].callee();
-                    changed |= mark_outside(&chains, &mut inherits, named, callee, &[takes]);
-                }
-            }
-            for (index, answer) in answers.iter().enumerate() {
-                if let SourceText::Site { site, .. } = answer.source {
-                    let body = site.body();
-                    changed |=
-                        mark_outside(&chains, &mut inherits, named, body, &site_names[index]);
-                }
             }
             if !changed {
                 break;
@@ -648,33 +800,10 @@ impl<K: Kept> Text<K> {
                         .map(|(names, asked)| Ask::new(names, asked))
                         .collect(),
                     fields: Vec::new(),
+                    unanswered: 0,
                 }
             })
             .collect();
-        // Each node's handle: a field per distinct ask its owned questions declare.
-        for node in &mut nodes {
-            let mut distinct: Vec<&Ask<K>> = Vec::new();
-            let mut field_of: HashMap<(&[NameId], K::NameQuestion), usize> = HashMap::new();
-            let mut per_question = Vec::with_capacity(node.owns.len());
-            for &question in &node.owns {
-                let mut fields = Vec::new();
-                for ask in &sited[question.index()].asks {
-                    let field = *field_of
-                        .entry((&ask.names, ask.question))
-                        .or_insert_with(|| {
-                            distinct.push(ask);
-                            distinct.len() - 1
-                        });
-                    fields.push(u32::try_from(field).expect("a node's fields fit u32"));
-                }
-                per_question.push(fields);
-            }
-            let counts = distinct.iter().map(|ask| facts.answer_count(ask.question));
-            (node.fields, node.width) = Field::packed(counts);
-            for (&question, fields) in node.owns.iter().zip(per_question) {
-                sited[question.index()].fields = fields;
-            }
-        }
         let mut laid: Vec<PassesName<K>> = Vec::with_capacity(edges.len());
         for (index, (edge_text, &owner)) in edges.into_iter().zip(&call_owners).enumerate() {
             let edge = EdgeId::new(index);
@@ -695,6 +824,9 @@ impl<K: Kept> Text<K> {
                 owner,
                 target: edge_text.target,
                 mapping: edge_text.mapping,
+                mentions: (mentions[index].iter())
+                    .map(|mentioned| mentioned.iter().map(|&(name, _)| name).collect())
+                    .collect(),
                 answers: Vec::new(),
                 passes: Vec::new(),
             });
@@ -755,6 +887,15 @@ impl<K: Kept> Text<K> {
                 for name in call_inherits(EdgeId::new(index)) {
                     insert(&mut passed, name);
                 }
+                let call = &laid[index];
+                let at = match call.on {
+                    On::Arm { question, .. } => sited[question.index()].site,
+                    On::Site(site) => site,
+                };
+                for name in mapped_bounds(&call.mapping, call.target, at) {
+                    insert(&mut passed, name);
+                }
+                with_bounds(&mut passed);
                 passed
             })
             .collect();
@@ -801,6 +942,7 @@ impl<K: Kept> Text<K> {
                     }
                 }
             }
+            with_bounds(set);
             borrows[index].sort_unstable();
         }
         let mut passes = passes;
@@ -870,6 +1012,7 @@ impl<K: Kept> Text<K> {
         }
         let mut content_arcs: Vec<Vec<Arc>> = vec![Vec::new(); typing.len()];
         let mut throughs = Vec::new();
+        let mut bound_arcs: Vec<Arc> = Vec::new();
         for (index, answer) in typing.iter().enumerate() {
             let edge = AnswersId::new(index);
             match &answer.source {
@@ -898,7 +1041,18 @@ impl<K: Kept> Text<K> {
                 }
             }
         }
+        for (index, mentioned) in bound_mentions.iter().enumerate() {
+            let to = NameId::new(index);
+            let edge = Edge::Bound(to);
+            bound_arcs.extend(mentioned.iter().map(|&(from, nesting)| Arc {
+                from,
+                to,
+                nesting,
+                edge,
+            }));
+        }
         let mut flat: Vec<Arc> = content_arcs.iter().flatten().copied().collect();
+        flat.extend(&bound_arcs);
         // An onward call's mapping types a name of its own body, as a term on a site does.
         for (index, edge) in laid.iter().enumerate() {
             if edge.onward().is_none() {
@@ -924,6 +1078,7 @@ impl<K: Kept> Text<K> {
                 Source::Call { .. } => arcs.extend(summaries.next().expect("one per through")),
             }
         }
+        arcs.extend(bound_arcs);
         if let Some(arc) = grows::first_growth(names.len(), &arcs) {
             debug_assert_eq!(arc.nesting, Nesting::Built);
             return Err(LayError::Grows {
@@ -957,6 +1112,11 @@ impl<K: Kept> Text<K> {
             reached,
             chains,
             names,
+            bounds: declared,
+            bound_mentions: (bound_mentions.into_iter())
+                .map(|mentioned| mentioned.into_iter().map(|(name, _)| name).collect())
+                .collect(),
+            bound_order,
             answered,
             nodes,
             node_at,
@@ -971,6 +1131,51 @@ impl<K: Kept> Text<K> {
         let components = super::needs::text_components(&graph);
         graph.name_components = components.names;
         graph.question_components = components.questions;
+        graph.lay_fields(facts);
         Ok(graph)
+    }
+}
+
+/// What tells one ask from another in a node's handle: its names, its `NameQuestion`, and which
+/// of the names lie in the asking question's own text component.
+type AskKey<'a, K> = (&'a [NameId], <K as Kept>::NameQuestion, Vec<bool>);
+
+impl<K: Kept> Graph<K> {
+    /// Lays each node's handle: a field per distinct ask its owned questions declare. A question
+    /// reads an unresolved name of its own text component at its declared bounds, where any other
+    /// reads what its arms give, so the two make different asks of it.
+    fn lay_fields(&mut self, facts: &impl Facts<Kept = K>) {
+        for node in &mut self.nodes {
+            let mut field_of: HashMap<AskKey<'_, K>, u32> = HashMap::new();
+            let mut counts = Vec::new();
+            let mut per_question = Vec::with_capacity(node.owns.len());
+            for &question in &node.owns {
+                let component = self.question_components[question.index()];
+                let inside = |name: &NameId| {
+                    component.is_some() && self.name_components[name.index()] == component
+                };
+                let asks = self.questions[question.index()].asks.iter();
+                let fields = asks.map(|ask| {
+                    let reads = ask.names.iter().map(inside).collect();
+                    *field_of
+                        .entry((&ask.names, ask.question, reads))
+                        .or_insert_with(|| {
+                            counts.push(facts.answer_count(ask.question));
+                            u32::try_from(counts.len() - 1).expect("a node's fields fit u32")
+                        })
+                });
+                per_question.push(fields.collect::<Vec<u32>>());
+            }
+            drop(field_of);
+            // Each owned question's bit, after the asks' fields.
+            let asks = counts.len();
+            counts.extend(node.owns.iter().map(|_| 1));
+            (node.fields, node.width) = Field::packed(counts);
+            for (position, (&question, fields)) in node.owns.iter().zip(per_question).enumerate() {
+                let text = &mut self.questions[question.index()];
+                text.fields = fields;
+                text.unanswered = u32::try_from(asks + position).expect("a node's fields fit u32");
+            }
+        }
     }
 }

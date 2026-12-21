@@ -2,10 +2,11 @@
 
 **Problem.** The [type lattice](../../lattice/src/types/README.md) gives a
 variable a lower and an upper bound, and the load's typing works out both.
-The graph keeps one: `GraphName` holds an `upper` alone
-([`lay.rs`](../../src/build/lay.rs)), and an open, a rigid, a decided and a
-carried name each read back `Never` as the lower
-(`carried_ends` in [`derived.rs`](../../src/scope/derived.rs)). So a check
+The graph declares both for every name, but the load works out a lower one
+only for a decided name, the meet of its arms
+([`lay.rs`](../../src/build/lay.rs)). Every site name is declared at `Never`
+below, and a decided and a carried name read back `Never` as the lower through
+their terms (`carried_ends` in [`derived.rs`](../../src/scope/derived.rs)). So a check
 that fails for every binding is laid as one a binding may decide. Neither `PICK`
 below returns a `LIST OF Str`, so `GO` works for no argument, yet this
 prints `start` and then faults inside `GO`:
@@ -34,7 +35,8 @@ which a `LIST OF Str` lies. Its lower bound, the meet of the two returns, is
   bound names the other.
 - [Every refusal's message](../../src/build/README.md#refusal) that gives a
   bound gives the one it was refused by.
-- No verdict the load gives today changes from refused to loaded, and the
+- Each verdict the load gives today that changes from refused to loaded is a
+  refusal no binding justifies, pinned by a test of that program, and the
   property laws hold unchanged
   ([properties](../../src/build/README.md#properties)).
 
@@ -49,13 +51,17 @@ which a `LIST OF Str` lies. Its lower bound, the meet of the two returns, is
   `Number | Str`. Either it is a term that says so, and narrows as `Elt` is
   bound; or it is `Never`, and the question is asked again once `Elt` is.
   Recommended: the term, since the second loses a bound the first has.
+- *The bounds check of a name declared widest — decided.* The crate keeps
+  every content a name is given inside its declared bounds, reading them and
+  comparing at both ends (`Known::within` in
+  [`domain.rs`](../../bindgraph/src/domain.rs)), and koan declares many names
+  at `Never` below and `Any` above, where no content can fall outside. The
+  domain gains a way to say a name's bounds are widest, and the crate skips
+  the check there, so only a name declared narrower pays for it.
 
 ## Dependencies
 
-**Requires:**
-
-- [A name has two bounds](../../bindgraph/roadmap/names-with-bounds.md) — the
-  crate's half.
+**Requires:** none.
 
 **Unblocks:**
 

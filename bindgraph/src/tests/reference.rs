@@ -4,29 +4,41 @@
 //! unknown.
 //!
 //! 1. **Compute** every question whose reads are all known, and every name whose needs are all
-//!    known, entering callees as the bindings they pass become known. A name whose deciding
+//!    known, entering callees as the bindings they pass become known, but none through a call
+//!    binding a name with no content. A question reading a name with no content has no answer. A name whose deciding
 //!    question is unknown needs only that question; one typed through a call needs the caller's
 //!    names the call passes, then the callee's taken name. One typed on a site needs the names its
 //!    term mentions. A question an earlier node owns is answered in the later evaluation that
 //!    needs it.
 //! 2. **Resolve knots.** Once nothing more is computable, take the strongly connected components,
 //!    over and over, of what each unknown still needs. In each component that needs nothing
-//!    outside itself, every name is its own rigid, unless every member takes or is a union
-//!    alternative and the component reaches an alternative from outside: then every name is the
-//!    union of those alternatives. Its questions are then computable. Each knot is recorded with
-//!    its members, whether it carries one type, and whether a union typed it.
+//!    outside itself, every name is unresolved, unless every member takes or is a union
+//!    alternative and the component reaches an alternative from outside, each a closed term over
+//!    resolved names: then every name is the union of those alternatives, and none has a content
+//!    where one's bounds leave the union out. Its questions are then computable. Each knot is
+//!    recorded with its members, whether it carries one type, and whether a union typed it.
+//!
+//! A name whose question takes no arm, and an **unresolved** one, is bounded by the arms still
+//! possible ([`Run::by_arms`]). A name of a recursion is unresolved where one it reads is, or where
+//! it takes no one arm. The recursions come from [`recursions`], by reachability over the text.
 //!
 //! Its components come from repeated reachability over what is still unknown, where the crate's
 //! come from Tarjan's algorithm as the demands run.
 //!
-//! [`admission`] lists the asks a node's questions make under a full binding, with their
-//! answers, reading no handle layout: the oracle for when two handles are equal.
+//! It works out what bounds make of a name over the toy's order directly: [`declared`], [`kept`]
+//! and [`passed`].
+//!
+//! Each evaluation reached lists the asks its node's questions make, with their answers, reading no
+//! handle layout: the oracle for when two handles are equal.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::toy::{Node, Probe, Span, Term, Toy, ToyAnswers, Verdict, node};
+use super::toy::{
+    Node, Probe, Span, Term, Toy, ToyAnswers, Verdict, closed, end, meet, node, under, union,
+};
 use crate::{
-    Answers, Binding, Domain, Doors, Facts, Graph, NameId, Nesting, NodeId, On, QuestionId, Source,
+    Answers, Binding, Bounds, Domain, Doors, EdgeId, End, Facts, Graph, Known, NameId, Nesting,
+    NodeId, On, QuestionId, Read, Source,
 };
 
 /// One evaluation the reference reached.
@@ -37,7 +49,11 @@ pub(super) struct Reached {
     /// The view with every answered name of the node.
     pub(super) full: Binding<Toy>,
     /// One answer per question the node owns.
-    pub(super) answers: Vec<Verdict>,
+    pub(super) answers: Vec<Option<Verdict>>,
+    /// Every ask those questions make, with the answer each took, and each question with no
+    /// answer: the instance's admission. An ask is told also by which of its names lie in the
+    /// question's own recursion.
+    pub(super) admission: (BTreeSet<(Asked, Vec<bool>)>, BTreeSet<QuestionId>),
 }
 
 /// What a reference evaluation reached, and counts of what it exercised.
@@ -60,6 +76,10 @@ pub(super) struct Reference {
     pub(super) borrowed: usize,
     /// Calls on a site followed.
     pub(super) site_calls: usize,
+    /// Questions with no answer, for a name they read with no content, and taken calls not
+    /// followed, for a name they bind with no content.
+    pub(super) unanswered: usize,
+    pub(super) unfollowed: usize,
     /// Onward calls followed, onward calls whose holder did not arrive, and names
     /// taken from a statement node onward calls reached.
     pub(super) onward: usize,
@@ -74,7 +94,7 @@ pub(super) struct Knot {
     /// Whether every member takes or is a union alternative.
     pub(super) one_type: bool,
     /// Whether the union of its alternatives from outside typed it, rather than each name being
-    /// its own rigid.
+    /// known by its declared bounds.
     pub(super) typed: bool,
 }
 
@@ -89,6 +109,24 @@ pub(super) enum Unknown {
 struct Needs {
     of: Vec<Unknown>,
     step: Step,
+}
+
+/// Where an answered name stands in one evaluation.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Stand {
+    Unknown,
+    /// Unresolved, its bounds not yet worked out: known to a reader of its own recursion, which
+    /// reads it at its declared bounds.
+    Unresolved,
+    /// What is known of it, and whether it is resolved.
+    Known(Known<Term>, bool),
+}
+
+/// What one look at an unknown name finds.
+enum Look {
+    Waits(Needs),
+    Unresolved,
+    Known(Known<Term>, bool),
 }
 
 /// The step an unknown name takes toward what it still needs.
@@ -110,20 +148,26 @@ enum Reach {
     Waits(Vec<Unknown>),
     /// Some holder on the way does not arrive: the taken name waits on the run.
     Never,
-    /// The node's evaluation.
-    At(usize),
+    /// An onward call on the way passes a name with no content: nothing is taken.
+    Nothing,
+    /// An owner on the way passes an unresolved name, for a name of a recursion.
+    Unresolved,
+    /// The node's evaluation, and whether every name passed on the way is resolved.
+    At(usize, bool),
 }
 
 struct Evaluation {
     node: NodeId,
     view: Binding<Toy>,
-    names: BTreeMap<NameId, Option<Term>>,
-    questions: BTreeMap<QuestionId, Option<Verdict>>,
+    names: BTreeMap<NameId, Stand>,
+    /// Each question once answered: its answer, or `None` where it has none.
+    questions: BTreeMap<QuestionId, Option<Option<Verdict>>>,
     followed: bool,
 }
 
 struct Run<'g> {
     graph: &'g Graph<Toy>,
+    recursions: Recursions,
     answers: &'g mut ToyAnswers,
     evaluations: Vec<Evaluation>,
     index: HashMap<(NodeId, Binding<Toy>), usize>,
@@ -143,6 +187,7 @@ pub(super) fn reference(
 ) -> Reference {
     let mut run = Run {
         graph,
+        recursions: recursions(graph),
         answers,
         evaluations: Vec::new(),
         index: HashMap::new(),
@@ -162,51 +207,300 @@ pub(super) fn reference(
             "the reference is stuck on {unknown:?}"
         );
     }
-    let mut counts = run.counts;
-    for evaluation in &run.evaluations {
-        let owns = graph.node(evaluation.node).owns();
-        let full = binding_of(evaluation);
-        let answers = owns
-            .iter()
-            .map(|question| evaluation.questions[question].expect("known"))
-            .collect();
-        counts.reached.push(Reached {
-            node: evaluation.node,
-            view: evaluation.view.clone(),
+    for at in 0..run.evaluations.len() {
+        let evaluation = &run.evaluations[at];
+        let node = evaluation.node;
+        let (view, full) = (evaluation.view.clone(), binding_of(evaluation));
+        let (mut admission, mut answers) = (BTreeSet::new(), Vec::new());
+        let mut unanswered = BTreeSet::new();
+        for &question in graph.node(node).owns() {
+            let under = run.asked_under(at, question);
+            let mut asked = Vec::new();
+            let answer = answer_recording(graph, run.answers, question, &under, &mut asked);
+            let recursion = run.recursions.questions[question.index()];
+            admission.extend(asked.into_iter().map(|asked| {
+                let inside = |&name: &NameId| recursion.is_some() && run.recurs(name) == recursion;
+                let inside = asked.0.iter().map(inside).collect();
+                (asked, inside)
+            }));
+            assert_eq!(run.evaluations[at].questions[&question], Some(answer));
+            if answer.is_none() {
+                unanswered.insert(question);
+            }
+            answers.push(answer);
+        }
+        run.counts.reached.push(Reached {
+            node,
+            view,
             full,
             answers,
+            admission: (admission, unanswered),
         });
     }
-    counts
+    run.counts
 }
 
 /// The view with every known answered name.
 fn binding_of(evaluation: &Evaluation) -> Binding<Toy> {
     let mut binding = evaluation.view.clone();
-    for (&name, content) in &evaluation.names {
-        if let Some(content) = content {
-            binding.bind(name, *content);
+    for (&name, stand) in &evaluation.names {
+        if let Stand::Known(known, _) = *stand {
+            binding.know(name, known);
         }
     }
     binding
 }
 
+/// Which recursion each name and question lies in, if any: those that reach each other.
+struct Recursions {
+    names: Vec<Option<usize>>,
+    questions: Vec<Option<usize>>,
+}
+
+/// The recursions of `graph`'s text: what each name and question may read, over every arm, and which
+/// of them reach themselves.
+fn recursions(graph: &Graph<Toy>) -> Recursions {
+    let answered = (graph.nodes().iter()).flat_map(|node| node.answered());
+    let names = answered.map(|name| name.index() + 1).max().unwrap_or(0);
+    let questions = graph.questions().len();
+    let mut reads: Vec<Vec<usize>> = vec![Vec::new(); names + questions];
+    let bound = |node: NodeId, needs: &[NameId]| -> Vec<usize> {
+        let mut needs = needs.to_vec();
+        needs.retain(|&need| graph.answered_at(need) == Some(node));
+        needs.into_iter().map(NameId::index).collect()
+    };
+    for (index, read) in reads.iter_mut().enumerate().take(names) {
+        let name = NameId::new(index);
+        let Some(node) = graph.answered_at(name) else {
+            continue;
+        };
+        let edges: Vec<_> = match graph.deciding(name) {
+            None => graph.typing(name, None).into_iter().collect(),
+            Some(question) => {
+                read.push(names + question.index());
+                (0..graph.question(question).branches().len() as u32)
+                    .filter_map(|arm| graph.typing(name, Some(arm)))
+                    .collect()
+            }
+        };
+        for edge in edges {
+            match *graph.answers_edge(edge).source() {
+                Source::Arm { question, .. } => {
+                    read.extend(bound(node, graph.question(question).reads()));
+                }
+                Source::Site { .. } => {
+                    read.extend(bound(node, graph.answers_edge(edge).mentions()));
+                }
+                Source::Call { edge: call, takes } => {
+                    read.extend(bound(node, graph.edge(call).passes()));
+                    let callee = graph.edge(call).callee();
+                    let chain = graph.reach(callee, takes).map(|(_, chain)| chain);
+                    if chain.is_some() || graph.answered_at(takes) == Some(graph.entry(callee)) {
+                        read.push(takes.index());
+                    }
+                    for &onward in chain.unwrap_or_default() {
+                        if graph.owned_inside(onward) {
+                            let owner = graph.edge(onward).owner();
+                            read.extend(bound(owner, graph.edge(onward).passes()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for index in 0..questions {
+        let question = graph.question(QuestionId::new(index));
+        reads[names + index] = bound(question.owner(), question.reads());
+    }
+    let reach: Vec<Vec<bool>> = (0..reads.len())
+        .map(|from| {
+            let mut seen = vec![false; reads.len()];
+            let mut pending = reads[from].clone();
+            while let Some(next) = pending.pop() {
+                if !std::mem::replace(&mut seen[next], true) {
+                    pending.extend(&reads[next]);
+                }
+            }
+            seen
+        })
+        .collect();
+    // A recursion is named by its first member.
+    let mut of: Vec<Option<usize>> = (0..reads.len())
+        .map(|at| {
+            let member = |&other: &usize| reach[at][other] && reach[other][at];
+            (0..reads.len()).find(member)
+        })
+        .collect();
+    let questions = of.split_off(names);
+    Recursions {
+        names: of,
+        questions,
+    }
+}
+
+/// What is known of `name` between `lower` and `upper`.
+fn between(name: NameId, lower: Term, upper: Term) -> Known<Term> {
+    let (low, high) = (end(lower, End::Lower), end(upper, End::Upper));
+    if lower == upper || low == high {
+        Known::Content(if lower == upper { lower } else { low })
+    } else if under(low, high) {
+        let bounds = Bounds { lower, upper };
+        Known::Between { name, bounds }
+    } else {
+        Known::Nothing
+    }
+}
+
+/// What `term` over `binding` makes known of `name`: `None` where the toy cannot apply it.
+fn applied(name: NameId, term: Term, binding: &Binding<Toy>) -> Option<Known<Term>> {
+    let nothing = |(read, _)| binding.get(read) == Some(Known::Nothing);
+    if Toy.mentions(term).into_iter().any(nothing) {
+        return Some(Known::Nothing);
+    }
+    let Bounds { lower, upper } = Toy.apply(term, binding)?;
+    Some(between(name, lower, upper))
+}
+
+/// What a name `name` that takes `takes` through a call passing `passed` is known as where nothing
+/// but what the callee declares `takes` at is known.
+fn taken_at_its_bounds(
+    graph: &Graph<Toy>,
+    name: NameId,
+    takes: NameId,
+    passed: &Binding<Toy>,
+) -> Known<Term> {
+    match declared(graph, takes, passed) {
+        Known::Between { bounds, .. } => Known::Between { name, bounds },
+        known => known,
+    }
+}
+
+/// What `name`'s declared bounds make known of it under `binding`, each name they mention that
+/// `binding` leaves out known by its own.
+pub(super) fn declared(graph: &Graph<Toy>, name: NameId, binding: &Binding<Toy>) -> Known<Term> {
+    let Bounds { lower, upper } = graph.declared(name);
+    let mut over = binding.clone();
+    for (read, _) in Toy.mentions(lower).into_iter().chain(Toy.mentions(upper)) {
+        if binding.get(read).is_none() {
+            over.know(read, declared(graph, read, binding));
+        }
+    }
+    let ends = [lower, upper].map(|term| applied(name, term, &over).expect("a bound applies"));
+    let [lower, upper] = match ends {
+        [Known::Content(lower), Known::Content(upper)] => [lower, upper],
+        ends if ends.contains(&Known::Nothing) => return Known::Nothing,
+        ends => unreachable!("a bound mentions no part of a name: {ends:?}"),
+    };
+    between(name, lower, upper)
+}
+
+/// `known`, worked out for `name` or given it, kept between the bounds `declared` gives: of two
+/// ends the narrower, or what both allow where neither is, so a content outside them leaves none.
+fn kept(name: NameId, known: Known<Term>, declared: Known<Term>) -> Known<Term> {
+    let (name, given) = match known {
+        Known::Nothing => return known,
+        Known::Content(content) => (name, Bounds::point(content)),
+        Known::Between { name, bounds } => (name, bounds),
+    };
+    let limits = match declared {
+        Known::Nothing => return declared,
+        Known::Content(content) => Bounds::point(content),
+        Known::Between { bounds, .. } => bounds,
+    };
+    let low = |term| end(term, End::Lower);
+    let high = |term| end(term, End::Upper);
+    let lower = if under(low(limits.lower), low(given.lower)) {
+        given.lower
+    } else if under(low(given.lower), low(limits.lower)) {
+        limits.lower
+    } else {
+        union(&[low(given.lower), low(limits.lower)])
+    };
+    let upper = if under(high(given.upper), high(limits.upper)) {
+        given.upper
+    } else if under(high(limits.upper), high(given.upper)) {
+        limits.upper
+    } else {
+        meet(high(given.upper), high(limits.upper))
+    };
+    match (lower, upper) == (given.lower, given.upper) {
+        true => known,
+        false => between(name, lower, upper),
+    }
+}
+
+/// Whether `passed`, what the call `edge` passes, gives no content to a name the call binds: such
+/// a call is not followed.
+fn passes_nothing(graph: &Graph<Toy>, edge: EdgeId, passed: &Binding<Toy>) -> bool {
+    (graph.edge(edge).mapping().iter()).any(|&(name, _)| passed.get(name) == Some(Known::Nothing))
+}
+
+/// The binding the call `edge` passes from a caller under `binding`, a name its mapping reads that
+/// `binding` leaves out known by its declared bounds.
+fn passed(graph: &Graph<Toy>, edge: EdgeId, binding: &Binding<Toy>) -> Binding<Toy> {
+    let call = graph.edge(edge);
+    let mut passed = Binding::new();
+    for (name, known) in binding.iter() {
+        if graph.site_lt(graph.name_site(name), call.target()) {
+            passed.know(name, known);
+        }
+    }
+    let mut over = binding.clone();
+    for &(_, term) in call.mapping() {
+        for (read, _) in Toy.mentions(term) {
+            if binding.get(read).is_none() {
+                over.know(read, declared(graph, read, binding));
+            }
+        }
+    }
+    let mut left = call.mapping().to_vec();
+    while !left.is_empty() {
+        // One whose bounds mention no other still to map.
+        let free = left.iter().position(|&(name, _)| {
+            let Bounds { lower, upper } = graph.declared(name);
+            let mut read = Toy.mentions(lower).into_iter().chain(Toy.mentions(upper));
+            read.all(|(read, _)| left.iter().all(|&(other, _)| other != read))
+        });
+        let (name, term) = left.remove(free.expect("bounds form no cycle"));
+        if let Some(known) = applied(name, term, &over) {
+            let known = kept(name, known, declared(graph, name, &passed));
+            passed.know(name, known);
+        }
+    }
+    passed
+}
+
 /// One ask an answer made: the names asked about, what was asked, and the answer.
 pub(super) type Asked = (Vec<NameId>, Probe, Span);
 
-/// Answers `question` under `binding`, recording each ask into `asked`.
+/// Answers `question` under `binding`, recording each ask into `asked`: `None` where it reads a
+/// name with no content.
 fn answer_recording(
     graph: &Graph<Toy>,
     answers: &mut ToyAnswers,
     question: QuestionId,
     binding: &Binding<Toy>,
     asked: &mut Vec<Asked>,
-) -> Verdict {
+) -> Option<Verdict> {
     let text = graph.question(question);
+    let known = |name| binding.get(name).expect("a question's reads are known");
+    if text
+        .reads()
+        .iter()
+        .any(|&name| known(name) == Known::Nothing)
+    {
+        return None;
+    }
     let mut serve = |declared: usize| {
         let ask = &text.asks()[declared];
-        let contents: Vec<_> = ask.names().iter().map(|&name| binding.get(name)).collect();
-        let answer = Toy.ask(ask.question(), &contents);
+        let read: Vec<_> = (ask.names().iter())
+            .map(|&name| match known(name) {
+                Known::Content(content) => Read::Content(content),
+                Known::Between { name, bounds } => Read::Between { name, bounds },
+                Known::Nothing => unreachable!("a question reading a name with no content"),
+            })
+            .collect();
+        let answer = Toy.ask(ask.question(), &read);
         asked.push((ask.names().to_vec(), ask.question(), answer));
         answer
     };
@@ -217,46 +511,27 @@ fn answer_recording(
         &mut serve,
         Default::default(),
     );
-    answers.answer(question, &mut doors)
-}
-
-/// Every ask `node`'s questions make under `full`, which holds every name they read, with the
-/// answer each took: the instance's admission.
-pub(super) fn admission(
-    graph: &Graph<Toy>,
-    answers: &mut ToyAnswers,
-    node: NodeId,
-    full: &Binding<Toy>,
-) -> BTreeSet<Asked> {
-    let mut asked = Vec::new();
-    for &question in graph.node(node).owns() {
-        answer_recording(graph, answers, question, full, &mut asked);
-    }
-    asked.into_iter().collect()
+    Some(answers.answer(question, &mut doors))
 }
 
 impl Run<'_> {
     fn enter(&mut self, node: NodeId, binding: &Binding<Toy>) -> usize {
-        let relevant = self.graph.relevant(node);
-        let mut view = Binding::new();
-        for (name, content) in binding.iter() {
-            if relevant.contains(&name) {
-                view.bind(name, content);
-            }
-        }
+        let view = self.view_of(node, binding);
         if let Some(&at) = self.index.get(&(node, view.clone())) {
             return at;
         }
         let graph = self.graph;
         let binding_node = graph.node(node);
-        let names: BTreeMap<NameId, Option<Term>> = (binding_node.answered().iter())
-            .map(|&name| (name, view.get(name)))
+        let given =
+            |name| (view.get(name)).map_or(Stand::Unknown, |known| Stand::Known(known, true));
+        let names: BTreeMap<NameId, Stand> = (binding_node.answered().iter())
+            .map(|&name| (name, given(name)))
             .collect();
-        let questions: BTreeMap<QuestionId, Option<Verdict>> = (binding_node.owns().iter())
+        let questions: BTreeMap<QuestionId, Option<Option<Verdict>>> = (binding_node.owns().iter())
             .chain(graph.borrows(node))
             .map(|&question| (question, None))
             .collect();
-        let unknown_names = names.iter().filter(|(_, content)| content.is_none());
+        let unknown_names = names.iter().filter(|(_, stand)| **stand == Stand::Unknown);
         let names_in = unknown_names.filter(|&(&name, _)| graph.name_component(name).is_some());
         let questions_in =
             (questions.keys()).filter(|&&question| graph.question_component(question).is_some());
@@ -274,12 +549,74 @@ impl Run<'_> {
         at
     }
 
-    /// Whether `name` is known in evaluation `at`; a name the node does not bind is the view's.
-    fn known(&self, at: usize, name: NameId) -> bool {
-        self.evaluations[at]
-            .names
-            .get(&name)
-            .is_none_or(Option::is_some)
+    /// Whether `name` is known in evaluation `at` to a reader in `recursion`; a name the node does
+    /// not bind is the view's.
+    fn known(&self, at: usize, name: NameId, recursion: Option<usize>) -> bool {
+        match self.evaluations[at].names.get(&name) {
+            None | Some(Stand::Known(..)) => true,
+            Some(Stand::Unresolved) => recursion.is_some() && self.recurs(name) == recursion,
+            Some(Stand::Unknown) => false,
+        }
+    }
+
+    /// The recursion `name` lies in.
+    fn recurs(&self, name: NameId) -> Option<usize> {
+        self.recursions.names.get(name.index()).copied().flatten()
+    }
+
+    /// Those of `names` not yet known in `at` to a reader in `recursion`.
+    fn unmet(&self, at: usize, names: &[NameId], recursion: Option<usize>) -> Vec<Unknown> {
+        (names.iter())
+            .filter(|&&name| !self.known(at, name, recursion))
+            .map(|&name| Unknown::Name(at, name))
+            .collect()
+    }
+
+    /// Whether each of `names`, known in `at`, is resolved or the view's.
+    fn resolved(&self, at: usize, names: &[NameId]) -> bool {
+        (names.iter()).all(|name| {
+            matches!(
+                self.evaluations[at].names.get(name),
+                None | Some(Stand::Known(_, true))
+            )
+        })
+    }
+
+    /// The full binding of `at` with each of `names` that `declare` picks at its declared bounds.
+    fn reading(
+        &self,
+        at: usize,
+        names: &[NameId],
+        declare: impl Fn(NameId, Stand) -> bool,
+    ) -> Binding<Toy> {
+        let evaluation = &self.evaluations[at];
+        let mut binding = binding_of(evaluation);
+        for &name in names {
+            if let Some(&stand) = evaluation.names.get(&name)
+                && declare(name, stand)
+            {
+                binding.know(name, declared(self.graph, name, &evaluation.view));
+            }
+        }
+        binding
+    }
+
+    /// What `question` is asked under in `at`: each unresolved name of its own recursion at its
+    /// declared bounds.
+    fn asked_under(&self, at: usize, question: QuestionId) -> Binding<Toy> {
+        let recursion = self.recursions.questions[question.index()];
+        self.reading(at, self.graph.question(question).reads(), |name, stand| {
+            !matches!(stand, Stand::Known(_, true))
+                && recursion.is_some()
+                && self.recurs(name) == recursion
+        })
+    }
+
+    /// Whether `question` reads, in `at`, a name no content fits.
+    fn reads_nothing(&self, at: usize, question: QuestionId) -> bool {
+        let binding = self.asked_under(at, question);
+        let mut reads = self.graph.question(question).reads().iter();
+        reads.any(|&read| binding.get(read) == Some(Known::Nothing))
     }
 
     /// The names a call typing a name of `at` passes that `at`'s node binds: its mentions and
@@ -302,7 +639,8 @@ impl Run<'_> {
                 .collect();
             for question in questions {
                 let reads = self.graph.question(question).reads();
-                if reads.iter().all(|&read| self.known(at, read)) {
+                let recursion = self.recursions.questions[question.index()];
+                if self.unmet(at, reads, recursion).is_empty() {
                     let answer = self.answer(at, question);
                     self.evaluations[at]
                         .questions
@@ -311,14 +649,17 @@ impl Run<'_> {
                 }
             }
             let names: Vec<NameId> = (self.evaluations[at].names.iter())
-                .filter(|(_, content)| content.is_none())
+                .filter(|(_, stand)| !matches!(stand, Stand::Known(..)))
                 .map(|(&name, _)| name)
                 .collect();
             for name in names {
-                if let Some(content) = self.type_name(at, name) {
-                    self.evaluations[at].names.insert(name, Some(content));
-                    progressed = true;
-                }
+                let stand = match self.look(at, name) {
+                    Look::Waits(_) => continue,
+                    Look::Unresolved => Stand::Unresolved,
+                    Look::Known(known, resolved) => Stand::Known(known, resolved),
+                };
+                self.evaluations[at].names.insert(name, stand);
+                progressed = true;
             }
             progressed |= self.follow(at);
             at += 1;
@@ -326,96 +667,243 @@ impl Run<'_> {
         progressed
     }
 
-    fn answer(&mut self, at: usize, question: QuestionId) -> Verdict {
+    fn answer(&mut self, at: usize, question: QuestionId) -> Option<Verdict> {
         let evaluation = &self.evaluations[at];
-        let binding = binding_of(evaluation);
+        let binding = self.asked_under(at, question);
         if self.graph.question(question).owner() != evaluation.node {
             self.counts.borrowed += 1;
         }
         let mut asked = Vec::new();
         let answer = answer_recording(self.graph, self.answers, question, &binding, &mut asked);
+        self.counts.unanswered += usize::from(answer.is_none());
         let on_rigid = asked.iter().any(|(names, probe, _)| {
-            let content = binding.get(names[0]).map(node);
-            let rigid = matches!(content, Some(Node::Name(name)) if self.graph.is_answered(name));
-            *probe == Probe::Which && rigid
+            let unknown = match binding.get(names[0]) {
+                Some(Known::Between { name, .. }) => Some(name),
+                Some(Known::Content(content)) => match node(content) {
+                    Node::Name(name) | Node::Rigid(name, ..) => Some(name),
+                    _ => None,
+                },
+                _ => None,
+            };
+            *probe == Probe::Which && unknown.is_some_and(|name| self.graph.is_answered(name))
         });
         self.counts.which_on_rigid += usize::from(on_rigid);
         self.counts.two_names += usize::from(asked.iter().any(|(names, ..)| names.len() > 1));
         answer
     }
 
-    /// `name`'s content in `at`, where its needs are known.
-    fn type_name(&mut self, at: usize, name: NameId) -> Option<Term> {
+    /// What `name`, not yet known in `at`, comes to where its needs are known.
+    fn look(&mut self, at: usize, name: NameId) -> Look {
         let graph = self.graph;
-        let rigid = Toy.rigid(name);
-        let arm = match graph.deciding(name) {
-            Some(question) => {
-                let answer = self.evaluations[at].questions[&question]?;
-                match Toy.arm(answer) {
-                    Some(arm) => Some(arm),
-                    None => return Some(rigid),
-                }
+        if self.evaluations[at].names[&name] == Stand::Unresolved {
+            return self.by_arms(at, name);
+        }
+        let recursion = self.recurs(name);
+        let waits = |of: Vec<Unknown>, step: Step| Look::Waits(Needs { of, step });
+        let view = self.evaluations[at].view.clone();
+        let declared = declared(graph, name, &view);
+        let comes = |known, resolved| match resolved || recursion.is_none() {
+            true => Look::Known(known, resolved),
+            false => Look::Unresolved,
+        };
+        let (mut arm, mut resolved) = (None, true);
+        if let Some(question) = graph.deciding(name) {
+            let Some(answer) = self.evaluations[at].questions[&question] else {
+                return waits(vec![Unknown::Question(at, question)], Step::Other);
+            };
+            let reads = graph.question(question).reads();
+            let unmet = self.unmet(at, reads, recursion);
+            if !unmet.is_empty() {
+                return waits(unmet, Step::Other);
             }
-            None => None,
-        };
+            resolved = self.resolved(at, reads);
+            arm = answer.and_then(|answer| Toy.arm(answer));
+            if recursion.is_some() && (!resolved || arm.is_none()) {
+                return Look::Unresolved;
+            }
+            if self.reads_nothing(at, question) {
+                return Look::Known(Known::Nothing, resolved);
+            }
+            if arm.is_none() {
+                return self.by_arms(at, name);
+            }
+        }
         let Some(edge) = graph.typing(name, arm) else {
-            return Some(rigid);
+            return Look::Known(declared, resolved);
         };
-        let binding = binding_of(&self.evaluations[at]);
+        let typed = |term, binding: &Binding<Toy>| match applied(name, term, binding) {
+            Some(known) => kept(name, known, declared),
+            None => declared,
+        };
+        // What a taken name that waits on the run is declared at under the call.
+        let waiting = |takes, passed: &Binding<Toy>| {
+            kept(
+                name,
+                taken_at_its_bounds(graph, name, takes, passed),
+                declared,
+            )
+        };
         match graph.answers_edge(edge).source() {
             Source::Arm { content, .. } => {
                 self.counts.on_arm += 1;
-                Some(Toy.apply(*content, &binding).unwrap_or(rigid))
+                let known = typed(*content, &binding_of(&self.evaluations[at]));
+                Look::Known(known, resolved)
             }
             &Source::Call { edge: call, takes } => {
-                if !self
-                    .passes(at, call)
-                    .iter()
-                    .all(|&need| self.known(at, need))
-                {
-                    return None;
+                let passes = self.passes(at, call);
+                let unmet = self.unmet(at, &passes, recursion);
+                if !unmet.is_empty() {
+                    return waits(unmet, Step::Other);
                 }
-                let passed = graph.passed(&Toy, call, &binding);
+                resolved &= self.resolved(at, &passes);
+                if recursion.is_some() && !resolved {
+                    return Look::Unresolved;
+                }
+                let passed = passed(graph, call, &binding_of(&self.evaluations[at]));
+                if passes_nothing(graph, call, &passed) {
+                    return Look::Known(Known::Nothing, resolved);
+                }
                 let callee = graph.edge(call).callee();
                 let entry = graph.entry(callee);
-                let content = if graph.answered_at(takes) == Some(entry) {
-                    let into = self.enter(entry, &passed);
-                    self.evaluations[into].names[&takes]?
+                let into = if graph.answered_at(takes) == Some(entry) {
+                    Some((self.enter(entry, &passed), resolved))
                 } else if graph.reach(callee, takes).is_some() {
-                    match self.reach(call, takes, &passed) {
-                        Reach::Waits(_) => return None,
-                        Reach::Never => rigid,
-                        Reach::At(into) => {
-                            let taken = self.evaluations[into].names[&takes]?;
-                            self.counts.reached_takes += 1;
-                            taken
-                        }
+                    match self.reach(call, takes, &passed, recursion) {
+                        Reach::Waits(of) => return waits(of, Step::Other),
+                        Reach::Unresolved => return Look::Unresolved,
+                        Reach::Never => None,
+                        Reach::Nothing => return Look::Known(Known::Nothing, resolved),
+                        Reach::At(into, reached) => Some((into, resolved && reached)),
                     }
                 } else if graph.name_site(takes) == crate::Site::Entry(callee)
                     || !graph.inside(callee, takes)
                 {
-                    passed.get(takes).unwrap_or(rigid)
+                    if let Some(known) = passed.get(takes) {
+                        self.counts.through_call += 1;
+                        return Look::Known(kept(name, known, declared), resolved);
+                    }
+                    None
                 } else {
-                    rigid
+                    None
                 };
+                let Some((into, resolved)) = into else {
+                    self.counts.through_call += 1;
+                    return comes(waiting(takes, &passed), false);
+                };
+                if !self.known(into, takes, recursion) {
+                    return waits(vec![Unknown::Name(into, takes)], Step::Takes);
+                }
+                let Stand::Known(taken, whole) = self.evaluations[into].names[&takes] else {
+                    return Look::Unresolved;
+                };
+                self.counts.reached_takes += usize::from(graph.answered_at(takes) != Some(entry));
                 self.counts.through_call += 1;
-                Some(content)
+                comes(kept(name, taken, declared), resolved && whole)
             }
             Source::Site { content, .. } => {
                 let mentions = graph.answers_edge(edge).mentions();
-                if !mentions.iter().all(|&mentioned| self.known(at, mentioned)) {
-                    return None;
+                let unmet = self.unmet(at, mentions, recursion);
+                if !unmet.is_empty() {
+                    let alternative = (Toy.mentions(*content).iter())
+                        .filter(|(mentioned, _)| unmet.contains(&Unknown::Name(at, *mentioned)))
+                        .all(|&(_, nesting)| nesting == Nesting::Alternative);
+                    let step = match alternative {
+                        true => Step::Alternative,
+                        false => Step::Other,
+                    };
+                    return waits(unmet, step);
                 }
                 self.counts.on_site += 1;
-                Some(Toy.apply(*content, &binding).unwrap_or(rigid))
+                let known = typed(*content, &binding_of(&self.evaluations[at]));
+                comes(known, resolved && self.resolved(at, mentions))
             }
         }
+    }
+
+    /// What the arms `name`'s question leaves possible in `at` make known of it: each arm's term
+    /// read at both ends, or what its call's callee declares the taken name at, a name of `name`'s
+    /// own recursion at its declared bounds.
+    fn by_arms(&mut self, at: usize, name: NameId) -> Look {
+        let graph = self.graph;
+        let recursion = self.recurs(name);
+        let edges: Vec<_> = match graph.deciding(name) {
+            None => vec![graph.typing(name, None)],
+            Some(question) => {
+                let answered = self.evaluations[at].questions[&question].expect("answered");
+                let Some(answer) = answered else {
+                    return Look::Known(Known::Nothing, false);
+                };
+                (0..graph.question(question).branches().len() as u32)
+                    .filter(|&arm| match Toy.arm(answer) {
+                        Some(taken) => arm == taken,
+                        None => Toy.may_take(question, answer, arm),
+                    })
+                    .map(|arm| graph.typing(name, Some(arm)))
+                    .collect()
+            }
+        };
+        let needs: Vec<Vec<NameId>> = (edges.iter())
+            .map(
+                |edge| match edge.map(|edge| (edge, graph.answers_edge(edge).source())) {
+                    None => Vec::new(),
+                    Some((_, Source::Arm { question, .. })) => {
+                        graph.question(*question).reads().to_vec()
+                    }
+                    Some((_, Source::Call { edge, .. })) => self.passes(at, *edge),
+                    Some((edge, Source::Site { .. })) => {
+                        graph.answers_edge(edge).mentions().to_vec()
+                    }
+                },
+            )
+            .collect();
+        let own = |need: NameId| recursion.is_some() && self.recurs(need) == recursion;
+        let outside: Vec<NameId> = (needs.iter().flatten().copied())
+            .filter(|&need| !own(need))
+            .collect();
+        let of = self.unmet(at, &outside, recursion);
+        if !of.is_empty() {
+            let step = Step::Other;
+            return Look::Waits(Needs { of, step });
+        }
+        if (graph.deciding(name)).is_some_and(|question| self.reads_nothing(at, question)) {
+            return Look::Known(Known::Nothing, false);
+        }
+        let declared = declared(graph, name, &self.evaluations[at].view);
+        let mut joined: Option<(Term, Term)> = None;
+        for (edge, needs) in edges.into_iter().zip(&needs) {
+            let binding = self.reading(at, needs, |need, _| own(need));
+            let known = match edge.map(|edge| graph.answers_edge(edge).source()) {
+                None => declared,
+                Some(Source::Arm { content, .. } | Source::Site { content, .. }) => {
+                    applied(name, *content, &binding).unwrap_or(declared)
+                }
+                Some(&Source::Call { edge: call, takes }) => {
+                    let passed = passed(graph, call, &binding);
+                    match passes_nothing(graph, call, &passed) {
+                        true => Known::Nothing,
+                        false => taken_at_its_bounds(graph, name, takes, &passed),
+                    }
+                }
+            };
+            let (lower, upper) = match kept(name, known, declared) {
+                Known::Nothing => continue,
+                Known::Content(content) => (content, content),
+                Known::Between { bounds, .. } => (bounds.lower, bounds.upper),
+            };
+            let (lower, upper) = (end(lower, End::Lower), end(upper, End::Upper));
+            joined = Some(match joined {
+                None => (lower, upper),
+                Some((low, high)) => (meet(low, lower), union(&[high, upper])),
+            });
+        }
+        let known = joined.map_or(Known::Nothing, |(lower, upper)| between(name, lower, upper));
+        Look::Known(kept(name, known, declared), false)
     }
 
     /// Enters each callee `at` follows, once everything of `at` is known; whether it did.
     fn follow(&mut self, at: usize) -> bool {
         let evaluation = &self.evaluations[at];
-        let done = evaluation.names.values().all(Option::is_some)
+        let done = (evaluation.names.values()).all(|stand| matches!(stand, Stand::Known(..)))
             && evaluation.questions.values().all(Option::is_some);
         if evaluation.followed || !done {
             return false;
@@ -430,11 +918,15 @@ impl Run<'_> {
                 }
                 On::Arm { question, arm } => {
                     let answer = self.evaluations[at].questions[&question].expect("known");
-                    Toy.arm(answer) == Some(arm)
+                    answer.and_then(|answer| Toy.arm(answer)) == Some(arm)
                 }
             };
             if taken {
-                let passed = self.graph.passed(&Toy, call, &binding);
+                let passed = passed(self.graph, call, &binding);
+                if passes_nothing(self.graph, call, &passed) {
+                    self.counts.unfollowed += 1;
+                    continue;
+                }
                 if let Some(target) = self.graph.edge(call).onward() {
                     let target = self.graph.node_at(target).expect("a node");
                     if self.arrived(target, &passed) {
@@ -456,8 +948,8 @@ impl Run<'_> {
     fn unknowns(&self) -> Vec<Unknown> {
         let mut unknown = Vec::new();
         for (at, evaluation) in self.evaluations.iter().enumerate() {
-            for (&name, content) in &evaluation.names {
-                if content.is_none() {
+            for (&name, stand) in &evaluation.names {
+                if !matches!(stand, Stand::Known(..)) {
                     unknown.push(Unknown::Name(at, name));
                 }
             }
@@ -470,73 +962,20 @@ impl Run<'_> {
         unknown
     }
 
-    /// The unknowns `unknown` still needs.
-    fn needs(&self, unknown: Unknown) -> Needs {
-        let graph = self.graph;
-        let names_of = |at: usize, names: &[NameId]| -> Vec<Unknown> {
-            (names.iter())
-                .filter(|&&name| !self.known(at, name))
-                .map(|&name| Unknown::Name(at, name))
-                .collect()
-        };
-        let waits = |of: Vec<Unknown>| Needs {
-            of,
-            step: Step::Other,
-        };
+    /// What `unknown` still needs.
+    fn needs(&mut self, unknown: Unknown) -> Needs {
         match unknown {
             Unknown::Question(at, question) => {
-                waits(names_of(at, graph.question(question).reads()))
-            }
-            Unknown::Name(at, name) => {
-                let arm = match graph.deciding(name) {
-                    Some(question) => match self.evaluations[at].questions[&question] {
-                        None => return waits(vec![Unknown::Question(at, question)]),
-                        Some(answer) => Toy.arm(answer),
-                    },
-                    None => None,
-                };
-                let edge = graph
-                    .typing(name, arm)
-                    .expect("an unknown name has an edge");
-                if let Source::Site { content, .. } = *graph.answers_edge(edge).source() {
-                    let of = names_of(at, graph.answers_edge(edge).mentions());
-                    let alternative = (Toy.mentions(content).iter())
-                        .filter(|(mentioned, _)| of.contains(&Unknown::Name(at, *mentioned)))
-                        .all(|&(_, nesting)| nesting == Nesting::Alternative);
-                    let step = if alternative {
-                        Step::Alternative
-                    } else {
-                        Step::Other
-                    };
-                    return Needs { of, step };
-                }
-                let Source::Call { edge: call, takes } = *graph.answers_edge(edge).source() else {
-                    unreachable!("a name typed on an arm is computable once its question is")
-                };
-                let passes = names_of(at, &self.passes(at, call));
-                if !passes.is_empty() {
-                    return waits(passes);
-                }
-                let passed = graph.passed(&Toy, call, &binding_of(&self.evaluations[at]));
-                let callee = graph.edge(call).callee();
-                if graph.reach(callee, takes).is_some() {
-                    return match self.reached(call, takes, &passed) {
-                        Reach::Waits(of) => waits(of),
-                        Reach::At(into) => Needs {
-                            of: vec![Unknown::Name(into, takes)],
-                            step: Step::Takes,
-                        },
-                        Reach::Never => unreachable!("a name no chain reaches is computable"),
-                    };
-                }
-                let entry = graph.entry(callee);
-                let key = (entry, self.view_of(entry, &passed));
-                let into = self.index[&key];
+                let recursion = self.recursions.questions[question.index()];
                 Needs {
-                    of: vec![Unknown::Name(into, takes)],
-                    step: Step::Takes,
+                    of: self.unmet(at, self.graph.question(question).reads(), recursion),
+                    step: Step::Other,
                 }
             }
+            Unknown::Name(at, name) => match self.look(at, name) {
+                Look::Waits(needs) => needs,
+                _ => unreachable!("{unknown:?} is computable"),
+            },
         }
     }
 
@@ -545,13 +984,21 @@ impl Run<'_> {
         let relevant = self.graph.relevant(target);
         (self.graph.node(target).names().iter())
             .filter(|name| relevant.contains(name))
-            .all(|&name| given.get(name).is_some_and(super::toy::closed))
+            .all(|&name| (given.get(name).and_then(Known::content)).is_some_and(closed))
     }
 
     /// Walks the onward calls reaching the statement node `takes` is bound at, in the callee of
-    /// `call` under `passed`, entering each target as its owner's passes become known.
-    fn reach(&mut self, call: crate::EdgeId, takes: NameId, passed: &Binding<Toy>) -> Reach {
+    /// `call` under `passed`, entering each target as its owner's passes become known to a reader in
+    /// `recursion`.
+    fn reach(
+        &mut self,
+        call: EdgeId,
+        takes: NameId,
+        passed: &Binding<Toy>,
+        recursion: Option<usize>,
+    ) -> Reach {
         let graph = self.graph;
+        let mut resolved = true;
         let callee = graph.edge(call).callee();
         let (_, chain) = graph.reach(callee, takes).expect("a reached node");
         let mut owner = match graph.owned_inside(chain[0]) {
@@ -561,18 +1008,23 @@ impl Run<'_> {
         for &onward in chain {
             let binding = match owner {
                 Some(owner) => {
-                    let unknown: Vec<Unknown> = (self.passes(owner, onward).iter())
-                        .filter(|&&name| !self.known(owner, name))
-                        .map(|&name| Unknown::Name(owner, name))
-                        .collect();
-                    if !unknown.is_empty() {
-                        return Reach::Waits(unknown);
+                    let passes = self.passes(owner, onward);
+                    let unmet = self.unmet(owner, &passes, recursion);
+                    if !unmet.is_empty() {
+                        return Reach::Waits(unmet);
+                    }
+                    resolved &= self.resolved(owner, &passes);
+                    if recursion.is_some() && !resolved {
+                        return Reach::Unresolved;
                     }
                     binding_of(&self.evaluations[owner])
                 }
                 None => passed.clone(),
             };
-            let given = graph.passed(&Toy, onward, &binding);
+            let given = self::passed(graph, onward, &binding);
+            if passes_nothing(graph, onward, &given) {
+                return Reach::Nothing;
+            }
             let target = graph
                 .node_at(graph.edge(onward).onward().expect("onward"))
                 .expect("a node");
@@ -581,59 +1033,34 @@ impl Run<'_> {
             }
             owner = Some(self.enter(target, &given));
         }
-        Reach::At(owner.expect("a chain has a call"))
-    }
-
-    /// [`Self::reach`] over the evaluations already entered.
-    fn reached(&self, call: crate::EdgeId, takes: NameId, passed: &Binding<Toy>) -> Reach {
-        let graph = self.graph;
-        let callee = graph.edge(call).callee();
-        let (_, chain) = graph.reach(callee, takes).expect("a reached node");
-        let find =
-            |node: NodeId, binding: &Binding<Toy>| self.index[&(node, self.view_of(node, binding))];
-        let mut owner = match graph.owned_inside(chain[0]) {
-            true => Some(find(graph.entry(callee), passed)),
-            false => None,
-        };
-        for &onward in chain {
-            let binding = match owner {
-                Some(owner) => {
-                    let unknown: Vec<Unknown> = (self.passes(owner, onward).iter())
-                        .filter(|&&name| !self.known(owner, name))
-                        .map(|&name| Unknown::Name(owner, name))
-                        .collect();
-                    if !unknown.is_empty() {
-                        return Reach::Waits(unknown);
-                    }
-                    binding_of(&self.evaluations[owner])
-                }
-                None => passed.clone(),
-            };
-            let given = graph.passed(&Toy, onward, &binding);
-            let target = graph
-                .node_at(graph.edge(onward).onward().expect("onward"))
-                .expect("a node");
-            if !self.arrived(target, &given) {
-                return Reach::Never;
-            }
-            owner = Some(find(target, &given));
-        }
-        Reach::At(owner.expect("a chain has a call"))
+        Reach::At(owner.expect("a chain has a call"), resolved)
     }
 
     fn view_of(&self, node: NodeId, binding: &Binding<Toy>) -> Binding<Toy> {
-        let relevant = self.graph.relevant(node);
-        let mut view = Binding::new();
-        for (name, content) in binding.iter() {
-            if relevant.contains(&name) {
-                view.bind(name, content);
-            }
+        let graph = self.graph;
+        let (mut view, mut over) = (Binding::new(), binding.clone());
+        let mut left = graph.relevant(node).to_vec();
+        while !left.is_empty() {
+            // One whose bounds mention no other still to take.
+            let free = left.iter().position(|&name| {
+                let Bounds { lower, upper } = graph.declared(name);
+                let mut read = Toy.mentions(lower).into_iter().chain(Toy.mentions(upper));
+                read.all(|(read, _)| !left.contains(&read))
+            });
+            let name = left.remove(free.expect("bounds form no cycle"));
+            let known = match binding.get(name) {
+                Some(known) => kept(name, known, declared(graph, name, &over)),
+                None if graph.answered_at(name) != Some(node) => declared(graph, name, &over),
+                None => continue,
+            };
+            view.know(name, known);
+            over.know(name, known);
         }
         view
     }
 
-    /// Resolves each knot that needs nothing outside itself: every name is the knot's one type,
-    /// or its own rigid. Whether there was one.
+    /// Closes each knot that needs nothing outside itself: every name is the knot's one type, or
+    /// unresolved. Whether there was one.
     fn resolve(&mut self, unknown: &[Unknown]) -> bool {
         let needs: HashMap<Unknown, Needs> = (unknown.iter())
             .map(|&each| (each, self.needs(each)))
@@ -675,16 +1102,39 @@ impl Run<'_> {
             } else {
                 None
             };
+            let declared_at = |this: &Self, at: usize, name| {
+                declared(this.graph, name, &this.evaluations[at].view)
+            };
+            // One member's bounds that leave the shared type no content leave every member none.
+            let none = typed.is_some_and(|known| {
+                let Known::Content(content) = known else {
+                    return true;
+                };
+                component.iter().any(|member| match *member {
+                    Unknown::Name(at, name) => {
+                        kept(name, Known::Content(content), declared_at(self, at, name))
+                            == Known::Nothing
+                    }
+                    Unknown::Question(..) => false,
+                })
+            });
             for member in &component {
                 if let Unknown::Name(at, name) = *member {
-                    let content = typed.unwrap_or_else(|| Toy.rigid(name));
-                    self.evaluations[at].names.insert(name, Some(content));
+                    let stand = match typed {
+                        Some(_) if none => Stand::Known(Known::Nothing, true),
+                        Some(known) => {
+                            let declared = declared_at(self, at, name);
+                            Stand::Known(kept(name, known, declared), true)
+                        }
+                        None => Stand::Unresolved,
+                    };
+                    self.evaluations[at].names.insert(name, stand);
                 }
             }
             self.counts.knots.push(Knot {
                 members: component,
                 one_type,
-                typed: typed.is_some(),
+                typed: matches!(typed, Some(Known::Content(_))),
             });
             resolved = true;
         }
@@ -692,11 +1142,17 @@ impl Run<'_> {
     }
 
     /// The one type a knot carries: the union of what each union alternative's term gives with
-    /// the names it still needs as the empty union, leaving out the empty union. `None` where
-    /// nothing is left, or a term cannot apply.
-    fn knot_type(&self, component: &[Unknown], needs: &HashMap<Unknown, Needs>) -> Option<Term> {
+    /// the names it still needs as the empty union, leaving out the empty union; no content where
+    /// one mentions a name with none. `None` where nothing is left, a term cannot apply, or one
+    /// gives a term that is not closed or rests on an unresolved name.
+    fn knot_type(
+        &self,
+        component: &[Unknown],
+        needs: &HashMap<Unknown, Needs>,
+    ) -> Option<Known<Term>> {
         let empty = Toy.union(&[]);
         let mut outside = BTreeSet::new();
+        let mut open = false;
         for member in component {
             let (Unknown::Name(at, name), Step::Alternative) = (*member, needs[member].step) else {
                 continue;
@@ -712,13 +1168,29 @@ impl Run<'_> {
                 };
                 binding.bind(knotted, empty);
             }
-            let left = Toy.apply(content, &binding)?;
-            if left != empty {
+            let known = |mention: &NameId| !needs[member].of.contains(&Unknown::Name(at, *mention));
+            let mentions = self.graph.answers_edge(edge).mentions().iter();
+            let rest: Vec<NameId> = mentions.copied().filter(known).collect();
+            let mut mentioned = Toy.mentions(content).into_iter();
+            if mentioned.any(|(read, _)| binding.get(read) == Some(Known::Nothing)) {
+                return Some(Known::Nothing);
+            }
+            if !self.resolved(at, &rest) {
+                open = true;
+                continue;
+            }
+            let Some(Bounds { lower, upper: left }) = Toy.apply(content, &binding) else {
+                open = true;
+                continue;
+            };
+            if lower != left || end(left, End::Lower) != end(left, End::Upper) {
+                open = true;
+            } else if left != empty {
                 outside.insert(left);
             }
         }
         // A term's order is its id, its digest: the crate's order.
         let alternatives: Vec<Term> = outside.into_iter().collect();
-        (!alternatives.is_empty()).then(|| Toy.union(&alternatives))
+        (!open && !alternatives.is_empty()).then(|| Known::Content(Toy.union(&alternatives)))
     }
 }

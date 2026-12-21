@@ -85,7 +85,7 @@ fn run_drift(case: &Resumable, call: &str) -> Option<(Vec<String>, usize)> {
                 };
                 compared += 1;
                 let answer = instances.answer_of(node, &words, *question);
-                if answer != expected {
+                if answer != Some(expected) {
                     drift.push(format!(
                         "{:?} at {:?} of {:?}: {answer:?}, the stored law {expected:?} under {levels:?}",
                         stored.rule(), stored.site, stored.segment

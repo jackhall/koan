@@ -3,7 +3,7 @@
 //! Each mention a term makes is an arc, marked bare, built, or an alternative of a union, which
 //! adds no depth, as a bare mention does: from a caller's name to the callee entry name a call
 //! maps, and from a question's read to the answered name an arm's content or a term on a site
-//! types. A result taken through a call draws a **summary arc** to the taking name from each
+//! types, and from each name a bound mentions to the name it bounds. A result taken through a call draws a **summary arc** to the taking name from each
 //! caller name that reaches the taken name inside the callee ([`summaries`]). No arc runs from a
 //! callee's name back to a caller's, since a result returns only to the call that asked for it.
 //!
@@ -167,7 +167,8 @@ pub(super) fn first_growth(names: usize, arcs: &[Arc]) -> Option<Arc> {
         .copied()
 }
 
-/// Each vertex's strongly connected component, by Kosaraju's algorithm over `forward`'s arcs.
+/// Each vertex's strongly connected component, by Kosaraju's algorithm over `forward`'s arcs,
+/// numbered so that each component comes after every other with an arc into it.
 pub(super) fn components(forward: &[Vec<usize>]) -> Vec<usize> {
     let vertices = forward.len();
     let mut backward = vec![Vec::new(); vertices];

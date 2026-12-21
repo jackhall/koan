@@ -8,9 +8,10 @@ from a build has to describe and lay its text again.
 **Acceptance criteria.**
 
 - A laid `Graph` exports to plain data: its ids, sites, owners, nodes, edges,
-  site order, [text components](../README.md#instances) and each
-  `BindingNode`'s handle fields as integers, and each mapping's, arm's and
-  site edge's term and each declared ask's `NameQuestion` as the facts' own
+  site order, [text components](../README.md#instances), each
+  `BindingNode`'s handle fields and each question's fields, its no-answer bit
+  among them, as integers, and each mapping's, arm's and site edge's term, each
+  name's two bounds and each declared ask's `NameQuestion` as the facts' own
   values.
 - Importing that data rebuilds a `Graph` without a `Text` and without
   running `lay`.

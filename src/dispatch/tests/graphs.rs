@@ -246,8 +246,10 @@ fn answers_under_the_module(
             let mut words = vec![0u64; graph.node(node).handle_width()];
             let handle =
                 instances.instance(resting, node, &binding, &domain, &mut answers, &mut words);
+            // What a program's module holds gives each name a content.
             (owned.iter())
                 .map(|question| instances.answer(resting, handle, *question, &mut answers))
+                .map(|answer| answer.expect("each question answered"))
                 .collect()
         })
     })

@@ -42,7 +42,9 @@ mod text;
 #[cfg(feature = "perf")]
 pub use bound::Counts;
 pub use bound::{Bound, Frozen, Handle, Resting};
-pub use domain::{Answering, Answers, Binding, Domain, Doors, Facts, Kept, Nesting};
+pub use domain::{
+    Answering, Answers, Binding, Bounds, Domain, Doors, End, Facts, Kept, Known, Nesting, Read,
+};
 pub use graph::{
     AnswerBranch, AnswersName, Ask, BindingNode, BindsAfter, Edge, Graph, LayError, On, OpenCaller,
     PassesName, SiteQuestion, Source,

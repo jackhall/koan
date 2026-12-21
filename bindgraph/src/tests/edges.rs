@@ -31,7 +31,7 @@ fn answered(
     let owner = graph.question(question).owner();
     let position = graph.node(owner).owns().binary_search(&question);
     let found = kept.found(owner, binding, answers).expect("an instance");
-    found[position.expect("owned")].span
+    found[position.expect("owned")].expect("answered").span
 }
 
 /// What `Probe::Which` answers of `name`'s own rigid.
@@ -230,7 +230,7 @@ fn pair_binds_its_lets_at_its_entry() {
     bound.instance(graph.root(), &Binding::new(), &mut answers);
     let view = bind(&[(x, atom(NUMBER)), (y, atom(NUMBER))]);
     let found = bound.found(entry, &view, &mut answers).expect("the load's");
-    assert_eq!(found[2].arm, Some(0));
+    assert_eq!(found[2].expect("answered").arm, Some(0));
     let filed = bound.bound.filed_view(entry, &view, &Toy);
     let (walked, laid) = (bound.bound.walked(), bound.resting.laid());
     assert_eq!(Some(bound.instance(entry, &view, &mut answers)), filed);
@@ -431,14 +431,14 @@ fn a_result_returns_only_to_its_call() {
 
 /// A body `L` with entry name `x`, a self-call `L x` at its first statement, and a root call
 /// `L 0`: the frame the knot cases build on.
-struct Looped {
-    case: Case,
-    body: BodyId,
-    x: NameId,
-    call: EdgeId,
+pub(super) struct Looped {
+    pub(super) case: Case,
+    pub(super) body: BodyId,
+    pub(super) x: NameId,
+    pub(super) call: EdgeId,
 }
 
-fn looped() -> Looped {
+pub(super) fn looped() -> Looped {
     let mut case = Case::new();
     let root = case.text.root();
     let body = case.text.body(root);
@@ -722,7 +722,7 @@ fn a_need_reaching_a_knot_only_through_its_name_joins_it() {
                 .map(|name| probe(&mut case, entry, name, Probe::Which))
                 .to_vec();
         }
-        let decide = case.ask(entry, &[a, b], &[(a, Probe::Which)], 2);
+        let decide = case.ask(entry, &[a, b], &[(a, Probe::Depth)], 2);
         case.text.answers(decide, 0, decided, atom(0));
         case.text.answers(decide, 1, decided, atom(1));
         if !probes_first {
@@ -763,7 +763,7 @@ fn a_name_off_a_knot_reads_its_final_rigid() {
         let entry = Site::Entry(body);
         let [n, v, w, t, u2] = [(); 5].map(|_| case.text.answered_name());
         let first = start_at_n.then(|| probe(&mut case, entry, n, Probe::Which));
-        let q = case.ask(entry, &[v], &[(v, Probe::Which)], 2);
+        let q = case.ask(entry, &[v], &[(v, Probe::Depth)], 2);
         case.text.answers(q, 0, n, atom(0));
         case.text.answers(q, 1, n, atom(1));
         case.text.answers_through(call, v, w);
@@ -824,7 +824,7 @@ fn a_cross_edge_into_an_unclosed_knot_joins_it() {
         let deciding = [(a, vec![b1, c1]), (b, vec![a1]), (c, vec![b1])];
         for offset in 0..3 {
             let (decided, reads) = &deciding[(first + offset) % 3];
-            let question = case.ask(entry, reads, &[(reads[0], Probe::Which)], 2);
+            let question = case.ask(entry, reads, &[(reads[0], Probe::Depth)], 2);
             case.text.answers(question, 0, *decided, atom(0));
             case.text.answers(question, 1, *decided, atom(1));
         }
@@ -849,7 +849,8 @@ fn a_cross_edge_into_an_unclosed_knot_joins_it() {
 
 /// `a` takes `n` through the self-call, and `n` takes `p` through a call passing `a`, so `a` and
 /// `n` knot. `n` takes nothing: the callee under `x := a` is entered by the follow once `a` is
-/// final, and its `p`, taking `a` from the load's view, is `a`'s rigid. It joins no knot.
+/// final, and its `p` takes `a` from the load's view. It joins no knot, but `a` is unresolved, so
+/// `p` is too, and is its own rigid.
 #[test]
 fn a_name_whose_call_passes_a_knotted_name_takes_nothing() {
     let Looped {
@@ -882,7 +883,7 @@ fn a_name_whose_call_passes_a_knotted_name_takes_nothing() {
                 other_knots: 2
             }
         ),
-        vec![which(a), which(n), which(a)]
+        vec![which(a), which(n), which(p)]
     );
     let bound_bump = Bump::new();
     let mut bound = Kept::new(&graph, &bound_bump);
@@ -890,7 +891,7 @@ fn a_name_whose_call_passes_a_knotted_name_takes_nothing() {
     let passed = bind(&[(x, name(a))]);
     assert_eq!(
         answered(&mut bound, probes[2], &passed, &mut answers),
-        which(a)
+        which(p)
     );
 }
 
@@ -1184,4 +1185,52 @@ fn an_arm_content_that_cannot_apply_is_rigid() {
         answered(&mut bound, shown, &Binding::new(), &mut answers),
         which(peeled)
     );
+}
+
+/// `flip` reads `next` and types `stepped`, a `Number` or a `Str`. `inside` reads `stepped` and
+/// types `relayed`, which `next` takes through the self-call, so all of them lie in one recursion
+/// and `inside` reads `stepped` at its declared bounds. Two probes ask `stepped` the same, one
+/// before and one after, from outside: they read what its arms give, and share a field that
+/// `inside` does not.
+#[test]
+fn one_ask_from_inside_a_recursion_and_outside_it_takes_two_fields() {
+    let Looped {
+        mut case,
+        body,
+        x,
+        call,
+    } = looped();
+    let entry = Site::Entry(body);
+    let [stepped, relayed, next] = [(); 3].map(|_| case.text.answered_name());
+    let before = probe(&mut case, entry, stepped, Probe::Leaf);
+    let [flip, inside] = [(next, stepped), (stepped, relayed)].map(|(read, decided)| {
+        let question = case.ask(entry, &[read], &[(read, Probe::Leaf)], 2);
+        case.text.answers(question, 0, decided, atom(NUMBER));
+        case.text.answers(question, 1, decided, atom(STR));
+        question
+    });
+    case.text.answers_through(call, next, relayed);
+    let after = probe(&mut case, entry, stepped, Probe::Leaf);
+    let (graph, mut answers) = case.lay();
+    let recursion = graph.question_component(flip);
+    assert!(recursion.is_some());
+    assert_eq!(graph.question_component(inside), recursion);
+    assert_eq!(graph.question_component(before), None);
+    let field = |question: QuestionId| graph.question(question).fields[0];
+    assert_eq!(field(before), field(after));
+    assert_ne!(field(before), field(inside));
+
+    let bump = Bump::new();
+    let mut kept = Kept::new(&graph, &bump);
+    kept.instance(graph.root(), &Binding::new(), &mut answers);
+    let spans = [before, inside, after].map(|question| {
+        answered(
+            &mut kept,
+            question,
+            &bind(&[(x, atom(NUMBER))]),
+            &mut answers,
+        )
+    });
+    let (worked_out, declared) = (Span { lo: 0, hi: 1 }, Span { lo: 0, hi: 255 });
+    assert_eq!(spans, [worked_out, declared, worked_out]);
 }

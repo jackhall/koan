@@ -65,7 +65,7 @@ impl<'g, 'b> Kept<'g, 'b> {
         node: NodeId,
         words: &[u64],
         answers: &mut impl Answers<Toy>,
-    ) -> Vec<Verdict> {
+    ) -> Vec<Option<Verdict>> {
         read(&mut self.bound, self.resting, node, words, answers)
     }
 
@@ -75,7 +75,7 @@ impl<'g, 'b> Kept<'g, 'b> {
         node: NodeId,
         binding: &Binding<Toy>,
         answers: &mut impl Answers<Toy>,
-    ) -> Vec<Verdict> {
+    ) -> Vec<Option<Verdict>> {
         let words = self.instance(node, binding, answers);
         self.read(node, &words, answers)
     }
@@ -86,7 +86,7 @@ impl<'g, 'b> Kept<'g, 'b> {
         node: NodeId,
         binding: &Binding<Toy>,
         answers: &mut impl Answers<Toy>,
-    ) -> Option<Vec<Verdict>> {
+    ) -> Option<Vec<Option<Verdict>>> {
         let words = self.bound.filed_view(node, binding, &Toy)?;
         Some(self.read(node, &words, answers))
     }
@@ -115,14 +115,15 @@ pub(super) fn handle(
     words
 }
 
-/// The answers `node`'s handle `words` reads, in `bound` over `resting`.
+/// The answers `node`'s handle `words` reads, in `bound` over `resting`, `None` for a question
+/// that reads a name with no content.
 pub(super) fn read(
     bound: &mut Bound<'_, '_, '_, Toy>,
     resting: &Resting<'_, Toy>,
     node: NodeId,
     words: &[u64],
     answers: &mut impl Answers<Toy>,
-) -> Vec<Verdict> {
+) -> Vec<Option<Verdict>> {
     let mut read = Vec::new();
     bound.answers(resting, Handle::new(node, words), answers, &mut read);
     read

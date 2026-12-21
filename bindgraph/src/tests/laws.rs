@@ -19,14 +19,14 @@ use proptest::test_runner::TestRunner;
 
 use super::case_share;
 use super::harness::{Counting, EMPTY, Kept, handle, read};
-use super::reference::{Reference, Unknown, admission, reference};
+use super::reference::{Reference, Unknown, reference};
 use super::toy::{
     Draw, Term, Toy, ToyAnswers, ToyText, Verdict, atom, bases, grows_by_terms, linear_order, list,
-    node, placed, raw, site, toy_binding, toy_binding_with_answered, toy_text,
+    mentioned, node, placed, raw, site, toy_binding, toy_binding_with_answered, toy_text, wide,
 };
 use crate::{
-    Binding, Bound, ComponentId, EdgeId, Graph, Handle, LayError, NameId, NodeId, QuestionId,
-    Resting, Source,
+    Binding, Bound, Bounds, ComponentId, EdgeId, Graph, Handle, Known, LayError, NameId, NodeId,
+    QuestionId, Resting, Source,
 };
 
 fn config() -> ProptestConfig {
@@ -48,23 +48,20 @@ pub(super) fn laid(text: &ToyText) -> Option<(Graph<Toy>, ToyAnswers)> {
 }
 
 /// Every node, in `NodeId` order.
-fn nodes(graph: &Graph<Toy>) -> impl Iterator<Item = NodeId> + use<> {
+pub(super) fn nodes(graph: &Graph<Toy>) -> impl Iterator<Item = NodeId> + use<> {
     (0..graph.nodes().len()).map(NodeId::new)
 }
 
-/// The answers the oracle gives `node` under the full binding the reference reaches from
+/// The answers the reference gives `node` from
 /// `binding`.
 fn expected(
     graph: &Graph<Toy>,
     answers: &mut ToyAnswers,
     node: NodeId,
     binding: &Binding<Toy>,
-) -> Vec<Verdict> {
-    let full = reference(graph, answers, node, binding)
-        .reached
-        .swap_remove(0)
-        .full;
-    graph.afresh(&Toy, node, &full, answers)
+) -> Vec<Option<Verdict>> {
+    let mut run = reference(graph, answers, node, binding);
+    run.reached.swap_remove(0).answers
 }
 
 proptest! {
@@ -117,7 +114,7 @@ proptest! {
             prop_assert_eq!(at.len(), 1);
             prop_assert_eq!(graph.node(at[0]).site(), site(bound_at));
         }
-        let binding = toy_binding(&mut draw, text.names.len());
+        let binding = toy_binding(&mut draw, &text);
         let bump = Bump::new();
         let mut kept = Kept::new(&graph, &bump);
         for node in nodes(&graph) {
@@ -156,8 +153,8 @@ proptest! {
         let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
         let body = draw.pick(text.bodies.len());
         let body_nodes: Vec<NodeId> = nodes(&graph).filter(|&node| graph.node(node).site().body().index() == body).collect();
-        let whole = toy_binding(&mut draw, text.names.len());
-        let mut pairs: Vec<(NameId, Term)> = whole.iter().collect();
+        let whole = toy_binding(&mut draw, &text);
+        let mut pairs: Vec<(NameId, Known<Term>)> = whole.iter().collect();
         for index in (1..pairs.len()).rev() {
             pairs.swap(index, draw.pick(index + 1));
         }
@@ -166,8 +163,8 @@ proptest! {
         cuts.push(pairs.len());
         let chain = cuts.iter().map(|&cut| {
             let mut binding = Binding::new();
-            for &(name, content) in &pairs[..cut] {
-                binding.bind(name, content);
+            for &(name, known) in &pairs[..cut] {
+                binding.know(name, known);
             }
             binding
         });
@@ -200,7 +197,7 @@ proptest! {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
         let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
-        let binding = toy_binding(&mut draw, text.names.len());
+        let binding = toy_binding(&mut draw, &text);
         for node in nodes(&graph) {
             let bump = Bump::new();
             let mut kept = Kept::new(&graph, &bump);
@@ -209,8 +206,7 @@ proptest! {
             for each in &reached {
                 let found = kept.found(each.node, &each.view, &mut answers);
                 prop_assert!(found.is_some(), "{:?} under {:?} is not filed", each.node, each.view);
-                let expected = graph.afresh(&Toy, each.node, &each.full, &mut answers);
-                prop_assert_eq!(found.expect("filed"), expected);
+                prop_assert_eq!(found.expect("filed"), each.answers.clone());
             }
             prop_assert!(kept.resting() <= reached.len());
         }
@@ -230,7 +226,7 @@ proptest! {
         let bases = bases(&text);
         for _ in 0..1 + draw.pick(6) {
             let node = NodeId::new(draw.pick(graph.nodes().len()));
-            let first = toy_binding(&mut draw, text.names.len());
+            let first = toy_binding(&mut draw, &text);
             let second = match draw.pick(3) {
                 0 => {
                     let read: BTreeSet<usize> = graph.relevant(node).iter()
@@ -244,28 +240,27 @@ proptest! {
                     second
                 }
                 1 => {
-                    let bound: Vec<(NameId, Term)> = first.iter().collect();
+                    let bound: Vec<(NameId, Known<Term>)> = first.iter().collect();
                     let mut second = first.clone();
                     if !bound.is_empty() {
-                        let (name, content) = bound[draw.pick(bound.len())];
-                        second.bind(name, releafed(content, draw.pick(4) as u8));
+                        let (name, known) = bound[draw.pick(bound.len())];
+                        let leaf = draw.pick(4) as u8;
+                        second.know(name, known.map(|content| releafed(content, leaf)));
                     }
                     second
                 }
-                _ => toy_binding(&mut draw, text.names.len()),
+                _ => toy_binding(&mut draw, &text),
             };
-            let full = |binding: &Binding<Toy>, answers: &mut ToyAnswers| {
-                reference(&graph, answers, node, binding).reached.swap_remove(0).full
+            let own = |binding: &Binding<Toy>, answers: &mut ToyAnswers| {
+                reference(&graph, answers, node, binding).reached.swap_remove(0)
             };
-            let (first_full, second_full) = (full(&first, &mut answers), full(&second, &mut answers));
-            let alike = admission(&graph, &mut answers, node, &first_full)
-                == admission(&graph, &mut answers, node, &second_full);
+            let (of_first, of_second) = (own(&first, &mut answers), own(&second, &mut answers));
+            let alike = of_first.admission == of_second.admission;
             let first_handle = kept.instance(node, &first, &mut answers);
             let second_handle = kept.instance(node, &second, &mut answers);
             prop_assert_eq!(first_handle == second_handle, alike);
-            for (words, full) in [(&first_handle, &first_full), (&second_handle, &second_full)] {
-                let expected = graph.afresh(&Toy, node, full, &mut answers);
-                prop_assert_eq!(kept.read(node, words, &mut answers), expected);
+            for (words, own) in [(&first_handle, of_first), (&second_handle, of_second)] {
+                prop_assert_eq!(kept.read(node, words, &mut answers), own.answers);
             }
         }
     }
@@ -282,7 +277,7 @@ proptest! {
         let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
         let load_bump = Bump::new();
         let mut load = Kept::new(&graph, &load_bump);
-        load.instance(graph.root(), &toy_binding(&mut draw, text.names.len()), &mut answers);
+        load.instance(graph.root(), &toy_binding(&mut draw, &text), &mut answers);
         let frozen = load.bound.freeze(load.resting);
 
         let slots = [Some(0), Some(1), Some(2), None][draw.pick(4)];
@@ -301,7 +296,7 @@ proptest! {
         let mut limited = Bound::new(&graph, &Toy, frozen, &lend, slots);
         let mut run_bump = Bump::with_capacity(budget.unwrap_or(0));
         let mut first_size = None;
-        let mut made: Vec<(NodeId, Vec<u64>, Vec<Verdict>)> = Vec::new();
+        let mut made: Vec<(NodeId, Vec<u64>, Vec<Option<Verdict>>)> = Vec::new();
         let mut next = 0;
         loop {
             let resting = Resting::new(&run_bump, budget);
@@ -371,7 +366,7 @@ proptest! {
         let text = toy_text(&mut draw, false);
         let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
         let node = NodeId::new(draw.pick(graph.nodes().len()));
-        let binding = toy_binding(&mut draw, text.names.len());
+        let binding = toy_binding(&mut draw, &text);
         let bump = Bump::new();
         let mut whole = Kept::new(&graph, &bump);
         whole.instance(node, &binding, &mut answers);
@@ -479,7 +474,7 @@ proptest! {
         let mut kept = Kept::new(&graph, &bump);
         for _ in 0..1 + draw.pick(4) {
             let node = NodeId::new(draw.pick(graph.nodes().len()));
-            let binding = toy_binding(&mut draw, text.names.len());
+            let binding = toy_binding(&mut draw, &text);
             let first = kept.instance(node, &binding, &mut answers);
             let (walked, laid) = (kept.bound.walked(), kept.resting.laid());
             let mut counting = Counting::new(&mut answers);
@@ -512,6 +507,7 @@ fn generators_bite() {
     let (mut follows, mut given) = (0, 0);
     let (mut with_question, mut one_type_rigid, mut union_typed, mut union_other) = (0, 0, 0, 0);
     let mut across = 0;
+    let (mut bounded, mut site_over, mut answered_over) = (0, 0, 0);
     let mut totals = Reference::default();
     for _ in 0..256 {
         let mut draw = Draw::new(
@@ -526,7 +522,15 @@ fn generators_bite() {
             continue;
         };
         lays += 1;
-        let binding = toy_binding(&mut draw, text.names.len());
+        let binding = toy_binding(&mut draw, &text);
+        let mentions = |bounds: &Bounds<Term>| {
+            !mentioned(bounds.lower).is_empty() || !mentioned(bounds.upper).is_empty()
+        };
+        let sites = text.names.len();
+        let over = |from, to| text.bounds[from..to].iter().any(mentions);
+        bounded += usize::from(text.bounds.iter().any(|bounds| *bounds != wide()));
+        site_over += usize::from(over(0, sites));
+        answered_over += usize::from(over(sites, text.bounds.len()));
         let mut seen = Reference::default();
         let (mut follow, mut question_knot, mut rigid_knot) = (false, false, false);
         let (mut typed_knot, mut other_union_knot, mut across_knot) = (false, false, false);
@@ -568,6 +572,8 @@ fn generators_bite() {
             seen.two_names += run.two_names;
             seen.borrowed += run.borrowed;
             seen.site_calls += run.site_calls;
+            seen.unanswered += run.unanswered;
+            seen.unfollowed += run.unfollowed;
         }
         follows += usize::from(follow);
         with_question += usize::from(question_knot);
@@ -589,6 +595,8 @@ fn generators_bite() {
         totals.two_names += usize::from(seen.two_names > 0);
         totals.borrowed += usize::from(seen.borrowed > 0);
         totals.site_calls += usize::from(seen.site_calls > 0);
+        totals.unanswered += usize::from(seen.unanswered > 0);
+        totals.unfollowed += usize::from(seen.unfollowed > 0);
     }
     let counts = [
         ("follow an edge", follows, 64),
@@ -604,7 +612,12 @@ fn generators_bite() {
         ("ask of two names", totals.two_names, 16),
         ("answer a borrowed question", totals.borrowed, 8),
         ("follow a call on a site", totals.site_calls, 16),
+        ("leave a question with no answer", totals.unanswered, 32),
+        ("leave a taken call unfollowed", totals.unfollowed, 32),
         ("give a node's answered name", given, 16),
+        ("bound a name", bounded, 128),
+        ("bound a site name over a name", site_over, 64),
+        ("bound an answered name over a name", answered_over, 32),
     ];
     for (what, count, least) in counts {
         assert!(count >= least, "{count} of 256 texts {what}, under {least}");
@@ -630,7 +643,7 @@ fn onward_generators_bite() {
         let Some((graph, mut answers)) = laid(&text) else {
             continue;
         };
-        let binding = toy_binding(&mut draw, text.names.len());
+        let binding = toy_binding(&mut draw, &text);
         let (mut follow, mut wait, mut take) = (false, false, false);
         for node in nodes(&graph) {
             let run = reference(&graph, &mut answers, node, &graph.bound_at(node, &binding));

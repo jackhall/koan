@@ -51,8 +51,13 @@ holds for every content between
   holder at its site would bind exactly it, by the name's kind: a type name a
   concrete type, a carried name the type a module carries, a content name a
   module; never a rigid or a type still open.
-- **Union, meet and rigid** are the crate's join and meet of contents, the
-  lattice's on types, and an answered name's rigid, between its bounds.
+- **Union, meet and order** are the crate's join, meet and lying-under of
+  contents, the lattice's on types. A module's content or a scheme lies only
+  under itself and `Any`, and over itself and `Never`, so two different ones
+  meet at `Never` and join at `Any`. **An end** reads a type through its
+  variables at one end.
+- **Rigid** is what a term writes for a name known by its bounds alone: a site
+  name's open variable or an answered name's rigid, each between those bounds.
 - **Mentions** are the variables a term or an ask is written over, read off it
   and never listed by a rule.
 

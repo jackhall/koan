@@ -13,8 +13,8 @@ beside the crate's.
 - A question is laid only with an ask kept, and its reads are the names its
   asks and arms mention. No embedder lists them.
 - A name asked for and not yet described is described then, and kept. A name
-  asked for while it is being described is a knot, closed by the rule the
-  crate has for a knot that carries one type.
+  asked for while it is being described is a knot, closed by the
+  [rule the crate has for knots](../README.md#instances).
 - The builder records, for a body and unit, a type that a binding there is to
   close. Such a record moves no owner and makes no question.
 - Finishing the builder runs every check [`lay`](../src/graph/lay.rs) runs,
@@ -28,16 +28,19 @@ beside the crate's.
 
 - *What an answer given early leaves behind — decided.* Nothing: no question,
   node or edge.
+- *An answer from a name that may yet lie in a recursion — open.* How a name is
+  bounded depends on whether the text puts it in a recursion, which text not yet
+  described can still do. Either the builder answers from a name only once
+  everything that name can need is described, or it answers sooner from the
+  name's declared bounds alone. Recommended: the first, since the second leaves
+  asks unanswered that the text decides.
 
 ## Dependencies
 
 [The graph written out and read back](graph-export.md) reads a laid graph and
-waits on neither. Shipped second, it says "finish" where it says `lay`.
+does not wait on this item. Shipped second, it says "finish" where it says `lay`.
 
-**Requires:**
-
-- [A name has two bounds](names-with-bounds.md) — what an ask reads of a name
-  still open.
+**Requires:** none.
 
 **Unblocks:**
 

@@ -4,16 +4,25 @@
 //! A name is bound to a [`Term`]: lists nested over an atom or an open name, or a union of such
 //! terms. A term is an id into a thread-local table of hash-consed [`Node`]s, so it is `Copy` and
 //! its id is its digest; a term mentioning no name lasts. A `NameQuestion` is a [`Probe`] of a
-//! term's depth, its leaf, which name it is where it is a bare name, or whether two terms are the
-//! same, answered as a [`Span`] that an open name leaves wide. A span is counted: its bounds are at most 255, or unbounded
-//! above. A union is flat, in id order and without repeats ([`union`]), so one set of alternatives
+//! term's depth, its leaf, which name it is where it is a bare name, whether two terms are the
+//! same, or whether it fits under a closed term, answered as a [`Span`] that an open name leaves
+//! wide. A span is counted: its bounds are at most 255, or unbounded above. A union is flat, in id order and without repeats ([`union`]), so one set of alternatives
 //! is one term. The union of none, `Never`, is no name's content, and a name bound to it drops out
 //! of a union it is an alternative of. A `Depth` or `Leaf` probe of a union spans its
-//! alternatives'. An answered name's rigid is the bare name itself, so `Which` tells rigids apart.
+//! alternatives'.
+//!
+//! Terms are ordered: `Never` lies under every term and every term under `Any`, a list under a list
+//! where its element does, a pair under a pair by parts, and a union under a term where each of its
+//! alternatives lies under one of the term's ([`under`]). A union is the least term above its
+//! alternatives in that order, though one with an alternative under another is spelled apart from
+//! the one without it. A name with no content is written as a **rigid**, which holds the name and
+//! its bounds; one between `Never` and `Any` is the bare name itself ([`rigid`]). A probe of a
+//! rigid spans every term between its bounds, and `Which` tells rigids apart by name.
+//!
 //! A question's answer adds up the spans its plan asks for, and takes the arm its total picks once
-//! the total is exact. `Pair` and `Peel` appear only in hand-written cases, never in generated
-//! texts, so each alternative of a generated term mentions at most one name and
-//! [`grows_by_terms`] stays exact.
+//! the total is exact. `Pair` appears only in hand-written cases, never in generated texts, so
+//! each alternative of a generated term mentions at most one name and [`grows_by_terms`] stays
+//! exact. A generated `Peel` of a name with no element makes [`Toy::apply`] give `None`.
 //!
 //! A [`ToyText`] is plain data the generators draw from a stream of raw integers ([`Draw`]),
 //! fixing each choice up by taking it modulo the size of what it picks from. Each layer of a text,
@@ -30,7 +39,8 @@ use std::fmt;
 use proptest::prelude::*;
 
 use crate::{
-    Answers, Binding, BodyId, Doors, EdgeId, Facts, NameId, Nesting, QuestionId, Site, Text,
+    Answers, Binding, BodyId, Bounds, Doors, EdgeId, End, Facts, NameId, Nesting, QuestionId, Read,
+    Site, Text,
 };
 
 /// A name's content, and a term over the caller's names: an id into this thread's table.
@@ -42,8 +52,10 @@ pub(super) struct Term(u32);
 pub(super) enum Node {
     Atom(u8),
     List(Term),
-    /// A name, open where it appears.
+    /// A name, open where it appears; in a content, a name that lies between `Never` and `Any`.
     Name(NameId),
+    /// A name that has no content, in a content, and the closed bounds it lies between.
+    Rigid(NameId, Term, Term),
     /// Two terms side by side, so a mapping can mention two names. Cases only.
     Pair(Term, Term),
     /// The element of a list: a part of a name, reported bare. Cases only.
@@ -52,6 +64,8 @@ pub(super) enum Node {
     Union(Term, Term),
     /// The union of none: no name's content.
     Never,
+    /// Above every term.
+    Any,
 }
 
 /// This thread's terms: each node once, beside whether it mentions no name.
@@ -68,8 +82,8 @@ thread_local! {
 /// The term that is `node`.
 fn intern(node: Node) -> Term {
     let closed = match node {
-        Node::Atom(_) | Node::Never => true,
-        Node::Name(_) => false,
+        Node::Atom(_) | Node::Never | Node::Any => true,
+        Node::Name(_) | Node::Rigid(..) => false,
         Node::List(inner) | Node::Peel(inner) => closed(inner),
         Node::Pair(left, right) | Node::Union(left, right) => closed(left) && closed(right),
     };
@@ -100,10 +114,14 @@ impl fmt::Debug for Term {
             Node::Atom(atom) => write!(f, "Atom({atom})"),
             Node::List(inner) => write!(f, "List({inner:?})"),
             Node::Name(name) => write!(f, "Name({})", name.index()),
+            Node::Rigid(name, lower, upper) => {
+                write!(f, "Rigid({}, {lower:?}, {upper:?})", name.index())
+            }
             Node::Pair(left, right) => write!(f, "Pair({left:?}, {right:?})"),
             Node::Peel(inner) => write!(f, "Peel({inner:?})"),
             Node::Union(left, right) => write!(f, "Union({left:?}, {right:?})"),
             Node::Never => write!(f, "Never"),
+            Node::Any => write!(f, "Any"),
         }
     }
 }
@@ -123,9 +141,104 @@ pub(super) fn name(name: NameId) -> Term {
     intern(Node::Name(name))
 }
 
+/// What a term writes for `name` where it lies between the closed `bounds`.
+pub(super) fn rigid(name: NameId, bounds: Bounds<Term>) -> Term {
+    assert!(
+        closed(bounds.lower) && closed(bounds.upper),
+        "a rigid's bounds mention no name: {bounds:?}"
+    );
+    match bounds == wide() {
+        true => self::name(name),
+        false => intern(Node::Rigid(name, bounds.lower, bounds.upper)),
+    }
+}
+
 /// `left` and `right` side by side.
 pub(super) fn pair(left: Term, right: Term) -> Term {
     intern(Node::Pair(left, right))
+}
+
+/// The term above every other.
+pub(super) fn any() -> Term {
+    intern(Node::Any)
+}
+
+/// The bounds every content lies between.
+pub(super) fn wide() -> Bounds<Term> {
+    Bounds {
+        lower: union(&[]),
+        upper: any(),
+    }
+}
+
+/// Declares the [`wide`] bounds of each name of `text` given none.
+pub(super) fn bound_widely(text: &mut Text<Toy>) {
+    for bounds in &mut text.bounds {
+        bounds.get_or_insert_with(wide);
+    }
+}
+
+/// `content` read at one end of each name it mentions.
+pub(super) fn end(content: Term, at: End) -> Term {
+    if closed(content) {
+        return content;
+    }
+    match node(content) {
+        Node::Name(_) => match at {
+            End::Lower => wide().lower,
+            End::Upper => wide().upper,
+        },
+        Node::Rigid(_, lower, upper) => match at {
+            End::Lower => lower,
+            End::Upper => upper,
+        },
+        Node::List(inner) => list(end(inner, at)),
+        Node::Pair(left, right) => pair(end(left, at), end(right, at)),
+        Node::Union(first, rest) => union(&[end(first, at), end(rest, at)]),
+        other => unreachable!("{other:?} is closed or no content"),
+    }
+}
+
+/// `term`'s alternatives: none of `Never`, a union's, and any other term itself.
+pub(super) fn alternatives(term: Term) -> Vec<Term> {
+    let mut flat = Vec::new();
+    flatten(term, &mut flat);
+    flat
+}
+
+/// Whether the closed `lower` lies under the closed `upper`.
+pub(super) fn under(lower: Term, upper: Term) -> bool {
+    let above = alternatives(upper);
+    alternatives(lower).into_iter().all(|low| {
+        above.iter().any(|&high| match (node(low), node(high)) {
+            (_, Node::Any) => true,
+            (Node::List(low), Node::List(high)) => under(low, high),
+            (Node::Pair(left, right), Node::Pair(high_left, high_right)) => {
+                under(left, high_left) && under(right, high_right)
+            }
+            _ => low == high,
+        })
+    })
+}
+
+/// The greatest term under the closed `left` and `right`.
+pub(super) fn meet(left: Term, right: Term) -> Term {
+    let mut met = Vec::new();
+    for low in alternatives(left) {
+        for high in alternatives(right) {
+            met.push(match (node(low), node(high)) {
+                (Node::Any, _) => high,
+                (_, Node::Any) => low,
+                (Node::List(low), Node::List(high)) => list(meet(low, high)),
+                (Node::Pair(left, right), Node::Pair(high_left, high_right)) => {
+                    pair(meet(left, high_left), meet(right, high_right))
+                }
+                _ if low == high => low,
+                _ => union(&[]),
+            });
+        }
+    }
+    union(&met)
 }
 
 /// The element of `term`'s list.
@@ -133,16 +246,24 @@ pub(super) fn peel(term: Term) -> Term {
     intern(Node::Peel(term))
 }
 
-/// The union of `alternatives`: flat, without `Never`, in id order and without repeats, so one
-/// set of alternatives is one term. `Never` where none is left, and the one alternative itself
-/// where one is.
+/// The union of `alternatives`: flat, without `Never`, in id order, without repeats and without a
+/// closed alternative under another, so one type is one term. `Never` where none is left, the one
+/// alternative itself where one is, and `Any` where one is `Any`.
 pub(super) fn union(alternatives: &[Term]) -> Term {
     let mut flat = Vec::new();
     for &alternative in alternatives {
         flatten(alternative, &mut flat);
     }
+    if flat.contains(&any()) {
+        return any();
+    }
     flat.sort_unstable();
     flat.dedup();
+    let held = flat.clone();
+    flat.retain(|&low| {
+        let above = |&&high: &&Term| high != low && closed(high) && under(low, high);
+        !closed(low) || held.iter().find(above).is_none()
+    });
     let Some((&last, rest)) = flat.split_last() else {
         return intern(Node::Never);
     };
@@ -162,14 +283,16 @@ fn flatten(term: Term, out: &mut Vec<Term>) {
 }
 
 /// One judgement about names: how deep a name's lists nest, what its leaf atom is, which name it
-/// is where it is a bare name, so a wrong rigid changes an answer, or whether two names hold the
-/// same term.
+/// is where it is a bare name, so a wrong rigid changes an answer, whether two names hold the same
+/// term, or whether a name fits under a closed term. `Fits` reads bounds alone, where `Which`
+/// reads identity.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(super) enum Probe {
     Depth,
     Leaf,
     Which,
     Same,
+    Fits(Term),
 }
 
 /// An inclusive range; `hi == Span::MAX` is unbounded.
@@ -208,51 +331,94 @@ impl Span {
     }
 }
 
-/// A question's answer: the total span its plan added, and the arm an exact total picks.
+/// A question's answer: the total span its plan added, the arm an exact total picks, and how many
+/// arms it picks among.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(super) struct Verdict {
     pub(super) span: Span,
     pub(super) arm: Option<u32>,
+    pub(super) arms: u32,
 }
 
 /// The toy domain.
 pub(super) struct Toy;
 
-/// What `probe`, `Depth` or `Leaf`, answers of `term`: a list adds one to the depth, a name or
-/// a part of one is any depth from there and any leaf, and a union spans its alternatives.
+/// What `probe`, `Depth` or `Leaf`, answers of `term`: a list adds one to the depth, a union spans
+/// its alternatives, a rigid every term between its bounds, and `Never` counts as 0.
 fn span_of(probe: Probe, term: Term) -> Span {
     match (probe, node(term)) {
         (Probe::Depth, Node::List(inner)) => span_of(probe, inner).plus(Span::exact(1)),
         (Probe::Leaf, Node::List(inner)) => span_of(probe, inner),
         (_, Node::Union(first, rest)) => span_of(probe, first).hull(span_of(probe, rest)),
-        (_, Node::Never) => unreachable!("the empty union is no name's content"),
+        (_, Node::Never) => Span::exact(0),
+        (_, Node::Rigid(_, lower, upper)) => span_between(probe, lower, upper),
         (Probe::Depth, Node::Atom(_) | Node::Pair(..)) => Span::exact(0),
-        (Probe::Depth, Node::Name(_) | Node::Peel(_)) => Span {
+        (Probe::Depth, Node::Name(_) | Node::Peel(_) | Node::Any) => Span {
             lo: 0,
             hi: Span::MAX,
         },
         (Probe::Leaf, Node::Atom(atom)) => Span::exact(u32::from(atom)),
         (Probe::Leaf, _) => Span { lo: 0, hi: 255 },
-        (Probe::Which | Probe::Same, _) => unreachable!("answered in `ask`"),
+        (Probe::Which | Probe::Same | Probe::Fits(_), _) => unreachable!("answered in `ask`"),
     }
 }
 
-/// `term` with each bound name replaced, or `None` where a `Peel` meets open content.
-fn substitute(term: Term, binding: &Binding<Toy>) -> Option<Term> {
+/// Whether what is `read` fits under the closed `target`: yes where its upper end does, no where
+/// its lower end does not, and either otherwise.
+fn fits(read: Read<Term>, target: Term) -> Span {
+    let (lower, upper) = match read {
+        Read::Content(term) => (end(term, End::Lower), end(term, End::Upper)),
+        Read::Between { bounds, .. } => {
+            (end(bounds.lower, End::Lower), end(bounds.upper, End::Upper))
+        }
+    };
+    if under(upper, target) {
+        Span::exact(1)
+    } else if !under(lower, target) {
+        Span::exact(0)
+    } else {
+        Span { lo: 0, hi: 1 }
+    }
+}
+
+/// What `probe`, `Depth` or `Leaf`, answers of every term between the closed `lower` and `upper`:
+/// up to the most the upper one spans, and from the least of anything under one of its alternatives
+/// or, where nothing has to be there, from 0.
+fn span_between(probe: Probe, lower: Term, upper: Term) -> Span {
+    let least = |term: Term| match (probe, node(term)) {
+        (Probe::Depth, Node::List(_)) => 1,
+        (Probe::Leaf, Node::Atom(leaf)) => u32::from(leaf),
+        _ => 0,
+    };
+    let lo = match node(lower) {
+        Node::Never => None,
+        _ => alternatives(upper).into_iter().map(least).min(),
+    };
+    Span {
+        lo: lo.unwrap_or(0),
+        hi: span_of(probe, upper).hi,
+    }
+}
+
+/// `term` with what each name it mentions is written as in its place, read at `at` where one is
+/// given, or `None` where a `Peel` meets what has no element to take.
+fn substitute(term: Term, binding: &Binding<Toy>, at: Option<End>) -> Option<Term> {
+    let part = |term| substitute(term, binding, at);
     Some(match node(term) {
-        Node::Atom(_) => term,
-        Node::List(inner) => list(substitute(inner, binding)?),
-        Node::Name(name) => binding.get(name).unwrap_or(term),
-        Node::Pair(left, right) => pair(substitute(left, binding)?, substitute(right, binding)?),
-        Node::Peel(inner) => match node(substitute(inner, binding)?) {
+        Node::Atom(_) | Node::Any | Node::Never | Node::Rigid(..) => term,
+        Node::List(inner) => list(part(inner)?),
+        Node::Name(name) => {
+            let written = binding.written(&Toy, name).unwrap_or(term);
+            at.map_or(written, |at| end(written, at))
+        }
+        Node::Pair(left, right) => pair(part(left)?, part(right)?),
+        Node::Peel(inner) => match node(part(inner)?) {
             Node::List(element) => element,
             Node::Atom(leaf) => atom(leaf),
+            Node::Never => union(&[]),
             _ => return None,
         },
-        Node::Union(first, rest) => {
-            union(&[substitute(first, binding)?, substitute(rest, binding)?])
-        }
-        Node::Never => term,
+        Node::Union(first, rest) => union(&[part(first)?, part(rest)?]),
     })
 }
 
@@ -265,7 +431,7 @@ fn mentions(term: Term, nesting: Nesting, out: &mut Vec<(NameId, Nesting)>) {
         other => other,
     };
     match node(term) {
-        Node::Atom(_) | Node::Never => {}
+        Node::Atom(_) | Node::Never | Node::Any | Node::Rigid(..) => {}
         Node::List(inner) => mentions(inner, Nesting::Built, out),
         Node::Name(name) => out.push((name, nesting)),
         Node::Pair(left, right) => {
@@ -307,6 +473,13 @@ impl Facts for Toy {
         answer.arm
     }
 
+    /// Whether some total of the span picks `arm`.
+    fn may_take(&self, _: QuestionId, Verdict { span, arms, .. }: Verdict, arm: u32) -> bool {
+        (span.lo..=span.hi)
+            .take(arms as usize)
+            .any(|total| total % arms == arm)
+    }
+
     fn answer_count(&self, _: Probe) -> u32 {
         256 * BOUNDS
     }
@@ -332,58 +505,78 @@ impl crate::Domain for Toy {
     type Facts = Toy;
     type Content = Term;
 
-    fn ask(&self, question: Probe, contents: &[Option<Term>]) -> Span {
-        assert!(
-            contents
-                .iter()
-                .flatten()
-                .all(|&content| node(content) != Node::Never),
-            "the empty union is no name's content"
-        );
+    fn ask(&self, question: Probe, read: &[Read<Term>]) -> Span {
         let unbounded = Span {
             lo: 0,
             hi: Span::MAX,
         };
         if question == Probe::Same {
-            let [left, right] = contents else {
+            let [left, right] = read else {
                 panic!("`Same` asks of two names")
             };
             return match (left, right) {
-                (Some(left), Some(right)) if closed(*left) && closed(*right) => {
+                (Read::Content(left), Read::Content(right)) if closed(*left) && closed(*right) => {
                     Span::exact(u32::from(left == right))
                 }
                 // Open, or mentioning a name: unrelated unknowns.
                 _ => Span { lo: 0, hi: 1 },
             };
         }
-        let [content] = contents else {
+        let [read] = read else {
             panic!("{question:?} asks of one name")
         };
+        if let Probe::Fits(target) = question {
+            return fits(*read, target);
+        }
         if question == Probe::Which {
-            return match content.map(node) {
-                Some(Node::Name(name)) => Span::exact(name.index() as u32),
-                _ => unbounded,
+            return match *read {
+                Read::Content(term) => match node(term) {
+                    Node::Name(name) | Node::Rigid(name, ..) => Span::exact(name.index() as u32),
+                    _ => unbounded,
+                },
+                Read::Between { name, .. } => Span::exact(name.index() as u32),
             };
         }
-        let Some(term) = *content else {
-            return match question {
-                Probe::Leaf => Span { lo: 0, hi: 255 },
-                _ => unbounded,
-            };
-        };
-        span_of(question, term)
+        match *read {
+            Read::Content(term) => span_of(question, term),
+            Read::Between { bounds, .. } => span_between(
+                question,
+                end(bounds.lower, End::Lower),
+                end(bounds.upper, End::Upper),
+            ),
+        }
     }
 
-    fn apply(&self, term: Term, binding: &Binding<Self>) -> Option<Term> {
-        substitute(term, binding)
+    /// The term with each name written in, or, where a `Peel` meets a name that has no content, the
+    /// term at each end of what the names lie between.
+    fn apply(&self, term: Term, binding: &Binding<Self>) -> Option<Bounds<Term>> {
+        if let Some(applied) = substitute(term, binding, None) {
+            return Some(Bounds::point(applied));
+        }
+        Some(Bounds {
+            lower: substitute(term, binding, Some(End::Lower))?,
+            upper: substitute(term, binding, Some(End::Upper))?,
+        })
     }
 
     fn union(&self, alternatives: &[Term]) -> Term {
         union(alternatives)
     }
 
-    fn rigid(&self, name: NameId) -> Term {
-        self::name(name)
+    fn meet(&self, left: Term, right: Term) -> Term {
+        meet(left, right)
+    }
+
+    fn under(&self, lower: Term, upper: Term) -> bool {
+        under(lower, upper)
+    }
+
+    fn end(&self, content: Term, at: End) -> Term {
+        end(content, at)
+    }
+
+    fn rigid(&self, name: NameId, bounds: Bounds<Term>) -> Term {
+        rigid(name, bounds)
     }
 
     fn digest(&self, content: Term) -> u128 {
@@ -435,7 +628,12 @@ impl Answers<Toy> for ToyAnswers {
             previous = Some(added);
         }
         let arm = (*arms > 0 && total.lo == total.hi).then(|| total.lo % arms);
-        Verdict { span: total, arm }
+        let arms = *arms;
+        Verdict {
+            span: total,
+            arm,
+            arms,
+        }
     }
 }
 
@@ -506,6 +704,8 @@ pub(super) struct ToyText {
     pub(super) edges: Vec<ToyEdge>,
     pub(super) answers: Vec<ToyAnswer>,
     pub(super) open_callers: Vec<usize>,
+    /// Each name's declared bounds, [`wide`] for a name past the end.
+    pub(super) bounds: Vec<Bounds<Term>>,
 }
 
 /// The crate's site for a toy site.
@@ -581,7 +781,20 @@ impl ToyText {
         for &body in &self.open_callers {
             text.open_caller(BodyId::new(body));
         }
+        for (index, &bounds) in self.bounds.iter().enumerate() {
+            text.bound(NameId::new(index), bounds);
+        }
+        bound_widely(&mut text);
         (text, answers)
+    }
+
+    /// The names the bounds of `name` mention.
+    fn bound_mentions(&self, name: usize) -> Vec<usize> {
+        let bounds = self.bounds.get(name).copied();
+        let ends = bounds
+            .into_iter()
+            .flat_map(|bounds| [bounds.lower, bounds.upper]);
+        ends.flat_map(mentioned).collect()
     }
 
     /// The names bound at `body`'s entry.
@@ -622,12 +835,14 @@ impl ToyText {
 /// computed from the plain text alone. Sets hold site-name indices.
 pub(super) struct Bases {
     pub(super) names: Vec<BTreeSet<usize>>,
+    /// What each answered name's edges alone depend on: where they place it.
+    pub(super) edges: Vec<BTreeSet<usize>>,
     pub(super) inputs: Vec<BTreeSet<usize>>,
     pub(super) captured: Vec<BTreeSet<usize>>,
 }
 
 /// The indices of the names `term` mentions.
-fn mentioned(term: Term) -> Vec<usize> {
+pub(super) fn mentioned(term: Term) -> Vec<usize> {
     Toy.mentions(term)
         .into_iter()
         .map(|(name, _)| name.index())
@@ -653,9 +868,11 @@ pub(super) fn call_site(text: &ToyText, edge: &ToyEdge) -> ToySite {
 }
 
 /// [`Bases`] by repeating every rule until nothing grows: a site name's base is itself, an
-/// answered name's the union of what each edge typing it depends on, a call's inputs its
-/// mentions, its question's reads and what its callee captures that its site sees, and a body's
-/// captures the site names bound outside it in what a reader inside it waits on.
+/// answered name's the union of what each edge typing it depends on, and every name's the bases of
+/// what its bounds mention; a call's inputs its mentions, its question's reads, what its callee
+/// captures that its site sees and what the bounds of the names it binds mention, bound before its
+/// target and seen at its site; and a body's captures the site names bound outside it in what a
+/// reader inside it waits on, an edge reading the bounds of the name it types.
 pub(super) fn bases(text: &ToyText) -> Bases {
     let sites = text.names.len();
     let mut bases = Bases {
@@ -668,6 +885,7 @@ pub(super) fn bases(text: &ToyText) -> Bases {
                 }
             })
             .collect(),
+        edges: vec![BTreeSet::new(); sites + text.answered],
         inputs: vec![BTreeSet::new(); text.edges.len()],
         captured: vec![BTreeSet::new(); text.bodies.len()],
     };
@@ -701,6 +919,15 @@ pub(super) fn bases(text: &ToyText) -> Bases {
                     }
                 }
             }
+            // What the bounds of the names it binds mention, bound before its target.
+            let target = edge.onto.unwrap_or((edge.callee, None));
+            for &(mapped, _) in &edge.mapping {
+                for name in of(&bases, &text.bound_mentions(mapped)) {
+                    if text.names[name] != target && sees(text, text.names[name], at) {
+                        inputs.insert(name);
+                    }
+                }
+            }
             bases.inputs[index].extend(inputs);
         }
         for answer in &text.answers {
@@ -709,7 +936,12 @@ pub(super) fn bases(text: &ToyText) -> Bases {
                 ToySource::Call { edge, .. } => bases.inputs[*edge].clone(),
                 ToySource::Site { content, .. } => of(&bases, &mentioned(*content)),
             };
+            bases.edges[answer.name].extend(depends.iter().copied());
             bases.names[answer.name].extend(depends);
+        }
+        for name in 0..bases.names.len() {
+            let bounds = of(&bases, &text.bound_mentions(name));
+            bases.names[name].extend(bounds);
         }
         let mut readers: Vec<(usize, BTreeSet<usize>)> = Vec::new();
         for question in &text.questions {
@@ -727,6 +959,12 @@ pub(super) fn bases(text: &ToyText) -> Bases {
             if let ToySource::Site { site: at, content } = &answer.source {
                 readers.push((at.0, of(&bases, &mentioned(*content))));
             }
+            let written = match answer.source {
+                ToySource::Arm { question, .. } => text.questions[question].site,
+                ToySource::Call { edge, .. } => call_site(text, &text.edges[edge]),
+                ToySource::Site { site, .. } => site,
+            };
+            readers.push((written.0, of(&bases, &text.bound_mentions(answer.name))));
         }
         for (body, read) in readers {
             let mut at = Some(body);
@@ -819,10 +1057,10 @@ impl Draw {
     }
 }
 
-/// The raw stream a generated text and its bindings are drawn from: the text from the first 640,
+/// The raw stream a generated text and its bindings are drawn from: the text from the first 896,
 /// the bindings from the rest.
 pub(super) fn raw() -> impl Strategy<Value = Vec<u32>> {
-    prop::collection::vec(any::<u32>(), 1408)
+    prop::collection::vec(proptest::prelude::any::<u32>(), 1664)
 }
 
 /// What a reader at `at` may read: the visible site names, and each answered name of `sources`
@@ -872,11 +1110,12 @@ fn term_over(draw: &mut Draw, names: &[usize]) -> Term {
         return if draw.chance(1, 2) { atom } else { list(atom) };
     }
     let read = name_of(names[draw.pick(names.len())]);
-    match draw.pick(10) {
+    match draw.pick(11) {
         0..=2 => atom,
         3..=6 => read,
         7 => list(read),
         8 => list(list(read)),
+        9 => peel(read),
         _ => list(atom),
     }
 }
@@ -1163,11 +1402,13 @@ fn tail_loop(draw: &mut Draw, text: &mut ToyText, sources: &mut Vec<ToySite>) {
 ///    drawn whole, where a knot can form.
 /// 4. Up to two questions with no arms, reading any name drawn, the loops' among them, and in an
 ///    open text, the open callers.
+/// 5. The bounds ([`draw_bounds`]).
 pub(super) fn toy_text(draw: &mut Draw, closed: bool) -> ToyText {
     let mut background = draw.split(384);
     let mut loops = draw.split(192);
     let mut late = draw.split(64);
     let mut held = draw.split(128);
+    let mut bounds = draw.split(128);
     let mut holders: Vec<usize> = Vec::new();
     let draw = &mut background;
     let mut text = ToyText::default();
@@ -1293,7 +1534,114 @@ pub(super) fn toy_text(draw: &mut Draw, closed: bool) -> ToyText {
     if !closed {
         text.open_callers = (1..bodies).filter(|_| late.chance(1, 4)).collect();
     }
+    draw_bounds(&mut bounds, &mut text);
     text
+}
+
+/// Bounds for every name of `text`, the rest of it drawn: three names in five [`wide`]. Of the
+/// others, three in four that the text gives something are
+/// bounded [`around`] it; the rest are drawn freely, half closed and half over one name bound
+/// before it, and may not hold what the text gives the name, which then has no content. Bounds
+/// that make a body capture a holder its own arrival enters are taken back.
+fn draw_bounds(draw: &mut Draw, text: &mut ToyText) {
+    let names = text.names.len() + text.answered;
+    let placed = {
+        let bases = bases(text);
+        placed(text, &bases, &linear_order(text, &bases))
+    };
+    text.bounds = vec![wide(); names];
+    for name in 0..names {
+        let site = |other: usize| other < text.names.len();
+        if draw.chance(3, 5) {
+            continue;
+        }
+        let at = placed[name];
+        let earlier: Vec<usize> = (0..names)
+            .filter(|&other| match placed[other] == at {
+                // At one site, a site name bounds only a later one, and any answered name.
+                true => site(other) && (!site(name) || other < name),
+                false => sees(text, placed[other], at),
+            })
+            .collect();
+        // Three times in four, bounds around what the text gives the name; otherwise drawn
+        // freely, so that some given content lies outside them.
+        let seen = |term: &Term| {
+            (Toy.mentions(*term).iter()).all(|(read, _)| earlier.contains(&read.index()))
+        };
+        // A bound is a type: it takes no part of a name.
+        let given: Vec<Term> = (given(text, name).into_iter().map(unpeeled))
+            .filter(seen)
+            .collect();
+        text.bounds[name] = match !given.is_empty() && draw.chance(3, 4) {
+            true => around(draw, &given, &earlier),
+            false => {
+                let over: &[usize] = if draw.chance(1, 2) { &earlier } else { &[] };
+                let lower = match draw.chance(1, 3) {
+                    true => unpeeled(term_over(draw, over)),
+                    false => union(&[]),
+                };
+                let upper = match draw.chance(2, 3) {
+                    true => union(&[unpeeled(term_over(draw, over)), alternative(draw, over)]),
+                    false => any(),
+                };
+                Bounds { lower, upper }
+            }
+        };
+        if matches!(text.build().0.lay(&Toy), Err(crate::LayError::Malformed(_))) {
+            text.bounds[name] = wide();
+        }
+    }
+}
+
+/// `term` with an outermost `Peel` taken off.
+fn unpeeled(term: Term) -> Term {
+    match node(term) {
+        Node::Peel(inner) => inner,
+        _ => term,
+    }
+}
+
+/// What `text` gives the name `name`: the content of each arm and site typing it, what it gives
+/// each name taken through a call into it, and each term a call maps into it.
+fn given(text: &ToyText, name: usize) -> Vec<Term> {
+    let (mut out, mut seen, mut left) = (Vec::new(), vec![name], vec![name]);
+    while let Some(name) = left.pop() {
+        for answer in text.answers.iter().filter(|answer| answer.name == name) {
+            match answer.source {
+                ToySource::Arm { content, .. } | ToySource::Site { content, .. } => {
+                    out.push(content);
+                }
+                ToySource::Call { takes, .. } if !seen.contains(&takes) => {
+                    seen.push(takes);
+                    left.push(takes);
+                }
+                ToySource::Call { .. } => {}
+            }
+        }
+        let mapped = (text.edges.iter().flat_map(|edge| &edge.mapping))
+            .filter(|(to, _)| *to == name)
+            .map(|(_, term)| *term);
+        out.extend(mapped);
+    }
+    out
+}
+
+/// Bounds every one of `given` lies between: an upper end joining them, half the time with one
+/// more alternative over `earlier`, and a lower end that is the one given term a time in three,
+/// so that a name's content is sometimes exact.
+fn around(draw: &mut Draw, given: &[Term], earlier: &[usize]) -> Bounds<Term> {
+    let mut upper = given.to_vec();
+    if draw.chance(1, 2) {
+        upper.push(alternative(draw, earlier));
+    }
+    let lower = match given {
+        [one] if draw.chance(1, 3) => *one,
+        _ => union(&[]),
+    };
+    Bounds {
+        lower,
+        upper: union(&upper),
+    }
 }
 
 /// A holder drawn whole: `holder`, a statement's name, given an arrival by an onward
@@ -1450,10 +1798,12 @@ fn name_of(index: usize) -> Term {
     name(NameId::new(index))
 }
 
-/// A generated binding of a text with `names` names. Half are fully closed: every name bound to
-/// a list over an atom. The rest leave a third of the names open and bind a tenth of the others to
-/// an open name.
-pub(super) fn toy_binding(draw: &mut Draw, names: usize) -> Binding<Toy> {
+/// A generated binding of `text`'s site names. Half are fully closed: every name bound to a list
+/// over an atom. The rest leave a third of the names open and bind a tenth of the others to an
+/// open name. A closed content mostly lies inside the name's bounds where they are closed
+/// ([`inside`]), so that most names keep a content.
+pub(super) fn toy_binding(draw: &mut Draw, text: &ToyText) -> Binding<Toy> {
+    let names = text.names.len();
     let closed = draw.chance(1, 2);
     let mut binding = Binding::new();
     for index in 0..names {
@@ -1463,17 +1813,31 @@ pub(super) fn toy_binding(draw: &mut Draw, names: usize) -> Binding<Toy> {
         let content = if !closed && draw.chance(1, 10) {
             name_of(draw.pick(names))
         } else {
-            closed_term(draw)
+            inside(draw, text.bounds[index])
         };
         binding.bind(NameId::new(index), content);
     }
     binding
 }
 
+/// A closed content, three times in four one of `bounds`' upper alternatives that lies above its
+/// lower end where both ends are closed, and otherwise any [`closed_term`], which may lie outside.
+fn inside(draw: &mut Draw, bounds: Bounds<Term>) -> Term {
+    let Bounds { lower, upper } = bounds;
+    if closed(lower) && closed(upper) && draw.chance(3, 4) {
+        let fits = |&term: &Term| closed(term) && term != any() && under(lower, term);
+        let candidates: Vec<Term> = alternatives(upper).into_iter().filter(fits).collect();
+        if !candidates.is_empty() {
+            return candidates[draw.pick(candidates.len())];
+        }
+    }
+    closed_term(draw)
+}
+
 /// [`toy_binding`] over `text`'s site names, with some of its answered names typed too: content
 /// the evaluation takes as given.
 pub(super) fn toy_binding_with_answered(draw: &mut Draw, text: &ToyText) -> Binding<Toy> {
-    let mut binding = toy_binding(draw, text.names.len());
+    let mut binding = toy_binding(draw, text);
     for index in text.names.len()..text.names.len() + text.answered {
         if draw.chance(1, 4) {
             binding.bind(NameId::new(index), closed_term(draw));
@@ -1482,8 +1846,26 @@ pub(super) fn toy_binding_with_answered(draw: &mut Draw, text: &ToyText) -> Bind
     binding
 }
 
+/// `text` with each `Which` step of its plans asking whether the name fits under a closed term
+/// drawn: a probe of bounds alone, for the laws over bounds.
+pub(super) fn fitting(draw: &mut Draw, text: &mut ToyText) {
+    for question in &mut text.questions {
+        for step in &mut question.plan {
+            if step.probe == Probe::Which {
+                let target = match draw.pick(4) {
+                    0 => closed_term(draw),
+                    1 => union(&[closed_term(draw), closed_term(draw)]),
+                    2 => union(&(0..4).map(atom).collect::<Vec<_>>()),
+                    _ => list(any()),
+                };
+                step.probe = Probe::Fits(target);
+            }
+        }
+    }
+}
+
 /// An atom under up to two lists.
-fn closed_term(draw: &mut Draw) -> Term {
+pub(super) fn closed_term(draw: &mut Draw) -> Term {
     let mut term = atom(draw.pick(4) as u8);
     for _ in 0..draw.pick(3) {
         term = list(term);
@@ -1491,8 +1873,8 @@ fn closed_term(draw: &mut Draw) -> Term {
     term
 }
 
-/// Each name's bind site: a site name's own, and an answered name's the latest site of its base
-/// in the text's order, or the root's entry where the base is empty.
+/// Each name's bind site: a site name's own, and an answered name's the latest site its edges
+/// depend on in the text's order, or the root's entry where they depend on none.
 pub(super) fn placed(
     text: &ToyText,
     bases: &Bases,
@@ -1504,7 +1886,7 @@ pub(super) fn placed(
             if name < sites {
                 return text.names[name];
             }
-            let base = bases.names[name].iter().map(|&site| text.names[site]);
+            let base = bases.edges[name].iter().map(|&site| text.names[site]);
             base.max_by_key(|at| position[at]).unwrap_or((0, None))
         })
         .collect()
@@ -1608,6 +1990,19 @@ pub(super) fn grows_by_terms(text: &ToyText) -> bool {
                     }
                 }
             }
+            // A name left open holds its bounds, a term typing it too.
+            for (to, bounds) in text.bounds.iter().enumerate() {
+                if outside(body, to) {
+                    continue;
+                }
+                let mut add = Vec::new();
+                for (from, built) in [bounds.lower, bounds.upper].into_iter().flat_map(mentions) {
+                    compose(&mut add, &local[body][from], built);
+                }
+                for cut in add {
+                    changed |= local[body][to].insert(cut);
+                }
+            }
         }
         if !changed {
             break;
@@ -1651,6 +2046,13 @@ pub(super) fn grows_by_terms(text: &ToyText) -> bool {
                 }
             }
             add.push((answer.name, cuts));
+        }
+        for (to, bounds) in text.bounds.iter().enumerate() {
+            let mut cuts = Vec::new();
+            for (from, built) in [bounds.lower, bounds.upper].into_iter().flat_map(mentions) {
+                compose(&mut cuts, &terms[from], built);
+            }
+            add.push((to, cuts));
         }
         let mut changed = false;
         for (to, cuts) in add {

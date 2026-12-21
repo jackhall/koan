@@ -29,12 +29,12 @@ use std::cell::Cell;
 
 use bumpstorage::{Bump, BumpAllocator, DigestTable, FrozenTable, LaysRuns};
 
-use crate::domain::{Answers, Binding, Domain, Doors, Facts, Kept};
+use crate::domain::{Answers, Binding, Domain, Doors, Facts, Kept, Known};
 use crate::graph::Graph;
 use crate::id::{NameId, NodeId, QuestionId};
 use evaluate::Session;
 pub use store::Resting;
-use store::{AnswerEntry, ViewEntry, ViewTable, answer_word, view_word};
+use store::{AnswerEntry, Seen, ViewEntry, ViewTable, answer_word, view_word};
 
 /// A handle: its instance's admission, packed into the words a caller holds. Two bindings of a
 /// node get equal handles exactly where their admissions are equal.
@@ -140,8 +140,9 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         }
     }
 
-    /// The handle of `node`'s instance under `binding`, written into `into`. Looks the view up,
-    /// and evaluates on a miss: answers the node's questions, gives the answered names the binding
+    /// The handle of `node`'s instance under `binding`, written into `into`. A name an earlier node
+    /// binds that `binding` leaves out is read at its declared bounds. Looks the view up, and
+    /// evaluates on a miss: answers the node's questions, gives its answered names the binding
     /// leaves out their content, and follows each call it takes, finding or making each callee's
     /// evaluation transitively. A name the binding types is taken as given, answered names
     /// included. What the evaluations make rests in `resting`, within its budget.
@@ -165,18 +166,19 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
             width,
             "a handle of {node:?} takes {width} words"
         );
-        let key = self.view_key(node, binding, domain);
+        let view = self.graph.view(domain, node, binding);
+        let key = self.view_key(node, &view, domain);
         let word = view_word(node, &key);
         if !self.filed(node, &key, word, into) {
             let session = Session::new(self, resting, domain, answers);
-            into.copy_from_slice(&session.evaluate(node, binding, key, word));
+            into.copy_from_slice(&session.evaluate(node, view, key, word));
         }
         Handle { node, words: into }
     }
 
-    /// Copies `handle`'s answers into `into`, one per question its node owns, in `owns` order:
-    /// from where they rest, or by replaying the answer function with the doors serving the
-    /// handle's fields. A replay reads no binding and asks the domain nothing; its answers rest
+    /// Copies `handle`'s answers into `into`, one per question its node owns, in `owns` order and
+    /// `None` for a question that reads a name with no content: from where they rest, or by
+    /// replaying the answer function with the doors serving the handle's fields. A replay reads no binding and asks the domain nothing; its answers rest
     /// again where `resting` has room.
     ///
     /// # Panics
@@ -188,7 +190,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         resting: &Resting<'_, F::Kept>,
         handle: Handle<'_>,
         answers: &mut impl Answers<F>,
-        into: &mut Vec<<F::Kept as Kept>::SiteAnswer>,
+        into: &mut Vec<Option<<F::Kept as Kept>::SiteAnswer>>,
     ) {
         self.read(resting, handle.node, handle.words, answers, into);
     }
@@ -206,7 +208,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         handle: Handle<'_>,
         question: QuestionId,
         answers: &mut impl Answers<F>,
-    ) -> <F::Kept as Kept>::SiteAnswer {
+    ) -> Option<<F::Kept as Kept>::SiteAnswer> {
         let Handle { node, words } = handle;
         let owns = self.graph.node(node).owns();
         let Ok(position) = owns.binary_search(&question) else {
@@ -218,10 +220,10 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         }
     }
 
-    /// The content of answered `name`, which `node` binds, under `binding`: derived from `node`'s
+    /// What is known of answered `name`, which `node` binds, under `binding`: derived from `node`'s
     /// view of `binding`, its evaluation found filed or made, as a caller derives a name it takes
-    /// from a callee. A name `binding` types is taken as given. What a made evaluation makes
-    /// rests in `resting` and files its view, as `instance` would.
+    /// from a callee. A name `binding` types is taken as given, kept inside its declared bounds.
+    /// What a made evaluation makes rests in `resting` and files its view, as `instance` would.
     ///
     /// # Panics
     ///
@@ -234,14 +236,15 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         name: NameId,
         domain: &D,
         answers: &mut impl Answers<F>,
-    ) -> D::Content {
+    ) -> Known<D::Content> {
         let answered = self.graph.node(node).answered();
         assert!(
             answered.binary_search(&name).is_ok(),
             "{name:?} is no answered name of {node:?}"
         );
-        if let Some(content) = binding.get(name) {
-            return content;
+        if let Some(known) = binding.get(name) {
+            let view = self.graph.view(domain, node, binding);
+            return known.within(domain, name, || self.graph.bounded(domain, name, &view));
         }
         Session::new(self, resting, domain, answers).content(node, binding, name)
     }
@@ -286,16 +289,26 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         self.counts
     }
 
-    /// The digests of `binding`'s content at the names `node` can read.
+    /// What `view`, `node`'s, holds of each name `node` can read.
     fn view_key<D: Domain<Facts = F>>(
         &self,
         node: NodeId,
-        binding: &Binding<D>,
+        view: &Binding<D>,
         domain: &D,
-    ) -> Vec<Option<u128>> {
-        let relevant = self.graph.relevant(node).iter();
-        let digest = |name| binding.get(name).map(|content| domain.digest(content));
-        relevant.map(|&name| digest(name)).collect()
+    ) -> Vec<Seen> {
+        let seen = |name| match view.get(name) {
+            None => Seen::Computed,
+            Some(Known::Content(content)) => Seen::Content(domain.digest(content)),
+            Some(Known::Between { name, bounds }) => Seen::Between {
+                name,
+                lower: domain.digest(bounds.lower),
+                upper: domain.digest(bounds.upper),
+            },
+            Some(Known::Nothing) => Seen::Nothing,
+        };
+        (self.graph.relevant(node).iter())
+            .map(|&name| seen(name))
+            .collect()
     }
 
     /// The handle words filed under `node`'s view of `binding`, if it is filed. Makes nothing.
@@ -306,7 +319,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         binding: &Binding<D>,
         domain: &D,
     ) -> Option<Vec<u64>> {
-        let key = self.view_key(node, binding, domain);
+        let key = self.view_key(node, &self.graph.view(domain, node, binding), domain);
         let mut words = vec![0; self.graph.node(node).handle_width()];
         self.filed(node, &key, view_word(node, &key), &mut words)
             .then_some(words)
@@ -314,7 +327,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
 
     /// Copies the handle words filed under `node`'s view `key`, homed at `word`, into `into`;
     /// whether the view is filed.
-    fn filed(&self, node: NodeId, key: &[Option<u128>], word: u64, into: &mut [u64]) -> bool {
+    fn filed(&self, node: NodeId, key: &[Seen], word: u64, into: &mut [u64]) -> bool {
         let entry = (self.frozen.views.find(word, |entry| entry.is(node, key)))
             .or_else(|| self.views.find(word, |entry| entry.is(node, key)));
         if let Some(entry) = entry {
@@ -327,7 +340,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
 
     /// Files `node`'s handle `words` under its view `key`, homed at `word`: kept where every
     /// content lasts or no table limit is set, and otherwise in the node's table.
-    fn file(&self, node: NodeId, key: &[Option<u128>], word: u64, lasting: bool, words: &[u64]) {
+    fn file(&self, node: NodeId, key: &[Seen], word: u64, lasting: bool, words: &[u64]) {
         match self.view_slots {
             Some(0) if !lasting => {}
             Some(slots) if !lasting => {
@@ -357,7 +370,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         resting: &Resting<'_, F::Kept>,
         node: NodeId,
         words: &[u64],
-        answers: &[<F::Kept as Kept>::SiteAnswer],
+        answers: &[Option<<F::Kept as Kept>::SiteAnswer>],
     ) {
         let word = answer_word(node, words);
         let frozen = self
@@ -375,7 +388,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         resting: &'r Resting<'_, F::Kept>,
         node: NodeId,
         words: &[u64],
-    ) -> Option<&'r [<F::Kept as Kept>::SiteAnswer]>
+    ) -> Option<&'r [Option<<F::Kept as Kept>::SiteAnswer>]>
     where
         'f: 'r,
     {
@@ -389,7 +402,8 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
     }
 
     /// Replays the answer function for `question`, which `node` owns, the doors serving the
-    /// handle `words`' fields, and marks each field it reads through `read`.
+    /// handle `words`' fields, and marks each field it reads through `read`: none, its own bit
+    /// aside, where that bit says it has no answer.
     fn replay(
         &mut self,
         node: NodeId,
@@ -397,9 +411,14 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         question: QuestionId,
         answers: &mut dyn Answers<F>,
         read: &mut dyn FnMut(usize),
-    ) -> <F::Kept as Kept>::SiteAnswer {
+    ) -> Option<<F::Kept as Kept>::SiteAnswer> {
         let binding_node = self.graph.node(node);
         let text = self.graph.question(question);
+        let unanswered = text.unanswered as usize;
+        read(unanswered);
+        if binding_node.fields[unanswered].read(words) == 1 {
+            return None;
+        }
         let facts = self.facts;
         let mut serve = |declared: usize| {
             let field = text.fields[declared] as usize;
@@ -424,7 +443,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         {
             self.counts.runs += 1;
         }
-        answer
+        Some(answer)
     }
 
     /// Copies the answers of `node`'s handle `words` into `into`: from where they rest, or by a
@@ -435,7 +454,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         node: NodeId,
         words: &[u64],
         answers: &mut dyn Answers<F>,
-        into: &mut Vec<<F::Kept as Kept>::SiteAnswer>,
+        into: &mut Vec<Option<<F::Kept as Kept>::SiteAnswer>>,
     ) {
         into.clear();
         if let Some(rested) = self.rested(resting, node, words) {

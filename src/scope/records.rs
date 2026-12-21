@@ -570,7 +570,7 @@ pub(crate) trait RecordSource<'a>: Copy {
     fn holding(&self, held: Held) -> Option<(UnitId, &'a UnitFacts<'a>)>;
 
     /// What the instance the reading frame holds answers the stored question of `rule` at `site`
-    /// of `segment`: `None` where it holds none owning it.
+    /// of `segment`: `None` where it holds none owning it, or that one gives the question no answer.
     fn site_answer(&self, segment: Segment, site: Site, rule: SiteRule) -> Option<SiteAnswer> {
         let _ = (segment, site, rule);
         None
@@ -1597,7 +1597,8 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     }
 
     /// What the instance the reading frame holds answers the stored question of `rule` at `site`
-    /// of `shape`: `None` where it holds none owning it, and the load's record stands.
+    /// of `shape`: `None` where it holds none owning it, or that one gives the question no answer,
+    /// and the load's record stands.
     pub fn site_answer(
         &self,
         shape: &BodyShape<'_>,

@@ -12,7 +12,8 @@
 //! digest beside its bare signature and sealing. A type may still be written over a caller's
 //! names left open, each a [`DerivedTerm::Open`] named by its address, never by a lexical level:
 //! two bodies number their names alike, so a level would relate a caller's open name to a
-//! callee's own. An answered name no answer gives content is its [`DerivedTerm::Rigid`].
+//! callee's own. An answered name no answer gives content is its [`DerivedTerm::Rigid`]. Each
+//! carries the two closed bounds the name is known to lie between.
 //!
 //! - [`ask`] writes each content into the question's positions and asks the closed door, or the
 //!   rigid answer where a position stays open. Each position whose content holds an open variable
@@ -24,7 +25,8 @@
 //!   variable, and refuses where a derived name's rule cannot compute over the content. A module
 //!   a call passes by its content tree is applied through tree application, as a frame binds the
 //!   callee's parameter; a leaf a binding gives a carried type alone passes that type retyped.
-//! - [`union`] and [`rigid`] are the crate's union of contents and an answered name's rigid.
+//! - [`union`] is the crate's union of contents, and [`unknown`] what a term writes for a name
+//!   known by its bounds alone.
 //! - [`GraphDomain`] is the crate's domain over a base's [`GraphFacts`]: each of the above over
 //!   the names the fold laid ([the fold](crate::build::lay)), which also classes each name a term
 //!   mentions as the crate's growth check reads it.
@@ -43,7 +45,8 @@ use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 
 use bindgraph::{
-    Answers, Binding, Bound, Domain, Doors, EdgeId, NameId, NodeId, QuestionId, Resting,
+    Answers, Binding, Bound, Bounds, Domain, Doors, EdgeId, End, Known, NameId, NodeId, QuestionId,
+    Read, Resting,
 };
 
 use self::classes::Classes;
@@ -63,7 +66,8 @@ use crate::scope::{
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
-    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Side, Variable, read_through,
+    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Side, Variable, is_subtype_of,
+    meet, read_through,
 };
 use crate::values::digest::{DigestHasher, Tag};
 use crate::values::{Chain, ContentDigest};
@@ -132,11 +136,13 @@ impl Hash for Content<'_> {
 }
 
 /// One name a question or a term is over: the variable it is in their types, `None` for a module
-/// binder's content name, its address and declared bound, and its content, `None` where open.
+/// binder's content name, its address and declared bounds, and its content, `None` where it is open
+/// at those bounds. A name known by other bounds holds the variable [`unknown`] writes for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Named<'c> {
     pub variable: Option<NameVariable>,
     pub address: NameAddress,
+    pub lower: KType,
     pub upper: KType,
     pub content: Option<Content<'c>>,
 }
@@ -438,7 +444,7 @@ fn freshened(
         return ty;
     }
     read_through(types, scratch, ty, Side::Above, &mut |variable| {
-        let Variable::Derived { term, bound, .. } = variable else {
+        let Variable::Derived { term, .. } = variable else {
             return None;
         };
         if !naming.unknown(term) {
@@ -448,7 +454,8 @@ fn freshened(
             position: position as u16,
             of: term,
         };
-        let open = DerivedTerm::Open { name, upper: bound };
+        let Interval { lower, upper } = variable.interval();
+        let open = DerivedTerm::Open { name, lower, upper };
         Some(Interval::point(naming.named(types, scratch, open)))
     })
 }
@@ -550,6 +557,7 @@ pub fn apply<'g>(
             None => {
                 let open = DerivedTerm::Open {
                     name: named.address,
+                    lower: named.lower,
                     upper: named.upper,
                 };
                 Some(naming.named(types, scratch, open))
@@ -621,18 +629,21 @@ pub fn union<'c>(
     Content::Type(DeclaredType::Type(types.union_of(scratch, &members)))
 }
 
-/// The **rigid** of the name at `address`, under its declared type `upper`: a variable related to
-/// no other.
-pub fn rigid<'c>(
+/// What a term writes for the name at `address` where it is known only to lie between the closed
+/// `lower` and `upper`: a variable related to no other, a site name's open variable or an answered
+/// name's rigid.
+pub fn unknown<'c>(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     naming: Naming<'_>,
-    address: NameAddress,
-    upper: KType,
+    name: NameAddress,
+    (lower, upper): (KType, KType),
 ) -> Content<'c> {
-    let term = DerivedTerm::Rigid {
-        name: address,
-        upper,
+    let term = match name {
+        NameAddress::Site(_) => DerivedTerm::Open { name, lower, upper },
+        NameAddress::Answered(_) | NameAddress::Asked { .. } => {
+            DerivedTerm::Rigid { name, lower, upper }
+        }
     };
     Content::Type(DeclaredType::Type(naming.named(types, scratch, term)))
 }
@@ -743,19 +754,66 @@ impl<'d, 'g> GraphDomain<'d, 'g, '_, '_, '_, '_> {
         self.load.minting(self.types, named);
     }
 
-    /// The name `name` of the graph, the variable `variable` in what reads it, bound to `content`.
-    fn named(
+    /// Hands `each` the types `name` is declared to lie between.
+    fn bounds(&self, name: NameId, each: &mut dyn FnMut(DeclaredType<Parametric>)) {
+        let held = self.facts.name(name);
+        each(held.lower.into());
+        each(held.upper.into());
+    }
+
+    /// The closed types a variable of a name between `bounds` lies between. A module's content and
+    /// a scheme are no type, so each end one sits at is the widest.
+    fn ends(&self, bounds: Bounds<Content<'d>>) -> (KType, KType) {
+        let lower = bounds.lower.carries(self.types).unwrap_or(KType::NEVER);
+        let upper = bounds.upper.carries(self.types).unwrap_or(KType::ANY);
+        (lower, upper)
+    }
+
+    /// `ty` as a content.
+    fn typed(&self, ty: KType) -> Content<'d> {
+        Content::Type(DeclaredType::Type(ty.into()))
+    }
+
+    /// What a term writes for a name known as `known`: its content, or, between bounds, the
+    /// variable of the unknown it is. `None` where no content fits it, and for a module binder's
+    /// name left open, since only a type name is a variable.
+    fn written(&self, known: Known<Content<'d>>) -> Option<Content<'d>> {
+        match known {
+            Known::Content(content) => Some(content),
+            Known::Nothing => None,
+            Known::Between { name, bounds } => {
+                let held = self.facts.name(name);
+                let site = matches!(held.address, NameAddress::Site(_));
+                (!site || held.kind == NameKind::Type).then(|| self.rigid(name, bounds.ends(self)))
+            }
+        }
+    }
+
+    /// The name `name` of the graph, the variable `variable` in what reads it, known as `known`. A
+    /// site name at exactly its declared bounds is open.
+    pub(super) fn named(
         &self,
         name: NameId,
         variable: Option<NameVariable>,
-        content: Option<Content<'d>>,
+        known: Option<Known<Content<'d>>>,
     ) -> Named<'d> {
         let held = self.facts.name(name);
+        let open = Known::Between {
+            name,
+            bounds: Bounds {
+                lower: self.typed(held.lower),
+                upper: self.typed(held.upper),
+            },
+        };
+        let site = matches!(held.address, NameAddress::Site(_));
         Named {
             variable,
             address: held.address,
+            lower: held.lower,
             upper: held.upper,
-            content,
+            content: known
+                .filter(|known| !(site && *known == open))
+                .and_then(|known| self.written(known)),
         }
     }
 
@@ -778,21 +836,22 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
     type Facts = GraphFacts<'g>;
     type Content = Content<'d>;
 
-    fn ask(&self, question: AskId, contents: &[Option<Content<'d>>]) -> Option<Answer> {
+    fn ask(&self, question: AskId, read: &[Read<Content<'d>>]) -> Option<Answer> {
+        let known = |at: usize| Known::from(read[at]);
         let asked = self.facts.ask(question);
         self.minting(|each| {
             asked.question.each_type(each);
-            (asked.names.iter()).for_each(|name| each(self.facts.name(*name).upper.into()));
+            (asked.names.iter()).for_each(|name| self.bounds(*name, each));
         });
         let mut names = BumpVec::with_capacity_in(asked.names.len(), self.scratch);
         for (at, variable) in asked.variables {
             let at = usize::from(*at);
-            names.push(self.named(asked.names[at], Some(*variable), contents[at]));
+            names.push(self.named(asked.names[at], Some(*variable), Some(known(at))));
         }
         // A name a class's recipe reads is in no variable.
         for (at, name) in asked.names.iter().enumerate() {
             if !(asked.variables.iter()).any(|(held, _)| usize::from(*held) == at) {
-                names.push(self.named(*name, None, contents[at]));
+                names.push(self.named(*name, None, Some(known(at))));
             }
         }
         if let Some(noted) = self.noted {
@@ -814,19 +873,19 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
         )
     }
 
-    fn apply(&self, term: TermId, binding: &Binding<Self>) -> Option<Content<'d>> {
+    fn apply(&self, term: TermId, binding: &Binding<Self>) -> Option<Bounds<Content<'d>>> {
         self.minting(|each| match *self.facts.term(term) {
-            GraphTerm::Name(name) => each(self.facts.name(name).upper.into()),
+            GraphTerm::Name(name) => self.bounds(name, each),
             GraphTerm::Type { ty, variables, .. } => {
                 each(ty);
-                (variables.iter()).for_each(|(name, _)| each(self.facts.name(*name).upper.into()));
+                (variables.iter()).for_each(|(name, _)| self.bounds(*name, each));
             }
             GraphTerm::Carried {
                 typed, variables, ..
             } => {
                 each(typed.lower.into());
                 each(typed.upper.into());
-                (variables.iter()).for_each(|(name, _)| each(self.facts.name(*name).upper.into()));
+                (variables.iter()).for_each(|(name, _)| self.bounds(*name, each));
             }
             GraphTerm::Tree {
                 tree,
@@ -838,23 +897,11 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
                 if let Some(declared) = declared {
                     each(declared.into());
                 }
-                (binders.iter()).for_each(|name| each(self.facts.name(*name).upper.into()));
+                (binders.iter()).for_each(|name| self.bounds(*name, each));
             }
         });
-        match *self.facts.term(term) {
-            // A module binder's name left open passes nothing: only a type name is open.
-            GraphTerm::Name(name) => binding.get(name).or_else(|| {
-                let held = self.facts.name(name);
-                if held.kind != NameKind::Type {
-                    return None;
-                }
-                let open = DerivedTerm::Open {
-                    name: held.address,
-                    upper: held.upper,
-                };
-                let ty = self.naming.named(self.types, self.scratch, open);
-                Some(Content::Type(DeclaredType::Type(ty)))
-            }),
+        let applied = match *self.facts.term(term) {
+            GraphTerm::Name(name) => self.written(binding.get(name)?),
             // Where the ends close to one type, it is the content a frame binds; where they are one
             // type over open names, that type; else the binding fixes nothing.
             GraphTerm::Carried {
@@ -911,23 +958,70 @@ impl<'d, 'g> Domain for GraphDomain<'d, 'g, '_, '_, '_, '_> {
             GraphTerm::Type { ty, variables, .. } => {
                 self.applied(ty, variables, binding).map(Content::Type)
             }
+        };
+        applied.map(Bounds::point)
+    }
+
+    // A module's content or a scheme beside anything else joins at `Any`.
+    fn union(&self, alternatives: &[Content<'d>]) -> Content<'d> {
+        let typed = |content: &Content<'d>| content_type(*content).is_some();
+        match alternatives {
+            [only] => *only,
+            _ if alternatives.iter().all(typed) => union(self.types, self.scratch, alternatives),
+            _ => self.typed(KType::ANY),
         }
     }
 
-    fn union(&self, alternatives: &[Content<'d>]) -> Content<'d> {
-        union(self.types, self.scratch, alternatives)
+    fn meet(&self, left: Content<'d>, right: Content<'d>) -> Content<'d> {
+        match (left.carries(self.types), right.carries(self.types)) {
+            (Some(left), Some(right)) => self.typed(meet(self.types, self.scratch, left, right)),
+            _ if self.under(left, right) => left,
+            _ if self.under(right, left) => right,
+            _ => self.typed(KType::NEVER),
+        }
     }
 
-    fn rigid(&self, name: NameId) -> Content<'d> {
-        let held = self.facts.name(name);
-        self.minting(|each| each(held.upper.into()));
-        rigid(
-            self.types,
-            self.scratch,
-            self.naming,
-            held.address,
-            held.upper,
-        )
+    // A module's content or a scheme lies under itself and `Any`, and over itself and `Never`.
+    fn under(&self, lower: Content<'d>, upper: Content<'d>) -> bool {
+        match (lower.carries(self.types), upper.carries(self.types)) {
+            (Some(lower), Some(upper)) => is_subtype_of(self.types, self.scratch, lower, upper),
+            (Some(lower), None) => lower == KType::NEVER,
+            (None, Some(upper)) => upper == KType::ANY,
+            (None, None) => lower.digest() == upper.digest(),
+        }
+    }
+
+    // A scheme over an open name is read at no end of its own: its ends are the widest.
+    fn end(&self, content: Content<'d>, end: End) -> Content<'d> {
+        let Content::Type(ty) = content else {
+            return content;
+        };
+        if self.types.concrete_declared(ty).is_some() {
+            return content;
+        }
+        let (side, widest) = match end {
+            End::Lower => (Side::Below, KType::NEVER),
+            End::Upper => (Side::Above, KType::ANY),
+        };
+        let read = match ty {
+            DeclaredType::Type(ty) => {
+                read_through(self.types, self.scratch, ty, side, &mut |variable| {
+                    let ends = variable.interval();
+                    Some(Interval {
+                        lower: ends.lower.into(),
+                        upper: ends.upper.into(),
+                    })
+                })
+            }
+            DeclaredType::Scheme(_) => widest.into(),
+        };
+        Content::Type(DeclaredType::Type(read))
+    }
+
+    fn rigid(&self, name: NameId, bounds: Bounds<Content<'d>>) -> Content<'d> {
+        let bounds = self.ends(bounds);
+        let address = self.facts.name(name).address;
+        unknown(self.types, self.scratch, self.naming, address, bounds)
     }
 
     fn digest(&self, content: Content<'d>) -> u128 {
@@ -1345,6 +1439,7 @@ fn with_writes<'graph: 'g, 'g, R>(
         let name = |variable, content| Named {
             variable,
             address,
+            lower: KType::NEVER,
             upper: KType::ANY,
             content: Some(content),
         };

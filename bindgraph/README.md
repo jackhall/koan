@@ -23,7 +23,7 @@ answer are for its static types — is
   - each body's entry and its statements, in order;
   - the **site names** bound at each site, each with its two [bounds](#bounds);
   - the **answered names**, which take their content from an answer and have
-    no site of their own;
+    no site of their own, each with the two bounds it is declared at;
   - the questions at each site, with the asks each one's answer may make;
   - the contents a body's frame **closes** at a site, which no question reads;
   - the arms each question's answer can take;
@@ -58,9 +58,22 @@ each name it reads, the name's content or its two bounds with the binding
 written in, and the domain answers where one answer holds for every content
 between them.
 
-- **An answered name** lies under the join of the contents its arms still
-  possible give, and above their meet. Where a term types it on a site, it lies
-  between the term read at each end.
+- **An answered name** with no content lies under the join of the upper bounds
+  of its arms still possible, and above the meet of their lower ones. An arm
+  through a call not yet selected gives the bounds its callee's name is
+  declared at, the call's mapping written in, and enters no callee. Where a term
+  types the name on a site, the name lies between the term read at each end.
+- **No name leaves its declared bounds.** What a name is given, by a binding, a
+  call or its arms, is kept inside the bounds it is declared at: bounds are met
+  with them, and a content that does not lie between them leaves the name no
+  content.
+- **A name in a recursion** is known by one rule whatever is bound
+  ([below](#instances)), so closing a knot widens nothing.
+- **Crossed bounds mean no content.** Where a name's lower bound does not lie
+  under its upper one, no content fits it. A name that takes or mentions it has
+  none either, a question that reads it has no answer and asks the domain
+  nothing, a call that passes it is not followed, so its callee is not entered,
+  and an arm without content drops out of the join.
 - **An open name, a rigid and a name of an unresolved knot** keep both bounds.
 - **A view holds the bounds** of each open name it reads, so two names that
   differ in a bound alone are told apart.
@@ -82,8 +95,8 @@ written, and there is no order in which the text must be described.
   each is described once. One asked for while it is being described is in a
   **knot**, closed by the rule for a knot under a binding
   ([instances](#instances)): its members share one content where the knot
-  carries one type, and are each a rigid otherwise. A question that reads one
-  waits until the knot closes.
+  carries one type, and are each known by their bounds otherwise. A question that
+  reads one waits until the knot closes.
 - **A content to close** is recorded with the body and site that read it. It
   tells the embedder which names that body's frame binds. It is no question:
   it moves no owner, and no call is placed by it.
@@ -182,15 +195,18 @@ A domain says:
 - what a name's content is, its digest, and whether it lasts as long as the
   graph;
 - what a `NameQuestion` is, how many answers it has, and the index of each;
-- what a `SiteAnswer` is, and which arm an answer takes, if it decides one;
+- what a `SiteAnswer` is, and which arm an answer takes, if it decides one,
+  or which arms it leaves possible, if it decides none;
 - what a term of a mapping or an `AnswersName` edge is, how it is applied to
   a binding, and which names it mentions;
 - the **union** of a list of contents, the union of none being the **empty
   union**, and their **meet**;
+- whether one content lies under another, and what a content is read at its
+  lower or its upper end;
 - what an ask answers where a name is known by its bounds, if one answer holds
-  between them;
-- the **rigid** of an answered name: what it is where no answer gives it
-  content, between its bounds;
+  between them; no ask is made of a name with no content;
+- the **rigid** of a name known by its bounds: what a term writes for it,
+  between those bounds, an answered name's where no answer gives it content;
 - whether a content **arrives**: whether a run binding a site name at its
   site would bind exactly it, never a rigid nor a content standing for
   several.
@@ -200,7 +216,8 @@ instances keep: a term, a `NameQuestion`, a `NameAnswer` and a `SiteAnswer`,
 each `Copy`, `'static` and naming no content, so a graph is keyed by its
 `Kept` alone and an embedder may hold one in a covariant cell. `Facts` names
 the facts a graph is laid over: what each kept term mentions, each
-`NameQuestion`'s answer count and each answer's index. `Domain` names the
+`NameQuestion`'s answer count and each answer's index, and which arm each
+`SiteAnswer` takes or leaves possible. `Domain` names the
 content and the judgements over it. A content carries the lifetime of the call that reads it, and a `Domain`
 is handed to each call, so nothing the crate keeps can hold one.
 
@@ -228,6 +245,10 @@ Its obligations:
 - **Mentions are whole.** A term or an ask reports every name its answer depends
   on, since a question's reads are taken from them. An earlier answer reaches a
   question through an answered name, which it reads as any other name.
+- **The order is the domain's own.** Lying under is reflexive and transitive,
+  a union lies above each content it joins and under every other such, a meet
+  under both and above every other such, and a content read at an end mentions
+  no name.
 - **Undecided is said.** Where the answers between a name's bounds differ, the
   domain says so, and never gives one of them.
 - **Open names and rigids stay apart.** A name left open inside passed content
@@ -238,7 +259,8 @@ Its obligations:
 
 ## Instances
 
-An **instance** is one `SiteAnswer` per question its `BindingNode` owns.
+An **instance** is one `SiteAnswer` per question its `BindingNode` owns, or
+none for a question that reads a name with no content.
 Its **admission** is every ask those answers made, with the answer each
 took. An instance is a function of its `BindingNode` and its admission alone.
 
@@ -247,8 +269,12 @@ in that `BindingNode`'s handle, holding the index of the answer taken or a
 mark that it was not asked. So a handle is its instance's admission, and two
 bindings share one exactly where their admissions are equal. The graph fixes
 a handle's width per `BindingNode` when the text is finished, and two questions
-of one `BindingNode` declaring the same ask share its field. The caller holds
-a handle's words. A handle is `Copy` and names no storage of the crate's, so
+of one `BindingNode` declaring the same ask share its field. An ask is told by
+its `NameQuestion`, its names, and which of them lie in the asking question's
+own text component, where an unresolved name is read at its declared bounds
+([instances](#instances)). Each question the `BindingNode` owns has one more
+field, a bit set where a name the question reads has no content, so a handle
+also says which questions have no answer. The caller holds a handle's words. A handle is `Copy` and names no storage of the crate's, so
 it stays good whatever the crate drops.
 
 **Evaluation.** `Bound::instance` evaluates a `BindingNode`
@@ -259,7 +285,8 @@ answered name's content.
 - **Earlier questions.** A question owned by an earlier node that the
   evaluation needs, deciding one of its names or selecting one of its calls, is
   answered inside it, under its binding, and left out of its admission.
-- **Calls.** Each taken call is followed, and the callee's evaluation is found
+- **Calls.** Each taken call is followed, unless a name it passes has no
+  content, and the callee's evaluation is found
   or made under the binding the call passes. That binding holds the mapped
   names and the names the callee reads from its chain.
 - **Onward calls.** Each onward call the node owns is followed where every
@@ -290,7 +317,7 @@ answered name's content.
 **Knots.** Demands that need each other around a cycle form a **knot**,
 typically an evaluation reaching itself again through calls.
 - Every name in a knot is its own rigid, unless the knot carries one type
-  (below).
+  (below). A rigid lies between the name's [bounds](#bounds).
 - A name whose deciding question lies in a knot not yet closed takes no arm,
   and needs nothing more. So, too, a name typed through a call that passes a
   name of a knot not yet closed takes nothing from the callee, and joins that
@@ -305,7 +332,8 @@ typically an evaluation reaching itself again through calls.
   order of starts or of mentions.
 
 A name whose deciding question takes no arm, or whose taken name waits on the
-run, is its own rigid too. A name bound at a callee's statement waits on the
+run, is its own rigid too, and so is a name of a recursion that is not
+resolved (below). A name bound at a callee's statement waits on the
 run unless onward calls reach that statement's node from the callee's entry
 or from before it; where they do, it is taken from that node's evaluation.
 
@@ -332,11 +360,23 @@ binding, lies in one, and `Graph` answers which text component each answered
 name and question lies in, if any. A demand outside every text component is
 kept out of the search for knots, and is final when it completes.
 
+**A name in a recursion.** A binding can close a knot that a smaller one left
+open, or cut one, so a name that lies in a text component is known by a rule
+that reads the same either way. It is **resolved** where every need it read is
+resolved and it takes one arm, or where its knot carries one type. A resolved
+name has its content. Any other is its own rigid, whatever its arm would give:
+a name can reach a single content through a need that is unresolved, and lose
+it as more is bound. Its bounds are those its arms still possible give, a name
+of its own text component read at its declared bounds. A question in the
+component reads an unresolved name of it at its declared bounds too, in a knot
+or not.
+
 A text component bounds where a knot can form, never what it is. The arm an
 answer takes can cut a cycle the text lays, a call that passes its callee a
 different view makes a recursion with no knot, and a call that swaps two
-names makes one knot of two evaluations over one name. So no answer, handle
-or rigid is read off a text component.
+names makes one knot of two evaluations over one name. So no answer or handle
+is read off a text component, and a name's lying in one says only which rule
+bounds it.
 
 **A knot's kind.** A member of a knot **takes** where it is a name whose
 content waits on a callee name of the same knot, whatever selected its call.
@@ -353,7 +393,8 @@ of the knot it mentions bound to the empty union. What is left, unless it is
 the empty union itself, is an alternative from outside. The domain builds
 their union, each once and in digest order, as the knot closes, so no edge of
 the knot is walked again. A knot that reaches no alternative from outside, or
-one the domain cannot compute, leaves each name its own rigid. So does a knot
+one the domain cannot compute, leaves each name its own rigid. So does one
+entered by a name known only by its bounds, until that name is bound, and a knot
 of any other kind: a question or a built type on a knot changes the type from
 level to level.
 
@@ -402,8 +443,10 @@ components, over and over, of what is still unknown.
 
 - **Content lies between bounds.** At every binding, a name's content lies
   above its lower bound and under its upper one, and binding more names only
-  narrows the two. An answer given from bounds is the answer for every content
-  between them.
+  narrows the two, names of an unresolved knot included, or leaves a name no
+  content. An answer given from bounds is the answer for every content between
+  them, and stays the answer as more is bound, unless a name it reads is left
+  with no content, when it has none.
 - **Asked early is asked late.** An answer the builder gives while the graph
   is written is the one every binding of the finished graph gives.
 - **The order of asking does not matter.** One description gives one graph,
@@ -446,8 +489,7 @@ components, over and over, of what is still unknown.
 
 ## Open work
 
-The crate's own open work is on [its roadmap](roadmap/README.md):
-[a name has two bounds](roadmap/names-with-bounds.md) and
+The crate's own open work is on [its roadmap](roadmap/README.md),
 [a graph built as it is asked](roadmap/built-as-asked.md) among it. Koan's work over it:
 
 - [The build image](../roadmap/one-build/build-image.md) — the graph written

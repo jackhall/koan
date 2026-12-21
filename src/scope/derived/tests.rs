@@ -14,7 +14,7 @@ use super::super::question::{Question, rebound};
 use super::super::record_types::Closed;
 use super::super::rule::Rule;
 use super::super::typed::Resolved;
-use super::{Binds, Decider, DerivedName, DerivedTerm, Spellings, handed};
+use super::{Binds, Decider, DerivedName, DerivedTerm, Spellings, below_every, handed};
 
 /// [`handed`] through a namer that names every term, as a walk's does.
 fn named_by(
@@ -284,6 +284,23 @@ fn a_decided_name_is_the_type_on_its_question_s_answer() {
     assert_eq!(bound(KType::NEVER), KType::NEVER.into());
     let (lower, bound) = arrives.ends(&types, &scratch);
     assert_eq!((lower, bound), (KType::NEVER, types.list(KType::ANY)));
+}
+
+/// What lies under every arm: a variable read at its lower end, the arms met, and `Never` where
+/// there is no arm.
+#[test]
+fn below_every_meets_the_arms_lower_ends() {
+    let (registry, scratch) = (Bump::new(), Bump::new());
+    let types = TestTypes::new(&registry).load();
+    let symbols = SymbolInterner::new();
+    let elt = types.lexical(0, name("Elt", &symbols), KType::NUMBER);
+    let numbers = types.list(KType::NUMBER);
+    let any = types.list(KType::ANY);
+    let below = |arms: &[Parametric]| below_every(&types, &scratch, arms);
+    assert_eq!(below(&[numbers.into(), any.into()]), numbers);
+    assert_eq!(below(&[numbers.into(), KType::STR.into()]), KType::NEVER);
+    assert_eq!(below(&[types.list(elt)]), types.list(KType::NEVER));
+    assert_eq!(below(&[]), KType::NEVER);
 }
 
 /// A binding that moves the paths of one class to another: what a binding written into the

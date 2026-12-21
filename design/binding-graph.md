@@ -34,7 +34,7 @@ which types the text and writes the graph in one pass,
 | **`OpenCaller`** | a mark on a `BindingNode` whose callers the text cannot list: a callable that escapes, one offered to code an `EVAL` runs, a callee reached through a value; it has an instance for every combination of answers its names' bounds allow |
 | **`BoundInstance`** | a `BindingNode` with its names given content, holding a `SiteAnswer` for each `SiteQuestion` the node owns |
 | **rigid** | what an answered name is where no answer types it: a rigid variable named by the name, between the name's bounds |
-| **knot** | answers that wait on each other around a recursion; its names share one type where the recursion only hands it round, and each is its own rigid otherwise |
+| **knot** | answers that wait on each other around a recursion; its names share one type where the recursion only hands it round, and each is its own rigid, between its bounds, otherwise |
 
 The graph is two things kept apart. **Nodes, questions and edges are a
 function of the text**: which `BindingNode` owns a `SiteQuestion` never
@@ -189,7 +189,9 @@ bind `Elt` to the union and pass a `Number`, and it is not bounded by
 `Number | Str`, since its bound narrows as `Elt` is bound.
 
 **An answered name lies between its arms**: under the join of those still
-possible, above their meet. A question reads both. Under
+possible, above their meet, and never outside its declared type. While a call is
+undecided, each callee it may select gives its declared return type, and its body
+is not read. A question reads both bounds. Under
 
 ```koan
 EXPR #(NEEDS xs :(LIST OF Str)) -> Str = #("strings")
@@ -431,8 +433,9 @@ Where the text fixes the result, the caller's `LET` is no name. A callee the
 text cannot name gives what its declared type says, and the holder lies between
 that type's bounds. A result nothing types is a **rigid** between its bounds. In
 a knot, where answers wait on each other around a recursion, every name has the
-one type that enters from outside where the recursion only hands it round, and
-is its own rigid otherwise
+one type that enters from outside where the recursion only hands it round, once
+that type is bound. Otherwise each is its own rigid, between what its arms
+declare, so binding more never loses what was known
 ([the crate's knots](../bindgraph/README.md#instances)). The same edge carries an earlier
 answer of one body to a later question of it: an arm that decides a type binds
 the name later questions read, and no question reads another's answer. Only a
@@ -514,7 +517,9 @@ views a program adds as it runs stay bounded.
 question in its body, taken as it reaches that bind site, and reaches its
 enclosers' handles through its closure. A handle is its instance's admission:
 one small field per `NameQuestion` its `BindingNode`'s questions can ask,
-holding the answer taken or that it was not asked. The load sizes it per
+holding the answer taken or that it was not asked, and one bit per question it
+owns, set where a name the question reads has no content and the question has
+no answer. The load sizes it per
 `BindingNode`. It names no storage, so nothing a frame holds can dangle. A call
 whose instance the load knows is entered with its handle, and where a value
 picks, the frame tests the value and takes the handle laid for what it finds.
@@ -631,10 +636,11 @@ The crate owns the order in which names are typed, the builder the pass asks,
 which bind site owns a question and binds an answered name, the edges, the
 knots, the refusal of a walk that grows, and how a `BoundInstance` is found,
 made, dropped and rebuilt. It lays what it keeps through `bumpstorage`, the bump
-tier the lattice's tables rest on too, and depends on nothing else. That an
-answer only narrows as more is bound is koan's law
-([properties](../src/build/README.md#properties)), held by its
-rules over the lattice. The crate does not hold it.
+tier the lattice's tables rest on too, and depends on nothing else. It holds
+that a name's bounds only narrow as more is bound, for a domain whose own
+judgements do. That koan's do is koan's law
+([properties](../src/build/README.md#properties)), held by its rules over the
+lattice.
 
 Its laws are property tests over generated graphs and bindings. The oracle
 is a reference that evaluates the same graph from scratch.
@@ -655,8 +661,9 @@ is a reference that evaluates the same graph from scratch.
 - **Asked early is asked late.** An answer the builder gives while the graph is
   being written is the one the finished graph gives at every binding, and the
   graph does not depend on the order in which names were asked for.
-- **Bounds hold.** A name's content lies between its bounds, and an answer
-  given from bounds is the answer for every content between them.
+- **Bounds hold.** A name's content lies between its bounds, binding more only
+  narrows them, and an answer given from bounds is the answer for every content
+  between them.
 - **Finite.** A graph in which every name is bound through the text — no
   `OpenCaller`, no name the run binds — reaches finitely many bindings, or is
   refused. A `BindingNode` has finitely many `BoundInstance`s whatever is

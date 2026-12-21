@@ -28,7 +28,7 @@ mod needs;
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::domain::{Answers, Binding, Domain, Doors, Facts, Kept};
+use crate::domain::{Answers, Binding, Bounds, Domain, Doors, Facts, Kept, Known};
 use crate::id::{AnswersId, BodyId, ComponentId, EdgeId, NameId, NodeId, QuestionId, Site};
 
 /// One bind site in the graph: the names bound there, the `SiteQuestion`s it owns, the calls it
@@ -42,7 +42,8 @@ pub struct BindingNode {
     follows: Vec<EdgeId>,
     binds_after: Option<BindsAfter>,
     open_caller: Option<OpenCaller>,
-    /// One per distinct ask its owned questions declare, in declaration order.
+    /// One per distinct ask its owned questions declare, in declaration order, then a bit per owned
+    /// question, in `owns` order.
     pub(crate) fields: Vec<Field>,
     width: usize,
 }
@@ -200,6 +201,9 @@ pub struct SiteQuestion<K: Kept> {
     asks: Vec<Ask<K>>,
     /// Per declared ask, its field among the owner's.
     pub(crate) fields: Vec<u32>,
+    /// Its own one-bit field among the owner's, set where a name it reads has no content and it
+    /// has no answer.
+    pub(crate) unanswered: u32,
 }
 
 impl<K: Kept> SiteQuestion<K> {
@@ -260,11 +264,13 @@ impl AnswerBranch {
     }
 }
 
-/// An edge that gives a name its content: a call or an `AnswersName` edge.
+/// What relates one name to others: a call or an `AnswersName` edge, which gives a name its
+/// content, or a name's declared bounds.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Edge {
     Passes(EdgeId),
     Answers(AnswersId),
+    Bound(NameId),
 }
 
 /// What selects a call.
@@ -284,6 +290,8 @@ pub struct PassesName<K: Kept> {
     /// The site whose names the call binds: the callee's entry, or an onward call's statement.
     target: Site,
     mapping: Vec<(NameId, K::Term)>,
+    /// The names each mapped term mentions, parallel to `mapping`.
+    mentions: Vec<Vec<NameId>>,
     answers: Vec<AnswersId>,
     passes: Vec<NameId>,
 }
@@ -529,6 +537,12 @@ pub struct Graph<K: Kept> {
     chains: Chains,
     /// Each name's site: a site name's own, an answered name's `BindingNode`'s.
     names: Vec<Site>,
+    /// Each name's declared bounds.
+    bounds: Vec<Bounds<K::Term>>,
+    /// The names each name's bounds mention.
+    bound_mentions: Vec<Vec<NameId>>,
+    /// Each name's place in an order where every name its bounds mention comes before it.
+    bound_order: Vec<usize>,
     /// Per name, where an answered name is bound; `None` for a site name.
     answered: Vec<Option<Answered>>,
     nodes: Vec<BindingNode>,
@@ -631,6 +645,11 @@ impl<K: Kept> Graph<K> {
         *site.unwrap_or_else(|| panic!("{name:?} is not a name of this graph"))
     }
 
+    /// The two terms `name` is declared to lie between.
+    pub fn declared(&self, name: NameId) -> Bounds<K::Term> {
+        self.bounds[name.index()]
+    }
+
     /// The text component `name` lies in: where a knot holding it can form under some binding.
     /// `None` for a site name, and for an answered name no knot can hold.
     pub fn name_component(&self, name: NameId) -> Option<ComponentId> {
@@ -664,9 +683,94 @@ impl<K: Kept> Graph<K> {
         binding.filtered(|name| self.site_le(self.name_site(name), site))
     }
 
+    /// What is known of `name` by its declared bounds alone, `binding` written into them, and a name
+    /// they mention that `binding` leaves out known by its own.
+    pub(crate) fn bounded<D: Domain<Facts: Facts<Kept = K>>>(
+        &self,
+        domain: &D,
+        name: NameId,
+        binding: &Binding<D>,
+    ) -> Known<D::Content> {
+        let mentions = &self.bound_mentions[name.index()];
+        let filled = self.filled(domain, mentions, binding);
+        let binding = filled.as_ref().unwrap_or(binding);
+        if binding.nothing_fits(mentions) {
+            return Known::Nothing;
+        }
+        let at = |term| {
+            let applied = domain.apply(term, binding);
+            applied.expect("a bound's term applies at every binding")
+        };
+        let terms = self.bounds[name.index()];
+        let bounds = Bounds {
+            lower: at(terms.lower).lower,
+            upper: at(terms.upper).upper,
+        };
+        Known::between(domain, name, bounds)
+    }
+
+    /// `binding` with each of `names` it leaves out at its declared bounds; `None` where it leaves
+    /// none out.
+    fn filled<D: Domain<Facts: Facts<Kept = K>>>(
+        &self,
+        domain: &D,
+        names: &[NameId],
+        binding: &Binding<D>,
+    ) -> Option<Binding<D>> {
+        if names.iter().all(|&name| binding.get(name).is_some()) {
+            return None;
+        }
+        let mut filled = binding.clone();
+        for &name in names {
+            self.fill(domain, name, &mut filled);
+        }
+        Some(filled)
+    }
+
+    /// Writes `name` into `binding` at its declared bounds, where `binding` leaves it out.
+    fn fill<D: Domain<Facts: Facts<Kept = K>>>(
+        &self,
+        domain: &D,
+        name: NameId,
+        binding: &mut Binding<D>,
+    ) {
+        if binding.get(name).is_none() {
+            let known = self.bounded(domain, name, binding);
+            binding.know(name, known);
+        }
+    }
+
+    /// `node`'s **view** of `binding`: what is known of each name its evaluation can read, kept
+    /// inside its declared bounds, and one `binding` leaves out at those bounds. An answered name
+    /// `node` itself binds is left out where `binding` does, for the evaluation to compute.
+    pub(crate) fn view<D: Domain<Facts: Facts<Kept = K>>>(
+        &self,
+        domain: &D,
+        node: NodeId,
+        binding: &Binding<D>,
+    ) -> Binding<D> {
+        let relevant = self.relevant(node);
+        let mut view = binding.filtered(|name| relevant.binary_search(&name).is_ok());
+        // A name's bounds may mention another: that one first.
+        let mut order = relevant.to_vec();
+        order.sort_by_key(|name| self.bound_order[name.index()]);
+        for name in order {
+            match view.get(name) {
+                Some(known) => {
+                    let kept = known.within(domain, name, || self.bounded(domain, name, &view));
+                    view.know(name, kept);
+                }
+                None if self.answered_at(name) != Some(node) => self.fill(domain, name, &mut view),
+                None => {}
+            }
+        }
+        view
+    }
+
     /// The binding `edge` passes its callee from a caller bound by `binding`: the names bound
-    /// before the callee's entry, plus each mapped name given its applied content, or left open
-    /// where the domain cannot compute it. The caller's own locals do not pass.
+    /// before the callee's entry, plus each mapped name given its applied content, kept inside its
+    /// declared bounds, or left out where the domain cannot compute it. A name the call passes that
+    /// `binding` leaves out is read at its declared bounds. The caller's own locals do not pass.
     pub fn passed<D: Domain<Facts: Facts<Kept = K>>>(
         &self,
         domain: &D,
@@ -675,32 +779,53 @@ impl<K: Kept> Graph<K> {
     ) -> Binding<D> {
         let edge = self.edge(edge);
         let entry = edge.target;
+        let filled = self.filled(domain, &edge.passes, binding);
+        let binding = filled.as_ref().unwrap_or(binding);
         let mut passed = binding.filtered(|name| self.site_lt(self.name_site(name), entry));
-        for &(name, mapping) in &edge.mapping {
-            if let Some(content) = domain.apply(mapping, binding) {
-                passed.bind(name, content);
-            }
+        // A mapped name's bounds may mention another: that one first.
+        let mut order: Vec<usize> = (0..edge.mapping.len()).collect();
+        order.sort_by_key(|&index| self.bound_order[edge.mapping[index].0.index()]);
+        for index in order {
+            let (name, mapping) = edge.mapping[index];
+            let known = match binding.nothing_fits(&edge.mentions[index]) {
+                true => Known::Nothing,
+                false => match domain.apply(mapping, binding) {
+                    Some(bounds) => Known::between(domain, name, bounds),
+                    None => continue,
+                },
+            };
+            let known = known.within(domain, name, || self.bounded(domain, name, &passed));
+            passed.know(name, known);
         }
         passed
     }
 
     /// The oracle: `node`'s questions answered from scratch under `binding`, which holds every
-    /// name they read, answered names included. Lays nothing.
+    /// answered name of `node` they read; any other name it leaves out is read at its declared
+    /// bounds. A question that reads a name with no content has no answer. Lays nothing.
     pub fn afresh<D: Domain<Facts: Facts<Kept = K>>>(
         &self,
         domain: &D,
         node: NodeId,
         binding: &Binding<D>,
         answers: &mut impl Answers<D::Facts>,
-    ) -> Vec<K::SiteAnswer> {
+    ) -> Vec<Option<K::SiteAnswer>> {
         let owns = self.node(node).owns();
+        let binding = self.view(domain, node, binding);
         let mut answered = Vec::with_capacity(owns.len());
         for &question in owns {
             let text = self.question(question);
+            if binding.nothing_fits(&text.reads) {
+                answered.push(None);
+                continue;
+            }
             let mut serve = |declared: usize| {
                 let ask = &text.asks[declared];
-                let contents: Vec<_> = ask.names.iter().map(|&name| binding.get(name)).collect();
-                domain.ask(ask.question, &contents)
+                let read: Vec<_> = (ask.names.iter())
+                    .map(|&name| binding.get(name).and_then(Known::read))
+                    .map(|read| read.expect("every name read has content"))
+                    .collect();
+                domain.ask(ask.question, &read)
             };
             let mut doors = Doors::new(
                 question,
@@ -709,9 +834,19 @@ impl<K: Kept> Graph<K> {
                 &mut serve,
                 Default::default(),
             );
-            answered.push(answers.answer(question, &mut doors));
+            answered.push(Some(answers.answer(question, &mut doors)));
         }
         answered
+    }
+
+    /// Whether `passed`, what the call `edge` passes, gives no content to a name the call binds:
+    /// such a call is not followed.
+    pub(crate) fn passes_nothing<D: Domain<Facts: Facts<Kept = K>>>(
+        &self,
+        edge: EdgeId,
+        passed: &Binding<D>,
+    ) -> bool {
+        (self.edge(edge).mapping.iter()).any(|(name, _)| passed.get(*name) == Some(Known::Nothing))
     }
 
     /// The names `node`'s evaluation can read, sorted: a view keeps only these.

@@ -127,7 +127,8 @@ What a declared return leaves open, a call takes from the type of its callee's
 body, so one body's type may be asked for while another's is being found. A
 body asked for while its own type is being found is a **knot** of the graph. A
 knot whose members only hand one type round has the type that enters it from
-outside, and in any other each member is known by its declared type
+outside, once that type is bound. In any other, each member lies between what
+its arms still possible declare, and within its own declared type
 ([instances](../../bindgraph/README.md#instances)). The answer does not depend
 on which member was asked for first. A recursion whose calls compose a type
 built over itself is refused ([refusal](#refusal)).
@@ -390,7 +391,10 @@ does the same over its own code when it is composed.
 
 The answer function is the stored question's own decision function, each ask
 a binding may change asked through the crate's doors and every other answered
-as the pass answered it. A **layout** places each node's handle in its body's
+as the pass answered it. An answer that leaves a selection or a `MATCH` to the
+run leaves possible only the candidates or arms it kept, and any other arm,
+such as a refusal's, so a decided name lies between those arms alone
+(`may_take`). A **layout** places each node's handle in its body's
 slab, the words a frame of the body holds.
 
 ## Instances at run

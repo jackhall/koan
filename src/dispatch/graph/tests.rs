@@ -20,7 +20,7 @@ use crate::type_lattice::{
 use crate::values::Chain;
 use crate::values::tests::TestTypes;
 
-use super::{Content, Named, Naming, apply, ask, rigid, union};
+use super::{Content, Named, Naming, apply, ask, union, unknown};
 use crate::build::lay::{NameVariable, mentions};
 
 /// The derived names a test lays, in a bump that outlives it.
@@ -135,6 +135,7 @@ fn named<'c>(contents: [Option<Content<'c>>; 2]) -> [Named<'c>; 2] {
     [0, 1].map(|level| Named {
         variable: Some(NameVariable::Level(level)),
         address: site(level as u64 + 1),
+        lower: KType::NEVER,
         upper: KType::ANY,
         content: contents[level],
     })
@@ -308,7 +309,13 @@ fn two_positions_bound_to_one_rigid_are_judged_apart() {
     let (names, laid) = (|id| table.get(id), |name: DerivedName<'_>| table.lay(name));
     let naming = naming(&table, &symbols, &names, &laid);
     let [elt, key] = level_names(&types, &symbols);
-    let held = rigid(&types, &scratch, naming, site(9), KType::ANY);
+    let held = unknown(
+        &types,
+        &scratch,
+        naming,
+        site(9),
+        (KType::NEVER, KType::ANY),
+    );
     let Content::Type(DeclaredType::Type(rigid_ty)) = held else {
         panic!("a rigid is a type");
     };
@@ -399,4 +406,44 @@ fn the_empty_union_is_no_alternative() {
         ),
         union(&types, &scratch, &[ty(KType::NUMBER), ty(KType::STR)]),
     );
+}
+
+/// A name with no content is asked about between both its bounds: a type under its lower bound
+/// fits it, its upper bound fits whatever lies above that, and a type between is undecided.
+#[test]
+fn an_unknown_is_asked_about_between_both_its_bounds() {
+    let (registry, scratch) = (Bump::new(), Bump::new());
+    let types = TestTypes::new(&registry).load();
+    let symbols = SymbolInterner::new();
+    let table = Table::new();
+    let (names, laid) = (|id| table.get(id), |name: DerivedName<'_>| table.lay(name));
+    let naming = naming(&table, &symbols, &names, &laid);
+    let [elt, _] = level_names(&types, &symbols);
+    let (number, string) = (KType::NUMBER, KType::STR);
+    let wider = types.union_of(&scratch, &[number, string]);
+    let held = |lower, upper| unknown(&types, &scratch, naming, site(9), (lower, upper));
+    let asked = |a: Parametric, b: Parametric, held| {
+        let question = Question::Fits {
+            a: a.into(),
+            b: b.into(),
+        };
+        ask(
+            &types,
+            &scratch,
+            naming,
+            None,
+            &question,
+            &named([Some(held), None]),
+        )
+    };
+    let between = held(number, wider);
+    assert_ne!(
+        between,
+        held(KType::NEVER, wider),
+        "its lower bound is part of it"
+    );
+    assert_eq!(asked(number.into(), elt, between), Some(Answer::Bool(true)));
+    assert_eq!(asked(elt, wider.into(), between), Some(Answer::Bool(true)));
+    assert_eq!(asked(string.into(), elt, between), None);
+    assert_eq!(asked(number.into(), elt, held(KType::NEVER, wider)), None);
 }

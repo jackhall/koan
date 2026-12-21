@@ -83,7 +83,7 @@ pub use composition::{ComposedSyntax, Composition, quote_paths};
 pub use derived::SPELLED;
 pub use derived::{
     Binds, CarriedTerm, Carrier, Decider, Derived, DerivedName, DerivedTerm, LevelsOnly,
-    NameAddress, Spellings, Visit, Visited, handed, lone_arm,
+    NameAddress, Spellings, Visit, Visited, below_every, handed, lone_arm,
 };
 pub use facts::{
     Address, Binding, Bound, Cut, Frontier, Mark, Noted, OpenKind, OpenMark, Store, UnitId,
