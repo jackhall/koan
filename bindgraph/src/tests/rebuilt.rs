@@ -7,7 +7,7 @@ use std::cell::Cell;
 use bumpstorage::Bump;
 
 use super::cases::{Case, bind};
-use super::harness::{Counting, EMPTY, Kept, handle, read};
+use super::harness::{Counting, EMPTY, Kept, Lent, handle, read};
 use super::reference::reference;
 use super::toy::{
     Probe, Span, Step, Term, Toy, ToyAnswers, Verdict, atom, list, name, pair, union,
@@ -83,7 +83,7 @@ fn toy_binding(pairs: impl Iterator<Item = (NameId, Known<Term>)>) -> Binding<To
 /// The answers the reference gives `node` from
 /// `binding`.
 fn expected(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     answers: &mut ToyAnswers,
     node: NodeId,
     binding: &Binding<Toy>,
@@ -94,14 +94,14 @@ fn expected(
 
 /// A body with entry names `x` and `y`, and a question at its entry probing `x` for its leaf and
 /// its depth.
-fn probed() -> (Graph<Toy>, ToyAnswers, NodeId, NameId, NameId) {
+fn probed(lent: &Lent) -> (Graph<'_, Toy>, ToyAnswers, NodeId, NameId, NameId) {
     let mut case = Case::new();
     let body = case.text.body(case.text.root());
     let x = case.text.name(Site::Entry(body));
     let y = case.text.name(Site::Entry(body));
     let plan = [(x, Probe::Leaf), (x, Probe::Depth)];
     case.ask(Site::Entry(body), &[x], &plan, 0);
-    let (graph, answers) = case.lay();
+    let (graph, answers) = case.lay(lent);
     let entry = graph.entry(body);
     (graph, answers, entry, x, y)
 }
@@ -111,19 +111,11 @@ fn a_malformed_ask_is_refused() {
     let mut case = Case::new();
     let body = case.text.body(case.text.root());
     let x = case.text.name(Site::Entry(body));
-    let y = case.text.name(Site::Entry(body));
-    let question = case.ask(Site::Entry(body), &[x], &[], 0);
-    case.text.may_ask(question, &[x, y], Probe::Same);
-    assert_eq!(
-        case.refusal(),
-        LayError::Malformed(Malformed::AsksUnread { question, name: y })
-    );
-
-    let mut case = Case::new();
-    let body = case.text.body(case.text.root());
-    let x = case.text.name(Site::Entry(body));
-    let question = case.ask(Site::Entry(body), &[x], &[], 0);
-    case.text.may_ask(question, &[], Probe::Depth);
+    let mut draft = case.text.asking(Site::Entry(body), 0);
+    case.text.keep(&mut draft, &[x], Probe::Depth);
+    case.text.keep(&mut draft, &[], Probe::Depth);
+    let question = case.text.question(draft).expect("an ask is kept");
+    case.answers.plans.push((Vec::new(), 0));
     assert_eq!(
         case.refusal(),
         LayError::Malformed(Malformed::AsksNoName { question })
@@ -136,19 +128,22 @@ fn an_undeclared_ask_panics() {
     let mut case = Case::new();
     let body = case.text.body(case.text.root());
     let x = case.text.name(Site::Entry(body));
-    case.text.question(Site::Entry(body), &[x], 0);
+    let mut draft = case.text.asking(Site::Entry(body), 0);
+    case.text.keep(&mut draft, &[x], Probe::Leaf);
+    case.text.question(draft);
     let step = Step {
         names: vec![x],
         probe: Probe::Depth,
         guarded: false,
     };
     case.answers.plans.push((vec![step], 0));
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     graph.afresh(&Toy, graph.entry(body), &Binding::new(), &mut answers);
 }
 
 /// Two questions of one node declaring one ask share its field, and each has a bit of its own after
-/// the asks' fields; a question that declares no ask takes a word for its bit alone; four asks of
+/// the asks' fields; a question whose one ask is never made takes a word for its field and bit; four asks of
 /// 17 bits take two words, since a field never straddles one, and the question's bit fits the
 /// second.
 #[test]
@@ -173,7 +168,8 @@ fn each_declared_ask_takes_one_field() {
         (v, Probe::Leaf),
     ];
     case.ask(Site::Entry(wide), &[w, v], &plan, 0);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
 
     let node = graph.node(graph.entry(shared));
     assert_eq!(node.fields.len(), 4);
@@ -230,7 +226,8 @@ fn a_taken_name_is_derived_from_a_filed_callee() {
     let probes = printed.map(|(_, printed)| (printed, Probe::Depth));
     let reads = printed.map(|(_, printed)| printed);
     case.ask(shown, &reads, &probes, 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
 
     let bump = Bump::new();
     let mut kept = Kept::new(&graph, &bump);
@@ -265,7 +262,8 @@ fn a_question_reading_a_name_with_no_content_has_no_answer() {
     };
     case.text.bound(x, under_zero);
     let question = case.ask(Site::Entry(body), &[x], &[(x, Probe::Leaf)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let entry = graph.entry(body);
     let lend = Bump::new();
     let mut bound = Bound::new(&graph, &Toy, &EMPTY, &lend, None);
@@ -295,7 +293,8 @@ fn a_question_reading_a_name_with_no_content_has_no_answer() {
 /// domain is asked nothing.
 #[test]
 fn a_replay_asks_nothing() {
-    let (graph, mut answers, entry, x, _) = probed();
+    let lent = Lent::default();
+    let (graph, mut answers, entry, x, _) = probed(&lent);
     let lend = Bump::new();
     let mut bound = Bound::new(&graph, &Toy, &EMPTY, &lend, None);
     let run = Bump::new();
@@ -347,7 +346,8 @@ impl Answers<Toy> for Fickle {
 #[test]
 #[should_panic(expected = "not deterministic")]
 fn a_nondeterministic_answer_function_panics_on_replay() {
-    let (graph, _, entry, x, _) = probed();
+    let lent = Lent::default();
+    let (graph, _, entry, x, _) = probed(&lent);
     let lend = Bump::new();
     let mut bound = Bound::new(&graph, &Toy, &EMPTY, &lend, None);
     let run = Bump::new();
@@ -369,7 +369,8 @@ fn a_nondeterministic_answer_function_panics_on_replay() {
 /// handle reads as the oracle.
 #[test]
 fn a_view_of_new_content_each_turn_stays_bounded() {
-    let (graph, mut answers, entry, x, y) = probed();
+    let lent = Lent::default();
+    let (graph, mut answers, entry, x, y) = probed(&lent);
     let lend = Bump::new();
     let mut bound = Bound::new(&graph, &Toy, &EMPTY, &lend, Some(2));
     let mut run = Bump::with_capacity(1024);
@@ -484,7 +485,8 @@ impl<'c> Domain for Scoped<'c> {
 /// made under it is the toy's.
 #[test]
 fn a_content_may_borrow_its_call() {
-    let (graph, mut answers, entry, x, _) = probed();
+    let lent = Lent::default();
+    let (graph, mut answers, entry, x, _) = probed(&lent);
     let lend = Bump::new();
     let mut bound = Bound::new(&graph, &Toy, &EMPTY, &lend, None);
     let run = Bump::new();

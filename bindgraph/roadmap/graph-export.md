@@ -1,23 +1,24 @@
 # The graph written out and read back
 
-**Problem.** A `Graph` is made only by `Text::lay`
-([graph.rs](../src/graph.rs)), and its fields are private. Nothing writes a
-laid graph out or rebuilds one without a text to lay, so a run that resumes
-from a build has to describe and lay its text again.
+**Problem.** A `Graph` is made only by finishing a `Text`
+([lay.rs](../src/graph/lay.rs)), and its fields are private. Nothing writes a
+finished graph out or rebuilds one without a text to finish, so a run that
+resumes from a build has to describe and finish its text again.
 
 **Acceptance criteria.**
 
-- A laid `Graph` exports to plain data: its ids, sites, owners, nodes, edges,
+- A finished `Graph` exports to plain data: its ids, sites, owners, nodes, edges,
   site order, [text components](../README.md#instances), each
   `BindingNode`'s handle fields and each question's fields, its no-answer bit
   among them, as integers, and each mapping's, arm's and site edge's term, each
-  name's two bounds and each declared ask's `NameQuestion` as the facts' own
-  values.
+  name's two bounds and the two it was narrowed to where it has them, each
+  content a body's frame closes, and each declared ask's `NameQuestion` as the
+  facts' own values.
 - Importing that data rebuilds a `Graph` without a `Text` and without
-  running `lay`.
-- A property test round-trips every generated text that lays. The imported
+  finishing one.
+- A property test round-trips every generated text that finishes. The imported
   graph has the same owners, nodes, `BindsAfter` edges, branches, declared
-  asks, handle widths, site order and text components as the laid one, and a
+  asks, handle widths, site order and text components as the finished one, and a
   `Bound` over it gives the same handles and answers.
 - Instances are not part of the export: it reads a `Graph` alone, and no
   `Bound`.

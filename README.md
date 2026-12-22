@@ -441,9 +441,12 @@ bindgraph/src/
 ├── lib.rs               the crate root — the three layers (text, graph, bound), `forbid(unsafe_code)`, and the doctest that a path into koan does not compile
 ├── id.rs                the id newtypes and Site, a body's entry or one of its statements
 ├── domain.rs            what the embedder supplies — Facts (what the graph keeps), Domain (the content one call reads), Answers, Binding and the Doors an answer asks through, checked against its question's declared asks — and the contracts it keeps
-├── text.rs              Text, the builder that describes bodies, site and answered names, questions and the asks each may make, calls on an arm or a site, and AnswersName edges; and Malformed
+├── text.rs              Text, the builder that describes bodies, site and answered names, questions written as drafts that keep the asks each may make, calls on an arm or a site, AnswersName edges and the contents a frame closes; and Malformed
+├── text/asked.rs        a text built as it is asked — Describe, names described when first needed by a Tarjan walk over what each needs, asks answered from declared bounds, and a closed recursion narrowed
+├── text/scratch.rs      the scratch text a closed recursion is evaluated in, renumbered apart from the text and holding only what it reads
 ├── graph.rs             Graph — BindingNode and its handle width, Ask, BindsAfter, PassesName, AnswersName, AnswerBranch, OpenCaller and the accessors over them; Field, one declared ask's place in a handle; bound_at, passed and the afresh oracle
-├── graph/lay.rs         Text::lay, step by step — the bases, the site order, each question's and call's owner, where each answered name binds, each node's handle fields, and every refusal
+├── graph/lay.rs         Text::finish, step by step — each question's reads, the bases, the site order, each question's and call's owner, where each answered name binds, each node's handle fields, and every refusal
+├── graph/needs.rs       the arcs of need between answered names and questions, and the text components where a knot can form
 ├── graph/grows.rs       the refusal of a recursion that grows — one arc per mention, summary arcs through calls, strongly connected components by an iterative Kosaraju
 ├── bound.rs             Bound, Handle (an instance's admission in words the caller holds) and Frozen: instance looks the view up and evaluates on a miss, answers reads or replays, freeze lays the frozen part
 ├── bound/store.rs       where answers and views rest — the content words, the answer and view entries, Resting (a run's answers under a byte budget) and a node's ViewTable

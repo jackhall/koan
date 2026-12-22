@@ -18,7 +18,8 @@ the fold to read, where several record "no".
   each judgement, and only a judgement a binding may change is asked again.
 - `src/dispatch/walk/`, `src/build/folds.rs`, the frontiers of the unit
   records, and the half of [`lay.rs`](../../src/build/lay.rs) that turns
-  records into a text are gone. The typing rules are in
+  records into a text are gone, and with it the builder's `keep`, which
+  keeps an ask without asking it. The typing rules are in
   [`src/elaborate/`](../../src/elaborate/README.md).
 - No rule takes an undecided answer for "no". The candidates a
   `USING … SCOPE` header surfaces are a question the graph holds, and
@@ -44,8 +45,6 @@ the fold to read, where several record "no".
 
 **Requires:**
 
-- [A graph built as it is asked](../../bindgraph/roadmap/built-as-asked.md) —
-  the builder the rules ask.
 - [One tree application](one-tree-application.md) — a module's content read
   without the walk.
 - [A check over a `FOR ALL` name holds at every binding](../types/checks-at-every-binding.md)

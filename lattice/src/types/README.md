@@ -175,6 +175,9 @@ a type value) writes every part in full.
 
 - [A carrier lies under its declared bound](../../../roadmap/types/carriers-show-their-bound.md)
   — the order, a canonical union and *fits* reading a carrier's bound.
+- [A pin over a variable solves as *fits* answers](../../../roadmap/types/pins-agree-with-fits.md)
+  — a slot at a pin over a variable admitting what a signature view of its
+  callable admits.
 - [Presizing a branch](../../../roadmap/performance/branch-presizing.md) — a
   branch's table laid at a predicted size, and the width of its slots.
 - [Recursion over run-time types](../../../roadmap/performance/recursion-over-run-time-types.md)

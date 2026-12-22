@@ -1,7 +1,7 @@
 //! The graph laid from a text: its bind sites in order, each question's and call's owner, where
 //! each answered name binds, and the edges.
 //!
-//! [`Text::lay`](crate::Text::lay) ([lay.rs](graph/lay.rs)) runs once and reads no binding. It
+//! [`Text::finish`](crate::Text::finish) ([lay.rs](graph/lay.rs)) runs once and reads no binding. It
 //! computes each name's **base**, the site names its content depends on, and from the bases the
 //! order of sites ([`Graph::site_le`]), the owners, and each answered name's `BindingNode`. Every
 //! body's entry is a [`BindingNode`], and a statement is one only where its name is in the base
@@ -13,6 +13,10 @@
 //! questions declare, wide enough for the ask's answer indices plus a mark that it was not asked,
 //! packed into whole `u64` words. A handle is an instance's admission written in those fields.
 //!
+//! The graph is laid in a bump the embedder lends, each list a slice at its exact length
+//! ([lists.rs](graph/lists.rs)), and the lay works in a second, scratch bump the embedder drops
+//! once it returns. A refused text lays nothing in the first.
+//!
 //! The graph also holds the pure functions over bindings that [`Bound`](crate::Bound) and the
 //! laws share: what a node sees of a binding ([`Graph::bound_at`]), what a call passes
 //! ([`Graph::passed`]), and the oracle that answers a node from scratch ([`Graph::afresh`]), and
@@ -23,56 +27,59 @@
 
 mod grows;
 mod lay;
+mod lists;
 mod needs;
+mod worklist;
 
-use std::collections::HashMap;
 use std::fmt;
+
+use bumpstorage::Sorted;
 
 use crate::domain::{Answers, Binding, Bounds, Domain, Doors, Facts, Kept, Known};
 use crate::id::{AnswersId, BodyId, ComponentId, EdgeId, NameId, NodeId, QuestionId, Site};
 
 /// One bind site in the graph: the names bound there, the `SiteQuestion`s it owns, the calls it
 /// follows, and its handle's fields.
-#[derive(Debug)]
-pub struct BindingNode {
+#[derive(Clone, Copy, Debug)]
+pub struct BindingNode<'g> {
     site: Site,
-    names: Vec<NameId>,
-    answered: Vec<NameId>,
-    owns: Vec<QuestionId>,
-    follows: Vec<EdgeId>,
+    names: &'g [NameId],
+    answered: &'g [NameId],
+    owns: &'g [QuestionId],
+    follows: &'g [EdgeId],
     binds_after: Option<BindsAfter>,
     open_caller: Option<OpenCaller>,
     /// One per distinct ask its owned questions declare, in declaration order, then a bit per owned
     /// question, in `owns` order.
-    pub(crate) fields: Vec<Field>,
+    pub(crate) fields: &'g [Field],
     width: usize,
 }
 
-impl BindingNode {
+impl<'g> BindingNode<'g> {
     /// The bind site this node is.
     pub fn site(&self) -> Site {
         self.site
     }
 
     /// The site names bound at the site.
-    pub fn names(&self) -> &[NameId] {
-        &self.names
+    pub fn names(&self) -> &'g [NameId] {
+        self.names
     }
 
     /// The answered names bound here: those this node's answers give their content, in `NameId`
     /// order.
-    pub fn answered(&self) -> &[NameId] {
-        &self.answered
+    pub fn answered(&self) -> &'g [NameId] {
+        self.answered
     }
 
     /// The questions this node owns, in `QuestionId` order.
-    pub fn owns(&self) -> &[QuestionId] {
-        &self.owns
+    pub fn owns(&self) -> &'g [QuestionId] {
+        self.owns
     }
 
     /// The calls this node owns, in `EdgeId` order: each is followed where it is taken.
-    pub fn follows(&self) -> &[EdgeId] {
-        &self.follows
+    pub fn follows(&self) -> &'g [EdgeId] {
+        self.follows
     }
 
     /// The node that binds just before this one, for every node but the root.
@@ -101,11 +108,14 @@ pub(crate) struct Field {
 }
 
 impl Field {
-    /// The fields for answer counts `counts`, in order, packed into words without straddling one,
-    /// with the words they take.
-    pub(crate) fn packed(counts: impl IntoIterator<Item = u32>) -> (Vec<Field>, usize) {
-        let mut fields = Vec::new();
+    /// Hands `field` the fields for answer counts `counts`, in order, packed into words without
+    /// straddling one, and returns the words they take.
+    pub(crate) fn packed(
+        counts: impl IntoIterator<Item = u32>,
+        mut field: impl FnMut(Field),
+    ) -> usize {
         let (mut word, mut shift) = (0, 0);
+        let mut any = false;
         for count in counts {
             assert!(count > 0, "a `NameQuestion` has at least one answer");
             // Enough for 0 ("not asked") through `count` (the last index, plus one).
@@ -114,15 +124,11 @@ impl Field {
                 word += 1;
                 shift = 0;
             }
-            fields.push(Field { word, shift, bits });
+            field(Field { word, shift, bits });
+            any = true;
             shift += bits;
         }
-        let width = if fields.is_empty() {
-            0
-        } else {
-            word as usize + 1
-        };
-        (fields, width)
+        if any { word as usize + 1 } else { 0 }
     }
 
     /// The value the field holds in `words`.
@@ -144,19 +150,27 @@ impl Field {
 
 /// An ask a question declares its answer may make: a `NameQuestion` over one or more of its reads,
 /// in order.
-pub struct Ask<K: Kept> {
-    names: Vec<NameId>,
+pub struct Ask<'g, K: Kept> {
+    names: &'g [NameId],
     question: K::NameQuestion,
 }
 
-impl<K: Kept> Ask<K> {
-    pub(crate) fn new(names: Vec<NameId>, question: K::NameQuestion) -> Self {
+impl<K: Kept> Clone for Ask<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K: Kept> Copy for Ask<'_, K> {}
+
+impl<'g, K: Kept> Ask<'g, K> {
+    pub(crate) fn new(names: &'g [NameId], question: K::NameQuestion) -> Self {
         Self { names, question }
     }
 
     /// The names asked about, in order.
-    pub fn names(&self) -> &[NameId] {
-        &self.names
+    pub fn names(&self) -> &'g [NameId] {
+        self.names
     }
 
     /// What is asked of them.
@@ -165,7 +179,7 @@ impl<K: Kept> Ask<K> {
     }
 }
 
-impl<K: Kept> fmt::Debug for Ask<K> {
+impl<K: Kept> fmt::Debug for Ask<'_, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ask")
             .field("names", &self.names)
@@ -193,28 +207,36 @@ impl BindsAfter {
 pub struct OpenCaller;
 
 /// What the text asks at one site, with the node that owns it and the asks its answer may make.
-pub struct SiteQuestion<K: Kept> {
+pub struct SiteQuestion<'g, K: Kept> {
     site: Site,
-    reads: Vec<NameId>,
+    reads: &'g [NameId],
     owner: NodeId,
-    branches: Vec<AnswerBranch>,
-    asks: Vec<Ask<K>>,
+    branches: &'g [AnswerBranch<'g>],
+    asks: &'g [Ask<'g, K>],
     /// Per declared ask, its field among the owner's.
-    pub(crate) fields: Vec<u32>,
+    pub(crate) fields: &'g [u32],
     /// Its own one-bit field among the owner's, set where a name it reads has no content and it
     /// has no answer.
     pub(crate) unanswered: u32,
 }
 
-impl<K: Kept> SiteQuestion<K> {
+impl<K: Kept> Clone for SiteQuestion<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K: Kept> Copy for SiteQuestion<'_, K> {}
+
+impl<'g, K: Kept> SiteQuestion<'g, K> {
     /// The site the question sits at.
     pub fn site(&self) -> Site {
         self.site
     }
 
     /// Every name the question's answer depends on.
-    pub fn reads(&self) -> &[NameId] {
-        &self.reads
+    pub fn reads(&self) -> &'g [NameId] {
+        self.reads
     }
 
     /// The node where the last site name in its reads' bases is bound.
@@ -223,17 +245,17 @@ impl<K: Kept> SiteQuestion<K> {
     }
 
     /// One branch per arm the answer can take, in arm order.
-    pub fn branches(&self) -> &[AnswerBranch] {
-        &self.branches
+    pub fn branches(&self) -> &'g [AnswerBranch<'g>] {
+        self.branches
     }
 
     /// The asks the answer may make, in declaration order.
-    pub fn asks(&self) -> &[Ask<K>] {
-        &self.asks
+    pub fn asks(&self) -> &'g [Ask<'g, K>] {
+        self.asks
     }
 }
 
-impl<K: Kept> fmt::Debug for SiteQuestion<K> {
+impl<K: Kept> fmt::Debug for SiteQuestion<'_, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SiteQuestion")
             .field("site", &self.site)
@@ -246,21 +268,21 @@ impl<K: Kept> fmt::Debug for SiteQuestion<K> {
 }
 
 /// An edge: what an answer reaches when it takes this arm.
-#[derive(Debug, Default)]
-pub struct AnswerBranch {
-    follows: Vec<EdgeId>,
-    binds: Vec<AnswersId>,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AnswerBranch<'g> {
+    follows: &'g [EdgeId],
+    binds: &'g [AnswersId],
 }
 
-impl AnswerBranch {
+impl<'g> AnswerBranch<'g> {
     /// The calls on this arm.
-    pub fn follows(&self) -> &[EdgeId] {
-        &self.follows
+    pub fn follows(&self) -> &'g [EdgeId] {
+        self.follows
     }
 
     /// The `AnswersName` edges on this arm, each giving one answered name a term.
-    pub fn binds(&self) -> &[AnswersId] {
-        &self.binds
+    pub fn binds(&self) -> &'g [AnswersId] {
+        self.binds
     }
 }
 
@@ -284,19 +306,27 @@ pub enum On {
 
 /// An edge: a call gives its callee's entry names their content, or an onward call gives a
 /// statement's names theirs.
-pub struct PassesName<K: Kept> {
+pub struct PassesName<'g, K: Kept> {
     on: On,
     owner: NodeId,
     /// The site whose names the call binds: the callee's entry, or an onward call's statement.
     target: Site,
-    mapping: Vec<(NameId, K::Term)>,
+    mapping: &'g [(NameId, K::Term)],
     /// The names each mapped term mentions, parallel to `mapping`.
-    mentions: Vec<Vec<NameId>>,
-    answers: Vec<AnswersId>,
-    passes: Vec<NameId>,
+    mentions: &'g [&'g [NameId]],
+    answers: &'g [AnswersId],
+    passes: &'g [NameId],
 }
 
-impl<K: Kept> PassesName<K> {
+impl<K: Kept> Clone for PassesName<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K: Kept> Copy for PassesName<'_, K> {}
+
+impl<'g, K: Kept> PassesName<'g, K> {
     /// What selects this call.
     pub fn on(&self) -> On {
         self.on
@@ -323,23 +353,23 @@ impl<K: Kept> PassesName<K> {
     }
 
     /// Each mapped callee entry name, with the term over the caller's names it is given.
-    pub fn mapping(&self) -> &[(NameId, K::Term)] {
-        &self.mapping
+    pub fn mapping(&self) -> &'g [(NameId, K::Term)] {
+        self.mapping
     }
 
     /// The `AnswersName` edges through this call, each taking a callee name's content.
-    pub fn answers(&self) -> &[AnswersId] {
-        &self.answers
+    pub fn answers(&self) -> &'g [AnswersId] {
+        self.answers
     }
 
     /// The caller's names the call passes, sorted: its mapping's mentions, and the names its
     /// callee inherits that its site sees.
-    pub(crate) fn passes(&self) -> &[NameId] {
-        &self.passes
+    pub(crate) fn passes(&self) -> &'g [NameId] {
+        self.passes
     }
 }
 
-impl<K: Kept> fmt::Debug for PassesName<K> {
+impl<K: Kept> fmt::Debug for PassesName<'_, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PassesName")
             .field("on", &self.on)
@@ -352,15 +382,24 @@ impl<K: Kept> fmt::Debug for PassesName<K> {
 }
 
 /// An edge: an answer gives an answered name its content.
-pub struct AnswersName<K: Kept> {
+pub struct AnswersName<'g, K: Kept> {
     name: NameId,
     source: Source<K>,
-    /// For an edge on a site, the names its term mentions, sorted and without repeats: what its
-    /// name waits on. Empty otherwise.
-    mentions: Vec<NameId>,
+    /// What its name waits on, sorted and without repeats: for an edge on a site, the names its
+    /// term mentions; for one through a call, what reading the taken name off what the call
+    /// passes reads ([`Graph::waits_on`]). Empty on an arm.
+    mentions: &'g [NameId],
 }
 
-impl<K: Kept> AnswersName<K> {
+impl<K: Kept> Clone for AnswersName<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K: Kept> Copy for AnswersName<'_, K> {}
+
+impl<'g, K: Kept> AnswersName<'g, K> {
     /// The answered name this edge types.
     pub fn name(&self) -> NameId {
         self.name
@@ -371,14 +410,15 @@ impl<K: Kept> AnswersName<K> {
         &self.source
     }
 
-    /// The names an edge on a site's term mentions, sorted: what its name waits on. Empty for an
-    /// edge on an arm or through a call.
-    pub(crate) fn mentions(&self) -> &[NameId] {
-        &self.mentions
+    /// What its name waits on, sorted: the names an edge on a site's term mentions, or those of
+    /// the caller that reading the taken name off what the call passes reads, a subset of the
+    /// call's [`passes`](PassesName::passes). Empty for an edge on an arm.
+    pub(crate) fn mentions(&self) -> &'g [NameId] {
+        self.mentions
     }
 }
 
-impl<K: Kept> fmt::Debug for AnswersName<K> {
+impl<K: Kept> fmt::Debug for AnswersName<'_, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AnswersName")
             .field("name", &self.name)
@@ -403,6 +443,14 @@ pub enum Source<K: Kept> {
     /// question decides it.
     Site { site: Site, content: K::Term },
 }
+
+impl<K: Kept> Clone for Source<K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K: Kept> Copy for Source<K> {}
 
 impl<K: Kept> fmt::Debug for Source<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -465,14 +513,15 @@ impl From<crate::text::Malformed> for LayError {
 
 /// How the bodies nest, and the captures that order an inner entry among its encloser's
 /// statements.
-struct Chains {
-    encloser: Vec<Option<BodyId>>,
-    depth: Vec<u32>,
+#[derive(Clone, Copy)]
+struct Chains<'g> {
+    encloser: &'g [Option<BodyId>],
+    depth: &'g [u32],
     /// Per body, the latest statement of its encloser in a base it or a body inside it reads.
-    captured_upto: Vec<Option<u32>>,
+    captured_upto: &'g [Option<u32>],
 }
 
-impl Chains {
+impl Chains<'_> {
     /// The child of `ancestor` on the way down to `body`, where `ancestor` is a proper ancestor.
     fn child_toward(&self, ancestor: BodyId, body: BodyId) -> Option<BodyId> {
         let mut at = body;
@@ -525,46 +574,77 @@ impl Chains {
 }
 
 /// Where an answered name is bound and what decides it.
-#[derive(Debug)]
-struct Answered {
+#[derive(Clone, Copy, Debug)]
+struct Answered<'g> {
     node: NodeId,
     deciding: Option<QuestionId>,
-    edges: Vec<AnswersId>,
+    edges: &'g [AnswersId],
 }
 
-/// The binding graph: a function of the text alone.
-pub struct Graph<K: Kept> {
-    chains: Chains,
+/// What laying a text cost in its three fixpoints, each the measure of how far a growing set
+/// travels: linear in the text where every part is recomputed only when what it reads grows.
+#[cfg(feature = "perf")]
+#[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
+pub struct Laid {
+    /// Parts of the bases fixpoint recomputed: a call's inputs, an `AnswersName` edge, a name's
+    /// bounds, a question's reads.
+    pub recomputed: u64,
+    /// Calls recomputed in the inherited names' fixpoint.
+    pub inherited: u64,
+    /// Names the growth summaries visited, over every name a callee's taken name reaches.
+    pub summarized: u64,
+}
+
+/// The binding graph: a function of the text alone. Every list it holds is a slice laid in the
+/// bump the embedder lent to [`Text::finish`](crate::Text::finish), which it borrows at `'g`; it
+/// owns nothing and carries no drop glue, so the bump releases it whole.
+pub struct Graph<'g, K: Kept> {
+    chains: Chains<'g>,
     /// Each name's site: a site name's own, an answered name's `BindingNode`'s.
-    names: Vec<Site>,
-    /// Each name's declared bounds.
-    bounds: Vec<Bounds<K::Term>>,
+    names: &'g [Site],
+    /// Each name's declared bounds: `None` only in a scratch text's, for a name nothing reads.
+    bounds: &'g [Option<Bounds<K::Term>>],
     /// The names each name's bounds mention.
-    bound_mentions: Vec<Vec<NameId>>,
+    bound_mentions: &'g [&'g [NameId]],
+    /// Each name's narrowed bounds, where closing its recursion while the text was written gave
+    /// some, and the names they mention: site names whose bounds mention none.
+    narrowed: &'g [Option<Bounds<K::Term>>],
+    narrowed_mentions: &'g [&'g [NameId]],
     /// Each name's place in an order where every name its bounds mention comes before it.
-    bound_order: Vec<usize>,
+    bound_order: &'g [usize],
     /// Per name, where an answered name is bound; `None` for a site name.
-    answered: Vec<Option<Answered>>,
-    nodes: Vec<BindingNode>,
-    node_at: HashMap<Site, NodeId>,
-    questions: Vec<SiteQuestion<K>>,
-    edges: Vec<PassesName<K>>,
-    answers: Vec<AnswersName<K>>,
+    answered: &'g [Option<Answered<'g>>],
+    nodes: &'g [BindingNode<'g>],
+    /// Per body, its statement nodes by statement index; a body's entry is the node of its index.
+    statements: &'g [Sorted<'g, (u32, NodeId)>],
+    questions: &'g [SiteQuestion<'g, K>],
+    edges: &'g [PassesName<'g, K>],
+    answers: &'g [AnswersName<'g, K>],
     /// Per node, the names its evaluation can read, sorted.
-    relevant: Vec<Vec<NameId>>,
+    relevant: &'g [&'g [NameId]],
     /// Per node, the questions an earlier node owns that its evaluation answers itself, sorted.
-    borrows: Vec<Vec<QuestionId>>,
+    borrows: &'g [&'g [QuestionId]],
     /// Per name, the text component it lies in: `None` for a site name, and for an answered name
     /// in none.
-    name_components: Vec<Option<ComponentId>>,
+    name_components: &'g [Option<ComponentId>],
     /// Per question, the text component it lies in.
-    question_components: Vec<Option<ComponentId>>,
+    question_components: &'g [Option<ComponentId>],
     /// Per node, the onward calls that reach it from its body's entry or from before
     /// it, the first first: `None` for an entry, and for a statement no such chain reaches.
-    pub(crate) reached: Vec<Option<Vec<EdgeId>>>,
+    pub(crate) reached: &'g [Option<&'g [EdgeId]>],
+    /// Per body, the contents its frame closes, each at the site that reads it, in the order given.
+    closes: &'g [&'g [(Site, K::Term)]],
+    #[cfg(feature = "perf")]
+    laid: Laid,
 }
 
-impl<K: Kept> Graph<K> {
+impl<'g, K: Kept> Graph<'g, K> {
+    /// What laying the text cost in its fixpoints.
+    #[cfg(feature = "perf")]
+    pub fn laid(&self) -> Laid {
+        self.laid
+    }
+
     /// The root body's entry. It binds no site name, owns the calls with no input and the
     /// questions that need only what those calls return.
     pub fn root(&self) -> NodeId {
@@ -572,18 +652,19 @@ impl<K: Kept> Graph<K> {
     }
 
     /// Every node, in `NodeId` order: each body's entry, then the statement nodes.
-    pub fn nodes(&self) -> &[BindingNode] {
-        &self.nodes
+    pub fn nodes(&self) -> &'g [BindingNode<'g>] {
+        self.nodes
     }
 
     /// The node `node`.
-    pub fn node(&self, node: NodeId) -> &BindingNode {
+    pub fn node(&self, node: NodeId) -> &'g BindingNode<'g> {
         &self.nodes[node.index()]
     }
 
-    /// The node at `site`, where the site is one.
+    /// The node at `site`, where the site is one: every body's entry, and a statement some
+    /// reader's base holds.
     pub fn node_at(&self, site: Site) -> Option<NodeId> {
-        self.node_at.get(&site).copied()
+        node_at(self.statements, site)
     }
 
     /// `body`'s entry node.
@@ -600,33 +681,39 @@ impl<K: Kept> Graph<K> {
         self.chains.encloser[body.index()]
     }
 
+    /// The contents `body`'s frame closes, each beside the site that reads it, in the order the
+    /// text gave them ([`Text::closes`](crate::Text::closes)).
+    pub fn closes(&self, body: BodyId) -> &'g [(Site, K::Term)] {
+        self.closes[body.index()]
+    }
+
     /// Every question, in `QuestionId` order.
-    pub fn questions(&self) -> &[SiteQuestion<K>] {
-        &self.questions
+    pub fn questions(&self) -> &'g [SiteQuestion<'g, K>] {
+        self.questions
     }
 
     /// The question `question`.
-    pub fn question(&self, question: QuestionId) -> &SiteQuestion<K> {
+    pub fn question(&self, question: QuestionId) -> &'g SiteQuestion<'g, K> {
         &self.questions[question.index()]
     }
 
     /// Every call, in `EdgeId` order.
-    pub fn edges(&self) -> &[PassesName<K>] {
-        &self.edges
+    pub fn edges(&self) -> &'g [PassesName<'g, K>] {
+        self.edges
     }
 
     /// The call `edge`.
-    pub fn edge(&self, edge: EdgeId) -> &PassesName<K> {
+    pub fn edge(&self, edge: EdgeId) -> &'g PassesName<'g, K> {
         &self.edges[edge.index()]
     }
 
     /// Every `AnswersName` edge, in `AnswersId` order.
-    pub fn answers_edges(&self) -> &[AnswersName<K>] {
-        &self.answers
+    pub fn answers_edges(&self) -> &'g [AnswersName<'g, K>] {
+        self.answers
     }
 
     /// The `AnswersName` edge `edge`.
-    pub fn answers_edge(&self, edge: AnswersId) -> &AnswersName<K> {
+    pub fn answers_edge(&self, edge: AnswersId) -> &'g AnswersName<'g, K> {
         &self.answers[edge.index()]
     }
 
@@ -647,7 +734,13 @@ impl<K: Kept> Graph<K> {
 
     /// The two terms `name` is declared to lie between.
     pub fn declared(&self, name: NameId) -> Bounds<K::Term> {
-        self.bounds[name.index()]
+        self.bounds[name.index()].expect("a name read is declared bounds")
+    }
+
+    /// The bounds closing `name`'s recursion narrowed it to while the text was written, where it
+    /// did: `name` lies within these as well as its declared bounds.
+    pub fn narrowed(&self, name: NameId) -> Option<Bounds<K::Term>> {
+        self.narrowed[name.index()]
     }
 
     /// The text component `name` lies in: where a knot holding it can form under some binding.
@@ -684,14 +777,35 @@ impl<K: Kept> Graph<K> {
     }
 
     /// What is known of `name` by its declared bounds alone, `binding` written into them, and a name
-    /// they mention that `binding` leaves out known by its own.
+    /// they mention that `binding` leaves out known by its own; within its narrowed bounds too,
+    /// where it has some.
     pub(crate) fn bounded<D: Domain<Facts: Facts<Kept = K>>>(
         &self,
         domain: &D,
         name: NameId,
         binding: &Binding<D>,
     ) -> Known<D::Content> {
-        let mentions = &self.bound_mentions[name.index()];
+        let mentions = self.bound_mentions[name.index()];
+        let known = self.between_terms(domain, name, self.declared(name), mentions, binding);
+        match self.narrowed[name.index()] {
+            None => known,
+            Some(terms) => {
+                let mentions = self.narrowed_mentions[name.index()];
+                let narrowed = self.between_terms(domain, name, terms, mentions, binding);
+                narrowed.within(domain, name, || known)
+            }
+        }
+    }
+
+    /// What `name` is known as between `terms`, which mention `mentions`, `binding` written in.
+    fn between_terms<D: Domain<Facts: Facts<Kept = K>>>(
+        &self,
+        domain: &D,
+        name: NameId,
+        terms: Bounds<K::Term>,
+        mentions: &[NameId],
+        binding: &Binding<D>,
+    ) -> Known<D::Content> {
         let filled = self.filled(domain, mentions, binding);
         let binding = filled.as_ref().unwrap_or(binding);
         if binding.nothing_fits(mentions) {
@@ -701,7 +815,6 @@ impl<K: Kept> Graph<K> {
             let applied = domain.apply(term, binding);
             applied.expect("a bound's term applies at every binding")
         };
-        let terms = self.bounds[name.index()];
         let bounds = Bounds {
             lower: at(terms.lower).lower,
             upper: at(terms.upper).upper,
@@ -727,14 +840,15 @@ impl<K: Kept> Graph<K> {
         Some(filled)
     }
 
-    /// Writes `name` into `binding` at its declared bounds, where `binding` leaves it out.
+    /// Writes `name` into `binding` at its declared bounds, where `binding` leaves it out. A
+    /// scratch text's name declared no bounds, which nothing reads, stays out.
     fn fill<D: Domain<Facts: Facts<Kept = K>>>(
         &self,
         domain: &D,
         name: NameId,
         binding: &mut Binding<D>,
     ) {
-        if binding.get(name).is_none() {
+        if binding.get(name).is_none() && self.bounds[name.index()].is_some() {
             let known = self.bounded(domain, name, binding);
             binding.know(name, known);
         }
@@ -769,8 +883,10 @@ impl<K: Kept> Graph<K> {
 
     /// The binding `edge` passes its callee from a caller bound by `binding`: the names bound
     /// before the callee's entry, plus each mapped name given its applied content, kept inside its
-    /// declared bounds, or left out where the domain cannot compute it. A name the call passes that
-    /// `binding` leaves out is read at its declared bounds. The caller's own locals do not pass.
+    /// declared bounds. Where the domain cannot compute it, a mapped name is left at its declared
+    /// bounds: left out, or given no content where they leave it none, so the call is not
+    /// followed. A name the call passes that `binding` leaves out is read at its declared bounds.
+    /// The caller's own locals do not pass.
     pub fn passed<D: Domain<Facts: Facts<Kept = K>>>(
         &self,
         domain: &D,
@@ -779,7 +895,7 @@ impl<K: Kept> Graph<K> {
     ) -> Binding<D> {
         let edge = self.edge(edge);
         let entry = edge.target;
-        let filled = self.filled(domain, &edge.passes, binding);
+        let filled = self.filled(domain, edge.passes, binding);
         let binding = filled.as_ref().unwrap_or(binding);
         let mut passed = binding.filtered(|name| self.site_lt(self.name_site(name), entry));
         // A mapped name's bounds may mention another: that one first.
@@ -787,10 +903,11 @@ impl<K: Kept> Graph<K> {
         order.sort_by_key(|&index| self.bound_order[edge.mapping[index].0.index()]);
         for index in order {
             let (name, mapping) = edge.mapping[index];
-            let known = match binding.nothing_fits(&edge.mentions[index]) {
+            let known = match binding.nothing_fits(edge.mentions[index]) {
                 true => Known::Nothing,
                 false => match domain.apply(mapping, binding) {
                     Some(bounds) => Known::between(domain, name, bounds),
+                    None if self.bounded(domain, name, &passed) == Known::Nothing => Known::Nothing,
                     None => continue,
                 },
             };
@@ -815,7 +932,7 @@ impl<K: Kept> Graph<K> {
         let mut answered = Vec::with_capacity(owns.len());
         for &question in owns {
             let text = self.question(question);
-            if binding.nothing_fits(&text.reads) {
+            if binding.nothing_fits(text.reads) {
                 answered.push(None);
                 continue;
             }
@@ -829,8 +946,8 @@ impl<K: Kept> Graph<K> {
             };
             let mut doors = Doors::new(
                 question,
-                &text.reads,
-                &text.asks,
+                text.reads,
+                text.asks,
                 &mut serve,
                 Default::default(),
             );
@@ -850,14 +967,14 @@ impl<K: Kept> Graph<K> {
     }
 
     /// The names `node`'s evaluation can read, sorted: a view keeps only these.
-    pub fn relevant(&self, node: NodeId) -> &[NameId] {
-        &self.relevant[node.index()]
+    pub fn relevant(&self, node: NodeId) -> &'g [NameId] {
+        self.relevant[node.index()]
     }
 
     /// The questions an earlier node owns that `node`'s evaluation answers itself: deciding
     /// questions of its answered names, and selecting questions of its calls.
-    pub(crate) fn borrows(&self, node: NodeId) -> &[QuestionId] {
-        &self.borrows[node.index()]
+    pub(crate) fn borrows(&self, node: NodeId) -> &'g [QuestionId] {
+        self.borrows[node.index()]
     }
 
     /// Whether `name` is bound in `body` or a body inside it.
@@ -865,15 +982,37 @@ impl<K: Kept> Graph<K> {
         self.chains.within(body, self.name_site(name).body())
     }
 
+    /// Whether a name typed through `call`, taking `takes`, enters the callee's evaluation: where
+    /// the callee's entry binds `takes`, or onward calls reach the node that does. Any other take
+    /// is read off what the call passes.
+    pub(crate) fn enters(&self, call: EdgeId, takes: NameId) -> bool {
+        let callee = self.edge(call).callee();
+        self.answered_at(takes) == Some(self.entry(callee)) || self.reach(callee, takes).is_some()
+    }
+
+    /// The caller's names the name typed through call edge `edge` waits on: all the call passes,
+    /// where it enters the callee's evaluation, whose view holds them; otherwise only what reading
+    /// the taken name off what the call passes reads.
+    pub(crate) fn waits_on(&self, edge: AnswersId) -> &'g [NameId] {
+        let typing = self.answers_edge(edge);
+        let Source::Call { edge: call, takes } = *typing.source() else {
+            unreachable!("an edge through a call")
+        };
+        match self.enters(call, takes) {
+            true => self.edge(call).passes(),
+            false => typing.mentions(),
+        }
+    }
+
     /// The onward calls that reach the statement node answered `takes` is bound at,
     /// where that node lies in `callee`'s own body.
-    pub(crate) fn reach(&self, callee: BodyId, takes: NameId) -> Option<(NodeId, &[EdgeId])> {
+    pub(crate) fn reach(&self, callee: BodyId, takes: NameId) -> Option<(NodeId, &'g [EdgeId])> {
         let node = self.answered_at(takes)?;
         let site = self.node(node).site;
         if site.body() != callee || matches!(site, Site::Entry(_)) {
             return None;
         }
-        Some((node, self.reached[node.index()].as_deref()?))
+        Some((node, self.reached[node.index()]?))
     }
 
     /// Whether onward call `edge`'s owner lies in the body of its target.
@@ -884,18 +1023,18 @@ impl<K: Kept> Graph<K> {
 
     /// The node an answered name is bound at, or `None` for a site name.
     pub(crate) fn answered_at(&self, name: NameId) -> Option<NodeId> {
-        self.answered[name.index()].as_ref().map(|at| at.node)
+        self.answered[name.index()].map(|at| at.node)
     }
 
     /// The question an answered name's edges hang on, if any.
     pub(crate) fn deciding(&self, name: NameId) -> Option<QuestionId> {
-        self.answered[name.index()].as_ref()?.deciding
+        self.answered[name.index()]?.deciding
     }
 
     /// The edge typing answered `name` where its deciding question's answer takes `arm`, or its
     /// one edge on a site, through a call or a term, where `arm` is `None`.
     pub(crate) fn typing(&self, name: NameId, arm: Option<u32>) -> Option<AnswersId> {
-        let at = self.answered[name.index()].as_ref()?;
+        let at = self.answered[name.index()]?;
         at.edges.iter().copied().find(|&edge| {
             let on_arm = match self.answers_edge(edge).source {
                 Source::Arm { arm, .. } => Some(arm),
@@ -907,5 +1046,17 @@ impl<K: Kept> Graph<K> {
             };
             on_arm == arm
         })
+    }
+}
+
+/// The node at `site` among `statements`, each body's statement nodes: a body's entry is the node
+/// of its index, and a statement one only where its body lists it.
+fn node_at(statements: &[Sorted<'_, (u32, NodeId)>], site: Site) -> Option<NodeId> {
+    match site {
+        Site::Entry(body) => (body.index() < statements.len()).then(|| NodeId::new(body.index())),
+        Site::Statement(body, index) => {
+            let nodes = statements.get(body.index())?;
+            nodes.get(index).map(|&(_, node)| node)
+        }
     }
 }

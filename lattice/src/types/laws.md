@@ -226,7 +226,7 @@ Transitivity is lost too where a slot type no value inhabits is read as a call.
 *Fits*' shape clause walks a shape's priority classes with the other shape's
 slot types as arguments, each standing for every type a call carries under it.
 `{x :Number} & {x :Str}` is `{x :Never}`, which no value inhabits. Read as a
-call, it fixes a variable at that type in the first class mentioning one, and a
+call, it fixes a variable it reaches at that type, and a
 later class refuses the other side's rigid variable against it, so where a
 written-order shape `b` holds that slot, `a` may fit `b` and `b` fit `c` while
 `a` does not fit `c`. So a slot type no value inhabits — `Never`, a record type
@@ -239,6 +239,14 @@ admit it at any slot, where a ground shape `a` that fits `b` refuses it, so
 what the earlier classes fixed and every other variable free within its bound.
 The type keeps its shape: canonicalized to `Never`, a lower end like `{a :Never}` could not tell the load
 that the binding is a record type with field `a`.
+
+Transitivity is lost a third way where the first class naming a variable fixes
+it, reached or not. A reading that drops a union member naming the variable
+moves its first mention to a later class, so narrowing one class widens the
+next, and a type's reading above its variables then lies above no instance. So
+a class fixes only what its admission reaches, and over slot types a variable
+some calls reach and others do not is read as a lexical variable over
+`[Never, bound]` ([priority classes](solving.md#priority-classes)).
 
 **What breaks when something is built from it.**
 `FOR ALL #[Elt] :{x :Elt, y :Elt} -> Elt` and
@@ -276,6 +284,7 @@ variable once every variable has its answer.
 `fits_is_transitive_through_an_uninhabited_slot`,
 `fits_is_transitive_through_a_scheme_to_an_uninhabited_slot`,
 `fits_contains_the_order`,
+`a_fitting_shape_admits_every_call_the_other_does`,
 `fits_bounds_the_signature_meet`,
 `a_pin_outside_its_bound_fits_by_the_order_alone`,
 `a_pin_at_a_carrier_reads_the_bound_it_was_sealed_under`, and, for

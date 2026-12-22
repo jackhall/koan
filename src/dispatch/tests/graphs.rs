@@ -28,7 +28,9 @@ fn nodes(source: &str) -> Vec<String> {
         let facts = running.program().facts();
         let laid = Bump::new();
         let folded = folded(facts, &types, &bump, &laid);
-        let graph: Graph<GraphKept> = (folded.text.lay(&folded.facts)).expect("the text lays");
+        let (graph_bump, working) = (Bump::new(), Bump::new());
+        let graph: Graph<'_, GraphKept> =
+            (folded.text.finish(&folded.facts, &graph_bump, &working)).expect("the text lays");
         (graph.nodes().iter())
             .map(|node| {
                 let site = match node.site() {
@@ -2026,4 +2028,11 @@ PRINT (RELAY {p = 1})";
             .collect();
         assert_eq!(carried, Vec::<String>::new(), "in\n{source}");
     }
+}
+
+/// The program's graph owns nothing: laid in the bump beside the load's instances, it is released
+/// whole with them, and dropping it runs nothing.
+#[test]
+fn the_program_graph_carries_no_drop_glue() {
+    assert!(!std::mem::needs_drop::<Graph<'static, GraphKept>>());
 }

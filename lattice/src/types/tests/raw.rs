@@ -179,6 +179,30 @@ pub(super) mod ranking {
         Some(scratch.alloc_slice_fill_iter(solution.iter().map(|solved| solved.handle())))
     }
 
+    /// [`admit_by_class_pinned`] beside the class that fixed each variable.
+    pub(in crate::types::tests) fn admit_by_class_fixing<'ty: 's, 's>(
+        types: &TypeChain<'ty, impl Habitat<'ty>>,
+        scratch: BumpAllocator<'s>,
+        declared: Handle,
+        pinned: &[Option<Handle>],
+        arguments: &[Handle],
+    ) -> Option<(&'s [Handle], &'s [Option<u16>])> {
+        let arguments = enter_all(types, arguments);
+        let pinned: Vec<_> = pinned
+            .iter()
+            .map(|pin| pin.map(|pin| types.enter(pin)))
+            .collect();
+        let (solution, fixing) = crate::types::ranking::admit_by_class_fixing(
+            types,
+            scratch,
+            types.enter(declared),
+            &pinned,
+            &arguments,
+        )?;
+        let solution = scratch.alloc_slice_fill_iter(solution.iter().map(|solved| solved.handle()));
+        Some((&*solution, fixing))
+    }
+
     pub(in crate::types::tests) fn judge_by_class<'ty: 's, 's>(
         types: &TypeChain<'ty, impl Habitat<'ty>>,
         scratch: BumpAllocator<'s>,

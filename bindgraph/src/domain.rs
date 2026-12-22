@@ -204,7 +204,10 @@ impl<C: Copy> Known<C> {
 
     /// What is known of `name` where this is worked out for it or given it and `declared` gives
     /// what it is declared at: kept inside the declared bounds, so that binding more never takes
-    /// the name outside them. A content that does not lie between them leaves no content.
+    /// the name outside them. A content that does not lie between them leaves no content, and a
+    /// name declared at one content lying between what was worked out is that content. Bounds are
+    /// cut by their ends alone, so a content with a rigid or an open name that they cut loses its
+    /// shape.
     pub(crate) fn within<D: Domain<Content = C>>(
         self,
         domain: &D,
@@ -217,12 +220,21 @@ impl<C: Copy> Known<C> {
             Known::Between { name, bounds } => (name, bounds),
         };
         let ends = bounds.ends(domain);
-        let limits = match declared() {
+        let declared = declared();
+        let limits = match declared {
             Known::Nothing => return Known::Nothing,
             Known::Content(content) => Bounds::point(content),
             Known::Between { bounds, .. } => bounds,
         };
         let closed = limits.ends(domain);
+        // Declared at one content that lies between what was worked out: the name is that content,
+        // with the rigids it mentions, which the ends alone would lose.
+        if matches!(declared, Known::Content(_))
+            && domain.under(ends.lower, closed.lower)
+            && domain.under(closed.upper, ends.upper)
+        {
+            return declared;
+        }
         let above = domain.under(closed.lower, ends.lower);
         let below = domain.under(ends.upper, closed.upper);
         if above && below {
@@ -274,9 +286,9 @@ pub trait Facts {
     /// The types the graph and its instances keep.
     type Kept: Kept;
 
-    /// Each name `term` mentions: bare, inside a type it builds, or as one alternative of a union
-    /// it builds.
-    fn mentions(&self, term: <Self::Kept as Kept>::Term) -> Vec<(NameId, Nesting)>;
+    /// Hands `visit` each name `term` mentions, with how: bare, inside a type it builds, or as one
+    /// alternative of a union it builds. The caller keeps what it is handed.
+    fn mentions(&self, term: <Self::Kept as Kept>::Term, visit: &mut impl FnMut(NameId, Nesting));
 
     /// The arm an answer takes, if it decides one.
     fn arm(&self, answer: <Self::Kept as Kept>::SiteAnswer) -> Option<u32>;
@@ -293,6 +305,15 @@ pub trait Facts {
         let _ = (question, answer, arm);
         true
     }
+
+    /// Whether `answer` to `question` is one every content gives: an answer, not the one that
+    /// stands for undecided. The builder gives an answer while the text is written only where it
+    /// settles.
+    fn settles(
+        &self,
+        question: <Self::Kept as Kept>::NameQuestion,
+        answer: <Self::Kept as Kept>::NameAnswer,
+    ) -> bool;
 
     /// How many answers `question` has: at least one.
     fn answer_count(&self, question: <Self::Kept as Kept>::NameQuestion) -> u32;
@@ -487,7 +508,7 @@ impl<D: Domain> fmt::Debug for Binding<D> {
 pub struct Doors<'a, F: Facts> {
     question: QuestionId,
     reads: &'a [NameId],
-    asks: &'a [Ask<F::Kept>],
+    asks: &'a [Ask<'a, F::Kept>],
     serve: &'a mut dyn FnMut(usize) -> <F::Kept as Kept>::NameAnswer,
     answering: Answering,
 }
@@ -510,7 +531,7 @@ impl<'a, F: Facts> Doors<'a, F> {
     pub(crate) fn new(
         question: QuestionId,
         reads: &'a [NameId],
-        asks: &'a [Ask<F::Kept>],
+        asks: &'a [Ask<'a, F::Kept>],
         serve: &'a mut dyn FnMut(usize) -> <F::Kept as Kept>::NameAnswer,
         answering: Answering,
     ) -> Self {
@@ -521,6 +542,38 @@ impl<'a, F: Facts> Doors<'a, F> {
             serve,
             answering,
         }
+    }
+
+    /// Runs `answer` on doors for `question` over facts `G` that keep what `F` keeps, each read
+    /// and each declared ask's names through `rename`, each ask served as these serve it: how a
+    /// scratch text's answer function is handed the text's names.
+    pub(crate) fn renamed<G: Facts<Kept = F::Kept>, R>(
+        &mut self,
+        question: QuestionId,
+        rename: impl Fn(NameId) -> NameId,
+        answer: impl FnOnce(&mut Doors<'_, G>) -> R,
+    ) -> R {
+        let reads: Vec<NameId> = self.reads.iter().map(|&name| rename(name)).collect();
+        // Every ask's renamed names end to end, each ask keeping its own run.
+        let names: Vec<NameId> = (self.asks.iter())
+            .flat_map(|ask| ask.names().iter().map(|&name| rename(name)))
+            .collect();
+        let mut start = 0;
+        let asks: Vec<Ask<'_, F::Kept>> = (self.asks.iter())
+            .map(|ask| {
+                let run = &names[start..start + ask.names().len()];
+                start += ask.names().len();
+                Ask::new(run, ask.question())
+            })
+            .collect();
+        let mut serve = |declared: usize| (self.serve)(declared);
+        answer(&mut Doors::new(
+            question,
+            &reads,
+            &asks,
+            &mut serve,
+            self.answering,
+        ))
     }
 
     /// The call whose edge first entered the instance answering, within the `instance` call that

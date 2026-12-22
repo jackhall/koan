@@ -27,6 +27,7 @@ hand.
 
 - [What a `FOR ALL` group states of its names](group-constraints.md)
 - [A nested projection](nested-projection.md)
+- [A pin over a variable solves as *fits* answers](pins-agree-with-fits.md)
 - [A scheme inside a type over an encloser's names](schemes-inside-types.md)
 - [A module member is born at its static union](union-members-born-at-static-type.md)
 

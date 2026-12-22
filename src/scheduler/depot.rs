@@ -28,9 +28,9 @@ use std::rc::Rc;
 
 use self_cell::self_cell;
 
+use crate::build::lay::BaseInstances;
 #[cfg(test)]
 use crate::build::lay::BindingGraph;
-use crate::build::lay::{BaseInstances, GraphCell};
 use crate::memory::Bump;
 use crate::scope::{ComposedSyntax, Composition};
 use crate::values::{BuildBudget, ContentDigest, DepotRef};
@@ -71,12 +71,11 @@ pub trait Composes<'graph> {
 }
 
 /// Where a composition's facts and instances are laid: the bump its walk interns through and its
-/// terms rest in, the cell its binding graph is set in, the bump its instances lend, and the bytes
-/// their answers rest within.
+/// terms and binding graph rest in, the bump its instances lend, and the bytes their answers rest
+/// within.
 #[derive(Clone, Copy)]
 pub struct ComposedHome<'a> {
     pub bump: &'a Bump,
-    pub laid: &'a crate::build::lay::GraphCell,
     pub lend: &'a Bump,
     pub budget: usize,
 }
@@ -146,13 +145,11 @@ pub(super) struct Door<'a> {
 
 /// What a composition's facts are laid in: its syntax's own program storage, which its shapes and
 /// records rest in beside the copy, as the load's rest in the program's, a bump its walk
-/// interns through and its terms are laid in, the cell its binding graph is set in, and the bump
-/// its instances lend, within `budget` bytes of answers. Its facts may read what lives at
-/// `'graph`, which outlives it.
+/// interns through and its terms and binding graph are laid in, and the bump its instances lend,
+/// within `budget` bytes of answers. Its facts may read what lives at `'graph`, which outlives it.
 pub(super) struct ComposedOwner<'graph> {
     syntax: ComposedSyntax,
     bump: Bump,
-    laid: GraphCell,
     lend: Bump,
     budget: usize,
     graph: PhantomData<&'graph ()>,
@@ -184,7 +181,6 @@ impl<'graph> Composed<'graph> {
         let owner = ComposedOwner {
             syntax,
             bump: Bump::new(),
-            laid: GraphCell::new(),
             lend: Bump::new(),
             budget,
             graph: PhantomData,
@@ -192,7 +188,6 @@ impl<'graph> Composed<'graph> {
         Composed::new(owner, |owner| {
             let home = ComposedHome {
                 bump: &owner.bump,
-                laid: &owner.laid,
                 lend: &owner.lend,
                 budget: owner.budget,
             };

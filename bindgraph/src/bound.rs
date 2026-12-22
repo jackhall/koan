@@ -99,7 +99,7 @@ pub struct Counts {
 
 /// A laid graph read under bindings, with its views filed and the frozen part it is laid over.
 pub struct Bound<'g, 'f, 'a, F: Facts> {
-    graph: &'g Graph<F::Kept>,
+    graph: &'g Graph<'g, F::Kept>,
     facts: &'g F,
     frozen: &'f Frozen<'f, F::Kept>,
     /// The bump lent for the `Bound`'s life: its kept views and view tables.
@@ -120,7 +120,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
     /// `lend` for its life. Each node's views that do not last rest in a table of `view_slots`
     /// slots; `None` keeps every view, and `Some(0)` keeps none of them.
     pub fn new(
-        graph: &'g Graph<F::Kept>,
+        graph: &'g Graph<'g, F::Kept>,
         facts: &'g F,
         frozen: &'f Frozen<'f, F::Kept>,
         lend: &'a Bump,
@@ -278,7 +278,7 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
     }
 
     /// The graph these instances are of.
-    pub fn graph(&self) -> &'g Graph<F::Kept> {
+    pub fn graph(&self) -> &'g Graph<'g, F::Kept> {
         self.graph
     }
 

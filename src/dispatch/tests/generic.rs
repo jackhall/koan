@@ -781,16 +781,22 @@ fn a_selected_candidates_group_is_solved_once_at_the_load() {
 }
 
 #[test]
-fn a_bare_slot_after_its_variables_first_class_points_nothing() {
-    // Ranked `#(KAA 2 AND 1)`, `y` solves `Elt` first: `{x = "s"}` lies under the union's `:{}`,
-    // so `Elt` stays at its bound, `Any`, and `x` only admits against it: a closed point, never
-    // the type `x`'s argument carries. Unranked, `x` solves it alone, to that carried type.
-    let kaa = "EXPR FOR ALL #[Elt] #(KAA x :Elt AND y :(Elt | :{})) -> Type = #(Elt)\n\
-               LET g = (FN FOR ALL #[Qtype] :{p :(:{}), q :Qtype} -> Type = #(KAA p AND q))\n\
-               PRINT (g {p = {}, q = {x = \"s\"}})";
-    let ranked = format!("EXPR #(KAA 2 AND 1)\n{kaa}");
-    assert_eq!(solving(&ranked), ("Any".to_string(), 0, 1));
-    assert_eq!(solving(kaa), (":{}".to_string(), 0, 1));
+fn a_bare_slot_after_the_class_fixing_its_variable_points_nothing() {
+    // Ranked `#(KAA 2 AND 1)`, `y` solves `Elt` first: `{x = "s"}` reaches it through the union's
+    // `Elt`, so `x` only admits against `:{x :Str}`, a closed point, never the type its argument
+    // carries.
+    let kaa = "EXPR #(KAA 2 AND 1)\n\
+               EXPR FOR ALL #[Elt] #(KAA x :Elt AND y :(Elt | Number)) -> Type = #(Elt)\n\
+               LET g = (FN FOR ALL #[Qtype] :{p :(:{x :Str, y :Number}), q :Qtype} -> Type = #(KAA p AND q))\n\
+               PRINT (g {p = {x = \"t\", y = 1}, q = {x = \"s\"}})";
+    assert_eq!(solving(kaa), (":{x :Str}".to_string(), 0, 1));
+    // Where `{x = "s"}` lies under the union's `:{}` instead, `y` leaves `Elt` unreached, and
+    // `x`'s class solves it.
+    let unreached = "EXPR #(KAA 2 AND 1)\n\
+                     EXPR FOR ALL #[Elt] #(KAA x :Elt AND y :(Elt | :{})) -> Type = #(Elt)\n\
+                     LET g = (FN FOR ALL #[Qtype] :{p :(:{}), q :Qtype} -> Type = #(KAA p AND q))\n\
+                     PRINT (g {p = {}, q = {x = \"s\"}})";
+    assert_eq!(solving(unreached), (":{}".to_string(), 0, 1));
 }
 
 proptest::proptest! {

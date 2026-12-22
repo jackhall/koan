@@ -821,7 +821,7 @@ const OFFERED_LEVEL: usize = STAND_IN_LEVEL - 1;
 /// application's pins and stand-ins.
 struct Offered<'run, 's> {
     /// Every manifest binding, in application order: a name two applications fix is listed twice,
-    /// and the first is the one read.
+    /// and each binding is read, so a meet fits wherever one of its applications does.
     manifest: BumpVec<'s, (TypeSymbol, Linked<'run>)>,
     /// Each value slot once, beside what its applications' offers pool to ([`pool_offers`]): the
     /// type a solve reads, then every other type the slot lies under at every binding.
@@ -902,11 +902,13 @@ impl<'run, 's> Offered<'run, 's> {
         pool
     }
 
-    fn manifest(&self, name: TypeSymbol) -> Option<Linked<'run>> {
-        self.manifest
-            .iter()
-            .find(|(held, _)| *held == name)
-            .map(|(_, kt)| *kt)
+    /// Each type the applications bind manifest member `name` to, once each, in application order.
+    fn manifests(&self, name: TypeSymbol) -> impl Iterator<Item = Linked<'run>> + '_ {
+        (self.manifest.iter().enumerate())
+            .filter(move |(at, (held, kt))| {
+                *held == name && !self.manifest[..*at].contains(&(name, *kt))
+            })
+            .map(|(_, (_, kt))| *kt)
     }
 
     /// The types value slot `name` lies under, the one a solve reads first.
@@ -1015,6 +1017,7 @@ fn fits_one<'run, 's>(
         pool: &pool,
         pinned: &pinned,
         unpinned: &unpinned,
+        forks: &[],
         first: None,
     };
     search.solve()
@@ -1029,6 +1032,9 @@ struct Search<'a, 'run, 's, H> {
     pool: &'a Offered<'run, 's>,
     pinned: &'a [(TypeSymbol, Linked<'run>)],
     unpinned: &'a [(TypeSymbol, Linked<'run>)],
+    /// Each asked manifest member the offered applications bind apart, read open, beside its name:
+    /// a choice, as a keyworded member's overloads are.
+    forks: &'s [(Linked<'run>, TypeSymbol)],
     /// The failure the first leaf gave, which is the one reported when no leaf passes.
     first: Option<FitsFailure<'run, 's>>,
 }
@@ -1043,12 +1049,18 @@ impl<'run, 's, H: Habitat<'run>> Search<'_, 'run, 's, H> {
                 .map(|(_, parameter)| parameter_bound(parameter)),
         );
         let mut collector = Collector::heads(scratch, &bounds, self.pool.declared);
-        // Manifest members and value slots involve no choice, so they contribute first.
+        // Manifest members bound once and value slots involve no choice, so they contribute first.
+        let mut forks = BumpVec::new_in(scratch);
         for (name, declared) in self.schema.manifest_members.iter().copied() {
-            let Some(got) = self.pool.manifest(name) else {
+            let mut bindings = self.pool.manifests(name);
+            let Some(got) = bindings.next() else {
                 return Err(FitsFailure::MissingTypeMember { name });
             };
             let asked = self.read_open(types.enter(declared.raw()));
+            if bindings.next().is_some() {
+                forks.push((asked, name));
+                continue;
+            }
             contribute(
                 types,
                 scratch,
@@ -1076,6 +1088,7 @@ impl<'run, 's, H: Habitat<'run>> Search<'_, 'run, 's, H> {
                 );
             }
         }
+        self.forks = forks.leak();
         match self.choose(&mut collector, 0) {
             Some(solution) => Ok(solution),
             None => Err(self.first.expect("the search reaches a leaf")),
@@ -1108,19 +1121,31 @@ impl<'run, 's, H: Habitat<'run>> Search<'_, 'run, 's, H> {
         substitute_parameters(self.types, self.scratch, kt, Members::from_table(bindings))
     }
 
-    /// The search from asked keyworded member `index` on: each candidate that contributes, then —
-    /// where none did, or the key holds an offered overload with a group of its own — nothing.
-    /// `Some` with the first solution pass C accepts.
+    /// The search from choice `index` on: each fork's bindings in turn, then each asked keyworded
+    /// member's candidates that contribute, then — where none did, or the key holds an offered
+    /// overload with a group of its own — nothing. `Some` with the first solution pass C accepts.
     fn choose(
         &mut self,
         collector: &mut Collector<'s, 'run, Linked<'run>>,
         index: usize,
     ) -> Option<Members<'s, TypeSymbol, Linked<'run>>> {
-        let (types, scratch) = (self.types, self.scratch);
+        let (types, scratch, pool) = (self.types, self.scratch, self.pool);
+        if let Some(&(asked, name)) = self.forks.get(index) {
+            for got in pool.manifests(name) {
+                let mark = collector.mark();
+                contribute(types, scratch, collector, &[(asked, got, Variance::Co)]);
+                contribute(types, scratch, collector, &[(asked, got, Variance::Contra)]);
+                if let Some(solution) = self.choose(collector, index + 1) {
+                    return Some(solution);
+                }
+                collector.rollback(mark);
+            }
+            return None;
+        }
         let Some(declared) = self
             .schema
             .keyworded
-            .get(index)
+            .get(index - self.forks.len())
             .map(|declared| types.enter(declared.raw()))
         else {
             return self.leaf(collector);
@@ -1261,16 +1286,15 @@ fn check<'run, 's>(
 
     for (name, fixed) in schema.manifest_members.iter().copied() {
         let expected = read(types.enter(fixed.raw()));
-        match pool.manifest(name) {
-            Some(got) if got == expected => {}
-            Some(got) => {
-                return Err(FitsFailure::ManifestMismatch {
-                    name,
-                    got: Parametric::read(got),
-                    expected: Parametric::read(expected),
-                });
-            }
-            None => return Err(FitsFailure::MissingTypeMember { name }),
+        let Some(got) = pool.manifests(name).next() else {
+            return Err(FitsFailure::MissingTypeMember { name });
+        };
+        if pool.manifests(name).all(|got| got != expected) {
+            return Err(FitsFailure::ManifestMismatch {
+                name,
+                got: Parametric::read(got),
+                expected: Parametric::read(expected),
+            });
         }
     }
 
@@ -1336,22 +1360,21 @@ fn check<'run, 's>(
 
     // Operator members: each asked record needs an offered record whose member set **includes** it
     // — width, as for every other channel — under an **equal** mode. A run folded right and the
-    // same run folded left compute different things, so a mode is matched exactly.
+    // same run folded left compute different things, so a mode is matched exactly. Any covering
+    // record will do, so a meet fits wherever one of its applications does.
     for declared in schema.operators.iter().copied() {
-        let covering = pool
-            .operators
-            .iter()
-            .find(|record| declared.members.iter().all(|m| record.members.contains(m)));
-        let Some(covering) = covering else {
+        let mut covering = (pool.operators.iter())
+            .filter(|record| declared.members.iter().all(|m| record.members.contains(m)));
+        let Some(first) = covering.next() else {
             return Err(FitsFailure::MissingOperatorGroup {
                 members: declared.members,
             });
         };
-        if covering.mode != declared.mode {
+        if first.mode != declared.mode && covering.all(|record| record.mode != declared.mode) {
             return Err(FitsFailure::OperatorModeMismatch {
                 members: declared.members,
                 expected: declared.mode,
-                got: covering.mode,
+                got: first.mode,
             });
         }
     }

@@ -308,9 +308,9 @@ own, as [dispatch](../../../src/dispatch/README.md#static-types) types an argume
 - the **lower end** is the meet of the upper contributions and the bound, where
   the declared types name the variable at no covariant position, and `Never`
   elsewhere;
-- a pin names its variable at the position the solve admits it at: its
-  application's variance, flipped where the signature's members read the
-  parameter only contravariantly;
+- a variable a pin names spans `[Never, bound]`, whatever else names it: an
+  argument below the static type may hold an application that pins the
+  parameter at any type its module fits at;
 - where every argument at a slot typed at a variable is **exact** — its lower
   end is its upper — and the solve over them is reproducible, the arguments a
   solve can meet are those very types, so each variable's interval is its least
@@ -338,28 +338,39 @@ shape's identity, fed to its digest and rendered in `_`'s place, so
 treat two shapes of unequal rankings as unrelated.
 
 The classes order **admission**. [`admit_by_class`](ranking.rs) solves a
-quantified group one class at a time: the first class with a slot typed at a
-variable solves it, jointly over that class's slots and every position inside
+quantified group one class at a time: a class solves each variable its
+admission reaches, jointly over that class's slots and every position inside
 them, and each later class admits its arguments against the least instance of
 that pair. So
 `FOR ALL #[Elt] #(PAIR x :(LIST OF Elt) WITH y :(LIST OF Elt))` fixes `Elt`
 from `x` and refuses a `y` that does not lie under it, while one class over both
 slots — or a call by name, whose argument record has no order — solves them
-jointly.
+jointly. A variable a class names but no contribution reaches, such as one
+inside a union member the argument does not take, stays free, and the next class
+naming it solves it. The last class naming a variable solves it whatever
+reaches it, to its bound where nothing does. So which class solves a variable
+turns on the call, not on where the variable is written. Under
+`FOR ALL #[Elt] #(FEED x :(Number | (LIST OF Elt)) TO f :(FN :{v :Elt} -> Null))`,
+`FEED 1 TO` a function over `Number` admits: `1` takes the `Number` member, and
+`f`'s class solves `Elt`.
 A later class holds the solution as a **pin** in its collector, and a pin
 refuses a contribution on its wrong side where it arrives — above it at a
 covariant position, below it at a contravariant one — rather than when the
 class's solve is read. So a member of a union whose walk reaches a pinned
 variable admits only where the pin allows, and a later contribution cannot
 contradict an earlier class's solution through any member.
-[`solving_slots`](ranking.rs) names the slots a solve reads: each one typed at
-a variable whose first class is its own. In written order `PAIR`'s `x` solves and
-its `y` only admits, so dispatch hands the solve an argument's static type at
-`x` alone.
+[`solving_slots`](ranking.rs) names the slots whose static types dispatch hands
+the solve: each one typed at a variable whose first class, the lowest naming it,
+is its own. In written order `PAIR`'s `x` solves and its `y` only admits, so
+dispatch hands the solve an argument's static type at `x` alone. A later slot
+that solves a variable its first class left free reads the argument the call
+carries.
 
 No class solves a [piece variable](#a-piece-of-another-variable). Its
 **pin class** is the class that fixes its base: once that class fixes the
-base, the walk pins the piece to the piece of what the base is fixed to. A
+base, the walk pins the piece to the piece of what the base is fixed to. A class
+that leaves the base unreached moves the pin class, and the late pass with it,
+to the class that fixes the base. A
 piece whose base is fixed before any class — a base a slot binds, or one no
 slot is typed at, which reads as its bound — is pinned then too, off the
 base's pin or its bound. A slot typed at a piece pinned before the slot's
@@ -411,17 +422,33 @@ solution. Dispatch reads an
 through the group its other arguments solve, class by class, through it.
 
 `admits_shape` runs the same loop with a candidate shape's slot types as the
-arguments. A slot type stands for every type a call carries under it, so an
-earlier class fixes no point but an **interval** of them — `[Never, L]` where a
-covariant position names the variable, `[U, bound]` where only a contravariant
-one does — and each later class admits against a lexical variable between
-those ends. An interval whose ends meet, or a solution holding a rigid
+arguments. A slot type stands for every type a call carries under it, and those
+calls need not reach a variable alike, so each variable a class names is in one
+of three states:
+
+- **reached for sure** — reached, and named at a position under no union and no
+  application pin, which every admitted argument walks through. The class fixes
+  no point but an **interval** of them — `[Never, L]` where a covariant
+  position names the variable, `[U, bound]` where only a contravariant one
+  does — and each later class admits against a lexical variable between those
+  ends;
+- **unreached** — no contribution reached it and no pin names it. It stays
+  free, as at a call;
+- **possibly reached** — any other. The class fixes it to a lexical variable
+  over `[Never, bound]`, within which a call that fixes it here and one that
+  leaves it to a later class both lie.
+
+An interval whose ends meet, or a solution holding a rigid
 variable of the candidate's, is read as that point. So a signature's view never promises a call its overload refuses:
 in written order, `FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt)` does not fit
 `#(PAIR x :(Number | Str) WITH y :(Number | Str))`, which admits
 `PAIR 1 WITH "s"`, while `FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Null) TO y :Elt)`
 fits `#(APPLY f :(FN :{x :Number} -> Null) TO y :Number)`, since a call
-binds `Elt` at or above `Number`. A slot type no value inhabits — `Never`, a
+binds `Elt` at or above `Number`. Nor does
+`FOR ALL #[Elt] #(TRIO x :(Number | (FN :{v :Elt} -> Null)) WITH y :Elt AND z :Elt)`
+fit `#(TRIO x :(Number | (FN :{v :(Number | Str)} -> Null)) WITH y :(Number | Str) AND z :(Number | Str))`,
+which admits `TRIO 1 WITH 1 AND "s"`: `1` leaves `Elt` to `y`, which solves it
+to `Number`, and `"s"` does not lie under it. A slot type no value inhabits — `Never`, a
 record type with a field no value inhabits, a union of such types, or a
 variable bounded by one ([`TypeChain::uninhabited`](chain.rs)) — stands for no
 call, so the walk leaves its slot out of the solve: it solves no variable, and
@@ -453,9 +480,10 @@ variable.
 
 The classes order **ranking**. [`class_at_least`](ranking.rs) is the verdict
 "`a` is at least as specific as `b` at class `c`": `b`'s slots in class `c`
-admit `a`'s, with each variable an earlier class admitted read, as
-`admits_shape` reads it, as a lexical variable between the ends of its interval,
-and each one an earlier class did not admit read as its bound. At a pin class
+admit `a`'s, with each variable an earlier class admitted read as
+`admits_shape` reads it — free where unreached, else a lexical variable between
+the ends of its interval — and each one an earlier class did not admit read as
+its bound. At a pin class
 the verdict holds where the class admits, its pieces pin and its late pass
 admits. It reads two
 shape handles and a class, so the chain records it in a verdict table (`Relation::ClassAtLeast`) the first time a pair meets.
@@ -501,6 +529,13 @@ interval:
   argument's upper end under the variable's bound; and an exact class admits
   when its static solve does;
 - *maybe* — any other.
+
+A class's own variables are those its first class names, moved on past each
+class that leaves them unreached, as at a call. In an exact class the static
+solve is the call's, so a variable it does not reach stays free for the next
+class. In any other class, a variable its slots do not name for sure may be
+reached by one call and not by another: the class is *maybe*, and the
+variable's interval is left unknown, read later as `[Never, bound]`.
 
 The late pass is judged at its pin class, after the base's slots, as a later
 class's slots are, with the piece read off the base's interval: a structural

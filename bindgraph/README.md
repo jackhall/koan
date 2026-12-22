@@ -41,7 +41,11 @@ answer are for its static types — is
 - **Graph.** Finishing the text gives an immutable graph. It computes each
   name's base and orders the sites. It binds each answered name, picks each
   question's and call's owner, checks the description, refuses a recursion
-  that grows, and finds where a knot can form. It never reads a binding.
+  that grows, and finds where a knot can form. It never reads a binding. The
+  graph is laid in a bump the embedder lends, which it borrows, and carries no
+  drop glue; finishing works in a scratch bump the embedder lends too, and a
+  refused text lays nothing in the first. A site finds its node through its
+  body's statement nodes, a sorted view of `bumpstorage`'s.
 - **Bound.** Bindings are read against a borrowed graph. An **evaluation** is
   one `BindingNode` under one view. It answers the `BindingNode`'s questions,
   gives its answered names their content, and follows its calls, ending in a
@@ -64,9 +68,12 @@ between them.
   declared at, the call's mapping written in, and enters no callee. Where a term
   types the name on a site, the name lies between the term read at each end.
 - **No name leaves its declared bounds.** What a name is given, by a binding, a
-  call or its arms, is kept inside the bounds it is declared at: bounds are met
-  with them, and a content that does not lie between them leaves the name no
-  content.
+  call or its arms, is kept inside the bounds it is declared at, and inside the
+  bounds closing narrowed it to where it has some
+  ([below](#built-as-it-is-asked)): bounds are met with them, and a content
+  that does not lie between them leaves the name no content. Bounds cut by
+  their ends alone, so a content with a rigid or an open name that they cut
+  becomes the range between them.
 - **A name in a recursion** is known by one rule whatever is bound
   ([below](#instances)), so closing a knot widens nothing.
 - **Crossed bounds mean no content.** Where a name's lower bound does not lie
@@ -77,7 +84,8 @@ between them.
 - **An open name, a rigid and a name of an unresolved knot** keep both bounds.
 - **A view holds the bounds** of each open name it reads, so two names that
   differ in a bound alone are told apart.
-- Where a name's two bounds are one content, the name is that content.
+- Where a name's two bounds are one content, the name is that content, rigids
+  included, wherever what it is given holds that content between its ends.
 
 ## Built as it is asked
 
@@ -85,24 +93,49 @@ An embedder needs answers to go on describing its text: which arm is taken
 decides what the text asks next. So the builder answers while the graph is being
 written, and there is no order in which the text must be described.
 
-- **An ask** comes with its operands' contents or bounds. Where one answer
-  holds at every binding, the builder gives it and keeps nothing: no question,
-  node or edge. Otherwise it keeps the ask for the question being written.
+- **An ask** names its operands. Where each is **closed**, everything it
+  needs described and none of it still being described or minted whole
+  (`Text::name`, `Text::answered_name`), the builder reads each at its
+  declared bounds and asks the domain. Where the answer settles, it gives it
+  and keeps nothing: no question, node or edge. Otherwise it keeps the ask for
+  the question being written. Since no name leaves its declared bounds, the
+  answer is the one every binding the text can give makes. An embedder with
+  no domain while it describes keeps an ask without asking it (`Text::keep`).
+- **An ask answered early is no read**, so no name's declared bounds may lean
+  on a name only such an ask would read. The site names a name's own edges
+  mention are always bound in time, and finishing refuses a bound that
+  mentions a name not bound before the one it bounds.
 - **A question** is kept only with an ask kept. Its reads are the names its
   asks and its arms mention, a name a term defines standing for what its term
   mentions. The builder computes them, and no embedder lists them.
-- **A name asked for and not yet described** is described then, and kept, so
-  each is described once. One asked for while it is being described is in a
-  **knot**, closed by the rule for a knot under a binding
-  ([instances](#instances)): its members share one content where the knot
-  carries one type, and are each known by their bounds otherwise. A question that
-  reads one waits until the knot closes.
+- **A name asked for and not yet described** is described then, by the
+  embedder's describer (`Describe`), and kept, so each is described once. What
+  a name needs is what its content can depend on: what its bounds and edges
+  mention, its deciding question's reads, and through a call the call's mapped
+  names, its selecting question's reads and the name it takes. One asked for
+  while it is being described is in a **knot**, closed by the rule for a knot
+  under a binding ([instances](#instances)): its members share one content
+  where the knot carries one type, and are each known by their bounds
+  otherwise. A question that reads one waits until the knot closes. A question
+  being written counts among what is described: a name one of its arms is to
+  type needs it, and once written it needs what it reads.
+- **Closing narrows.** A closed set of names that need each other, or a name
+  typed through a call, is evaluated once with nothing bound, in a scratch text
+  holding only what it reads, each other name an answered name with no edge at
+  the bounds it was narrowed to or declared at. The describer declares each
+  member again at what that gives (`Describe::narrowed`), over site names its
+  edges and bounds mention, so a call's result is its callee's with the
+  argument written in. Under every binding the text can give, a member lies
+  within these narrowed bounds, since every name the scratch reads lies within
+  its own and binding more only narrows.
 - **A content to close** is recorded with the body and site that read it. It
   tells the embedder which names that body's frame binds. It is no question:
   it moves no owner, and no call is placed by it.
 
-Finishing runs what needs the whole text: the bases, the owners, the fields of
-each handle, and the refusal of a recursion that grows.
+Finishing runs what needs the whole text: each question's reads, the bases,
+the owners, the fields of each handle, and the refusal of a recursion that
+grows. `Text::finish` finishes a text whose names were each described whole;
+`Text::finish_described` first describes every name still waiting to be.
 
 ## Order and ownership
 
@@ -117,7 +150,8 @@ edges, of the bases of what each edge depends on:
     chain where the call's site sees it;
 - an edge on a site depends on the names its term mentions.
 
-Bases are a fixpoint, and only grow.
+An answered name no edge types is based on the bases of the names its bounds
+mention. Bases are a fixpoint, and only grow.
 
 A body's entry binds before its statements, and its statements bind in order.
 An inner body's entry binds after its encloser's entry, and after each
@@ -151,7 +185,8 @@ those calls type, and owns the questions whose reads have an empty base.
 
 The edges typing one answered name hang on different arms of one question, its
 **deciding question**, or are one edge on a site: through a call there, or a
-term. The callee name an edge through a call takes is bound in the callee's
+term. An answered name no edge types is its own rigid between its declared
+bounds, bound at the latest site in its base. The callee name an edge through a call takes is bound in the callee's
 body or visible at its entry.
 
 ## Refusing a recursion that grows
@@ -319,9 +354,13 @@ typically an evaluation reaching itself again through calls.
 - Every name in a knot is its own rigid, unless the knot carries one type
   (below). A rigid lies between the name's [bounds](#bounds).
 - A name whose deciding question lies in a knot not yet closed takes no arm,
-  and needs nothing more. So, too, a name typed through a call that passes a
-  name of a knot not yet closed takes nothing from the callee, and joins that
-  knot.
+  and needs nothing more. So, too, a name typed through a call takes nothing
+  from the callee, and joins a knot not yet closed, where it waits on a name of
+  it. A take that **enters** the callee, where the callee's entry binds the
+  name taken or onward calls reach the node that does, waits on everything the
+  call passes. Any other is read off what the call passes, and waits only on
+  what that read reads: the call's mentions and the taken name, with what
+  their bounds and the mapped names' bounds mention.
 - In a filed evaluation, a question its node owns is read through the handle,
   final at once. A name it decides reads the question's reads itself, and
   takes no arm where one of them lies in a knot not yet closed, so the name
@@ -332,7 +371,7 @@ typically an evaluation reaching itself again through calls.
   order of starts or of mentions.
 
 A name whose deciding question takes no arm, or whose taken name waits on the
-run, is its own rigid too, and so is a name of a recursion that is not
+run, is its own rigid too, as is an answered name no edge types, and so is a name of a recursion that is not
 resolved (below). A name bound at a callee's statement waits on the
 run unless onward calls reach that statement's node from the callee's entry
 or from before it; where they do, it is taken from that node's evaluation.
@@ -348,10 +387,12 @@ the node that does; everything else comes with its view. So the arcs run:
   reads that the name's node binds;
 - from a name typed on a site to each answered name its term mentions that
   the name's node binds;
-- from a name typed through a call to each answered name the call passes that
-  the name's node binds, to the callee name it takes where the callee's entry
-  binds it or onward calls reach its node, and then to each answered name an
-  onward call on the way passes that its owner binds.
+- from a name typed through a call that enters the callee to each answered
+  name the call passes that the name's node binds, to the callee name it
+  takes, and then to each answered name an onward call on the way passes that
+  its owner binds;
+- from a name typed through a call that reads what it takes off what the call
+  passes to each answered name that read reads that the name's node binds.
 
 Finishing draws these arcs from every arm the text lays and takes their strongly
 connected components. A **text component** is one that holds a cycle: more
@@ -448,9 +489,14 @@ components, over and over, of what is still unknown.
   them, and stays the answer as more is bound, unless a name it reads is left
   with no content, when it has none.
 - **Asked early is asked late.** An answer the builder gives while the graph
-  is written is the one every binding of the finished graph gives.
+  is written is the one the finished graph's answer function gets for that
+  ask, under every binding the text can give.
 - **The order of asking does not matter.** One description gives one graph,
   whichever of its names is asked for first.
+- **Narrowing refines.** With every ask kept, under every binding of the site
+  names the text can give, the graph whose closed recursions were narrowed
+  answers within, and types each answered name within, what the graph without
+  narrowing gives.
 - **One owner.** Every question is owned by exactly one `BindingNode`, every
   call has one owner, and every answered name is bound at one `BindingNode`.
   A question's answer under a binding of the sites up to its owner equals the
@@ -489,8 +535,13 @@ components, over and over, of what is still unknown.
 
 ## Open work
 
-The crate's own open work is on [its roadmap](roadmap/README.md),
-[a graph built as it is asked](roadmap/built-as-asked.md) among it. Koan's work over it:
+The crate's own open work is on [its roadmap](roadmap/README.md), among it:
+
+- [What a take into a callee needs, counted as it is written](roadmap/entering-take-needs.md)
+  — the builder counts less than the graph for a take that enters its callee.
+- [Bounds that cut a content keep its shape](roadmap/cut-keeps-shape.md).
+
+Koan's work over it:
 
 - [The build image](../roadmap/one-build/build-image.md) — the graph written
   out and read back without laying.

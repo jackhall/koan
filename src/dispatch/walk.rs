@@ -4032,7 +4032,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         };
         // Each earlier class in order, in a collector of its own pinned to what the classes before
         // it solved, as `admit_by_class` admits the call. Only the shared variables are pinned: a
-        // variable these slots name beside them may take contributions from slots skipped here.
+        // variable these slots name beside them may take contributions from slots skipped here. A
+        // variable its first class does not reach is left to the slot, as the call leaves it to a
+        // later class.
         let first = |variable: usize| {
             (0..slots.len())
                 .filter(|slot| names(*slot, variable))
@@ -4106,7 +4108,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 }
             };
             for variable in shared.iter().copied() {
-                if first(variable) == Some(current) {
+                if first(variable) == Some(current) && record.reached[variable] {
                     fixed[variable] = Some(solution[variable]);
                 }
             }

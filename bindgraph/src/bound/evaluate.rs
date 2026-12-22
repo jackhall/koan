@@ -52,8 +52,9 @@
 //! a **text component** ([needs.rs](../graph/needs.rs)) can lie in one, so only such a demand gets
 //! an index and goes on Tarjan's stack; any other reads only final demands and is final when it
 //! completes. A demand read while still on Tarjan's stack lies in the reader's component: a name
-//! read there reads at its declared bounds, and a name whose deciding question is there, or whose
-//! call passes a name there, is unresolved. A name whose content waits
+//! read there reads at its declared bounds, and a name whose deciding question is there, or that
+//! waits on a name there through its call, is unresolved: all the call passes where it enters the
+//! callee, and only what reading the taken name off the call reads otherwise. A name whose content waits
 //! on a callee name there **takes** ([`Value::Takes`]), and a name typed on a site whose term
 //! mentions each name there only as one alternative of a union is a **union alternative**
 //! ([`Value::Alternative`]). When a component closes, a lone name that did not need itself keeps
@@ -161,12 +162,9 @@ enum Phase {
     /// A name on the arm `edge` gives, reading its question's reads from `next` on, to apply the
     /// arm's term to them.
     Apply { edge: AnswersId, next: usize },
-    /// A name typed through `call`, reading the caller's names the call passes from `next` on.
-    View {
-        call: EdgeId,
-        takes: NameId,
-        next: usize,
-    },
+    /// A name typed through a call by `edge`, reading the caller's names it waits on from `next`
+    /// on ([`Graph::waits_on`](crate::Graph)).
+    View { edge: AnswersId, next: usize },
     /// A name taking `takes` from the callee's evaluation `callee`, reached over calls that pass
     /// only resolved names where `resolved`.
     Take {
@@ -192,6 +190,8 @@ enum Phase {
     /// A name bounded by the arms still possible, reading what the one at position `arm` among them
     /// needs from `next` on.
     Arms { arm: usize, next: usize },
+    /// A name no edge types: its own rigid between its declared bounds.
+    Declared,
 }
 
 /// One demand under way.
@@ -582,14 +582,14 @@ impl<'s, 'g, 'f, 'a, 'b, F: Facts, D: Domain<Facts = F>> Session<'s, 'g, 'f, 'a,
             .collect()
     }
 
-    /// The names of the caller that what `edge` gives a name reads: its question's reads, the names
-    /// its call passes, or the names its term mentions.
+    /// The names of the caller that what `edge` gives a name reads, entering no callee: its
+    /// question's reads, what reading the taken name off what its call passes reads, or the names
+    /// its term mentions.
     fn arm_needs(&self, edge: AnswersId) -> &'g [NameId] {
         let graph = self.bound.graph;
         match *graph.answers_edge(edge).source() {
             Source::Arm { question, .. } => graph.question(question).reads(),
-            Source::Call { edge: call, .. } => graph.edge(call).passes(),
-            Source::Site { .. } => graph.answers_edge(edge).mentions(),
+            Source::Call { .. } | Source::Site { .. } => graph.answers_edge(edge).mentions(),
         }
     }
 
@@ -677,8 +677,11 @@ impl<'s, 'g, 'f, 'a, 'b, F: Facts, D: Domain<Facts = F>> Session<'s, 'g, 'f, 'a,
         term: Term<D>,
         binding: &Binding<D>,
     ) -> Known<D::Content> {
-        let mentioned = |(mentioned, _)| binding.get(mentioned) == Some(Known::Nothing);
-        if self.bound.facts.mentions(term).into_iter().any(mentioned) {
+        let mut nothing = false;
+        (self.bound.facts).mentions(term, &mut |mentioned, _| {
+            nothing |= binding.get(mentioned) == Some(Known::Nothing);
+        });
+        if nothing {
             return Known::Nothing;
         }
         match self.domain.apply(term, binding) {
@@ -769,18 +772,14 @@ impl<'s, 'g, 'f, 'a, 'b, F: Facts, D: Domain<Facts = F>> Session<'s, 'g, 'f, 'a,
             Demand::Question(..) => Phase::Reads { next: 0 },
             Demand::Name(_, name) => match graph.deciding(name) {
                 Some(_) => Phase::Decide { next: 0 },
-                None => {
-                    let edge = graph.typing(name, None).expect("an answered name is typed");
-                    match *graph.answers_edge(edge).source() {
-                        Source::Call { edge: call, takes } => Phase::View {
-                            call,
-                            takes,
-                            next: 0,
-                        },
+                None => match graph.typing(name, None) {
+                    None => Phase::Declared,
+                    Some(edge) => match *graph.answers_edge(edge).source() {
+                        Source::Call { .. } => Phase::View { edge, next: 0 },
                         Source::Site { .. } => Phase::Term { edge, next: 0 },
                         Source::Arm { .. } => unreachable!("an edge on no arm is on a site"),
-                    }
-                }
+                    },
+                },
             },
         };
         let can_knot = match demand {
@@ -1015,17 +1014,16 @@ impl<'s, 'g, 'f, 'a, 'b, F: Facts, D: Domain<Facts = F>> Session<'s, 'g, 'f, 'a,
                         let top = self.waiting.last_mut().expect("under way");
                         top.phase = match *graph.answers_edge(edge).source() {
                             Source::Arm { .. } => Phase::Apply { edge, next: 0 },
-                            Source::Call { edge: call, takes } => Phase::View {
-                                call,
-                                takes,
-                                next: 0,
-                            },
+                            Source::Call { .. } => Phase::View { edge, next: 0 },
                             Source::Site { .. } => {
                                 unreachable!("a name with a deciding question is typed on its arms")
                             }
                         };
                     }
                 }
+            }
+            (Demand::Name(at, name), Phase::Declared) => {
+                self.complete(self.typed(name, self.declared(at, name), true));
             }
             (Demand::Name(at, name), Phase::Apply { edge, next }) => {
                 let Source::Arm {
@@ -1101,21 +1099,26 @@ impl<'s, 'g, 'f, 'a, 'b, F: Facts, D: Domain<Facts = F>> Session<'s, 'g, 'f, 'a,
                     return;
                 }
                 // A union alternative mentions each name of its knot only as one alternative.
-                let alternative = (facts.mentions(content).iter())
-                    .filter(|(mentioned, _)| knotted.contains(mentioned))
-                    .all(|&(_, nesting)| nesting == Nesting::Alternative);
+                let mut alternative = true;
+                facts.mentions(content, &mut |mentioned, nesting| {
+                    if knotted.contains(&mentioned) {
+                        alternative &= nesting == Nesting::Alternative;
+                    }
+                });
                 let value = match alternative {
                     true => Value::Alternative,
                     false => Value::Unresolved,
                 };
                 self.complete(value);
             }
-            (Demand::Name(at, name), Phase::View { call, takes, next }) => {
-                let needs = graph.edge(call).passes();
+            (Demand::Name(at, name), Phase::View { edge, next }) => {
+                let Source::Call { edge: call, takes } = *graph.answers_edge(edge).source() else {
+                    unreachable!("a name typed through a call")
+                };
+                let needs = graph.waits_on(edge);
                 if let Some(position) = self.read_needs(at, needs, next) {
                     let phase = Phase::View {
-                        call,
-                        takes,
+                        edge,
                         next: position,
                     };
                     set_phase(self, phase);

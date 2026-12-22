@@ -74,6 +74,19 @@ writes a frozen table's slots as a `static` run; the `generator` feature, off
 by default, opens those slots to the lattice's image generator across the
 crate boundary.
 
+## Sorted views
+
+`Sorted` is a `Copy` view over a slice sorted by a key its entries name
+through a key trait; a pair `(K, V)` is keyed by `K`. `get` finds the entry
+with a key, `run` the entries sharing one, and `upto` the prefix of entries
+whose key is at most one. Up to `LINEAR_MAX` entries, each scans from the
+front and stops at the first key past what it seeks; past it, each searches
+by halves. `LINEAR_MAX` is 14, the crossover the crate's ignored bench
+`linear_max_crossover` measures in release: scanning is faster up to 14
+entries and slower from 20. `Sorted::laid` lays the entries in a bump at
+their exact length and sorts them there. A binding graph finds a statement's
+node through one per body.
+
 ## Strongly connected components
 
 [`strongly_connected_components`](src/components.rs) is Tarjan's walk over an
@@ -103,5 +116,5 @@ to find the components a knot can tie and the eager cycles it refuses.
   `unsafe` under it is bumpalo's, which koan's Miri slate drives through the
   lattice's tables ([TEST.md](../TEST.md)).
 
-`cargo test -p bumpstorage` runs the digest tables' tests and the component
-walk's law. The crate carries no roadmap tree.
+`cargo test -p bumpstorage` runs the digest tables' tests, the sorted views'
+and the component walk's law. The crate carries no roadmap tree.

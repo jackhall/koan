@@ -31,7 +31,7 @@ The spine, each step the shared ground of the next:
 2. [One tree application](one-tree-application.md) reads a module's content in
    one place, with every derived name and path class a name of the graph.
 3. [Elaboration builds the graph](elaborate-into-the-graph.md), over
-   [a graph built as it is asked](../../bindgraph/roadmap/built-as-asked.md).
+   [the crate's builder](../../bindgraph/README.md#built-as-it-is-asked).
    The walk, the folds and the lay go.
 4. [A small union split where it is bound](small-unions-split.md), then
    [every instance is made at load](instances-at-load.md), which also takes

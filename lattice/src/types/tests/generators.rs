@@ -6,8 +6,9 @@
 //! generated types share a shape only by accident.
 //!
 //! The chain's tiers and every scratch buffer live in the bump tier — storage outside the graph —
-//! so a test owns a bare arena. A strategy is `'static`, so the chain it interns into lives over an
-//! arena leaked for the rest of the test process. Everything transient — a generated value's
+//! so a test owns a bare arena. A strategy is `'static`, so the chain it interns into reads its
+//! arena as `'static`; the arena is freed when the last chain over it drops ([`WorldTypes`]), so a
+//! test process holds only the worlds of the laws still running. Everything transient — a generated value's
 //! scratch buffers, a sealed group's window — lives in a fresh arena dropped as soon as the value
 //! is built ([`with_scratch`]), so generation keeps nothing but interned content.
 //!
@@ -26,6 +27,8 @@
 //! `prop_assume!` the laws' reject budget counts.
 
 use std::collections::HashMap;
+use std::ops::Deref;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use proptest::prelude::*;
@@ -57,9 +60,76 @@ use crate::types::window::{RecursiveGroupWindow, RelativeSchema};
 
 use super::RawSchemes;
 
-/// An arena that lives for the rest of the test process, so a strategy can hold handles into it.
-fn leaked_arena() -> BumpAllocator<'static> {
-    Box::leak(Box::new(Bump::new()))
+/// The arena a world's chains live in, read as `'static` so a strategy can hold them, and freed
+/// when the last [`WorldTypes`] over it drops.
+///
+/// Sound because every reference into the bump is reached through a chain over it, or through a
+/// [`World`], which holds one, and a law keeps what it reads only in its own body, while the
+/// thread's world outlives it. A generated value is a handle, a digest, and points into nothing.
+struct Arena(NonNull<Bump>);
+
+impl Arena {
+    fn new() -> Rc<Arena> {
+        Rc::new(Arena(NonNull::from(Box::leak(Box::new(Bump::new())))))
+    }
+
+    /// The bump, read as `'static`.
+    fn bump(&self) -> BumpAllocator<'static> {
+        // SAFETY: the bump is live until `drop` below, and no reference into it outlives every
+        // chain over it (the type's comment).
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        // SAFETY: the pointer is the `Box` that `Arena::new` leaked, and the last chain reading the
+        // bump dropped before this arena, its last holder.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+/// A world's chain beside the arena it lives in. The chain is declared first, so it drops before
+/// the arena, which goes once no other chain holds it.
+pub struct WorldTypes {
+    chain: TypeChain<'static, WorldHalf>,
+    _arena: Rc<Arena>,
+}
+
+impl Deref for WorldTypes {
+    type Target = TypeChain<'static, WorldHalf>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.chain
+    }
+}
+
+/// The arena's shape under Miri: chains laid over it and interning into it, the builder's and the
+/// branch's, dropped before the arena frees the bump.
+#[test]
+fn an_arena_outlives_every_chain_over_it() {
+    let owner = Arena::new();
+    let arena = owner.bump();
+    let builder = RootBuilder::over(arena, &SEED);
+    let seeding = WorldTypes {
+        chain: TypeChain::building(WorldHalf::Building(builder)),
+        _arena: owner.clone(),
+    };
+    with_scratch(|scratch| seeding.union_of(scratch, &[KType::NUMBER, KType::STR]));
+    let frozen = builder.freeze();
+    drop(seeding);
+    let types = Rc::new(WorldTypes {
+        chain: TypeChain::new(
+            frozen,
+            Agent::in_region(arena),
+            WorldHalf::Branch(BumpHalf::new(arena)),
+        ),
+        _arena: owner,
+    });
+    let held = types.clone();
+    with_scratch(|scratch| types.union_of(scratch, &[KType::NUMBER, KType::NULL]));
+    drop(types);
+    with_scratch(|scratch| held.union_of(scratch, &[KType::STR, KType::NULL]));
 }
 
 /// Run `build` over a fresh scratch arena, dropped as soon as it returns.
@@ -144,7 +214,7 @@ const SEEDED: usize = 256;
 /// new lands in the branch over it.
 #[derive(Clone)]
 pub struct World {
-    pub types: Rc<TypeChain<'static, WorldHalf>>,
+    pub types: Rc<WorldTypes>,
     /// The frozen load under `types`, seeded from the generators.
     pub frozen: &'static Frozen<'static>,
     pub symbols: Rc<SymbolInterner>,
@@ -166,9 +236,13 @@ impl World {
             |text: &str| KeywordSymbol::declared(text, &symbols).expect("a keyword token");
         let declare_value =
             |text: &str| ValueSymbol::declared(text, &symbols).expect("a value token");
-        let arena = leaked_arena();
+        let owner = Arena::new();
+        let arena = owner.bump();
         let builder = RootBuilder::over(arena, &SEED);
-        let types = Rc::new(TypeChain::building(WorldHalf::Building(builder)));
+        let types = Rc::new(WorldTypes {
+            chain: TypeChain::building(WorldHalf::Building(builder)),
+            _arena: owner.clone(),
+        });
         let seeding = World {
             grounds: Rc::new(grounds_in(&types)),
             types,
@@ -197,11 +271,14 @@ impl World {
         }
         drop(pool);
         let frozen = builder.freeze();
-        let types = Rc::new(TypeChain::new(
-            frozen,
-            Agent::in_region(arena),
-            WorldHalf::Branch(BumpHalf::new(arena)),
-        ));
+        let types = Rc::new(WorldTypes {
+            chain: TypeChain::new(
+                frozen,
+                Agent::in_region(arena),
+                WorldHalf::Branch(BumpHalf::new(arena)),
+            ),
+            _arena: owner,
+        });
         World {
             grounds: Rc::new(grounds_in(&types)),
             types,
@@ -1231,7 +1308,7 @@ fn arb_plantings(
 ) -> impl Strategy<Value = Vec<([usize; 2], [u8; 2])>> {
     debug_assert!(positions >= 2 * variables, "two positions per variable");
     // Every form [`planted`] knows but a record's field.
-    let forms = prop::sample::select(&[0u8, 1, 2, 3, 5, 6, 7, 8][..]);
+    let forms = prop::sample::select(&[0u8, 1, 2, 3, 5, 6, 7, 8, 9][..]);
     (
         prop::sample::subsequence((0..positions).collect::<Vec<usize>>(), 2 * variables)
             .prop_shuffle(),
@@ -1462,11 +1539,13 @@ fn arb_function(
         .boxed()
 }
 
-/// A planted variable in one of nine forms: itself (`form` 0), a list's element (1), a function's
+/// A planted variable in one of ten forms: itself (`form` 0), a list's element (1), a function's
 /// parameter (2), which reaches the variable from above, an application's pin (3), a record's field
 /// (4), the pin both parts of [`World::meets`]'s meet share (5), which a module fits at every
-/// type at which it fits each part, or the pin of one of its signatures whose members read the
-/// parameter only contravariantly (6), covariantly under a bound (7) or nowhere, under a bound (8).
+/// type at which it fits each part, the pin of one of its signatures whose members read the
+/// parameter only contravariantly (6), covariantly under a bound (7) or nowhere, under a bound (8),
+/// or a function's parameter in a union beside `Number` (9), which an argument that takes the
+/// `Number` member leaves unreached, so a later class solves the variable.
 /// A pin under a bound may lie outside it: no module fits there.
 fn planted(world: &World, variable: Handle, form: u8) -> Handle {
     let pin = [(BinderSymbol::Type(world.type_names[0]), variable)];
@@ -1490,6 +1569,12 @@ fn planted(world: &World, variable: Handle, form: u8) -> Handle {
         6 => pinning(world.meets().sink),
         7 => pinning(world.meets().bounded),
         8 => pinning(world.meets().unread),
+        9 => with_scratch(|scratch| {
+            let member = function_of(world, variable);
+            world
+                .types
+                .union_of::<Handle>(scratch, &[KType::NUMBER.raw(), member])
+        }),
         _ => with_scratch(|scratch| world.types.record(scratch, &[(world.binders[0], variable)])),
     }
 }

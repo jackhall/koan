@@ -2,17 +2,15 @@
 //! module's own source.
 //!
 //! `scheduler` may name `knot`, `memory`, `scope`, `type_lattice` and `values`, and of `build` the
-//! binding graph a composition's depot slot owns, the cell it lays it in, the agent's instances,
-//! and the door to either base's instances a step's door lends, and nothing else in the crate — no `parse`, no
-//! `elaborate`; outside its tests it holds no owning heap type
-//! but its own runtime state, which is never a value in a region. A step names no handle and no
-//! carrier door.
+//! binding graph a composition's depot slot owns, the agent's instances, and the door to either
+//! base's instances a step's door lends, and nothing else in the crate — no `parse`, no
+//! `elaborate`; outside its tests it holds no owning heap type but its own runtime state, which is
+//! never a value in a region. A step names no handle and no carrier door.
 
 /// The path prefixes `scheduler` may name.
 const PREFIXES: &[&str] = &[
     "crate::build::lay::BaseInstances",
     "crate::build::lay::BindingGraph",
-    "crate::build::lay::GraphCell",
     "crate::build::lay::Instances",
     "crate::knot",
     "crate::memory",

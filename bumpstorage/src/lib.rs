@@ -11,6 +11,9 @@
 //!
 //! [`strongly_connected_components`] is the index-graph walk staged here.
 //!
+//! [`Sorted`] is a `Copy` view over a slice sorted by its entries' [`SortKey`], scanned while it
+//! is short and searched by halves past [`LINEAR_MAX`].
+//!
 //! [`DigestTable`] is the one structure here that grows without an allocator: it lays fixed runs
 //! through [`LaysRuns`], which a bump implements here and a region's writer implements in koan, so
 //! a cell's region can host it. [`FrozenTable`] is its read-only twin, laid once in a bump, which
@@ -31,6 +34,7 @@ use std::hash::BuildHasher;
 mod components;
 mod digest_table;
 mod frozen_table;
+mod sorted;
 /// Crate-wide test scaffolding: the property-case share.
 #[cfg(test)]
 mod tests;
@@ -38,6 +42,7 @@ mod tests;
 pub use components::strongly_connected_components;
 pub use digest_table::{DigestTable, Keyed, LaysRuns, Slot};
 pub use frozen_table::FrozenTable;
+pub use sorted::{LINEAR_MAX, SortKey, Sorted};
 
 /// The arena the tier allocates from; its owner releases it whole.
 pub type Bump = bumpalo::Bump;

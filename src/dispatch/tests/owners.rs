@@ -21,7 +21,7 @@ use super::{Koan, output};
 /// The site names `name`'s content depends on, each gathered into `into` once: a site name itself,
 /// or an answered name's, through its deciding question's reads.
 fn base(
-    graph: &Graph<GraphKept>,
+    graph: &Graph<'_, GraphKept>,
     deciding: &HashMap<NameId, QuestionId>,
     name: NameId,
     into: &mut Vec<NameId>,

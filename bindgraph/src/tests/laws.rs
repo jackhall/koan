@@ -18,7 +18,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
 use super::case_share;
-use super::harness::{Counting, EMPTY, Kept, handle, read};
+use super::harness::{Counting, EMPTY, Kept, Lent, handle, read};
 use super::reference::{Reference, Unknown, reference};
 use super::toy::{
     Draw, Term, Toy, ToyAnswers, ToyText, Verdict, atom, bases, grows_by_terms, linear_order, list,
@@ -38,9 +38,9 @@ fn config() -> ProptestConfig {
 
 /// The graph laid from `text` with its answer function, or `None` where the growth check refuses
 /// it. Generated texts are never malformed.
-pub(super) fn laid(text: &ToyText) -> Option<(Graph<Toy>, ToyAnswers)> {
+pub(super) fn laid<'l>(text: &ToyText, lent: &'l Lent) -> Option<(Graph<'l, Toy>, ToyAnswers)> {
     let (built, answers) = text.build();
-    match built.lay(&Toy) {
+    match built.finish(&Toy, &lent.graph, &lent.scratch) {
         Ok(graph) => Some((graph, answers)),
         Err(LayError::Grows { .. }) => None,
         Err(malformed) => panic!("a generated text is malformed: {malformed}"),
@@ -48,14 +48,14 @@ pub(super) fn laid(text: &ToyText) -> Option<(Graph<Toy>, ToyAnswers)> {
 }
 
 /// Every node, in `NodeId` order.
-pub(super) fn nodes(graph: &Graph<Toy>) -> impl Iterator<Item = NodeId> + use<> {
+pub(super) fn nodes(graph: &Graph<'_, Toy>) -> impl Iterator<Item = NodeId> + use<> {
     (0..graph.nodes().len()).map(NodeId::new)
 }
 
 /// The answers the reference gives `node` from
 /// `binding`.
 fn expected(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     answers: &mut ToyAnswers,
     node: NodeId,
     binding: &Binding<Toy>,
@@ -74,7 +74,8 @@ proptest! {
     fn one_owner(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let bases = bases(&text);
         let position = linear_order(&text, &bases);
         let latest = |base: &BTreeSet<usize>| {
@@ -131,7 +132,8 @@ proptest! {
     fn bound_equals_declared(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let bump = Bump::new();
         let mut kept = Kept::new(&graph, &bump);
         for _ in 0..1 + draw.pick(6) {
@@ -150,7 +152,8 @@ proptest! {
     fn order_does_not_matter(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let body = draw.pick(text.bodies.len());
         let body_nodes: Vec<NodeId> = nodes(&graph).filter(|&node| graph.node(node).site().body().index() == body).collect();
         let whole = toy_binding(&mut draw, &text);
@@ -196,7 +199,8 @@ proptest! {
     fn a_passed_name_binds_alike(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let binding = toy_binding(&mut draw, &text);
         for node in nodes(&graph) {
             let bump = Bump::new();
@@ -220,7 +224,8 @@ proptest! {
     fn reuse_is_exact(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let bump = Bump::new();
         let mut kept = Kept::new(&graph, &bump);
         let bases = bases(&text);
@@ -274,7 +279,8 @@ proptest! {
     fn rebuilt_is_exact(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let load_bump = Bump::new();
         let mut load = Kept::new(&graph, &load_bump);
         load.instance(graph.root(), &toy_binding(&mut draw, &text), &mut answers);
@@ -336,7 +342,8 @@ proptest! {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, true);
         let grows = grows_by_terms(&text);
-        let Some((graph, mut answers)) = laid(&text) else {
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else {
             prop_assert!(grows);
             return Ok(());
         };
@@ -354,7 +361,8 @@ proptest! {
     #[test]
     fn growth_matches_composition(raw in raw()) {
         let text = toy_text(&mut Draw::new(raw), false);
-        prop_assert_eq!(laid(&text).is_none(), grows_by_terms(&text));
+        let lent = Lent::default();
+        prop_assert_eq!(laid(&text, &lent).is_none(), grows_by_terms(&text));
     }
 
     /// Start anywhere: an evaluation started afresh at any node and view another start reached
@@ -364,7 +372,8 @@ proptest! {
     fn start_anywhere(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let node = NodeId::new(draw.pick(graph.nodes().len()));
         let binding = toy_binding(&mut draw, &text);
         let bump = Bump::new();
@@ -386,7 +395,8 @@ proptest! {
     fn knots_stay_in_the_texts_components(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let binding = toy_binding_with_answered(&mut draw, &text);
         for node in nodes(&graph) {
             for knot in reference(&graph, &mut answers, node, &binding).knots {
@@ -409,7 +419,8 @@ proptest! {
     fn one_answer_is_the_nodes(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let lend = Bump::new();
         let mut bound = Bound::new(&graph, &Toy, &EMPTY, &lend, None);
         let run = Bump::new();
@@ -435,7 +446,8 @@ proptest! {
     fn content_read_again_is_the_evaluations(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let bump = Bump::new();
         let mut kept = Kept::new(&graph, &bump);
         for _ in 0..1 + draw.pick(4) {
@@ -469,7 +481,8 @@ proptest! {
     fn a_repeated_call_walks_nothing(raw in raw()) {
         let mut draw = Draw::new(raw);
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else { return Ok(()) };
         let bump = Bump::new();
         let mut kept = Kept::new(&graph, &bump);
         for _ in 0..1 + draw.pick(4) {
@@ -517,7 +530,8 @@ fn generators_bite() {
                 .current(),
         );
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else {
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else {
             refused += 1;
             continue;
         };
@@ -640,7 +654,8 @@ fn onward_generators_bite() {
                 .current(),
         );
         let text = toy_text(&mut draw, false);
-        let Some((graph, mut answers)) = laid(&text) else {
+        let lent = Lent::default();
+        let Some((graph, mut answers)) = laid(&text, &lent) else {
             continue;
         };
         let binding = toy_binding(&mut draw, &text);

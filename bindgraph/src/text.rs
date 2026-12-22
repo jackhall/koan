@@ -2,16 +2,24 @@
 //!
 //! The embedder names bodies and how they nest, each body's statements, the site names bound at
 //! each site and the answered names that take their content from an answer, each with the two bounds
-//! it lies between ([`Text::bound`]), the questions at each site with the names each reads, the asks its answer may make and the arms it can take, the
-//! calls (`PassesName` edges on an arm or on a site, and onward calls into a statement's own
-//! node), the `AnswersName` edges that type each
-//! answered name (on an arm, through a call, or on a site), and the `OpenCaller` and staged marks
-//! ([`Text::staged`]: a body a frame enters only where the program runs it later). Edges may
-//! come in any order. Nothing here reads a binding: [`Text::lay`] turns the description into a
+//! it lies between ([`Text::bound`]), the questions at each site, written as a [`Draft`] that keeps
+//! the asks its answer may make, with the arms it can take, the calls (`PassesName` edges on an arm
+//! or on a site, and onward calls into a statement's own node), the `AnswersName` edges that type
+//! each answered name (on an arm, through a call, or on a site), the contents a body's frame closes
+//! ([`Text::closes`]), and the `OpenCaller` and staged marks ([`Text::staged`]: a body a frame
+//! enters only where the program runs it later). A question is kept only where an ask is, and its
+//! reads are the names its kept asks and the edges on its arms mention: an ask answered early is
+//! no read. Edges may come in any order.
+//! Nothing here reads a binding: [`Text::finish`] turns the description into a
 //! [`Graph`](crate::Graph), checking it, binding each answered name and refusing a recursion that
 //! grows ([lay.rs](graph/lay.rs)).
 
+mod asked;
+mod scratch;
+
 use std::fmt;
+
+pub use asked::Describe;
 
 use crate::domain::{Bounds, Kept};
 use crate::graph::Edge;
@@ -19,6 +27,7 @@ use crate::id::{AnswersId, BodyId, EdgeId, NameId, QuestionId, Site};
 
 /// A body as described: where it nests, how many statements it has, whether its callers are open,
 /// whether it is staged.
+#[derive(Copy, Clone)]
 pub(crate) struct BodyText {
     pub(crate) encloser: Option<BodyId>,
     pub(crate) statements: u32,
@@ -26,20 +35,89 @@ pub(crate) struct BodyText {
     pub(crate) staged: bool,
 }
 
-/// A name as described: bound at a site, or given its content by an answer.
+/// A name as described: bound at a site, given its content by an answer, or minted by
+/// [`Text::later`] and not yet described.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum NameText {
     Site(Site),
     Answered,
+    Pending,
+}
+
+/// Where a name stands in the builder's walk of what each name needs.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) enum State {
+    /// Minted whole by [`Text::name`] or [`Text::answered_name`]: closed only when the text is
+    /// finished, so nothing is answered from it before.
+    Eager,
+    /// Minted by [`Text::later`] and not yet needed.
+    Pending,
+    /// On the builder's stack: its description under way, or done while what it needs is not
+    /// closed. `open` where something it needs is eager or open.
+    Stacked {
+        index: usize,
+        lowlink: usize,
+        described: bool,
+        open: bool,
+    },
+    /// Everything it needs is described, and none of it is being described. `open` where some of
+    /// it is eager, so nothing is answered from it.
+    Closed { open: bool },
 }
 
 /// A question as described.
 pub(crate) struct QuestionText<K: Kept> {
     pub(crate) site: Site,
+    /// The names its asks and the edges on its arms mention: empty until the text is finished.
     pub(crate) reads: Vec<NameId>,
     pub(crate) arms: u32,
     /// The asks its answer may make, each over names in order, without repeats.
     pub(crate) asks: Vec<(Vec<NameId>, K::NameQuestion)>,
+}
+
+/// What a text built as it is asked spent closing recursions: the measure a cache would cut.
+#[cfg(feature = "perf")]
+#[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
+pub struct Built {
+    /// Components closed.
+    pub closes: u64,
+    /// Scratch texts laid to narrow a closed component.
+    pub scratches: u64,
+    /// The names those scratch texts held, together.
+    pub scratch_names: u64,
+}
+
+/// A question being written: its site, the arms its answer can take and the asks kept for it so
+/// far. [`Text::question`] keeps it where an ask was kept.
+pub struct Draft<K: Kept> {
+    /// Its place among the drafts being written.
+    key: usize,
+    site: Site,
+    arms: u32,
+    asks: Vec<(Vec<NameId>, K::NameQuestion)>,
+}
+
+/// A draft being written, told apart from the others: what a description that a draft's arm
+/// types names it by ([`Text::awaits`]), while the draft itself is borrowed by the ask that led
+/// there.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct DraftId(usize);
+
+impl<K: Kept> Draft<K> {
+    /// The draft, told apart from the others being written.
+    pub fn id(&self) -> DraftId {
+        DraftId(self.key)
+    }
+
+    /// The site the question sits at.
+    pub fn site(&self) -> Site {
+        self.site
+    }
+
+    /// Whether an ask was kept for it.
+    pub fn keeps(&self) -> bool {
+        !self.asks.is_empty()
+    }
 }
 
 /// What selects a call, as described.
@@ -100,9 +178,79 @@ pub struct Text<K: Kept> {
     pub(crate) names: Vec<NameText>,
     /// Each name's bounds, parallel to `names`; `None` until the embedder gives them.
     pub(crate) bounds: Vec<Option<Bounds<K::Term>>>,
+    /// Each name's narrowed bounds, where closing its recursion gave some: a name lies within
+    /// these as well as its declared ones.
+    pub(crate) narrowed: Vec<Option<Bounds<K::Term>>>,
     pub(crate) questions: Vec<QuestionText<K>>,
     pub(crate) edges: Vec<EdgeText<K>>,
     pub(crate) answers: Vec<AnswersText<K>>,
+    /// The contents a body's frame closes, each at the site that reads it.
+    pub(crate) closes: Vec<(Site, K::Term)>,
+    /// Each name's place in the walk, parallel to `names`.
+    pub(crate) states: Vec<State>,
+    /// Per name, the `AnswersName` edges typing it.
+    pub(crate) typing: Vec<Vec<AnswersId>>,
+    /// Per name, the names the asks kept while it was described read.
+    pub(crate) asked: Vec<Vec<NameId>>,
+    /// Per question, the edges on its arms.
+    pub(crate) on_arms: Vec<Vec<Edge>>,
+    /// The names and drafts on the walk's stack, the last pushed last.
+    pub(crate) stack: Vec<Walked>,
+    /// The names being described, the innermost last.
+    pub(crate) describing: Vec<NameId>,
+    /// The next index the walk gives a name it reaches.
+    pub(crate) next_index: usize,
+    /// The drafts being written, and those written whose node is still on the walk's stack, in
+    /// the order they were started.
+    pub(crate) drafts: Vec<DraftWalk>,
+    pub(crate) next_draft: usize,
+    /// What closing recursions has cost so far.
+    #[cfg(feature = "perf")]
+    pub(crate) built: Built,
+    /// Per name, the draft it waits on, by key: one being written that is to type it.
+    pub(crate) awaits: Vec<Option<usize>>,
+}
+
+/// What lies on the walk's stack: a name, or the node of a draft started in a description.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Walked {
+    Name(NameId),
+    Draft(usize),
+}
+
+/// A draft as the walk sees it. One started in a description is a node of the walk, once the
+/// walk next steps: every name waiting on it needs it, and so does the name that started it.
+/// Once written, it needs what its question reads and what each name waiting on it needs, typed
+/// by then ([asked.rs](text/asked.rs)).
+pub(crate) struct DraftWalk {
+    pub(crate) key: usize,
+    /// The name whose description started it; `None` outside every description, where it is no
+    /// node and no name waits on it.
+    pub(crate) starter: Option<NameId>,
+    /// Its place on the walk's stack, once it has one.
+    pub(crate) node: Option<DraftNode>,
+    /// The names that wait on it.
+    pub(crate) waiters: Vec<NameId>,
+    /// `None` while it is being written.
+    pub(crate) written: Option<DraftWritten>,
+    /// Whether its needs, written, were walked.
+    pub(crate) completed: bool,
+    /// Whether they are being walked.
+    pub(crate) walking: bool,
+}
+
+/// A draft's place on the walk's stack, as a name's [`State::Stacked`].
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct DraftNode {
+    pub(crate) index: usize,
+    pub(crate) lowlink: usize,
+    pub(crate) open: bool,
+}
+
+/// What a draft wrote: the question it kept, or that it kept none, every ask answered.
+pub(crate) enum DraftWritten {
+    Kept(QuestionId),
+    Answered,
 }
 
 impl<K: Kept> Text<K> {
@@ -118,9 +266,23 @@ impl<K: Kept> Text<K> {
             bodies: vec![root],
             names: Vec::new(),
             bounds: Vec::new(),
+            narrowed: Vec::new(),
             questions: Vec::new(),
             edges: Vec::new(),
             answers: Vec::new(),
+            closes: Vec::new(),
+            states: Vec::new(),
+            typing: Vec::new(),
+            asked: Vec::new(),
+            on_arms: Vec::new(),
+            stack: Vec::new(),
+            describing: Vec::new(),
+            next_index: 0,
+            drafts: Vec::new(),
+            next_draft: 0,
+            #[cfg(feature = "perf")]
+            built: Built::default(),
+            awaits: Vec::new(),
         }
     }
 
@@ -154,18 +316,56 @@ impl<K: Kept> Text<K> {
     /// A site name: one bound at `site`, whose content the binding gives.
     pub fn name(&mut self, site: Site) -> NameId {
         self.check_site(site);
-        let name = NameId::new(self.names.len());
-        self.names.push(NameText::Site(site));
-        self.bounds.push(None);
-        name
+        self.mint(NameText::Site(site), State::Eager)
     }
 
-    /// An answered name: one an `AnswersName` edge gives its content. Laying binds it at the
-    /// `BindingNode` whose answer gives that content.
+    /// An answered name: one an `AnswersName` edge gives its content. Finishing binds it at the
+    /// `BindingNode` whose answer gives that content. No ask is answered from it before the
+    /// text is finished.
     pub fn answered_name(&mut self) -> NameId {
+        self.mint(NameText::Answered, State::Eager)
+    }
+
+    /// A name described when it is first needed: by an ask over it, by an ask over a name that
+    /// needs it, or when the text is finished. The [`Describe`]r then describes it, once, through
+    /// [`Text::describe_site`] or [`Text::describe_answered`].
+    pub fn later(&mut self) -> NameId {
+        self.mint(NameText::Pending, State::Pending)
+    }
+
+    /// Describes `name`, minted by [`Text::later`] and being described, as a site name bound at
+    /// `site` between `bounds`.
+    pub fn describe_site(&mut self, name: NameId, site: Site, bounds: Bounds<K::Term>) {
+        self.check_site(site);
+        self.fill(name, NameText::Site(site), bounds);
+    }
+
+    /// Describes `name`, minted by [`Text::later`] and being described, as an answered name
+    /// between `bounds`, typed by the edges the description lays.
+    pub fn describe_answered(&mut self, name: NameId, bounds: Bounds<K::Term>) {
+        self.fill(name, NameText::Answered, bounds);
+    }
+
+    fn fill(&mut self, name: NameId, text: NameText, bounds: Bounds<K::Term>) {
+        self.check_name(name);
+        assert_eq!(
+            self.names[name.index()],
+            NameText::Pending,
+            "{name:?} is described once, and only where `later` minted it"
+        );
+        self.names[name.index()] = text;
+        self.bound(name, bounds);
+    }
+
+    fn mint(&mut self, text: NameText, state: State) -> NameId {
         let name = NameId::new(self.names.len());
-        self.names.push(NameText::Answered);
+        self.names.push(text);
         self.bounds.push(None);
+        self.narrowed.push(None);
+        self.states.push(state);
+        self.typing.push(Vec::new());
+        self.asked.push(Vec::new());
+        self.awaits.push(None);
         name
     }
 
@@ -178,46 +378,125 @@ impl<K: Kept> Text<K> {
     /// for a site name, names visible at its site; for an answered name, names bound at or before
     /// the node its edges place it at. An answered name a bound mentions is bound strictly
     /// earlier. A later declaration replaces an earlier one, and laying refuses a name with none.
+    /// An ask answered early, or never made, is no read, so no bound may lean on what only it
+    /// would read: the site names a name's own edges mention are always bound in time. Finishing
+    /// refuses a bound that mentions a name not bound before the one it bounds.
     pub fn bound(&mut self, name: NameId, bounds: Bounds<K::Term>) {
-        self.check_name(name);
+        self.check_open(name);
         self.bounds[name.index()] = Some(bounds);
     }
 
-    /// A `SiteQuestion` at `site` reading `reads`, whose answer can take one of `arms` arms.
-    /// A name read twice counts once.
-    pub fn question(&mut self, site: Site, reads: &[NameId], arms: u32) -> QuestionId {
-        self.check_site(site);
-        let mut deduplicated = Vec::with_capacity(reads.len());
-        for &name in reads {
-            self.check_name(name);
-            if !deduplicated.contains(&name) {
-                deduplicated.push(name);
-            }
+    /// Says `name`, being described, is typed by an arm of `draft`, which is still being written,
+    /// so its edges come once the draft's question is: it waits on the draft, so nothing is
+    /// answered from it before, and needs what the draft reads.
+    ///
+    /// # Panics
+    ///
+    /// Where `name` is not being described, or `draft` is not being written or was started
+    /// outside every description.
+    pub fn awaits(&mut self, name: NameId, draft: DraftId) {
+        self.check_name(name);
+        assert!(
+            self.describing.last() == Some(&name),
+            "{name:?} is not the name being described"
+        );
+        let walk = (self.drafts.iter_mut())
+            .find(|walk| walk.key == draft.0 && walk.written.is_none())
+            .unwrap_or_else(|| panic!("{draft:?} is not being written"));
+        let starter = (walk.starter)
+            .unwrap_or_else(|| panic!("{draft:?} was started outside every description"));
+        if starter != name && self.awaits[name.index()].is_none() {
+            self.awaits[name.index()] = Some(draft.0);
+            walk.waiters.push(name);
         }
-        let question = QuestionId::new(self.questions.len());
-        self.questions.push(QuestionText {
-            site,
-            reads: deduplicated,
-            arms,
-            asks: Vec::new(),
-        });
-        question
     }
 
-    /// Declares that `question`'s answer may ask `asked` of `names`, in order. An ask declared
-    /// twice counts once. Laying checks that each name is among the question's reads.
-    pub fn may_ask(&mut self, question: QuestionId, names: &[NameId], asked: K::NameQuestion) {
-        self.check_question(question);
+    /// Starts writing a `SiteQuestion` at `site`, whose answer can take one of `arms` arms.
+    pub fn asking(&mut self, site: Site, arms: u32) -> Draft<K> {
+        self.check_site(site);
+        let key = self.next_draft;
+        self.next_draft += 1;
+        self.drafts.push(DraftWalk {
+            key,
+            starter: self.describing.last().copied(),
+            node: None,
+            waiters: Vec::new(),
+            written: None,
+            completed: false,
+            walking: false,
+        });
+        Draft {
+            key,
+            site,
+            arms,
+            asks: Vec::new(),
+        }
+    }
+
+    /// Keeps the ask `asked` of `names`, in order, for `draft` without asking it: its answer may
+    /// make it under a binding. An ask kept twice counts once.
+    pub fn keep(&mut self, draft: &mut Draft<K>, names: &[NameId], asked: K::NameQuestion) {
         for &name in names {
             self.check_name(name);
         }
-        let asks = &mut self.questions[question.index()].asks;
+        // What a description keeps an ask over, the name described needs.
+        if let Some(&described) = self.describing.last() {
+            let needs = &mut self.asked[described.index()];
+            for &name in names {
+                if !needs.contains(&name) {
+                    needs.push(name);
+                }
+            }
+        }
+        let asks = &mut draft.asks;
         if !asks
             .iter()
             .any(|(declared, question)| declared == names && *question == asked)
         {
             asks.push((names.to_vec(), asked));
         }
+    }
+
+    /// The question `draft` wrote, where it kept an ask; `None` where every ask was answered, so
+    /// nothing of it is kept. Its reads are the names its asks and the edges on its arms mention.
+    pub fn question(&mut self, draft: Draft<K>) -> Option<QuestionId> {
+        let Draft {
+            key,
+            site,
+            arms,
+            asks,
+        } = draft;
+        let at = (self.drafts.iter())
+            .position(|walk| walk.key == key)
+            .expect("a draft is written once");
+        if asks.is_empty() {
+            match self.drafts[at].starter {
+                Some(_) => self.drafts[at].written = Some(DraftWritten::Answered),
+                None => drop(self.drafts.remove(at)),
+            }
+            return None;
+        }
+        let question = QuestionId::new(self.questions.len());
+        match self.drafts[at].starter {
+            Some(_) => self.drafts[at].written = Some(DraftWritten::Kept(question)),
+            None => drop(self.drafts.remove(at)),
+        }
+        let reads = Vec::new();
+        self.on_arms.push(Vec::new());
+        self.questions.push(QuestionText {
+            site,
+            reads,
+            arms,
+            asks,
+        });
+        Some(question)
+    }
+
+    /// Records that `site`'s body's frame closes `term`, a term over names visible at `site`.
+    /// It is no question: it joins no base, read, capture or arc, and moves no owner.
+    pub fn closes(&mut self, site: Site, term: K::Term) {
+        self.check_site(site);
+        self.closes.push((site, term));
     }
 
     /// A call on `question`'s arm `arm` into `callee`'s entry. Each pair maps one of the callee's
@@ -270,7 +549,7 @@ impl<K: Kept> Text<K> {
         content: K::Term,
     ) -> AnswersId {
         self.check_question(question);
-        self.check_name(name);
+        self.check_open(name);
         let source = SourceText::Arm {
             question,
             arm,
@@ -287,7 +566,7 @@ impl<K: Kept> Text<K> {
             call.index() < self.edges.len(),
             "{call:?} is not a call of this text"
         );
-        self.check_name(name);
+        self.check_open(name);
         self.check_name(takes);
         self.answers_edge(name, SourceText::Call { edge: call, takes })
     }
@@ -297,7 +576,7 @@ impl<K: Kept> Text<K> {
     /// mentions.
     pub fn answers_at(&mut self, site: Site, name: NameId, content: K::Term) -> AnswersId {
         self.check_site(site);
-        self.check_name(name);
+        self.check_open(name);
         self.answers_edge(name, SourceText::Site { site, content })
     }
 
@@ -324,6 +603,9 @@ impl<K: Kept> Text<K> {
             self.check_name(*name);
         }
         let edge = EdgeId::new(self.edges.len());
+        if let OnText::Arm { question, .. } = on {
+            self.on_arms[question.index()].push(Edge::Passes(edge));
+        }
         self.edges.push(EdgeText {
             on,
             target,
@@ -334,6 +616,10 @@ impl<K: Kept> Text<K> {
 
     fn answers_edge(&mut self, name: NameId, source: SourceText<K>) -> AnswersId {
         let edge = AnswersId::new(self.answers.len());
+        if let SourceText::Arm { question, .. } = source {
+            self.on_arms[question.index()].push(Edge::Answers(edge));
+        }
+        self.typing[name.index()].push(edge);
         self.answers.push(AnswersText { name, source });
         edge
     }
@@ -349,6 +635,22 @@ impl<K: Kept> Text<K> {
         assert!(
             name.index() < self.names.len(),
             "{name:?} is not a name of this text"
+        );
+    }
+
+    /// Checks that `name` may still be bounded or typed: it is eager, or not yet described, or
+    /// being described.
+    fn check_open(&self, name: NameId) {
+        self.check_name(name);
+        let open = match self.states[name.index()] {
+            State::Eager | State::Pending => true,
+            // A name waiting on a draft is typed once the draft is written.
+            State::Stacked { described, .. } => !described || self.awaits[name.index()].is_some(),
+            State::Closed { .. } => false,
+        };
+        assert!(
+            open,
+            "{name:?} is described: nothing more bounds or types it"
         );
     }
 
@@ -390,20 +692,13 @@ pub enum Malformed {
     MapsUnboundName { edge: EdgeId, name: NameId },
     /// The call maps one callee name twice.
     MapsNameTwice { edge: EdgeId, name: NameId },
-    /// The edge on an arm, through its mapping or its content, mentions a name its question does
-    /// not read.
-    MentionsUnread { edge: Edge, name: NameId },
     /// A site name is bound at the root's entry, which binds none.
     RootBindsName { name: NameId },
-    /// The question reads no name.
-    ReadsNothing { question: QuestionId },
     /// The call or `AnswersName` edge on a site mentions a name whose content depends on a site
     /// name not visible there, or the bound mentions a name not bound before the one it bounds.
     MentionsOffChain { edge: Edge, name: NameId },
     /// The `AnswersName` edge types a site name.
     AnswersSiteName { edge: AnswersId, name: NameId },
-    /// No `AnswersName` edge types the answered name.
-    Unanswered { name: NameId },
     /// The edge types a name another edge types, but not on another arm of the same question.
     AnswersNameTwice { edge: AnswersId, name: NameId },
     /// The answered name's deciding question, its call's mapping or its term on a site reads the
@@ -418,8 +713,6 @@ pub enum Malformed {
     ArrivesThroughItself { edge: EdgeId },
     /// A second onward call binds the statement another binds.
     ArrivesTwice { edge: EdgeId },
-    /// The question declares an ask over a name it does not read.
-    AsksUnread { question: QuestionId, name: NameId },
     /// The name is declared no bounds.
     Unbounded { name: NameId },
     /// The name's bounds mention the name itself, directly or through other names' bounds.
@@ -440,14 +733,9 @@ impl fmt::Display for Malformed {
                 write!(f, "{edge:?} maps {name:?}, which its target does not bind")
             }
             Malformed::MapsNameTwice { edge, name } => write!(f, "{edge:?} maps {name:?} twice"),
-            Malformed::MentionsUnread { edge, name } => write!(
-                f,
-                "{edge:?} mentions {name:?}, which its question does not read"
-            ),
             Malformed::RootBindsName { name } => {
                 write!(f, "{name:?} is bound at the root's entry, which binds none")
             }
-            Malformed::ReadsNothing { question } => write!(f, "{question:?} reads no name"),
             Malformed::MentionsOffChain { edge, name } => write!(
                 f,
                 "{edge:?} mentions {name:?}, which is not bound before it on its chain"
@@ -455,7 +743,6 @@ impl fmt::Display for Malformed {
             Malformed::AnswersSiteName { edge, name } => {
                 write!(f, "{edge:?} types {name:?}, which is a site name")
             }
-            Malformed::Unanswered { name } => write!(f, "no edge types {name:?}"),
             Malformed::AnswersNameTwice { edge, name } => write!(
                 f,
                 "{edge:?} types {name:?}, which another edge types off its question's other arms"
@@ -477,10 +764,6 @@ impl fmt::Display for Malformed {
             Malformed::ArrivesTwice { edge } => {
                 write!(f, "{edge:?} binds a statement another onward call binds")
             }
-            Malformed::AsksUnread { question, name } => write!(
-                f,
-                "{question:?} declares an ask of {name:?}, which it does not read"
-            ),
             Malformed::Unbounded { name } => write!(f, "{name:?} is declared no bounds"),
             Malformed::BoundsItself { name } => {
                 write!(f, "the bounds of {name:?} mention {name:?} itself")

@@ -322,10 +322,11 @@ impl From<Interval<KType>> for Interval<Parametric> {
 
 /// Each variable's interval, from the `solution` a solve over the positions `declared` gave, the
 /// group bounded by `bounds`. Where every argument naming a variable was `exact`, each interval is
-/// its solution. Otherwise the upper end is the solution where some covariant position under no
-/// union names the variable — every admitted argument reaches one — and the bound elsewhere; and
-/// the lower end is `Never` where some covariant position names it, and the solution elsewhere.
-/// Each end is a solution or a bound, each group bound among the nodes.
+/// its solution. Otherwise a variable a pin names spans `[Never, bound]`; else the upper end is the
+/// solution where some covariant position under no union names the variable — every admitted
+/// argument reaches one — and the bound elsewhere; and the lower end is `Never` where some
+/// covariant position names it, and the solution elsewhere. Each end is a solution or a bound,
+/// each group bound among the nodes.
 pub(super) fn intervals_in<'s, 'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'s>,
@@ -350,8 +351,9 @@ pub(super) fn intervals_in<'s, 'run>(
 }
 
 /// Whether the `index`-th variable's interval ends, as [`intervals_in`] reads them over the
-/// positions `declared`, are its solution: both where `exact`; else the lower where no covariant
-/// position names it, and the upper where one under no union does.
+/// positions `declared`, are its solution: both where `exact`; else neither where a pin names it,
+/// and otherwise the lower where no covariant position names it, and the upper where one under no
+/// union does.
 pub(super) fn solution_ends<'run>(
     types: &TypeChain<'run, impl Habitat<'run>>,
     scratch: BumpAllocator<'_>,
@@ -366,22 +368,26 @@ pub(super) fn solution_ends<'run>(
     for position in declared {
         names.over(types, scratch, position, index, Variance::Co, false);
     }
+    if names.pinned {
+        return (false, false);
+    }
     (!names.named, names.reached)
 }
 
-/// Where one variable of a declared group stands at covariant positions: whether one names it, and
-/// whether one under no union does.
+/// Where one variable of a declared group stands at covariant positions: whether one names it,
+/// whether one under no union does, and whether a pin names it at all.
 #[derive(Default)]
 struct Names {
     named: bool,
     reached: bool,
+    pinned: bool,
 }
 
 impl Names {
     /// Read `kt`, at `variance` and under a union or not, for the `index`-th variable. A nested
-    /// scheme's group shadows the declared one. A pin is read as the solve admits it
-    /// ([`Admits::pin_from`]): at its application's variance, flipped where the signature's
-    /// members read the parameter only contravariantly.
+    /// scheme's group shadows the declared one. An argument below the static type may hold an
+    /// application pinning a parameter at any type its module fits at, so a pin naming the
+    /// variable leaves both its ends open.
     fn over<'run>(
         &mut self,
         types: &TypeChain<'run, impl Habitat<'run>>,
@@ -409,17 +415,9 @@ impl Names {
                     }
                     Visit::Skip
                 }
-                TypeNode::SignatureApply { signature, pins } => {
-                    for (name, pin) in pins.iter() {
-                        let BinderSymbol::Type(name) = name else {
-                            unreachable!("an application pins type parameters")
-                        };
-                        let at = match parameter_occurs(types, scratch, signature, name).0 {
-                            Occurs::Only(Variance::Contra) => context.variance().flipped(),
-                            Occurs::Only(Variance::Co) | Occurs::Both => context.variance(),
-                        };
-                        self.over(types, scratch, pin, index, at, under_union);
-                    }
+                TypeNode::SignatureApply { pins, .. } => {
+                    self.pinned |= (pins.iter())
+                        .any(|(_, pin)| types.references_quantifier(scratch, pin, index));
                     Visit::Skip
                 }
                 _ => Visit::Descend,

@@ -29,8 +29,9 @@
 //! - **Questions** are the stored site questions whose decision some binding may change: each ask
 //!   with no answer at every binding is a `NameQuestion` over the names it reads on the question's
 //!   chain. A question all of whose needed asks hold one answer at every binding of its chain is
-//!   decided by the text, and is laid as no question. One reading a name no binding writes in — a
-//!   level no body homes — is left out, and counted ([`GraphFacts::left`]): the load lays none.
+//!   decided by the text, and is laid as no question; so is one that keeps no ask, each answered
+//!   as at the load. One reading a name no binding writes in — a level no body homes — is left
+//!   out, and counted ([`GraphFacts::left`]): the load lays none.
 //! - **Calls**: each candidate of a use's selection question passes its callee what its laid
 //!   mapping says, on the candidate's arm; a call the text selects, where the question is decided
 //!   by the text or the walk traced the use, passes it at the call's site. A module parameter's
@@ -194,11 +195,8 @@ pub enum GraphQuestion<'g> {
         asks: &'g [Option<AskId>],
     },
     /// A decided derived name's question, its answer's index the arm whose type the name takes:
-    /// its ask, `None` where it reads no name a binding the question's instance sees writes in.
-    Decides {
-        question: Question<'g>,
-        ask: Option<AskId>,
-    },
+    /// its ask, which reads a name a binding the question's instance sees writes in.
+    Decides { question: Question<'g>, ask: AskId },
 }
 
 impl<'g> GraphQuestion<'g> {
@@ -399,15 +397,17 @@ impl Kept for GraphKept {
 impl Facts for GraphFacts<'_> {
     type Kept = GraphKept;
 
-    fn mentions(&self, term: TermId) -> Vec<(NameId, Nesting)> {
+    fn mentions(&self, term: TermId, visit: &mut impl FnMut(NameId, Nesting)) {
         match *self.term(term) {
             GraphTerm::Type { mentions, .. } | GraphTerm::Carried { mentions, .. } => {
-                mentions.to_vec()
+                mentions
+                    .iter()
+                    .for_each(|&(name, nesting)| visit(name, nesting));
             }
-            GraphTerm::Name(name) => vec![(name, Nesting::Bare)],
+            GraphTerm::Name(name) => visit(name, Nesting::Bare),
             // A leaf under a retype, a member chain, a field read or an arm deepens no content.
             GraphTerm::Tree { binders, .. } => {
-                binders.iter().map(|name| (*name, Nesting::Bare)).collect()
+                binders.iter().for_each(|&name| visit(name, Nesting::Bare));
             }
         }
     }
@@ -432,6 +432,11 @@ impl Facts for GraphFacts<'_> {
             }
             _ => true,
         }
+    }
+
+    /// An ask settles where it is answered: `None` stands for undecided.
+    fn settles(&self, _: AskId, answer: Option<Answer>) -> bool {
+        answer.is_some()
     }
 
     fn answer_count(&self, ask: AskId) -> u32 {
@@ -473,7 +478,7 @@ impl<'g> Answers<GraphFacts<'g>> for GraphAnswers<'_, 'g> {
             }
             // A decided name's question has no answer at the load, else its type would be the arm.
             GraphQuestion::Decides { question, ask } => {
-                match ask.and_then(|ask| doors.ask(self.facts.ask(ask).names, ask)) {
+                match doors.ask(self.facts.ask(ask).names, ask) {
                     Some(answer) => SiteAnswer::Arm(answer.index_in(&question) as u16),
                     None => SiteAnswer::Undecided,
                 }
@@ -536,17 +541,13 @@ impl Asks for Rigid<'_> {
     }
 }
 
-/// Where a base's owner keeps its laid graph: set once, by the load or the composition, and dropped
-/// with the owner.
-pub type GraphCell = std::cell::OnceCell<bindgraph::Graph<GraphKept>>;
-
 /// One base's [binding graph](../../design/binding-graph.md) — the program's or a composition's —
-/// the facts it keeps, the instances its load made of it, frozen in its owner's bump, and where
-/// each node's handle sits in a frame of its body. The graph is the one owning heap structure its
-/// owner holds, set once in the owner's cell and dropped with the base.
+/// the facts it keeps, the instances its load made of it, and where each node's handle sits in a
+/// frame of its body. The graph and the instances are laid in one bump of their owner's, released
+/// whole with the base.
 #[derive(Clone, Copy)]
 pub struct BindingGraph<'g> {
-    pub graph: &'g bindgraph::Graph<GraphKept>,
+    pub graph: &'g bindgraph::Graph<'g, GraphKept>,
     pub facts: &'g GraphFacts<'g>,
     pub frozen: &'g bindgraph::Frozen<'g, GraphKept>,
     pub layout: Layout<'g>,
@@ -569,7 +570,7 @@ pub struct Layout<'g> {
 impl<'g> Layout<'g> {
     /// The layout of `graph`'s nodes, laid through `lay`, counted in `scratch`.
     pub fn of(
-        graph: &bindgraph::Graph<GraphKept>,
+        graph: &bindgraph::Graph<'_, GraphKept>,
         lay: impl Lays<'g>,
         scratch: BumpAllocator<'_>,
     ) -> Layout<'g> {
@@ -596,7 +597,7 @@ impl<'g> Layout<'g> {
     /// The words of `node`'s handle among its body's slab, after its mark.
     pub fn range(
         &self,
-        graph: &bindgraph::Graph<GraphKept>,
+        graph: &bindgraph::Graph<'_, GraphKept>,
         node: NodeId,
     ) -> std::ops::Range<usize> {
         let start = self.made(node) + 1;
@@ -2019,9 +2020,10 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         (mapping, reads)
     }
 
-    /// Lays `question`, sitting at `site`: no question where the text decides it, its taken arm's
-    /// call passed at the site; else a question over the names its asks read, its candidates'
-    /// calls on their arms; and left out where it reads a name no binding writes in.
+    /// Lays `question`, sitting at `site`: no question where the text decides it or it keeps no
+    /// ask, its taken arm's call passed at the site; else a question over the names its asks read,
+    /// its candidates' calls on their arms; and left out where it reads a name no binding writes
+    /// in.
     fn question(&mut self, site: GraphSite, question: &'g SiteQuestion<'g>) {
         let mut rigid = Rigid {
             question,
@@ -2082,10 +2084,24 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             return;
         }
         let arms = (question.arms.len() as u32).max(4);
-        let id = self.text.question(site, &reads, arms);
+        let mut draft = self.text.asking(site, arms);
         for ask in asks.iter().flatten() {
-            self.text.may_ask(id, self.asks[ask.0 as usize].names, *ask);
+            self.text
+                .keep(&mut draft, self.asks[ask.0 as usize].names, *ask);
         }
+        // Keeping no ask, every ask is answered as at the load, so it decides at every binding
+        // as the load did: the text decides it, and its taken arm's call passes at the site.
+        let Some(id) = self.text.question(draft) else {
+            let taken = taken.arm().map(u32::from);
+            if let Some((_, callee, mapping)) = calls.iter().find(|(arm, ..)| Some(*arm) == taken) {
+                self.text.passes_at(site, *callee, mapping.to_vec());
+                self.calls.push(LaidCall {
+                    callee: *callee,
+                    written: self.written(question),
+                });
+            }
+            return;
+        };
         let written = self.written(question);
         for (arm, callee, mapping) in calls.iter() {
             self.text.passes(id, *arm, *callee, mapping.to_vec());
@@ -2198,15 +2214,18 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 lower: below_every(self.types, self.scratch, arms),
                 upper,
             });
-            let decides = self.text.question(site, &reads, arms.len() as u32);
+            // A question whose ask reads no name a binding writes in decides no arm at any
+            // binding: the name is its own rigid between its bounds, and nothing is laid for it.
             if let Some(ask) = ask {
+                let mut draft = self.text.asking(site, arms.len() as u32);
                 self.text
-                    .may_ask(decides, self.asks[ask.0 as usize].names, ask);
-            }
-            self.questions
-                .push(GraphQuestion::Decides { question, ask });
-            for (arm, content) in contents.iter().enumerate() {
-                self.text.answers(decides, arm as u32, name, *content);
+                    .keep(&mut draft, self.asks[ask.0 as usize].names, ask);
+                let decides = self.text.question(draft).expect("an ask is kept");
+                self.questions
+                    .push(GraphQuestion::Decides { question, ask });
+                for (arm, content) in contents.iter().enumerate() {
+                    self.text.answers(decides, arm as u32, name, *content);
+                }
             }
             Answered::Name(name)
         };

@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 use self_cell::self_cell;
 
-use crate::build::lay::{BindingGraph, GraphCell, GraphFacts, Instances, Layout};
+use crate::build::lay::{BindingGraph, GraphFacts, Instances, Layout};
 use crate::builtin_image;
 use crate::knot::KBuiltins;
 use crate::memory::{
@@ -40,10 +40,8 @@ struct Owner {
     storage: ProgramStorage,
     registry: Bump,
     agent: Bump,
-    /// What the binding graph's instances rest in: those the load made, frozen.
+    /// What the program's binding graph and the instances the load made of it rest in.
     binding: Bump,
-    /// The program's binding graph, set once by the load.
-    graph: GraphCell,
     /// What the instances the run makes rest in, and their views.
     instances: Bump,
     symbols: SymbolInterner,
@@ -263,16 +261,17 @@ self_cell!(
 pub struct CellSubstrate(Joined);
 
 /// The binding graph of the base `load` holds, its facts laid through `writer`, and the instances
-/// the load makes of it from the root, frozen in `lend`: the program's, or a composition's. A recursion whose calls build a name
-/// over itself refuses the load, naming a call on it; so does a refusal an instance the load
-/// makes answers, under the first call in text order into its body.
+/// the load makes of it from the root, the graph and the frozen instances both laid in `lend`: the
+/// program's, or a composition's. A recursion whose calls build a name over itself refuses the
+/// load, naming a call on it; so does a refusal an instance the load makes answers, under the
+/// first call in text order into its body.
 pub(crate) fn bound_graph<'graph, L: Language>(
     load: &'graph LoadFacts<'graph>,
     types: &Chain<'graph, 'graph, 'graph, '_>,
     writer: crate::memory::Writer<'graph, 'graph>,
     scratch: BumpAllocator<'_>,
     symbols: &SymbolInterner,
-    (lend, place): (&'graph Bump, &'graph GraphCell),
+    lend: &'graph Bump,
 ) -> Result<BindingGraph<'graph>, ShapeError<'graph>> {
     let crate::build::lay::Folded { text, facts } =
         crate::build::lay::folded(load, types, scratch, writer);
@@ -282,11 +281,9 @@ pub(crate) fn bound_graph<'graph, L: Language>(
         "the fold leaves no stored question to the run"
     );
     let facts = resident(writer, facts);
-    let graph = match text.lay(facts) {
-        Ok(graph) => match place.set(graph) {
-            Ok(()) => place.get().expect("the graph was set"),
-            Err(_) => panic!("a base's graph is laid once"),
-        },
+    // The lay works in a bump of its own, released once the graph is laid.
+    let graph = match text.finish(facts, lend, &Bump::new()) {
+        Ok(graph) => &*lend.alloc(graph),
         Err(bindgraph::LayError::Grows { edge, name }) => {
             return Err(grows(load, facts, edge, name));
         }
@@ -402,7 +399,6 @@ impl CellSubstrate {
             registry: Bump::new(),
             agent: Bump::new(),
             binding: Bump::new(),
-            graph: GraphCell::new(),
             instances: Bump::new(),
             symbols: SymbolInterner::resting_on(&builtin_image::SYMBOLS),
         };
@@ -446,7 +442,7 @@ impl CellSubstrate {
                     brand.writer(),
                     &scratch,
                     &owner.symbols,
-                    (&owner.binding, &owner.graph),
+                    &owner.binding,
                 )
                 .map_err(refused)?;
                 let tiers = TypeTiers {

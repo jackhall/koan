@@ -8,7 +8,11 @@ body no chain of calls from the top level reaches has none until a run cell
 binds it: a callable read out of a list, or one a library exports. The run
 cell then admits and ranks its candidates, and may find there a refusal the
 text already decides. It does the same wherever a call passes a value the
-load knew only at a union. In this program, which prints `list`, the load lists
+load knew only at a union, and a variable an earlier
+[priority class](../../lattice/src/types/solving.md#priority-classes) leaves
+unreached is solved by a later class from the type the run carries, which
+[a solve that reads static types alone](../../design/binding-graph.md) does not
+allow. In this program, which prints `list`, the load lists
 no caller of the `FN`, since it is read out of a list:
 
 ```koan

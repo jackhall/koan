@@ -19,7 +19,8 @@ use proptest::strategy::ValueTree;
 use super::RawSchemes;
 use super::raw::RawRegistry;
 use super::raw::ranking::{
-    Verdict, admit_by_class, admit_by_class_pinned, judge_by_class, solving_slots,
+    Verdict, admit_by_class, admit_by_class_fixing, admit_by_class_pinned, judge_by_class,
+    solving_slots,
 };
 use super::raw::shape::{keys_equal, shape_classes, shape_of};
 use super::raw::sig_relations::{admits_shape, shape_specificity, sig_fits};
@@ -72,7 +73,7 @@ fn world() -> World {
     WORLD.with(|world| world.clone())
 }
 
-fn registry() -> std::rc::Rc<TypeChain<'static, super::generators::WorldHalf>> {
+fn registry() -> std::rc::Rc<super::generators::WorldTypes> {
     world().types
 }
 
@@ -1808,6 +1809,52 @@ proptest! {
             }
         }
     }
+
+}
+
+proptest! {
+    #![proptest_config(sparse())]
+
+    /// A shape that fits another admits every call the other admits, class by class: a
+    /// signature's view never promises a call its overload refuses. Both are read as a run binds
+    /// their lexical variables, the other drawn among the shapes the first admits, its return
+    /// `Any`; each call carries inhabited types the other's slots hold.
+    #[test]
+    fn a_fitting_shape_admits_every_call_the_other_does(
+        (a, b) in admitted_pair(),
+        draw in admitted_draw(),
+        calls in prop::collection::vec(draw(), 4),
+    ) {
+        let types = registry();
+        let bump = Bump::new();
+        let scratch = &bump;
+        let (a, b) = (instance(&types, scratch, a.raw(), &draw), instance(&types, scratch, b.raw(), &draw));
+        // The calls' subject is the slots: `b` returns `Any`, which every return lies under.
+        let TypeNode::ExpressionShape { elements, classes, .. } = types.node(b) else {
+            return Ok(());
+        };
+        let elements: Vec<_> = elements.iter().collect();
+        let classes: Vec<u16> = classes.iter().collect();
+        let b = types.shape_type(&elements, &classes, KType::ANY.raw());
+        prop_assume!(keys_equal(a, b, &types) && order::fits(&types, scratch, a, b));
+        let (pins_a, pins_b) = (binding_pins(&types, a), binding_pins(&types, b));
+        // A slot binding a variable binds it to the type its argument names, which these calls,
+        // carrying types alone, do not model.
+        prop_assume!(pins_a.iter().chain(&pins_b).all(Option::is_none));
+        for call in &calls {
+            let (_, carried) = static_and_carried(&types, scratch, b, b, call);
+            // A value carries an inhabited type, so no call carries one that holds none.
+            if carried.iter().any(|carried| types.uninhabited(types.enter(*carried))) {
+                continue;
+            }
+            if admit_by_class_pinned(&types, scratch, b, &pins_b, &carried).is_some() {
+                prop_assert!(
+                    admit_by_class_pinned(&types, scratch, a, &pins_a, &carried).is_some(),
+                    "a shape fits another yet refuses a call the other admits"
+                );
+            }
+        }
+    }
 }
 
 /// Whether `shape` admits one argument tuple at its slot positions.
@@ -2510,9 +2557,11 @@ proptest! {
 
     /// A seeded solve is the class steps taken in turn: with each variable a slot binds pinned
     /// first, admitting class by class solves as one [`class_step`] per class does, each step
-    /// pinned to what the binding slots and the earlier classes fixed. No step solves a piece
-    /// variable: it is pinned to the piece of its base once the base is fixed, and each slot typed
-    /// at it whose class came no later is stepped again, as a check.
+    /// pinned to what the binding slots and the earlier classes fixed. A step fixes each variable
+    /// it reached, and leaves one it names and did not reach to the next class naming it, the last
+    /// class naming it fixing it whatever reached it. No step solves a piece variable: it is pinned
+    /// to the piece of its base once the base is fixed, and each slot typed at it whose class came
+    /// no later is stepped again, as a check.
     #[test]
     fn a_seeded_admission_is_its_class_steps(
         (a, b) in admitted_pair(),
@@ -2537,7 +2586,7 @@ proptest! {
         let names = |slot: usize, variable: usize| {
             types.references_quantifier(scratch, types.enter(slots[slot]), variable)
         };
-        let first: Vec<Option<u16>> = (0..arity)
+        let mut first: Vec<Option<u16>> = (0..arity)
             .map(|variable| {
                 (0..slots.len())
                     .filter(|slot| names(*slot, variable) && group.piece_of(variable).is_none())
@@ -2564,7 +2613,7 @@ proptest! {
         }
         // A slot typed at pieces alone, one of them pinned no earlier than its class, is only
         // stepped again once that piece is pinned.
-        let deferred = |slot: usize| {
+        let deferred = |first: &[Option<u16>], slot: usize| {
             let typed: Vec<usize> = (0..arity).filter(|v| names(slot, *v)).collect();
             !typed.is_empty()
                 && typed.iter().all(|v| group.piece_of(*v).is_some())
@@ -2573,6 +2622,12 @@ proptest! {
                     first[of].is_some_and(|at| at >= classes[slot])
                 })
         };
+        let next_class = |variable: usize, after: u16| {
+            (0..slots.len())
+                .filter(|slot| classes[*slot] > after && names(*slot, variable))
+                .map(|slot| classes[slot])
+                .min()
+        };
         let count = classes.iter().map(|class| usize::from(*class) + 1).max().unwrap_or(0);
         for class in 0..count {
             if stepped.is_none() {
@@ -2580,7 +2635,7 @@ proptest! {
             }
             let class = u16::try_from(class).expect("few classes");
             let pairs: Vec<_> = (0..slots.len())
-                .filter(|slot| classes[*slot] == class && !deferred(*slot))
+                .filter(|slot| classes[*slot] == class && !deferred(&first, *slot))
                 .map(|slot| (types.enter(slots[slot]), types.enter(carried[slot])))
                 .collect();
             let record = crate::types::ranking::class_step(&types, scratch, &bounds, &fixed, &pairs, false);
@@ -2590,7 +2645,10 @@ proptest! {
             };
             for variable in 0..arity {
                 if fixed[variable].is_none() && first[variable] == Some(class) {
-                    fixed[variable] = Some(types.enter(solved.types[variable].raw()));
+                    match (record.reached[variable], next_class(variable, class)) {
+                        (false, Some(next)) => first[variable] = Some(next),
+                        _ => fixed[variable] = Some(types.enter(solved.types[variable].raw())),
+                    }
                 }
             }
             let pinned_here = |variable: usize| {
@@ -2625,9 +2683,10 @@ proptest! {
         }
     }
 
-    /// A solve reads only its solving slots: with other calls' arguments at the slots that solve
-    /// nothing, wherever the shape admits them, the solution is the same. A slot the door misses
-    /// would carry another call's argument into the solve.
+    /// A solve reads only its solving slots and the slots of the class that fixed a variable its
+    /// first class left unreached: with other calls' arguments at the slots that solve nothing,
+    /// wherever the shape admits them, the solution is the same. A slot the door misses would carry
+    /// another call's argument into the solve.
     #[test]
     fn a_solution_reads_only_its_solving_slots(
         (a, b) in admitted_pair(),
@@ -2642,10 +2701,23 @@ proptest! {
         let run_shape = instance(&types, scratch, a, &draw);
         // A call pins each variable a slot binds before any class, as every caller does.
         let pins = binding_pins(&types, run_shape);
-        let solution = admit_by_class_pinned(&types, scratch, run_shape, &pins, &carried);
-        prop_assume!(solution.is_some());
-        let solution = solution.expect("assumed");
-        let solving = solving_slots(&types, scratch, run_shape);
+        let fixing = admit_by_class_fixing(&types, scratch, run_shape, &pins, &carried);
+        prop_assume!(fixing.is_some());
+        let (solution, fixing) = fixing.expect("assumed");
+        let classes = shape_classes(run_shape, &types);
+        let slot_types: Vec<Handle> = shape_slots(run_shape, &types).collect();
+        let static_solving = solving_slots(&types, scratch, run_shape);
+        // A slot solves for this call where it is a solving slot, or where its class fixed a
+        // variable it names that its first class left unreached.
+        let solving: Vec<bool> = (0..carried.len())
+            .map(|slot| {
+                static_solving[slot]
+                    || (0..fixing.len()).any(|variable| {
+                        fixing[variable] == Some(classes.get(slot))
+                            && types.references_quantifier(scratch, types.enter(slot_types[slot]), variable)
+                    })
+            })
+            .collect();
         for other in &others {
             let (_, elsewhere) = static_and_carried(&types, scratch, a, b, other);
             // The other call's arguments at every slot that solves nothing at once, then at each
@@ -3423,7 +3495,8 @@ proptest! {
 
     /// A conditional judged solve commutes with binding: where a candidate's report gives no reason
     /// and has a conditional solution, and every condition holds at a binding, judging the
-    /// candidate bound over its arguments bound solves, save where a later class may refuse, and
+    /// candidate bound over its arguments bound solves, save where a later class or a slot typed
+    /// at a downstream variable may refuse, and
     /// reaches the conditional intervals bound for each variable no later class solves again and
     /// no meet answers.
     #[test]
@@ -3450,12 +3523,21 @@ proptest! {
             .collect();
         let run = judge_by_class(&types, scratch, bind(a), &bound);
         // A later class, which the load judged against a failed class's variables at their
-        // bounds or against a meet, may refuse at a binding, as a verdict of *maybe* allows. A
-        // shape of one class has none: where every condition holds, its run solves.
+        // bounds or against a meet, may refuse at a binding, as a verdict of *maybe* allows; so
+        // may a slot typed at a downstream variable, judged against what a binding solves it to.
+        // A shape of one class with neither solves where every condition holds.
         let Some(run) = run.solve.intervals() else {
             let classes = shape_classes(a, &types);
+            let later_class = classes.iter().any(|class| class != classes.get(0));
+            let arity = types.split(a).0.bounds.len();
+            let downstream_slot = shape_slots(a, &types).any(|slot| {
+                (0..arity).any(|variable| {
+                    report.downstream & (1 << variable) != 0
+                        && types.references_quantifier(scratch, slot, variable)
+                })
+            });
             prop_assert!(
-                classes.iter().any(|class| class != classes.get(0)),
+                later_class || downstream_slot,
                 "a run of one class did not solve where every condition held"
             );
             return Ok(());

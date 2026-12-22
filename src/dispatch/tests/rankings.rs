@@ -217,3 +217,26 @@ fn a_cycle_of_pairs_is_decided_whole() {
     assert_eq!(printed, "a");
     assert_eq!(checked, Some(1), "the call read a recorded table");
 }
+
+/// A class solves a variable only where its argument reaches it: `1` takes `x`'s `Number`
+/// member, so `f`'s class solves `Elt`, from a function over `Number`.
+#[test]
+fn a_variable_its_class_does_not_reach_is_solved_by_the_next_class() {
+    let feed = "EXPR FOR ALL #[Elt] #(FEED x :(Number | (LIST OF Elt)) TO f :(FN :{v :Elt} -> Null)) -> Number = #(1)\n\
+                LET g = (FN :{v :Number} -> Null = #(null))\n\
+                PRINT (FEED 1 TO g)";
+    assert_eq!(run(feed), "1");
+}
+
+/// `1` leaves `Elt` to `y`'s class, which solves it to `Number`, and `z` then admits only what
+/// lies under it.
+#[test]
+fn a_later_class_solving_a_variable_binds_the_classes_after_it() {
+    let trio = "EXPR FOR ALL #[Elt] #(TRIO x :(Number | (FN :{v :Elt} -> Null)) WITH y :Elt AND z :Elt) -> Number = #(1)\n";
+    assert_eq!(run(&format!("{trio}PRINT (TRIO 1 WITH 1 AND 2)")), "1");
+    let refused = run(&format!("{trio}PRINT (TRIO 1 WITH 1 AND \"s\")"));
+    assert!(
+        refused.contains("no overload of `TRIO _ WITH _ AND _`"),
+        "{refused}"
+    );
+}

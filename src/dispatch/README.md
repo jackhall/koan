@@ -832,10 +832,11 @@ solves, whose argument contributes, exactly at its upper end. So under
 `PAIR b WITH pick` over a parameter `b :(Number | Str)` instantiates `pick` at
 `Elt = Number | Str`, the type the call solves from `b`'s contribution, and so
 does `h {x = b, f = pick}` by name under the same `FN FOR ALL`. A variable that a class before the slot's
-[solves](../../lattice/src/types/solving.md#priority-classes) is taken as the call
+[reaches and solves](../../lattice/src/types/solving.md#priority-classes) is taken as the call
 solves it: class by class through the lattice's door that admits one class,
 from each class's solving slots at their arguments'
-contributions, each class pinned to what the classes before it solved. Under
+contributions, each class pinned to what the classes before it solved. A
+variable no class before the slot's reaches is left to the slot. Under
 `EXPR #(APPLY 2 TO 1)` and
 `EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :Elt) -> Elt`,
 `APPLY pick TO b` over a parameter `b :(Number | Str)` instantiates `pick` at
@@ -1949,7 +1950,7 @@ call, returns read through a group's intervals, by keyword and by name, a
 union in a group's parameter tried most specific member first, two tied members
 both binding,
 a solve over a list-bounded variable reading its element, and a bare slot
-after its variable's first class pointing nothing;
+after the class that fixes its variable pointing nothing;
 [rankings](tests/rankings.rs) — declarations, their idempotence, each
 disagreement site, a ranking as part of the shape type, and a written-order
 module failing a ranked signature member; [programs](tests/programs.rs) — the

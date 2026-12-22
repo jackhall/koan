@@ -35,6 +35,14 @@ impl Answers<Toy> for Counting<'_> {
     }
 }
 
+/// The bumps a test lends to laying a graph: the one the graph is laid in and borrows, and the
+/// lay's scratch.
+#[derive(Default)]
+pub(super) struct Lent {
+    pub(super) graph: Bump,
+    pub(super) scratch: Bump,
+}
+
 /// A load: a `Bound` keeping every view, and a `Resting` keeping every answer, in one bump.
 pub(super) struct Kept<'g, 'b> {
     pub(super) bound: Bound<'g, 'static, 'b, Toy>,
@@ -42,7 +50,7 @@ pub(super) struct Kept<'g, 'b> {
 }
 
 impl<'g, 'b> Kept<'g, 'b> {
-    pub(super) fn new(graph: &'g Graph<Toy>, bump: &'b Bump) -> Self {
+    pub(super) fn new(graph: &'g Graph<'g, Toy>, bump: &'b Bump) -> Self {
         Self {
             bound: Bound::new(graph, &Toy, &EMPTY, bump, None),
             resting: Resting::new(bump, None),

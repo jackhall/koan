@@ -3,20 +3,24 @@
 //!
 //! A shape's slots sit in dense priority classes ([`dense_classes`](super::shape::dense_classes));
 //! written order puts each slot in a class of its own. [`admit_by_class`] solves a quantified group
-//! one class at a time: the first class whose slots mention a variable solves it, jointly over that
+//! one class at a time: a class solves each variable its admission reaches, jointly over that
 //! class's slots, and every later class admits its arguments against that solution, which is
 //! [pinned](super::unify::Collector::pin) in the class's collector. So `FOR ALL #[Elt] #(PAIR x
-//! :Elt WITH y :Elt)` fixes `Elt` from `x` and then refuses a `y` that does not lie under it.
+//! :Elt WITH y :Elt)` fixes `Elt` from `x` and then refuses a `y` that does not lie under it. A
+//! variable a class names and does not reach, inside a union member its argument does not take, is
+//! left to the next class naming it; the last class naming it solves it whatever reached it.
 //! [`admits_shape`](super::sig_relations) runs the same classes with a candidate shape's slot types
 //! as the arguments.
 //!
 //! [`class_at_least`] is the per-class specificity verdict dispatch ranks by, recorded in the
 //! tiers' verdict tables under [`Relation::ClassAtLeast`]. It and *fits*' shape clause differ from
 //! admission at a call in how an earlier class's outcome reads later: over static types, each
-//! stands for every type a call carries under it, so a class that admitted fixes each variable it
-//! solved to an **interval** of bindings, read later as a lexical variable between its ends
-//! (README § Priority classes); a class that did not admit leaves each as its
-//! bound. A slot type no value inhabits (`Never`, `{x :Never}`) stands for no call, so both leave
+//! stands for every type a call carries under it, so a class that admitted reads each variable it
+//! names by its [`Reach`]: one it reached where every argument contributes is fixed to an
+//! **interval** of bindings, read later as a lexical variable between its ends; one it did not
+//! reach is left to the next class, as at a call; and one some calls may reach and others not is
+//! read as a lexical variable over `[Never, bound]` (solving.md § Priority classes). A class that
+//! did not admit leaves each as its bound. A slot type no value inhabits (`Never`, `{x :Never}`) stands for no call, so both leave
 //! it out of the solve: it solves no variable, and the next class mentioning one solves it. It must
 //! still fit its slot, read with what the earlier classes fixed, so *fits* stays transitive
 //! through it. A solution already holding a rigid
@@ -26,7 +30,9 @@
 //!
 //! [`judge_by_class`] walks the same classes over arguments known only by their static types, each
 //! an [`Interval`], and gives a candidate a [`Verdict`] the load can act on: *never*, *always* or
-//! *maybe*, beside its group's solve record. [`solving_slots`] names the slots a solve reads: those
+//! *maybe*, beside its group's solve record: an exact class leaves a variable it does not reach to
+//! the next class, and any other class whose reach of a variable a later class names may turn on
+//! the call is *maybe*. [`solving_slots`] names the slots a solve reads: those
 //! naming a variable their own class first mentions. A later class only admits against that
 //! solution, so dispatch hands the solve an argument's static contribution at a solving slot alone.
 //!
@@ -58,8 +64,9 @@ use super::unify::{
 };
 use super::verdicts::Relation;
 use super::walk::Variance;
+use super::walk::unary::{Visit, visit};
 
-/// The class-by-class walk's state over one declared shape: which class first mentions each
+/// The class-by-class walk's state over one declared shape: which class may next solve each
 /// variable, and what each variable an earlier class fixed reads as.
 ///
 /// No class solves a piece variable ([`Binding::Piece`]): its `first` is `None`, and it is pinned
@@ -76,15 +83,16 @@ struct ClassWalk<'s, 'run> {
     /// The group's bounds, each entered once: a group's bounds are handles.
     bounds: &'s [Linked<'run>],
     slots: BumpVec<'s, Linked<'run>>,
-    /// Per variable, the lowest class whose slots mention it; `None` for one only the return does,
-    /// one a slot binds and a piece.
+    /// Per variable, the class that may next solve it: the lowest whose slots mention it, moved on
+    /// past each class that leaves it unreached ([`advance`](Self::advance)); `None` for one only
+    /// the return does, one a slot binds and a piece.
     first: BumpVec<'s, Option<u16>>,
     fixed: BumpVec<'s, Option<Linked<'run>>>,
     /// Per slot, whether the walk leaves it out of the solve: over slot types, a slot whose argument
     /// no value inhabits.
     vacuous: BumpVec<'s, bool>,
-    /// Per piece variable, the class after which it is pinned: its base's first class. `None` for a
-    /// variable that is no piece and for a piece pinned before any class.
+    /// Per piece variable, the class after which it is pinned: the class that fixes its base.
+    /// `None` for a variable that is no piece and for a piece pinned before any class.
     pinned_at: BumpVec<'s, Option<u16>>,
     /// Per slot typed at a piece pinned after its own class's solve, the latest class such a piece
     /// is pinned after: the class whose pins it is checked against again.
@@ -352,6 +360,90 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
         }
     }
 
+    /// Leave the `variable`-th variable, which `class` names and did not reach, to the next class
+    /// naming it: whether one does. The last class naming a variable fixes it whatever reached it.
+    /// A piece of it moves its pin class, and its late slots, with it.
+    fn advance(
+        &mut self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        scratch: BumpAllocator<'s>,
+        class: u16,
+        variable: usize,
+    ) -> bool {
+        let next = self.next_class(types, scratch, class, variable);
+        if next.is_none() {
+            return false;
+        }
+        self.first[variable] = next;
+        self.place_pieces(types, scratch);
+        true
+    }
+
+    /// The lowest class after `class` whose slots name the `variable`-th variable.
+    fn next_class(
+        &self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        scratch: BumpAllocator<'s>,
+        class: u16,
+        variable: usize,
+    ) -> Option<u16> {
+        (0..self.slots.len())
+            .filter(|slot| {
+                !self.vacuous[*slot]
+                    && self.declared.classes.get(*slot) > class
+                    && types.references_quantifier(scratch, self.slots[*slot], variable)
+            })
+            .map(|slot| self.declared.classes.get(slot))
+            .min()
+    }
+
+    /// Leave each variable `class` first names and `solve` did not reach to the next class naming
+    /// it, as a call's admission does.
+    fn advance_unreached(
+        &mut self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        scratch: BumpAllocator<'s>,
+        class: u16,
+        solve: &ClassSolve<'s, 'run>,
+    ) {
+        for variable in 0..self.first.len() {
+            if self.first[variable] == Some(class) && !solve.reached(variable) {
+                self.advance(types, scratch, class, variable);
+            }
+        }
+    }
+
+    /// Where each variable `class` first names stands over slot types, each argument standing for
+    /// every type a call carries under it: reached for sure, unreached or possibly reached
+    /// ([`Reach`]).
+    fn reach_over_slot_types(
+        &self,
+        scratch: BumpAllocator<'s>,
+        class: u16,
+        solve: &ClassSolve<'s, 'run>,
+    ) -> BumpVec<'s, Option<Reach>> {
+        let named = |variable: usize| {
+            (0..self.slots.len())
+                .filter(|slot| {
+                    !self.vacuous[*slot]
+                        && !self.deferred[*slot]
+                        && self.declared.classes.get(*slot) == class
+                })
+                .any(|slot| names_for_sure(scratch, self.slots[slot], variable))
+        };
+        let mut states = BumpVec::with_capacity_in(self.first.len(), scratch);
+        states.extend((0..self.first.len()).map(|variable| {
+            (self.first[variable] == Some(class)).then(|| {
+                match (solve.reached(variable), named(variable)) {
+                    (false, _) => Reach::Unreached,
+                    (true, true) => Reach::Sure,
+                    (true, false) => Reach::Possible,
+                }
+            })
+        }));
+        states
+    }
+
     /// Fix each variable `class` first mentions to `read(variable)`.
     fn fix(&mut self, class: u16, mut read: impl FnMut(usize) -> Linked<'run>) {
         for variable in 0..self.fixed.len() {
@@ -363,13 +455,15 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
 
     /// Fix each variable `class` first mentions to what a later class reads it as where the
     /// arguments are static types: the interval of bindings a call over types under them can make,
-    /// read by [`read_later`].
+    /// read by [`read_later`], widened to `[Never, bound]` for one `states` calls
+    /// [possibly reached](Reach::Possible).
     fn fix_to_intervals(
         &mut self,
         types: &TypeChain<'run, impl Habitat<'run>>,
         scratch: BumpAllocator<'s>,
         class: u16,
         solution: &[Linked<'run>],
+        states: &[Option<Reach>],
     ) {
         let declared = self.declared;
         let mut positions = BumpVec::new_in(scratch);
@@ -379,16 +473,49 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
                 .map(|slot| self.slots[slot]),
         );
         let reach = intervals_in(types, scratch, &positions, self.bounds, solution, false);
+        let never = types.never();
+        let bounds = self.bounds;
         self.fix(class, |variable| {
+            let reach = match states.get(variable).copied().flatten() {
+                Some(Reach::Possible) => Interval {
+                    lower: never,
+                    upper: bounds[variable],
+                },
+                _ => reach[variable],
+            };
             read_later(
                 types,
                 scratch,
                 declared,
                 variable,
-                reach[variable],
+                reach,
                 solution[variable],
             )
         });
+    }
+
+    /// Settle `class` over slot types once it admitted at `solution`: leave each variable it left
+    /// [unreached](Reach::Unreached) to the next class naming it, and fix the rest
+    /// ([`fix_to_intervals`](Self::fix_to_intervals)).
+    fn settle_over_slot_types(
+        &mut self,
+        types: &TypeChain<'run, impl Habitat<'run>>,
+        scratch: BumpAllocator<'s>,
+        class: u16,
+        solve: &ClassSolve<'s, 'run>,
+        solution: &[Linked<'run>],
+    ) {
+        let mut states = self.reach_over_slot_types(scratch, class, solve);
+        for (variable, state) in states.iter_mut().enumerate() {
+            // The last class naming a variable fixes it whatever reached it: no later class reads
+            // it, so its reach changes nothing.
+            if state.is_some() && self.next_class(types, scratch, class, variable).is_none() {
+                *state = Some(Reach::Sure);
+            } else if *state == Some(Reach::Unreached) {
+                self.advance(types, scratch, class, variable);
+            }
+        }
+        self.fix_to_intervals(types, scratch, class, solution, &states);
     }
 
     /// Admit every class in order, fixing each class's variables to its solution, or `None` at the
@@ -403,9 +530,9 @@ impl<'s, 'run> ClassWalk<'s, 'run> {
             return None;
         }
         for class in self.declared.class_indices() {
-            let solution = self
-                .admit_class(types, scratch, arguments, class, |_| true)
-                .solution(types)?;
+            let solve = self.admit_class(types, scratch, arguments, class, |_| true);
+            let solution = solve.solution(types)?;
+            self.advance_unreached(types, scratch, class, &solve);
             self.fix(class, |variable| solution[variable]);
             self.after_class(types, scratch, arguments, class)
                 .then_some(())?;
@@ -426,6 +553,18 @@ pub(super) fn admit_by_class<'s, 'run>(
     pinned: &[Option<Linked<'run>>],
     arguments: &[Linked<'run>],
 ) -> Option<&'s [Linked<'run>]> {
+    admit_by_class_fixing(types, scratch, declared, pinned, arguments).map(|(solution, _)| solution)
+}
+
+/// [`admit_by_class`] beside the class that fixed each variable: the class whose admission reached
+/// it, or the last naming it. `None` for a variable a slot binds, a piece, and one no slot names.
+pub(super) fn admit_by_class_fixing<'s, 'run>(
+    types: &TypeChain<'run, impl Habitat<'run>>,
+    scratch: BumpAllocator<'s>,
+    declared: Linked<'run>,
+    pinned: &[Option<Linked<'run>>],
+    arguments: &[Linked<'run>],
+) -> Option<(&'s [Linked<'run>], &'s [Option<u16>])> {
     let declared = Shape::of(declared)?;
     let mut walk = ClassWalk::new(types, scratch, declared);
     if walk.slots.len() != arguments.len() {
@@ -433,9 +572,10 @@ pub(super) fn admit_by_class<'s, 'run>(
     }
     walk.seed(types, scratch, pinned);
     walk.admit_all(types, scratch, arguments)?;
-    Some(scratch.alloc_slice_fill_iter(
+    let solution = scratch.alloc_slice_fill_iter(
         (0..walk.fixed.len()).map(|index| walk.fixed[index].unwrap_or(walk.bounds[index])),
-    ))
+    );
+    Some((solution, scratch.alloc_slice_copy(&walk.first)))
 }
 
 /// Which slots of `declared` its group's solve reads: slot `i` is typed at a variable whose first
@@ -459,6 +599,45 @@ pub(super) fn solving_slots<'s, 'run>(
                 && types.references_quantifier(scratch, walk.slots[slot], variable)
         })
     }))
+}
+
+/// Where a variable a class names stands once the class admitted slot types, each standing for
+/// every type a call carries under it: whether every such call reaches it, none does, or some may.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// Reached, and named at a position every admitted argument walks through: fixed to its
+    /// interval.
+    Sure,
+    /// Reached by no contribution: left to the next class naming it. An argument under the slot
+    /// type takes the members the slot type took, and a pin the walk enters contributes to what it
+    /// names ([`Admits::pin_from`](super::unify)), so no call under it reaches the variable here.
+    Unreached,
+    /// Any other: fixed to a stand-in over `[Never, bound]`, within which a call fixing it here
+    /// and one leaving it to a later class both lie.
+    Possible,
+}
+
+/// Whether `slot` names the `variable`-th variable of its shape's group where every admitted
+/// argument contributes to it: under no union member, which an argument may not take, and in no
+/// application pin at a contravariant position, where only the pins the carried application holds
+/// are admitted. A covariant application admits each of its own pins that names a variable
+/// ([`Admits::pin_from`](super::unify)). A nested scheme's group shadows the shape's.
+fn names_for_sure(scratch: BumpAllocator<'_>, slot: Linked<'_>, variable: usize) -> bool {
+    visit(scratch, slot, &mut |at, node, context| {
+        if !at.contains_quantified() || node.binds_quantifiers() {
+            return Visit::Skip;
+        }
+        match *node {
+            TypeNode::Quantified { index, .. } if index == variable => Visit::Stop,
+            TypeNode::Union { .. } => Visit::Skip,
+            TypeNode::SignatureApply { .. } | TypeNode::SignatureMeet { .. }
+                if context.variance() == Variance::Contra =>
+            {
+                Visit::Skip
+            }
+            _ => Visit::Descend,
+        }
+    })
 }
 
 /// Admit each `(slot, argument)` pair into `collector`, jointly and covariantly: whether every pair
@@ -535,6 +714,11 @@ struct ClassSolve<'s, 'run> {
 }
 
 impl<'s, 'run> ClassSolve<'s, 'run> {
+    /// Whether some contribution of the class reached the `variable`-th variable.
+    fn reached(&self, variable: usize) -> bool {
+        self.collector.reached(variable)
+    }
+
     /// The class's solution, or `None` where it did not admit or its solve fails.
     fn solution(
         &self,
@@ -783,6 +967,25 @@ pub(super) fn judge_by_class<'s, 'run: 's>(
                 solution_ends(types, scratch, &positions, variable, exact_ends)
             });
         }
+        // An exact class's solve is the call's, so a variable it does not reach the call leaves to
+        // the next class naming it too. In any other class, where a later class names a variable
+        // not named where every argument reaches it, whether the call reaches it turns on what the
+        // call carries: the class is unjudged, and the variable read later at `[Never, bound]`.
+        let moved = |variable: usize| {
+            exact_class
+                && !reached[variable]
+                && walk.next_class(types, scratch, class, variable).is_some()
+        };
+        let unsure = |variable: usize| {
+            !exact_class
+                && walk.next_class(types, scratch, class, variable).is_some()
+                && !(reached[variable]
+                    && (0..walk.slots.len())
+                        .filter(|slot| in_class(*slot))
+                        .any(|slot| names_for_sure(scratch, walk.slots[slot], variable)))
+        };
+        let mut advancing = BumpVec::new_in(scratch);
+        advancing.extend((0..arity).filter(|variable| own(*variable) && moved(*variable)));
         match full {
             Some(solution) => {
                 let reach =
@@ -790,13 +993,29 @@ pub(super) fn judge_by_class<'s, 'run: 's>(
                 let conditional = full_report.map(|_| {
                     intervals_in(types, scratch, &positions, bounds, &solution, exact_ends)
                 });
-                for variable in (0..arity).filter(|variable| own(*variable)) {
+                for variable in (0..arity).filter(|v| own(*v) && !advancing.contains(v)) {
+                    if unsure(variable) {
+                        let anywhere = Interval {
+                            lower: types.never(),
+                            upper: bounds[variable],
+                        };
+                        known[variable] = Some(anywhere);
+                        solved_types[variable] = solution[variable];
+                        report.fix(variable, solution[variable], anywhere);
+                        always = false;
+                        report.reasons |= Reasons::UNJUDGED;
+                        report.any = true;
+                        continue;
+                    }
                     known[variable] = Some(reach[variable]);
                     solved_types[variable] = solution[variable];
                     let interval = conditional
                         .as_ref()
                         .map_or(reach[variable], |c| c[variable]);
                     report.fix(variable, solution[variable], interval);
+                }
+                for variable in advancing.iter().copied() {
+                    walk.advance(types, scratch, class, variable);
                 }
                 walk.fix(class, |variable| solution[variable]);
                 // Each piece of a variable this class fixed reads at the piece of its base: a
@@ -884,8 +1103,19 @@ pub(super) fn judge_by_class<'s, 'run: 's>(
                             exact_ends,
                         );
                         for variable in (0..arity).filter(|variable| own(*variable)) {
-                            report.fix(variable, conditional.types[variable], reach[variable]);
+                            let interval = match unsure(variable) {
+                                true => Interval {
+                                    lower: types.never(),
+                                    upper: bounds[variable],
+                                },
+                                false => reach[variable],
+                            };
+                            report.fix(variable, conditional.types[variable], interval);
                             report.answer_otherwise(variable);
+                        }
+                        if (0..arity).any(|variable| own(variable) && unsure(variable)) {
+                            report.reasons |= Reasons::UNJUDGED;
+                            report.any = true;
                         }
                         // A piece of one reads off it.
                         for variable in (0..arity).filter(|v| walk.pinned_at[*v] == Some(class)) {
@@ -1114,13 +1344,11 @@ pub(super) fn admits_by_class<'run>(
         return false;
     }
     for class in declared.class_indices() {
-        let Some(solution) = walk
-            .admit_class(types, scratch, &arguments, class, |_| true)
-            .solution(types)
-        else {
+        let solve = walk.admit_class(types, scratch, &arguments, class, |_| true);
+        let Some(solution) = solve.solution(types) else {
             return false;
         };
-        walk.fix_to_intervals(types, scratch, class, &solution);
+        walk.settle_over_slot_types(types, scratch, class, &solve, &solution);
         if !walk.after_class(types, scratch, &arguments, class) {
             return false;
         }
@@ -1192,19 +1420,16 @@ pub(super) fn class_at_least<'run>(
     let bounds = walk.bounds;
     let mut answer = false;
     for each in ranked_b.class_indices() {
-        let solution = (!walk.broken)
-            .then(|| {
-                walk.admit_class(types, scratch, &arguments, each, |_| true)
-                    .solution(types)
-            })
-            .flatten();
+        let solve =
+            (!walk.broken).then(|| walk.admit_class(types, scratch, &arguments, each, |_| true));
+        let solution = solve.as_ref().and_then(|solve| solve.solution(types));
         // A class holds where its solve admits, and its pieces pin and its late slots admit after.
-        let holds = match solution {
-            Some(solution) => {
-                walk.fix_to_intervals(types, scratch, each, &solution);
+        let holds = match (solve, solution) {
+            (Some(solve), Some(solution)) => {
+                walk.settle_over_slot_types(types, scratch, each, &solve, &solution);
                 walk.after_class(types, scratch, &arguments, each)
             }
-            None => {
+            _ => {
                 walk.fix(each, |variable| bounds[variable]);
                 walk.pin_pieces(types, scratch, each);
                 false

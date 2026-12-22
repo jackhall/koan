@@ -47,9 +47,11 @@ subdirectory's README carries its own slice.
 - [A refused program stays loaded](one-build/refused-programs-stay-loaded.md)
 - [Every unknown type has two bounds](one-build/two-bounds.md)
 - [Recursion over run-time types](performance/recursion-over-run-time-types.md)
+- [Sorted lookups through one view](performance/sorted-lookups.md)
 - [Placing a verdict without probing](performance/verdict-placement.md)
 - [What a `FOR ALL` group states of its names](types/group-constraints.md)
 - [A nested projection](types/nested-projection.md)
+- [A pin over a variable solves as *fits* answers](types/pins-agree-with-fits.md)
 - [A scheme inside a type over an encloser's names](types/schemes-inside-types.md)
 - [A module member is born at its static union](types/union-members-born-at-static-type.md)
 

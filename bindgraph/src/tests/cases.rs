@@ -3,11 +3,11 @@
 
 use bumpstorage::Bump;
 
-use super::harness::Kept;
+use super::harness::{Kept, Lent};
 use super::reference::reference;
 use super::toy::{
-    Probe, Span, Step, Term, Toy, ToyAnswers, atom, bound_widely, list, name, pair, peel, union,
-    wide,
+    Probe, Span, Step, Term, Toy, ToyAnswers, atom, bound_widely, kept_question, list, name, pair,
+    peel, union, wide,
 };
 use crate::{
     Answers, Binding, BodyId, Bounds, Domain, Doors, Edge, EdgeId, Facts, Graph, Known, LayError,
@@ -42,11 +42,9 @@ impl Case {
             probe,
             guarded: false,
         });
-        self.answers.plans.push((steps.collect(), arms));
-        let question = self.text.question(site, reads, arms);
-        for &(name, probe) in plan {
-            self.text.may_ask(question, &[name], probe);
-        }
+        let steps: Vec<Step> = steps.collect();
+        let question = kept_question(&mut self.text, site, reads, &steps, arms);
+        self.answers.plans.push((steps, arms));
         question
     }
 
@@ -60,10 +58,20 @@ impl Case {
         self.text.passes_at(site, callee, mapping)
     }
 
-    pub(super) fn lay(self) -> (Graph<Toy>, ToyAnswers) {
+    pub(super) fn lay(self, lent: &Lent) -> (Graph<'_, Toy>, ToyAnswers) {
+        self.lay_in(&lent.graph, &lent.scratch)
+    }
+
+    /// Lays the case as [`Case::lay`] does, in `graph`, working in `scratch`.
+    pub(super) fn lay_in<'g>(
+        self,
+        graph: &'g Bump,
+        scratch: &Bump,
+    ) -> (Graph<'g, Toy>, ToyAnswers) {
         let Case { mut text, answers } = self;
         bound_widely(&mut text);
-        (text.lay(&Toy).expect("the case lays"), answers)
+        let laid = text.finish(&Toy, graph, scratch).expect("the case lays");
+        (laid, answers)
     }
 
     pub(super) fn refusal(self) -> LayError {
@@ -71,9 +79,19 @@ impl Case {
     }
 
     /// Why the case is refused, or `None` where it lays. A name given no bounds has the widest.
+    /// A refused case lays nothing in the graph's bump.
     fn refused(mut self) -> Option<LayError> {
         bound_widely(&mut self.text);
-        self.text.lay(&Toy).err()
+        let lent = Lent::default();
+        let refused = self.text.finish(&Toy, &lent.graph, &lent.scratch).err();
+        if refused.is_some() {
+            assert_eq!(
+                lent.graph.allocated_bytes(),
+                0,
+                "a refused lay leaves the graph's bump empty"
+            );
+        }
+        refused
     }
 }
 
@@ -124,11 +142,14 @@ fn toy_domain_probes_applies_and_mentions() {
     assert_eq!(apply(peel(name(x)), &binding), Some(atom(1)));
     assert_eq!(apply(peel(name(y)), &binding), None);
 
-    assert_eq!(Toy.mentions(atom(0)), vec![]);
-    assert_eq!(Toy.mentions(name(x)), vec![(x, Nesting::Bare)]);
-    assert_eq!(Toy.mentions(list(list(name(x)))), vec![(x, Nesting::Built)]);
+    assert_eq!(Toy.mentioned(atom(0)), vec![]);
+    assert_eq!(Toy.mentioned(name(x)), vec![(x, Nesting::Bare)]);
     assert_eq!(
-        Toy.mentions(pair(name(x), list(name(y)))),
+        Toy.mentioned(list(list(name(x)))),
+        vec![(x, Nesting::Built)]
+    );
+    assert_eq!(
+        Toy.mentioned(pair(name(x), list(name(y)))),
         vec![(x, Nesting::Bare), (y, Nesting::Built)]
     );
 
@@ -147,7 +168,7 @@ fn toy_domain_probes_applies_and_mentions() {
     let dropped = bind(&[(x, never), (y, never)]);
     assert_eq!(apply(union(&[name(x), atom(0)]), &dropped), Some(atom(0)));
     assert_eq!(apply(union(&[name(x), name(y)]), &dropped), Some(never));
-    let mut mentioned = Toy.mentions(union(&[name(x), list(name(y))]));
+    let mut mentioned = Toy.mentioned(union(&[name(x), list(name(y))]));
     mentioned.sort_by_key(|&(name, _)| name);
     assert_eq!(
         mentioned,
@@ -178,7 +199,8 @@ fn keep_wrap_and_pass() {
     case.ask(Site::Entry(keep), &[elem], &[(elem, Probe::Depth)], 0);
     case.call(Site::Entry(pass), keep, vec![(elem, name(pass_item))]);
     case.call(Site::Entry(wrap), keep, vec![(elem, list(name(wrap_item)))]);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let bump = Bump::new();
     let mut kept = Kept::new(&graph, &bump);
     let keep_entry = graph.entry(keep);
@@ -276,7 +298,8 @@ fn repeating_cycles_lay_and_bind_finitely() {
     let question = case.ask(Site::Entry(body), &[x, y], &probes, 1);
     case.text
         .passes(question, 0, body, vec![(x, name(y)), (y, name(x))]);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let bump = Bump::new();
     let mut kept = Kept::new(&graph, &bump);
     kept.instance(graph.root(), &Binding::new(), &mut answers);
@@ -291,7 +314,8 @@ fn repeating_cycles_lay_and_bind_finitely() {
     let y = case.text.name(Site::Entry(second));
     case.call(Site::Entry(first), second, vec![(y, list(name(x)))]);
     case.call(Site::Entry(second), first, vec![(x, atom(0))]);
-    case.lay();
+    let lent = Lent::default();
+    case.lay(&lent);
 }
 
 /// `GROW` at `Number` selects the first `HOLD`, whose call back to `GROW` selects the second, and
@@ -333,7 +357,8 @@ fn peel_lays_and_terminates() {
     let item = case.text.name(Site::Entry(body));
     case.call(Site::Entry(body), body, vec![(item, peel(name(item)))]);
     case.ask(Site::Entry(body), &[item], &[(item, Probe::Depth)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let entry = graph.entry(body);
 
     let bump = Bump::new();
@@ -385,7 +410,8 @@ fn a_statement_read_beside_a_later_one_owns_nothing() {
     let early = case.text.name(sites[1]);
     let late = case.text.name(sites[3]);
     case.ask(sites[3], &[early, late], &[], 0);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     let early_node = graph.node_at(sites[1]).expect("a node");
     let late_node = graph.node_at(sites[3]).expect("a node");
     assert!(graph.node(early_node).owns().is_empty());
@@ -411,14 +437,12 @@ fn the_root_binds_nothing_and_every_question_reads() {
         LayError::Malformed(Malformed::RootBindsName { name })
     );
 
+    // A question that keeps no ask is not kept.
     let mut case = Case::new();
     let inner = case.text.body(case.text.root());
     let statement = case.text.statement(inner);
-    let question = case.ask(statement, &[], &[], 0);
-    assert_eq!(
-        case.refusal(),
-        LayError::Malformed(Malformed::ReadsNothing { question })
-    );
+    let draft = case.text.asking(statement, 0);
+    assert_eq!(case.text.question(draft), None);
 }
 
 /// `PACK`'s result is bound at its entry, and `packed`, taken through the call `PACK 5`, has an
@@ -439,7 +463,8 @@ fn the_root_owns_what_reads_only_what_its_calls_return() {
     case.text.answers_through(call, packed, result);
     let second = case.text.statement(root);
     let show = case.ask(second, &[packed], &[(packed, Probe::Depth)], 0);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     assert_eq!(graph.node(graph.entry(pack)).answered(), &[result]);
     assert_eq!(graph.node(graph.root()).answered(), &[packed]);
     assert_eq!(graph.edge(call).owner(), graph.root());
@@ -456,7 +481,8 @@ fn an_inner_question_on_an_outer_name_is_owned_by_the_outer_entry() {
     let x = case.text.name(Site::Entry(outer));
     case.text.name(Site::Entry(inner));
     case.ask(Site::Entry(inner), &[x], &[], 0);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     assert_eq!(
         graph.question(QuestionId::new(0)).owner(),
         graph.entry(outer)
@@ -479,7 +505,8 @@ fn what_a_staged_body_asks_on_an_outer_name_is_owned_at_its_entry() {
     let deeper = case.ask(Site::Entry(nested), &[x], &[], 0);
     let at = case.text.statement(staged);
     let call = case.call(at, callee, vec![]);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     let entry = graph.entry(staged);
     assert_eq!(graph.question(asked).owner(), entry);
     assert_eq!(graph.question(deeper).owner(), entry);
@@ -499,7 +526,8 @@ fn one_body_splits_its_questions_across_its_entry_and_statements() {
     case.ask(second, &[entry], &[], 0);
     case.ask(second, &[entry, a], &[], 0);
     case.ask(second, &[a, b], &[], 0);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     let owners: Vec<NodeId> = graph
         .questions()
         .iter()
@@ -516,7 +544,8 @@ fn a_statement_no_question_reads_is_not_a_node() {
     let root = case.text.root();
     let statement = case.text.statement(root);
     case.text.name(statement);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     assert_eq!(graph.node_at(statement), None);
     assert_eq!(graph.nodes().len(), 1);
 }
@@ -537,7 +566,8 @@ fn an_inner_entry_binds_after_what_it_captures() {
     let deeper = case.text.body(capturing);
     case.ask(Site::Entry(deeper), &[names[2]], &[], 0);
     let free = case.text.body(outer);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     let earlier = |body: BodyId| {
         graph
             .node(graph.entry(body))
@@ -630,12 +660,6 @@ fn each_malformed_text_is_refused() {
         refusal,
         LayError::Malformed(Malformed::MapsNameTwice { edge, name: entry })
     );
-    let (refusal, edge, caller, _, _) = mapped(|caller, entry, _| vec![(entry, name(caller))]);
-    let edge = Edge::Passes(edge);
-    assert_eq!(
-        refusal,
-        LayError::Malformed(Malformed::MentionsUnread { edge, name: caller })
-    );
 
     // A call on a site mentioning a name bound after it.
     let mut case = Case::new();
@@ -677,8 +701,9 @@ fn each_malformed_bound_is_refused() {
     let mut text: Text<Toy> = Text::new();
     let body = text.body(text.root());
     let unbounded = text.name(Site::Entry(body));
+    let lent = Lent::default();
     assert_eq!(
-        text.lay(&Toy).err(),
+        text.finish(&Toy, &lent.graph, &lent.scratch).err(),
         Some(LayError::Malformed(Malformed::Unbounded {
             name: unbounded
         }))
@@ -741,7 +766,8 @@ fn a_read_reads_what_the_bounds_mention() {
     let question = case.ask(Site::Entry(inner), &[item], &[(item, Probe::Depth)], 0);
     let last = case.text.statement(outer);
     let call = case.call(last, inner, vec![]);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     let owner = graph.question(question).owner();
     assert_eq!(graph.node(owner).site(), statement);
     assert_eq!(graph.relevant(owner), &[element, item]);
@@ -813,17 +839,6 @@ fn each_malformed_answers_name_edge_is_refused() {
     let edge = Edge::Answers(case.text.answers(question, 2, a, atom(0)));
     refused(Malformed::ArmOutOfRange { edge }, case);
 
-    let Answering {
-        mut case,
-        body,
-        question,
-        ..
-    } = answering();
-    let y = case.text.name(Site::Entry(body));
-    let a = case.text.answered_name();
-    let edge = Edge::Answers(case.text.answers(question, 0, a, name(y)));
-    refused(Malformed::MentionsUnread { edge, name: y }, case);
-
     // Two edges on one arm, and an edge through a call on a site beside another.
     let Answering {
         mut case, question, ..
@@ -857,11 +872,6 @@ fn each_malformed_answers_name_edge_is_refused() {
     case.text.answers(question, 0, a, atom(0));
     let edge = case.text.answers_at(Site::Entry(body), a, name(x));
     refused(Malformed::AnswersNameTwice { edge, name: a }, case);
-
-    // An answered name no edge types.
-    let Answering { mut case, .. } = answering();
-    let a = case.text.answered_name();
-    refused(Malformed::Unanswered { name: a }, case);
 
     // A deciding question that reads its own name, directly and through another.
     let Answering {
@@ -950,7 +960,8 @@ fn a_fixed_arm_beside_a_call_arm_lays() {
         .text
         .passes(question, 1, callee, vec![(entry, name(x))]);
     case.text.answers_through(call, a, result);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     assert_eq!(graph.node(graph.entry(body)).answered(), &[a]);
     assert_eq!(graph.node(graph.entry(callee)).answered(), &[result]);
 }
@@ -976,7 +987,8 @@ fn a_read_the_question_did_not_declare_panics() {
     let x = case.text.name(Site::Entry(body));
     let y = case.text.name(Site::Entry(body));
     case.ask(Site::Entry(body), &[y], &[], 0);
-    let (graph, _) = case.lay();
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
     graph.afresh(
         &Toy,
         graph.entry(body),
@@ -994,7 +1006,8 @@ fn bindings_that_answer_alike_share_one_instance() {
     let x = case.text.name(Site::Entry(body));
     let unread = case.text.name(Site::Entry(body));
     case.ask(Site::Entry(body), &[x], &[(x, Probe::Leaf)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let entry = graph.entry(body);
     let bump = Bump::new();
     let mut kept = Kept::new(&graph, &bump);
@@ -1022,7 +1035,8 @@ fn the_open_caller_mark_reads_back_from_its_entry() {
     let open = text.body(root);
     let closed = text.body(root);
     text.open_caller(open);
-    let graph = text.lay(&Toy).expect("lays");
+    let lent = Lent::default();
+    let graph = text.finish(&Toy, &lent.graph, &lent.scratch).expect("lays");
     assert_eq!(
         graph.node(graph.entry(open)).open_caller(),
         Some(OpenCaller)
@@ -1033,7 +1047,7 @@ fn the_open_caller_mark_reads_back_from_its_entry() {
 
 /// What `name`, an answered name of `node`, is known as under `binding`, from a fresh load.
 pub(super) fn content_of(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     answers: &mut ToyAnswers,
     node: NodeId,
     binding: &Binding<Toy>,
@@ -1066,7 +1080,8 @@ fn a_content_outside_its_declared_bounds_leaves_no_content() {
     case.text.answers_at(entry, b, atom(2));
     case.text.bound(b, under_zero);
     case.text.answers_at(entry, c, list(name(b)));
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let (node, root) = (graph.entry(body), graph.root());
     let outside = bind(&[(x, list(atom(0)))]);
     for (node, name) in [(node, a), (root, b), (root, c)] {
@@ -1102,7 +1117,8 @@ fn a_call_binding_a_name_with_no_content_is_not_followed() {
     let call = case.call(Site::Entry(g), f, vec![(y, name(x))]);
     let r = case.text.answered_name();
     case.text.answers_through(call, r, t);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.entry(g);
     for (bound, content, entered) in [
         (list(atom(0)), Known::Nothing, false),
@@ -1119,4 +1135,11 @@ fn a_call_binding_a_name_with_no_content_is_not_followed() {
             .len();
         assert_eq!(reached > 1, entered);
     }
+}
+
+/// A graph owns nothing: every list it holds is laid in the bump it borrows, so the bump releases
+/// it whole and dropping it runs nothing.
+#[test]
+fn graph_carries_no_drop_glue() {
+    assert!(!std::mem::needs_drop::<Graph<'static, Toy>>());
 }

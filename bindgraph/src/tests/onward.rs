@@ -5,7 +5,7 @@
 use bumpstorage::Bump;
 
 use super::cases::{Case, bind};
-use super::harness::{Counting, Kept};
+use super::harness::{Counting, Kept, Lent};
 use super::toy::{Probe, atom, list, name};
 use crate::{Binding, Site};
 
@@ -38,7 +38,8 @@ fn a_text_fixed_holder_is_instanced_from_the_root() {
     let onward = case.text.arrives(first, vec![(held, name(twin))]);
     let second = case.text.statement(fixed);
     let show = case.ask(second, &[held], &[(held, Probe::Depth)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.node_at(first).expect("the holder is a bind site");
     assert_eq!(graph.question(show).owner(), node);
     assert_eq!(graph.edge(onward).owner(), graph.root());
@@ -83,7 +84,8 @@ fn a_holder_that_waits_on_the_run_is_bound_and_shared_there() {
     case.text.arrives(first, vec![(held, name(twin))]);
     let second = case.text.statement(user);
     case.ask(second, &[held], &[(held, Probe::Depth)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.node_at(first).expect("the holder is a bind site");
 
     let bump = Bump::new();
@@ -119,7 +121,8 @@ fn a_holder_under_the_callers_name_is_instanced_from_its_entry() {
     case.ask(second, &[held, item], &plan, 0);
     let top = case.text.statement(root);
     case.call(top, user, vec![(item, list(atom(5)))]);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.node_at(first).expect("the holder is a bind site");
     assert_eq!(graph.edge(onward).owner(), graph.entry(user));
 
@@ -163,7 +166,8 @@ fn holders_chain_through_their_bind_sites() {
     let onward = case.text.arrives(second, vec![(b, name(twin_b))]);
     let third = case.text.statement(fixed);
     case.ask(third, &[b], &[(b, Probe::Depth)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let (at_a, at_b) = (
         graph.node_at(first).unwrap(),
         graph.node_at(second).unwrap(),
@@ -210,7 +214,8 @@ fn a_holder_of_a_tail_loop_is_instanced_under_the_arm_that_ends_it() {
     case.text.arrives(first, vec![(held, name(twin))]);
     let second = case.text.statement(fixed);
     case.ask(second, &[held], &[(held, Probe::Depth)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.node_at(first).expect("the holder is a bind site");
     assert!(graph.name_component(spun).is_some());
 
@@ -226,8 +231,9 @@ fn a_holder_of_a_tail_loop_is_instanced_under_the_arm_that_ends_it() {
 /// `first` waits on the run.
 fn mid(
     open: bool,
+    lent: &Lent,
 ) -> (
-    crate::Graph<super::toy::Toy>,
+    crate::Graph<'_, super::toy::Toy>,
     super::toy::ToyAnswers,
     [crate::NodeId; 2],
     crate::NameId,
@@ -259,7 +265,7 @@ fn mid(
     case.text.arrives(held_at, vec![(held, name(twin))]);
     let second = case.text.statement(fixed);
     case.ask(second, &[held], &[(held, Probe::Depth)], 0);
-    let (graph, answers) = case.lay();
+    let (graph, answers) = case.lay(lent);
     let nodes = [
         graph.node_at(first_at).unwrap(),
         graph.node_at(held_at).unwrap(),
@@ -270,7 +276,8 @@ fn mid(
 
 #[test]
 fn a_result_bound_at_a_callees_holder_is_taken_where_onward_calls_reach_it() {
-    let (graph, mut answers, [_, at_held], held) = mid(false);
+    let lent = Lent::default();
+    let (graph, mut answers, [_, at_held], held) = mid(false, &lent);
     let bump = Bump::new();
     let mut kept = Kept::new(&graph, &bump);
     kept.instance(graph.root(), &Binding::new(), &mut answers);
@@ -288,7 +295,8 @@ fn a_result_bound_at_a_callees_holder_is_taken_where_onward_calls_reach_it() {
 
 #[test]
 fn a_result_bound_at_a_callees_holder_that_waits_on_the_run_is_a_rigid() {
-    let (graph, mut answers, [at_first, at_held], _) = mid(true);
+    let lent = Lent::default();
+    let (graph, mut answers, [at_first, at_held], _) = mid(true, &lent);
     let bump = Bump::new();
     let mut kept = Kept::new(&graph, &bump);
     kept.instance(graph.root(), &Binding::new(), &mut answers);

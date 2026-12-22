@@ -6,9 +6,10 @@
 //! 1. **Compute** every question whose reads are all known, and every name whose needs are all
 //!    known, entering callees as the bindings they pass become known, but none through a call
 //!    binding a name with no content. A question reading a name with no content has no answer. A name whose deciding
-//!    question is unknown needs only that question; one typed through a call needs the caller's
-//!    names the call passes, then the callee's taken name. One typed on a site needs the names its
-//!    term mentions. A question an earlier node owns is answered in the later evaluation that
+//!    question is unknown needs only that question; one typed through a call that enters its
+//!    callee needs the caller's names the call passes, then the callee's taken name, and one that
+//!    reads what it takes off what the call passes needs only what that reads. One typed on a site
+//!    needs the names its term mentions. A question an earlier node owns is answered in the later evaluation that
 //!    needs it.
 //! 2. **Resolve knots.** Once nothing more is computable, take the strongly connected components,
 //!    over and over, of what each unknown still needs. In each component that needs nothing
@@ -166,7 +167,7 @@ struct Evaluation {
 }
 
 struct Run<'g> {
-    graph: &'g Graph<Toy>,
+    graph: &'g Graph<'g, Toy>,
     recursions: Recursions,
     answers: &'g mut ToyAnswers,
     evaluations: Vec<Evaluation>,
@@ -180,7 +181,7 @@ struct Run<'g> {
 ///
 /// Past 10,000 evaluations, so a test fails rather than hangs, or where no step can be taken.
 pub(super) fn reference(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     answers: &mut ToyAnswers,
     node: NodeId,
     binding: &Binding<Toy>,
@@ -259,7 +260,7 @@ struct Recursions {
 
 /// The recursions of `graph`'s text: what each name and question may read, over every arm, and which
 /// of them reach themselves.
-fn recursions(graph: &Graph<Toy>) -> Recursions {
+fn recursions(graph: &Graph<'_, Toy>) -> Recursions {
     let answered = (graph.nodes().iter()).flat_map(|node| node.answered());
     let names = answered.map(|name| name.index() + 1).max().unwrap_or(0);
     let questions = graph.questions().len();
@@ -292,7 +293,7 @@ fn recursions(graph: &Graph<Toy>) -> Recursions {
                     read.extend(bound(node, graph.answers_edge(edge).mentions()));
                 }
                 Source::Call { edge: call, takes } => {
-                    read.extend(bound(node, graph.edge(call).passes()));
+                    read.extend(bound(node, graph.waits_on(edge)));
                     let callee = graph.edge(call).callee();
                     let chain = graph.reach(callee, takes).map(|(_, chain)| chain);
                     if chain.is_some() || graph.answered_at(takes) == Some(graph.entry(callee)) {
@@ -354,7 +355,7 @@ fn between(name: NameId, lower: Term, upper: Term) -> Known<Term> {
 /// What `term` over `binding` makes known of `name`: `None` where the toy cannot apply it.
 fn applied(name: NameId, term: Term, binding: &Binding<Toy>) -> Option<Known<Term>> {
     let nothing = |(read, _)| binding.get(read) == Some(Known::Nothing);
-    if Toy.mentions(term).into_iter().any(nothing) {
+    if Toy.mentioned(term).into_iter().any(nothing) {
         return Some(Known::Nothing);
     }
     let Bounds { lower, upper } = Toy.apply(term, binding)?;
@@ -364,7 +365,7 @@ fn applied(name: NameId, term: Term, binding: &Binding<Toy>) -> Option<Known<Ter
 /// What a name `name` that takes `takes` through a call passing `passed` is known as where nothing
 /// but what the callee declares `takes` at is known.
 fn taken_at_its_bounds(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     name: NameId,
     takes: NameId,
     passed: &Binding<Toy>,
@@ -377,10 +378,14 @@ fn taken_at_its_bounds(
 
 /// What `name`'s declared bounds make known of it under `binding`, each name they mention that
 /// `binding` leaves out known by its own.
-pub(super) fn declared(graph: &Graph<Toy>, name: NameId, binding: &Binding<Toy>) -> Known<Term> {
+pub(super) fn declared(
+    graph: &Graph<'_, Toy>,
+    name: NameId,
+    binding: &Binding<Toy>,
+) -> Known<Term> {
     let Bounds { lower, upper } = graph.declared(name);
     let mut over = binding.clone();
-    for (read, _) in Toy.mentions(lower).into_iter().chain(Toy.mentions(upper)) {
+    for (read, _) in Toy.mentioned(lower).into_iter().chain(Toy.mentioned(upper)) {
         if binding.get(read).is_none() {
             over.know(read, declared(graph, read, binding));
         }
@@ -409,6 +414,13 @@ fn kept(name: NameId, known: Known<Term>, declared: Known<Term>) -> Known<Term> 
     };
     let low = |term| end(term, End::Lower);
     let high = |term| end(term, End::Upper);
+    // Declared at one content that lies between what is known: the name is that content.
+    if let Known::Content(point) = declared
+        && under(low(given.lower), low(point))
+        && under(high(point), high(given.upper))
+    {
+        return declared;
+    }
     let lower = if under(low(limits.lower), low(given.lower)) {
         given.lower
     } else if under(low(given.lower), low(limits.lower)) {
@@ -431,13 +443,14 @@ fn kept(name: NameId, known: Known<Term>, declared: Known<Term>) -> Known<Term> 
 
 /// Whether `passed`, what the call `edge` passes, gives no content to a name the call binds: such
 /// a call is not followed.
-fn passes_nothing(graph: &Graph<Toy>, edge: EdgeId, passed: &Binding<Toy>) -> bool {
+fn passes_nothing(graph: &Graph<'_, Toy>, edge: EdgeId, passed: &Binding<Toy>) -> bool {
     (graph.edge(edge).mapping().iter()).any(|&(name, _)| passed.get(name) == Some(Known::Nothing))
 }
 
 /// The binding the call `edge` passes from a caller under `binding`, a name its mapping reads that
-/// `binding` leaves out known by its declared bounds.
-fn passed(graph: &Graph<Toy>, edge: EdgeId, binding: &Binding<Toy>) -> Binding<Toy> {
+/// `binding` leaves out known by its declared bounds. A mapped name the toy cannot apply is left
+/// at its declared bounds: out, or with no content where they leave it none.
+fn passed(graph: &Graph<'_, Toy>, edge: EdgeId, binding: &Binding<Toy>) -> Binding<Toy> {
     let call = graph.edge(edge);
     let mut passed = Binding::new();
     for (name, known) in binding.iter() {
@@ -447,7 +460,7 @@ fn passed(graph: &Graph<Toy>, edge: EdgeId, binding: &Binding<Toy>) -> Binding<T
     }
     let mut over = binding.clone();
     for &(_, term) in call.mapping() {
-        for (read, _) in Toy.mentions(term) {
+        for (read, _) in Toy.mentioned(term) {
             if binding.get(read).is_none() {
                 over.know(read, declared(graph, read, binding));
             }
@@ -458,13 +471,16 @@ fn passed(graph: &Graph<Toy>, edge: EdgeId, binding: &Binding<Toy>) -> Binding<T
         // One whose bounds mention no other still to map.
         let free = left.iter().position(|&(name, _)| {
             let Bounds { lower, upper } = graph.declared(name);
-            let mut read = Toy.mentions(lower).into_iter().chain(Toy.mentions(upper));
+            let mut read = Toy.mentioned(lower).into_iter().chain(Toy.mentioned(upper));
             read.all(|(read, _)| left.iter().all(|&(other, _)| other != read))
         });
         let (name, term) = left.remove(free.expect("bounds form no cycle"));
-        if let Some(known) = applied(name, term, &over) {
-            let known = kept(name, known, declared(graph, name, &passed));
-            passed.know(name, known);
+        let declared = declared(graph, name, &passed);
+        match applied(name, term, &over) {
+            Some(known) => passed.know(name, kept(name, known, declared)),
+            // Left at its declared bounds: out, unless they leave it no content.
+            None if declared == Known::Nothing => passed.know(name, Known::Nothing),
+            None => {}
         }
     }
     passed
@@ -476,7 +492,7 @@ pub(super) type Asked = (Vec<NameId>, Probe, Span);
 /// Answers `question` under `binding`, recording each ask into `asked`: `None` where it reads a
 /// name with no content.
 fn answer_recording(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     answers: &mut ToyAnswers,
     question: QuestionId,
     binding: &Binding<Toy>,
@@ -622,10 +638,15 @@ impl Run<'_> {
     /// The names a call typing a name of `at` passes that `at`'s node binds: its mentions and
     /// what its callee inherits that its site sees.
     fn passes(&self, at: usize, call: crate::EdgeId) -> Vec<NameId> {
-        let mut needs = self.graph.edge(call).passes().to_vec();
+        self.bound_here(at, self.graph.edge(call).passes())
+    }
+
+    /// Those of `names` that `at`'s node binds.
+    fn bound_here(&self, at: usize, names: &[NameId]) -> Vec<NameId> {
         let node = self.evaluations[at].node;
-        needs.retain(|&name| self.graph.answered_at(name) == Some(node));
-        needs
+        let mut names = names.to_vec();
+        names.retain(|&name| self.graph.answered_at(name) == Some(node));
+        names
     }
 
     /// One pass computing whatever is computable; whether anything was.
@@ -750,7 +771,8 @@ impl Run<'_> {
                 Look::Known(known, resolved)
             }
             &Source::Call { edge: call, takes } => {
-                let passes = self.passes(at, call);
+                // All the call passes where it enters the callee, else what reading off it reads.
+                let passes = self.bound_here(at, graph.waits_on(edge));
                 let unmet = self.unmet(at, &passes, recursion);
                 if !unmet.is_empty() {
                     return waits(unmet, Step::Other);
@@ -804,7 +826,7 @@ impl Run<'_> {
                 let mentions = graph.answers_edge(edge).mentions();
                 let unmet = self.unmet(at, mentions, recursion);
                 if !unmet.is_empty() {
-                    let alternative = (Toy.mentions(*content).iter())
+                    let alternative = (Toy.mentioned(*content).iter())
                         .filter(|(mentioned, _)| unmet.contains(&Unknown::Name(at, *mentioned)))
                         .all(|&(_, nesting)| nesting == Nesting::Alternative);
                     let step = match alternative {
@@ -849,7 +871,9 @@ impl Run<'_> {
                     Some((_, Source::Arm { question, .. })) => {
                         graph.question(*question).reads().to_vec()
                     }
-                    Some((_, Source::Call { edge, .. })) => self.passes(at, *edge),
+                    Some((edge, Source::Call { .. })) => {
+                        self.bound_here(at, graph.answers_edge(edge).mentions())
+                    }
                     Some((edge, Source::Site { .. })) => {
                         graph.answers_edge(edge).mentions().to_vec()
                     }
@@ -1044,7 +1068,7 @@ impl Run<'_> {
             // One whose bounds mention no other still to take.
             let free = left.iter().position(|&name| {
                 let Bounds { lower, upper } = graph.declared(name);
-                let mut read = Toy.mentions(lower).into_iter().chain(Toy.mentions(upper));
+                let mut read = Toy.mentioned(lower).into_iter().chain(Toy.mentioned(upper));
                 read.all(|(read, _)| !left.contains(&read))
             });
             let name = left.remove(free.expect("bounds form no cycle"));
@@ -1171,7 +1195,7 @@ impl Run<'_> {
             let known = |mention: &NameId| !needs[member].of.contains(&Unknown::Name(at, *mention));
             let mentions = self.graph.answers_edge(edge).mentions().iter();
             let rest: Vec<NameId> = mentions.copied().filter(known).collect();
-            let mut mentioned = Toy.mentions(content).into_iter();
+            let mut mentioned = Toy.mentioned(content).into_iter();
             if mentioned.any(|(read, _)| binding.get(read) == Some(Known::Nothing)) {
                 return Some(Known::Nothing);
             }

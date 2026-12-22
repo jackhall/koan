@@ -36,6 +36,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
+use bumpstorage::Bump;
 use proptest::prelude::*;
 
 use crate::{
@@ -199,6 +200,20 @@ pub(super) fn end(content: Term, at: End) -> Term {
     }
 }
 
+/// `content` written back as a term read at its `at` end: each open name or rigid `keep` admits as
+/// that name, and every other at its end.
+pub(super) fn written_back(content: Term, keep: &impl Fn(NameId) -> bool, at: End) -> Term {
+    let back = |term| written_back(term, keep, at);
+    match node(content) {
+        Node::Name(held) | Node::Rigid(held, ..) if keep(held) => name(held),
+        Node::Name(_) | Node::Rigid(..) => end(content, at),
+        Node::List(inner) => list(back(inner)),
+        Node::Pair(left, right) => pair(back(left), back(right)),
+        Node::Union(first, rest) => union(&[back(first), back(rest)]),
+        Node::Atom(_) | Node::Peel(_) | Node::Never | Node::Any => content,
+    }
+}
+
 /// `term`'s alternatives: none of `Never`, a union's, and any other term itself.
 pub(super) fn alternatives(term: Term) -> Vec<Term> {
     let mut flat = Vec::new();
@@ -318,7 +333,7 @@ impl Span {
     }
 
     /// The sum of two spans, unbounded where either is.
-    fn plus(self, other: Self) -> Self {
+    pub(super) fn plus(self, other: Self) -> Self {
         let hi = if self.hi == Self::MAX || other.hi == Self::MAX {
             Self::MAX
         } else {
@@ -460,13 +475,22 @@ impl crate::Kept for Toy {
     type SiteAnswer = Verdict;
 }
 
-impl Facts for Toy {
-    type Kept = Toy;
-
-    fn mentions(&self, term: Term) -> Vec<(NameId, Nesting)> {
+impl Toy {
+    /// Each name `term` mentions, with how, as [`Facts::mentions`] hands them over.
+    pub(super) fn mentioned(&self, term: Term) -> Vec<(NameId, Nesting)> {
         let mut out = Vec::new();
         mentions(term, Nesting::Bare, &mut out);
         out
+    }
+}
+
+impl Facts for Toy {
+    type Kept = Toy;
+
+    fn mentions(&self, term: Term, visit: &mut impl FnMut(NameId, Nesting)) {
+        for (name, nesting) in self.mentioned(term) {
+            visit(name, nesting);
+        }
     }
 
     fn arm(&self, answer: Verdict) -> Option<u32> {
@@ -478,6 +502,10 @@ impl Facts for Toy {
         (span.lo..=span.hi)
             .take(arms as usize)
             .any(|total| total % arms == arm)
+    }
+
+    fn settles(&self, _: Probe, span: Span) -> bool {
+        span.lo == span.hi
     }
 
     fn answer_count(&self, _: Probe) -> u32 {
@@ -708,6 +736,27 @@ pub(super) struct ToyText {
     pub(super) bounds: Vec<Bounds<Term>>,
 }
 
+/// A question at `site` keeping each step of `plan` as an ask, and a `Depth` ask, never made, of
+/// each of `reads` no step reads: its reads are `reads` and the names its steps read.
+pub(super) fn kept_question(
+    text: &mut Text<Toy>,
+    site: Site,
+    reads: &[NameId],
+    plan: &[Step],
+    arms: u32,
+) -> QuestionId {
+    let mut draft = text.asking(site, arms);
+    for step in plan {
+        text.keep(&mut draft, &step.names, step.probe);
+    }
+    for &read in reads {
+        if !plan.iter().any(|step| step.names.contains(&read)) {
+            text.keep(&mut draft, &[read], Probe::Depth);
+        }
+    }
+    text.question(draft).expect("a question reads a name")
+}
+
 /// The crate's site for a toy site.
 pub(super) fn site((body, statement): ToySite) -> Site {
     let body = BodyId::new(body);
@@ -741,10 +790,13 @@ impl ToyText {
                 .iter()
                 .map(|&read| NameId::new(read))
                 .collect();
-            let id = text.question(site(question.site), &reads, question.arms);
-            for step in &question.plan {
-                text.may_ask(id, &step.names, step.probe);
-            }
+            kept_question(
+                &mut text,
+                site(question.site),
+                &reads,
+                &question.plan,
+                question.arms,
+            );
             answers.plans.push((question.plan.clone(), question.arms));
         }
         for edge in &self.edges {
@@ -843,7 +895,7 @@ pub(super) struct Bases {
 
 /// The indices of the names `term` mentions.
 pub(super) fn mentioned(term: Term) -> Vec<usize> {
-    Toy.mentions(term)
+    Toy.mentioned(term)
         .into_iter()
         .map(|(name, _)| name.index())
         .collect()
@@ -904,7 +956,7 @@ pub(super) fn bases(text: &ToyText) -> Bases {
         );
         for (index, edge) in text.edges.iter().enumerate() {
             let mentioned: Vec<usize> = (edge.mapping.iter())
-                .flat_map(|&(_, term)| Toy.mentions(term))
+                .flat_map(|&(_, term)| Toy.mentioned(term))
                 .map(|(name, _)| name.index())
                 .collect();
             let mut inputs = of(&bases, &mentioned);
@@ -1526,7 +1578,10 @@ pub(super) fn toy_text(draw: &mut Draw, closed: bool) -> ToyText {
             text.questions.push(question);
             // A late reader may make a body capture a holder its own arrival's call
             // enters: taken back.
-            if matches!(text.build().0.lay(&Toy), Err(crate::LayError::Malformed(_))) {
+            if matches!(
+                text.build().0.finish(&Toy, &Bump::new(), &Bump::new()),
+                Err(crate::LayError::Malformed(_))
+            ) {
                 text.questions.pop();
             }
         }
@@ -1566,7 +1621,7 @@ fn draw_bounds(draw: &mut Draw, text: &mut ToyText) {
         // Three times in four, bounds around what the text gives the name; otherwise drawn
         // freely, so that some given content lies outside them.
         let seen = |term: &Term| {
-            (Toy.mentions(*term).iter()).all(|(read, _)| earlier.contains(&read.index()))
+            (Toy.mentioned(*term).iter()).all(|(read, _)| earlier.contains(&read.index()))
         };
         // A bound is a type: it takes no part of a name.
         let given: Vec<Term> = (given(text, name).into_iter().map(unpeeled))
@@ -1587,7 +1642,10 @@ fn draw_bounds(draw: &mut Draw, text: &mut ToyText) {
                 Bounds { lower, upper }
             }
         };
-        if matches!(text.build().0.lay(&Toy), Err(crate::LayError::Malformed(_))) {
+        if matches!(
+            text.build().0.finish(&Toy, &Bump::new(), &Bump::new()),
+            Err(crate::LayError::Malformed(_))
+        ) {
             text.bounds[name] = wide();
         }
     }
@@ -1783,7 +1841,10 @@ fn held_call(
             text.answered += 1;
         }
     }
-    if matches!(text.build().0.lay(&Toy), Err(crate::LayError::Malformed(_))) {
+    if matches!(
+        text.build().0.finish(&Toy, &Bump::new(), &Bump::new()),
+        Err(crate::LayError::Malformed(_))
+    ) {
         text.questions.truncate(saved.0);
         text.edges.truncate(saved.1);
         text.answers.truncate(saved.2);
@@ -1918,7 +1979,7 @@ pub(super) fn grows_by_terms(text: &ToyText) -> bool {
     let outside = |body: usize, name: usize| !within(body, placed[name].0);
     let entry_of = |body: usize, name: usize| name < sites && text.names[name] == (body, None);
     let mentions = |term: Term| -> Vec<Cut> {
-        let mentioned = Toy.mentions(term).into_iter();
+        let mentioned = Toy.mentioned(term).into_iter();
         mentioned
             .map(|(name, nesting)| (name.index(), nesting == Nesting::Built))
             .collect()

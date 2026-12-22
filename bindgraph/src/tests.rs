@@ -14,8 +14,10 @@
 //! property over generated texts and bindings, with the same graph answered from scratch under
 //! the reference's bindings as the oracle.
 
+mod asked;
 mod bounds;
 mod cases;
+mod described;
 mod edges;
 mod harness;
 mod laws;

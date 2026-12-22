@@ -88,8 +88,7 @@ pub(crate) fn composed<'a, 'graph, L: Language>(
     // program: a recursion that grows, or a refusal its root instance answers.
     let (binding, refusal) = match refusal {
         Some(refusal) => (None, Some(refusal)),
-        None => match bound_graph::<L>(facts, &types, writer, &scratch, symbols, (bump, home.laid))
-        {
+        None => match bound_graph::<L>(facts, &types, writer, &scratch, symbols, bump) {
             Ok(binding) => (Some(binding), None),
             Err(error) => (None, Some(relaid_error(bump, &error))),
         },

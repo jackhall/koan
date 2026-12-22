@@ -19,12 +19,12 @@ use proptest::test_runner::TestRunner;
 use super::case_share;
 use super::cases::{Case, bind, content_of};
 use super::edges::{Looped, looped};
-use super::harness::Kept;
+use super::harness::{Kept, Lent};
 use super::laws::{laid, nodes};
 use super::reference::{Reference, declared, reference};
 use super::toy::{
     Draw, Probe, Span, Term, Toy, ToyAnswers, alternatives, any, atom, closed, closed_term, end,
-    fitting, list, name, raw, toy_text, under, union,
+    fitting, list, name, peel, raw, rigid, toy_text, under, union, wide,
 };
 use crate::{Binding, Bounds, End, Graph, Known, NameId, NodeId, QuestionId, Site};
 
@@ -51,7 +51,7 @@ fn ends(known: Known<Term>) -> (Term, Term) {
 
 /// Whether `larger` lies inside `smaller`: above its lower end and under its upper one, and with
 /// no content where `smaller` has none.
-fn narrows(smaller: Known<Term>, larger: Known<Term>) -> bool {
+pub(super) fn narrows(smaller: Known<Term>, larger: Known<Term>) -> bool {
     match (smaller, larger) {
         (_, Known::Nothing) => true,
         (Known::Nothing, _) => false,
@@ -64,7 +64,7 @@ fn narrows(smaller: Known<Term>, larger: Known<Term>) -> bool {
 
 /// Whether the answer `larger` holds to `smaller`: a span inside it, or no answer at all, and no
 /// answer where `smaller` has none.
-fn holds(smaller: Option<Span>, larger: Option<Span>) -> bool {
+pub(super) fn holds(smaller: Option<Span>, larger: Option<Span>) -> bool {
     match (smaller, larger) {
         (_, None) => true,
         (None, Some(_)) => false,
@@ -75,7 +75,12 @@ fn holds(smaller: Option<Span>, larger: Option<Span>) -> bool {
 /// A content for site name `name`, three times in four drawn from inside its declared bounds read
 /// under `binding` (its lower bound, one of its upper bound's alternatives, or a closed term
 /// between the two), and otherwise any closed term, which may lie outside them.
-fn drawn_for(draw: &mut Draw, graph: &Graph<Toy>, name: NameId, binding: &Binding<Toy>) -> Term {
+pub(super) fn drawn_for(
+    draw: &mut Draw,
+    graph: &Graph<'_, Toy>,
+    name: NameId,
+    binding: &Binding<Toy>,
+) -> Term {
     let known = declared(graph, name, binding);
     if known != Known::Nothing && draw.chance(3, 4) {
         let (lower, upper) = ends(known);
@@ -93,9 +98,9 @@ fn drawn_for(draw: &mut Draw, graph: &Graph<Toy>, name: NameId, binding: &Bindin
 
 /// `smaller` with each of the first `sites` names it leaves out bound ([`drawn_for`]), `share` of
 /// them, in `NameId` order, so a bound over an earlier name reads what that one was bound to.
-fn more(
+pub(super) fn more(
     draw: &mut Draw,
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     sites: usize,
     smaller: &Binding<Toy>,
     share: (usize, usize),
@@ -122,7 +127,7 @@ struct Pair {
 
 /// The pair of `node` under `smaller` and `larger`, each cut to the sites up to it.
 fn pair(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     answers: &mut ToyAnswers,
     node: NodeId,
     (smaller, larger): (&Binding<Toy>, &Binding<Toy>),
@@ -157,17 +162,17 @@ fn pair(
 }
 
 /// A laid text, its answer function, and two bindings of its site names, the second larger.
-type Drawn = (Graph<Toy>, ToyAnswers, Binding<Toy>, Binding<Toy>);
+type Drawn<'l> = (Graph<'l, Toy>, ToyAnswers, Binding<Toy>, Binding<Toy>);
 
 /// A drawn text with its `Which` steps asking `Fits`, laid, with two bindings of its site names:
 /// the first binds half of them, and the second also binds what the first leaves out, `share` of
 /// it.
-fn drawn(raw: Vec<u32>, share: (usize, usize)) -> Option<Drawn> {
+fn drawn(raw: Vec<u32>, share: (usize, usize), lent: &Lent) -> Option<Drawn<'_>> {
     let mut draw = Draw::new(raw);
     let mut text = toy_text(&mut draw, false);
     fitting(&mut draw.split(64), &mut text);
     let sites = text.names.len();
-    let (graph, answers) = laid(&text)?;
+    let (graph, answers) = laid(&text, lent)?;
     let smaller = more(&mut draw, &graph, sites, &Binding::new(), (1, 2));
     let larger = more(&mut draw, &graph, sites, &smaller, share);
     Some((graph, answers, smaller, larger))
@@ -180,7 +185,8 @@ proptest! {
     /// bound lies between the bounds it had under a smaller binding.
     #[test]
     fn content_lies_between_bounds(raw in raw()) {
-        let Some((graph, mut answers, smaller, full)) = drawn(raw, (1, 1)) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers, smaller, full)) = drawn(raw, (1, 1), &lent) else { return Ok(()) };
         for node in nodes(&graph) {
             for (name, before, after) in pair(&graph, &mut answers, node, (&smaller, &full)).names {
                 if let Known::Content(content) = after && closed(content) {
@@ -195,7 +201,8 @@ proptest! {
     /// content keeps none.
     #[test]
     fn binding_more_only_narrows(raw in raw()) {
-        let Some((graph, mut answers, smaller, larger)) = drawn(raw, (1, 2)) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers, smaller, larger)) = drawn(raw, (1, 2), &lent) else { return Ok(()) };
         for node in nodes(&graph) {
             for (name, before, after) in pair(&graph, &mut answers, node, (&smaller, &larger)).names {
                 prop_assert!(narrows(before, after), "{name:?}: {before:?} widened to {after:?}");
@@ -210,7 +217,8 @@ proptest! {
     #[test]
     fn an_answer_from_bounds_holds(raw in raw(), full in proptest::bool::ANY) {
         let share = if full { (1, 1) } else { (1, 2) };
-        let Some((graph, mut answers, smaller, larger)) = drawn(raw, share) else { return Ok(()) };
+        let lent = Lent::default();
+        let Some((graph, mut answers, smaller, larger)) = drawn(raw, share, &lent) else { return Ok(()) };
         for node in nodes(&graph) {
             for (question, before, after) in pair(&graph, &mut answers, node, (&smaller, &larger)).answers {
                 prop_assert!(holds(before, after), "{question:?}: {before:?} became {after:?}");
@@ -234,7 +242,8 @@ fn bounds_bite() {
             .new_tree(&mut runner)
             .expect("a raw stream")
             .current();
-        let Some((graph, mut answers, smaller, larger)) = drawn(raw, (1, 2)) else {
+        let lent = Lent::default();
+        let Some((graph, mut answers, smaller, larger)) = drawn(raw, (1, 2), &lent) else {
             continue;
         };
         for node in nodes(&graph) {
@@ -278,7 +287,7 @@ fn bounds_bite() {
 /// The span `question`'s owner answers it with under `binding`, from a fresh load, or `None`
 /// where it has no answer.
 fn answer_of(
-    graph: &Graph<Toy>,
+    graph: &Graph<'_, Toy>,
     answers: &mut ToyAnswers,
     question: QuestionId,
     binding: &Binding<Toy>,
@@ -307,7 +316,8 @@ fn two_names_differing_only_in_a_lower_bound_get_two_views() {
     let body = case.text.body(case.text.root());
     let x = case.text.name(Site::Entry(body));
     let leaf = case.ask(Site::Entry(body), &[x], &[(x, Probe::Leaf)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let entry = graph.entry(body);
     let upper = union(&[atom(1), atom(2)]);
     let [above, below] = [atom(1), union(&[])].map(|lower| {
@@ -341,7 +351,8 @@ fn a_bound_narrows_as_its_mention_is_bound() {
     };
     case.text.bound(y, bounds);
     let depth = case.ask(Site::Entry(body), &[y], &[(y, Probe::Depth)], 0);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let spans = [
         Binding::new(),
         bind(&[(x, atom(0))]),
@@ -403,7 +414,8 @@ fn a_knot_and_a_rigid_keep_tight_bounds() {
     };
     case.text.bound(rigid, lists);
     let depth = probe_at(&mut case, top, rigid, Probe::Depth);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     assert!(graph.question_component(inside).is_some());
     let in_loop = bind(&[(x, atom(NUMBER))]);
     assert_eq!(
@@ -446,7 +458,8 @@ fn pick_bounds_its_result_by_the_arms_still_possible() {
         case.text.answers(pick, arm as u32, picked, atom(leaf));
     }
     let leaf = probe_at(&mut case, Site::Entry(body), picked, Probe::Leaf);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let entry = graph.entry(body);
     let open = Binding::new();
     assert_eq!(
@@ -494,7 +507,8 @@ fn ping_and_send_keep_what_send_declares() {
     let again = case.text.passes(by_type, 0, ping, vec![(px, name(sn))]);
     case.text.answers_through(again, sent, pinged);
     case.text.answers(by_type, 1, sent, numbers);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let entry = graph.entry(ping);
     let at_most = between(pinged, union(&[]), numbers);
     for binding in [Binding::new(), bind(&[(px, atom(NUMBER))])] {
@@ -527,7 +541,8 @@ fn a_name_that_comes_to_one_content_through_an_unresolved_one_stays_unresolved()
     case.text.answers_through(call, a, b);
     let of_a = probe_at(&mut case, entry, a, Probe::Leaf);
     let of_b = probe_at(&mut case, entry, b, Probe::Leaf);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.entry(body);
     let binding = bind(&[(x, atom(NUMBER))]);
     assert_eq!(
@@ -566,7 +581,8 @@ fn crossed_bounds_leave_no_content() {
     case.text.bound(a, above_one);
     case.text.answers_at(entry, b, list(name(a)));
     let leaf = probe_at(&mut case, entry, b, Probe::Leaf);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.entry(body);
     let open = Binding::new();
     for name in [a, b] {
@@ -606,7 +622,8 @@ fn a_knot_whose_type_leaves_one_members_bounds_leaves_every_member_no_content() 
         };
         case.text.bound(result, bounds);
         let leaf = probe_at(&mut case, matched, rest, Probe::Leaf);
-        let (graph, mut answers) = case.lay();
+        let lent = Lent::default();
+        let (graph, mut answers) = case.lay(&lent);
         let node = graph.entry(body);
         let binding = bind(&[(x, atom(NUMBER))]);
         for name in [result, rest] {
@@ -643,7 +660,8 @@ fn a_call_reads_what_its_mapped_names_bounds_mention() {
     let call = case.call(Site::Entry(g), f, vec![(y, name(x))]);
     let r = case.text.answered_name();
     case.text.answers_through(call, r, t);
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     assert!(graph.edge(call).passes().contains(&c));
     let node = graph.entry(g);
     for (bound, content) in [
@@ -654,6 +672,39 @@ fn a_call_reads_what_its_mapped_names_bounds_mention() {
         binding.bind(c, atom(0));
         let known = content_of(&graph, &mut answers, node, &binding, r);
         assert_eq!(known, content, "under {binding:?}");
+    }
+}
+
+/// A mapped name the domain cannot compute is left at its declared bounds: `f`'s entry names are
+/// `y`, mapped `Peel` of `g`'s `x`, which the toy cannot apply to a union, and `z`, mapped `0`;
+/// `f`'s `t` is `z`, whatever `y` is, and `g`'s `r` takes `t`. With `x` bound to `0 | 1`, `y`
+/// declared between `1` and `0` has no content, so the call is not followed and `r` has none;
+/// declared wide, `y` is left out and `r` is `0`.
+#[test]
+fn a_mapping_the_domain_cannot_compute_leaves_its_name_at_its_bounds() {
+    let crossed = Bounds {
+        lower: atom(1),
+        upper: atom(0),
+    };
+    for (bounds, content) in [(crossed, Known::Nothing), (wide(), Known::Content(atom(0)))] {
+        let mut case = Case::new();
+        let root = case.text.root();
+        let f = case.text.body(root);
+        let y = case.text.name(Site::Entry(f));
+        case.text.bound(y, bounds);
+        let z = case.text.name(Site::Entry(f));
+        let t = case.text.answered_name();
+        case.text.answers_at(Site::Entry(f), t, name(z));
+        let g = case.text.body(root);
+        let x = case.text.name(Site::Entry(g));
+        let call = case.call(Site::Entry(g), f, vec![(y, peel(name(x))), (z, atom(0))]);
+        let r = case.text.answered_name();
+        case.text.answers_through(call, r, t);
+        let lent = Lent::default();
+        let (graph, mut answers) = case.lay(&lent);
+        let binding = bind(&[(x, union(&[atom(0), atom(1)]))]);
+        let known = content_of(&graph, &mut answers, graph.entry(g), &binding, r);
+        assert_eq!(known, content, "y declared {bounds:?}");
     }
 }
 
@@ -681,7 +732,8 @@ fn a_knot_reaching_a_name_with_no_content_has_none() {
     let matched = case.text.statement(body);
     case.text
         .answers_at(matched, result, union(&[name(y), name(rest)]));
-    let (graph, mut answers) = case.lay();
+    let lent = Lent::default();
+    let (graph, mut answers) = case.lay(&lent);
     let node = graph.entry(body);
     for (bound, content) in [
         (atom(1), Known::Nothing),
@@ -693,4 +745,25 @@ fn a_knot_reaching_a_name_with_no_content_has_none() {
             assert_eq!(known, content, "{name:?} under {binding:?}");
         }
     }
+}
+
+/// A name declared at one content is that content, rigids and all, where what is worked out for
+/// it holds that content between its ends: the ends alone would lose the rigid. Kept again, it
+/// stays so; a declared content outside what is worked out still leaves none.
+#[test]
+fn a_name_declared_at_one_content_is_that_content() {
+    let (site, typed) = (NameId::new(0), NameId::new(1));
+    let never = union(&[]);
+    let held = Bounds {
+        lower: never,
+        upper: atom(2),
+    };
+    let point = list(list(rigid(site, held)));
+    let declared = || Known::Content(point);
+    let worked_out = between(typed, list(list(never)), list(list(atom(2))));
+    let kept = worked_out.within(&Toy, typed, declared);
+    assert_eq!(kept, Known::Content(point));
+    assert_eq!(kept.within(&Toy, typed, declared), Known::Content(point));
+    let outside = between(typed, list(atom(2)), list(atom(2)));
+    assert_eq!(outside.within(&Toy, typed, declared), Known::Nothing);
 }

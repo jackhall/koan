@@ -16,8 +16,8 @@ const PREFIXES: &[&str] = &[
     "crate::values",
 ];
 
-/// The one owning type outside the tests: the mentions the crate's `Facts::mentions` returns.
-const OWNING_ALLOWED: &[(&str, &str)] = &[("src/build/lay.rs", "-> Vec<(NameId, Nesting)>")];
+/// No owning type outside the tests.
+const OWNING_ALLOWED: &[(&str, &str)] = &[];
 
 #[test]
 fn build_names_only_scope_and_values_holds_no_heap_and_spells_the_stack_lifetimes() {
