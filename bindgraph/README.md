@@ -73,7 +73,14 @@ between them.
   ([below](#built-as-it-is-asked)): bounds are met with them, and a content
   that does not lie between them leaves the name no content. Bounds cut by
   their ends alone, so a content with a rigid or an open name that they cut
-  becomes the range between them.
+  becomes the range between the cut ends, known as the name it is given to.
+  Only a name declared at one content that lies between what was worked out
+  keeps that content whole. Keeping the shape would have every domain narrow
+  the names inside a content, which is solving and the domain's own, and would
+  gain an ask only where the domain answers from more than a name's ends. An
+  ask of where a name lies against a closed content reads the same either way,
+  and the identity the cut drops, a rigid's or an open name's, is one that no
+  judgement relates to another.
 - **A name in a recursion** is known by one rule whatever is bound
   ([below](#instances)), so closing a knot widens nothing.
 - **Crossed bounds mean no content.** Where a name's lower bound does not lie
@@ -539,7 +546,6 @@ The crate's own open work is on [its roadmap](roadmap/README.md), among it:
 
 - [What a take into a callee needs, counted as it is written](roadmap/entering-take-needs.md)
   — the builder counts less than the graph for a take that enters its callee.
-- [Bounds that cut a content keep its shape](roadmap/cut-keeps-shape.md).
 
 Koan's work over it:
 

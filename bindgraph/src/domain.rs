@@ -206,8 +206,10 @@ impl<C: Copy> Known<C> {
     /// what it is declared at: kept inside the declared bounds, so that binding more never takes
     /// the name outside them. A content that does not lie between them leaves no content, and a
     /// name declared at one content lying between what was worked out is that content. Bounds are
-    /// cut by their ends alone, so a content with a rigid or an open name that they cut loses its
-    /// shape.
+    /// cut by their ends alone, so a content with a rigid or an open name that they cut becomes the
+    /// range between the cut ends: keeping its shape would be solving, the domain's own, and the
+    /// identity the cut drops is one no judgement relates to another
+    /// ([bounds](../README.md#bounds)).
     pub(crate) fn within<D: Domain<Content = C>>(
         self,
         domain: &D,
