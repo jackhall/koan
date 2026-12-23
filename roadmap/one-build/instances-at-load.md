@@ -33,6 +33,53 @@ PRINT (MATCH (fs 0) UNDER Result WITH #{Ok: (it {v = 1}), _: ("none")})
 - A refusal in such an instance refuses the load, whether or not the program
   ever calls the callable.
 - Outside an `EVAL`, no program faults for a type once it has started.
+- A module built over a parameter is judged where it is passed. Under
+
+  ```koan
+  SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+  SIG HasNumber = #[(VAL s :Number)]
+  EXPR #(DOUBLE n :Number) -> Number = #(n)
+  EXPR #(OPEN n :Module) -> Number = #(DOUBLE (n :! HasNumber).s)
+  PRINT "start"
+  ```
+
+  each of these refuses the load and prints nothing. Today the third prints
+  `start` and `1`, and each of the others prints `start` and then faults at
+  the run: the first two at `(n :! HasNumber)`, the fourth at `(TAKE vb.s)`,
+  where `(MK box.p)` states `s` at `Any`
+  ([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)):
+
+  ```koan
+  EXPR #(LAUNDER y :Str) -> Number = #(
+    MODULE m OVER #[y] = ((LET s = y))
+    OPEN m)
+  PRINT (LAUNDER "a")
+  ```
+
+  ```koan
+  EXPR #(LAUNDER box :{p :Any}) -> Number = #(
+    MODULE m OVER #[box] = ((LET s = box.p))
+    OPEN m)
+  PRINT (LAUNDER {p = 1})
+  ```
+
+  ```koan
+  EXPR FOR ALL #[Elem] #(MK x :Elem) -> Shaped = #(
+    MODULE made OVER #[x] = ((LET s = x)))
+  EXPR #(LAUNDER box :{p :Any}) -> Number = #(DOUBLE (MK box.p).s)
+  PRINT (LAUNDER {p = 1})
+  ```
+
+  ```koan
+  EXPR FOR ALL #[Elem] #(MK x :Elem) -> Shaped = #(
+    MODULE made OVER #[x] = ((LET s = x)))
+  LET box :{p :Any} = {p = 5}
+  LET va = ((MK 5) :| Shaped)
+  LET vb = ((MK box.p) :| Shaped)
+  EXPR #(TAKE v :(va.Shape)) -> Str = #("taken")
+  PRINT (TAKE va.s)
+  PRINT (TAKE vb.s)
+  ```
 - A call through a signature binds a member's `FOR ALL` name that no slot solves
   to the type the signature shows. This prints `start`, and then the `EVAL`
   refuses its code at its entry, where today the fault is at `TWICE`'s return:

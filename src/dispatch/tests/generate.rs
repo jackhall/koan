@@ -1290,6 +1290,9 @@ pub(super) enum Statement {
     /// A local `MODULE` over `x`, viewed at an application over `Elt` that leaves a parameter
     /// unpinned ([`PAIRED`]), and a member read through the view.
     ViewOverName,
+    /// A local `MODULE` over a value read at `Any`, which signs its member at the erased type, then
+    /// bound by an alias, retyped and held in a list.
+    OpaqueModule,
     /// A local registration quantified over `Tee`, and a call selecting it at a closed solution.
     Unfolding,
     /// A local registration building a `MODULE` over its parameter, `e :Elt` or quantified
@@ -1872,6 +1875,7 @@ fn statement() -> impl Strategy<Value = Statement> {
         1 => Just(Statement::ViewInPlace),
         1 => Just(Statement::ViewLocal),
         1 => Just(Statement::ViewOverName),
+        1 => Just(Statement::OpaqueModule),
         1 => Just(Statement::Unfolding),
         1 => any::<bool>().prop_map(Statement::UnfoldModule),
         1 => any::<bool>().prop_map(Statement::UndecidedModule),
@@ -2241,6 +2245,12 @@ impl Statement {
                 "MODULE lm{index} = ((LET Carrier = Number) (LET zero = 0) \
                  (LET succ = (FN :{{x :Number}} -> Number = #(x))))\n  \
                  LET v{index} = (lm{index} :| Counter)"
+            ),
+            Statement::OpaqueModule => format!(
+                "LET ro{index} :{{p :Any}} = {{p = x}}\n  \
+                 MODULE mo{index} OVER #[ro{index}] = (LET s = ro{index}.p)\n  \
+                 LET ko{index} = mo{index}\n  \
+                 LET wo{index} = [(mo{index} :! Module)]"
             ),
             Statement::ViewOverName => format!(
                 "MODULE lp{index} OVER #[x] = ((LET left = x) (LET right = 0))\n  \

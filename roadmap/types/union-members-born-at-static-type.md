@@ -90,10 +90,10 @@ PRINT (GO ma)
   binder or a field the member reads, or `MATCH` arms of different types,
   which no declaration writes. Anything less leaves a module binder the load
   does not know exactly.
-- *Against a member bound to an opaque value — decided.* The two rules do not
-  meet. An opaque member is born at what it carries, since an erasure is a
-  fact of the site that read the value
-  ([an opaque value a module holds](../module-tracing/opaque-module-members.md)).
+- *Against a member bound to an opaque value — decided.* The two rules agree:
+  a member is born at the type the load holds its binder at, a union here and
+  an opaque value's erased type there
+  ([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)).
   A union erases nothing, and a declared return stands as the member's
   annotation.
 

@@ -40,6 +40,7 @@ mod named_code;
 mod narrowing;
 mod nominal;
 mod opaque;
+mod opaque_modules;
 mod order;
 mod owners;
 mod pairs;

@@ -40,7 +40,6 @@ subdirectory's README carries its own slice.
 - [Libraries as modules](features/libraries.md)
 - [Operations that travel with a nominal type](features/operations-with-types.md)
 - [Yielding iterators](features/yielding-iterators.md)
-- [An opaque value a module holds](module-tracing/opaque-module-members.md)
 - [A program owns its source](one-build/a-program-owns-its-source.md)
 - [A recursion followed from its exits](one-build/recursion-from-its-exits.md)
 - [A recursion with no exit is reported](one-build/recursion-with-no-exit.md)

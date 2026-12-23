@@ -294,7 +294,8 @@ Set([1])
 
 Applications to modules of different content build different modules, so
 their types are different too, though both are called `Set`. A value of
-`(MAKESET down)`'s `Set` is refused where `(MAKESET up)`'s is wanted:
+`(MAKESET down)`'s `Set` is refused where `(MAKESET up)`'s is wanted, and the
+refusal says the two `Set`s are different types:
 
 ```koan
 SIG Ordered = #[(VAL compare :Number)]
@@ -310,6 +311,7 @@ LET mixed :((MAKESET up).Set) = (MAKESET down).empty
 
 ```text
 error: <input>:9:1: this value is Set, which can never satisfy its annotation Set
+  these are two different carriers, both named `Set`
 ```
 
 Inside a functor, a call over the functor's own parameter builds a module that

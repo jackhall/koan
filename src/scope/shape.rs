@@ -2063,6 +2063,30 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
             ),
             None => Ok(()),
         };
+        // Two views' carriers of one name print alike, so a refusal between them says they are two.
+        let alike = |f: &mut fmt::Formatter<'_>,
+                     shown: Shown,
+                     against: DeclaredType<Parametric>| {
+            let carrier = |ty: DeclaredType<Parametric>| match ty {
+                DeclaredType::Type(ty) => match self.types.node(ty) {
+                    TypeNode::Carrier { name, .. } => Some((ty, name)),
+                    _ => None,
+                },
+                DeclaredType::Scheme(_) => None,
+            };
+            match (shown, carrier(against)) {
+                (Shown::Is(shown), Some((other, name)))
+                    if carrier(shown).is_some_and(|(one, named)| one != other && named == name) =>
+                {
+                    write!(
+                        f,
+                        "\n  these are two different carriers, both named `{}`",
+                        in_message(other)
+                    )
+                }
+                _ => Ok(()),
+            }
+        };
         let operator = |symbol: &KeywordSymbol| self.symbols.display(symbol.symbol());
         match self.error {
             ShapeError::UnderCall { call, refusal } => {
@@ -2479,6 +2503,9 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     listed(f, against.len(), &|f, index| {
                         write!(f, "{}", in_message(against[index]))
                     })?;
+                    if let ([one], [other]) = (&shown[..], &against[..]) {
+                        alike(f, *one, *other)?;
+                    }
                 }
                 Ok(())
             }
@@ -2559,7 +2586,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     body.display(),
                     in_message(returns)
                 )?;
-                lacked(f, refused)
+                lacked(f, refused)?;
+                alike(f, body, DeclaredType::Type(returns.into()))
             }
             ShapeError::AscriptionNeverSatisfied { refused, .. } => {
                 let (value, ascribed) = refused.worded(self.types, scratch);
@@ -2569,7 +2597,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     value.display(),
                     in_message(ascribed)
                 )?;
-                lacked(f, refused)
+                lacked(f, refused)?;
+                alike(f, value, DeclaredType::Type(ascribed.into()))
             }
             ShapeError::ViewReveals { member, .. } => write!(
                 f,
@@ -2585,7 +2614,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     value.display(),
                     in_message(annotated)
                 )?;
-                lacked(f, refused)
+                lacked(f, refused)?;
+                alike(f, value, DeclaredType::Type(annotated.into()))
             }
             ShapeError::CallNeverSatisfied {
                 callee,
@@ -2694,7 +2724,8 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     code.display(),
                     in_message(returns)
                 )?;
-                lacked(f, refused)
+                lacked(f, refused)?;
+                alike(f, code, DeclaredType::Type(returns.into()))
             }
             ShapeError::Type { error, .. } => {
                 write!(f, "{}", error.display(self.symbols, self.types).raw())

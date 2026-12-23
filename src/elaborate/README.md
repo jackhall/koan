@@ -449,15 +449,19 @@ spelled; a `FOR ALL` name only the return reads binds its bound
 
 [`self_signature`](module.rs) reads a module's own type off the activation its
 body ran in: **a value slot per value binder, at the type its value carries, and
-a manifest member per type binder, at the handle it holds**. A value binder
-whose static type is a union is the one exception: its slot is at that
-union, which re-stamps no value, so the module declares the member where its
-text does while the value keeps its own variant. Nothing walks a value — a
-slot's type is the memo the value already carries, which the tie derived — and
-the one thing read besides is that static type, as the load fixed it, so a
-module's type is a fact about what its body bound. One predicate
-decides the exception for the run and for the load,
-which signs a member at a closed union at it.
+a manifest member per type binder, at the handle it holds**. Two kinds of
+value binder are the exceptions. One whose static type is a union has its slot
+at that union, which re-stamps no value, so the module declares the member
+where its text does while the value keeps its own variant. One the load holds
+as an opaque value has its slot at the erased type, so a module built over
+`box.p` with `box :{p :Any}` states `s` at `Any` whatever `box.p` holds
+([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)).
+Nothing walks a value — a slot's type is the memo the value already carries,
+which the tie derived — and the one thing read besides is that static type, as
+the load fixed it, so a module's type is a fact about what its body bound. One
+predicate decides each exception for the run and for the load
+([`born_at_annotation`](module.rs), [`born_opaque`](module.rs)), so the two
+sign one handle.
 
 A module's signature therefore declares no head parameter: a body binds every
 name it declares. Its **operator channel** carries the

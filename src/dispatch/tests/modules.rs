@@ -992,6 +992,25 @@ fn a_type_a_contribution_reads_is_listed_too() {
     unlisted(&program("a"), "Outer");
 }
 
+/// Two views of other content hide a parameter behind two carriers of one name, so a refusal
+/// between them says they are two.
+#[test]
+fn a_refusal_between_two_carriers_of_one_name_says_they_are_two() {
+    let source = "\
+SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
+EXPR FOR ALL #[Elem] #(MK x :Elem) -> Shaped = #(
+  MODULE made OVER #[x] = ((LET s = x)))
+LET va = ((MK 5) :| Shaped)
+LET vb = ((MK 6) :| Shaped)
+EXPR #(TAKE v :(va.Shape)) -> Str = #(\"taken\")
+PRINT (TAKE vb.s)";
+    assert_eq!(
+        run(source),
+        "error: <test>:7:7: no overload of `TAKE _` admits this argument:\n  Shape, which can never \
+         satisfy Shape\n  these are two different carriers, both named `Shape`"
+    );
+}
+
 /// A carrier is keyed on content: the ascribed module's, the signature application's and the
 /// parameter's name — never on when or how often the ascription runs.
 #[test]

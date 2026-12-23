@@ -223,7 +223,8 @@ use std::convert::Infallible;
 
 use crate::elaborate::judge::{self, Derives};
 use crate::elaborate::{
-    SignatureMember, born_at_annotation, declares_nominal, module_signing, signature_member,
+    SignatureMember, born_at_annotation, born_opaque, declares_nominal, module_signing,
+    signature_member,
 };
 use crate::knot::module::layout;
 use crate::knot::module::view::{self, Ascription, Exposure, Operand};
@@ -1815,8 +1816,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The signature of the `MODULE` or `GROUP` body at `level`, written over names, beside its
-    /// static type: the point at it where each value member is one type or born at its annotation
-    /// ([`member_born_at`](Self::member_born_at)), else, on whether each inexact member's ends are
+    /// static type: the point at it where each value member is one type, born at its annotation
+    /// ([`member_born_at`](Self::member_born_at)) or born at the erased type it is held at
+    /// ([`born_opaque`]), else, on whether each inexact member's ends are
     /// one, that point or the type `binder`, the body's binder, carries: one decided name, which
     /// is also the signature kept. The type `binder` carries alone where a member is unknown before
     /// the run; at most the empty signature for a body no value binder births.
@@ -1857,6 +1859,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     // A member annotated at a closed union is born at it, whatever it carries.
                     Bound::Type(_) if let Some(union) = self.member_born_at(level, body, slot) => {
                         DeclaredType::Type(union.into())
+                    }
+                    // A member bound to an opaque value is born at the erased type it is held at.
+                    Bound::Type(typed) if let Some(erased) = born_opaque(types, scratch, typed) => {
+                        DeclaredType::Type(erased.into())
                     }
                     Bound::Type(typed) => {
                         // A member typed over a name the body binds is read through its ends;

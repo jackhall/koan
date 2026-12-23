@@ -190,8 +190,12 @@ module's signature declares the member at the union, while its value keeps its
 own variant, so after `EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)`,
 `MODULE m = (LET s = (WIDE 1))` is `SIG (s: :(Number | Str))`,
 and a retype of `m` to a signature declaring `(VAL s :Shape)` pins `Shape` at
-the union. A member held at `Module` or `Code` is born at what it
-carries, so a member read through it loads as through a plain binder. The load
+the union. A member bound to an opaque value is born at its erased type, the
+type the load holds its binder at, so over `box :{p :Any}`,
+`MODULE m = (LET s = box.p)` is `SIG (s: Any)` at the load and at the run
+alike, and the same retype pins `Shape` at `Any`. A member held at `Module` or
+`Code` is born at what it carries, so a member read through it loads as
+through a plain binder. The load
 closes a retype to an erasing type at that type itself, the value opaque
 ([below](#erasing-types-and-opaque-values)). A knot member — a function, a
 module, a quote's code, a data node — takes the type as a header beside it, as
@@ -263,11 +267,14 @@ A value the load knows nothing of is another thing: it is unknown,
 what it is.
 
 **An opaque value is held, never read.** It is held where a `LET` binds it, a
-container or a record value is built over it, it is written into a template
+container, a record value or a module is built over it, it is written into a template
 or a `JOIN`, it is printed, and a call passes or returns it at a type that
 erases under the call's binding: an erasing type, or a `FOR ALL` name bound to
-one. A container or a record value built over it is exactly its type with the
-erased type in the value's place, so `[box.p]` is exactly `LIST OF Any`. Every
+one. A container, a record value or a module built over it is exactly its type
+with the erased type in the value's place, so `[box.p]` is exactly
+`LIST OF Any` and `MODULE m = (LET s = box.p)` is exactly `SIG (s: Any)`. A
+read of `m.s` is opaque, and a use of `m` asking for `s` at a type that does
+not erase is refused as it is over any module of that type. Every
 other use reads it, and refuses the load, naming the read that made the value
 opaque: a field or member read off it, an application of it, a comparison, a
 `MATCH … WITH` guard or a `:!` over it, and passing, annotating or returning
@@ -311,7 +318,9 @@ name is bounded is *never* over an opaque value in the first place, since
 `Any` lies outside the bound.
 
 **The run is unchanged.** A value keeps the type it carries, and a retype to
-an erasing type re-stamps nothing. An opaque argument contributes its erased
+an erasing type re-stamps nothing. A module built over an opaque value is the
+one exception: the run signs it at the erased type, as the load does
+([where a call runs](#where-a-call-runs)). An opaque argument contributes its erased
 type at a call as at the load, so a `FOR ALL` name it solves is bound to the
 erased type at both: under `EXPR FOR ALL #[Elt] #(KEEP x :Elt) -> Elt`,
 `KEEP box.p` is one instance whether `box.p` holds a `Number` or a `Str`.

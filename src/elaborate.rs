@@ -67,7 +67,9 @@ pub use members::{
     SignatureMember, applied_member, member_count, schema_member, schema_of, signature_member,
     type_members, value_count,
 };
-pub use module::{born_at_annotation, module_signature, module_signing, self_signature};
+pub use module::{
+    born_at_annotation, born_opaque, module_signature, module_signing, self_signature,
+};
 pub use paths::{declared_through, lacks_through, member_module, path_binding, unsure_through};
 pub use reads::{Reads, TypeAt, ValueAt};
 pub use unit::{

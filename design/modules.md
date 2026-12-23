@@ -261,7 +261,11 @@ the same body is refused where it is written, since nothing says `m.zero` is a
 
 A module read out of a field, an element or a `VAL` member declared `Any` is
 opaque: the load holds it at `Any`, and refuses narrowing it with `:!` or a
-`MATCH … WITH` guard, since the program chose to hide what it is. A program that
+`MATCH … WITH` guard, since the program chose to hide what it is. A module
+whose member is bound to an opaque value is not opaque: it states the member at
+the erased type, so over `box :{p :Any}`, `MODULE m = (LET s = box.p)` is
+`SIG (s: Any)`, and a fit over it solves only `Any`
+([erasing types](gradual-typing.md#erasing-types-and-opaque-values)). A program that
 holds one of a closed set of types declares their union, and one that holds any
 of an open set declares a signature the modules fit.
 
@@ -271,7 +275,14 @@ Koan has no switch between generative and applicative modules. A functor
 applied twice to arguments of equal content builds modules of equal content, so
 their types are one: `(MAKESET ints).Set` names one type wherever it is written.
 Two applications differ in their types exactly where the modules they build
-differ in content — a different argument, or a different captured value.
+differ in content — a different argument, or a different captured value — or
+where the build knows an argument only at an erased type. Under
+`EXPR FOR ALL #[Elem] #(MK x :Elem) -> Shaped` building
+`MODULE made OVER #[x] = ((LET s = x))`, and over `box :{p :Any}` holding
+`{p = 5}`, `(MK 5)` and `(MK box.p)` build modules of equal content, but the
+second states `s` at `Any`
+([erasing types](gradual-typing.md#erasing-types-and-opaque-values)), so their
+views at `Shaped` have two carriers.
 
 Every effect is a monadic value, so a fresh value comes only from an effect. A
 functor that must mint new types at each use — a symbol table whose keys index
