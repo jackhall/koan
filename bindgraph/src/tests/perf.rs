@@ -167,6 +167,8 @@ fn chain(n: usize, asked_along: bool) -> (crate::Built, crate::Laid, std::time::
                 text.answers_through(call, described, r);
             }
         }
+        // `same` binds only its entry name and the edgeless `r`: nothing to lay.
+        fn describe_body(&mut self, _: &mut Text<Toy>, _: crate::BodyId) {}
         fn narrowed(&mut self, _: NameId, known: Known<Term>) -> Option<Bounds<Term>> {
             match known {
                 Known::Content(content) => Some(Bounds::point(content)),

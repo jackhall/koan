@@ -156,6 +156,8 @@ pub(super) struct Described<'t> {
     pub(super) tally: Tally,
     /// The toy questions being written, each beside its draft.
     drafting: Vec<(usize, crate::DraftId)>,
+    /// The names of each component the builder closed.
+    pub(super) closings: Vec<Vec<NameId>>,
 }
 
 impl<'t> Described<'t> {
@@ -171,6 +173,7 @@ impl<'t> Described<'t> {
             typing: vec![None; toy.answers.len()],
             tally: Tally::default(),
             drafting: Vec::new(),
+            closings: Vec::new(),
         }
     }
 
@@ -415,6 +418,32 @@ impl Describe<Toy> for Described<'_> {
         }
     }
 
+    fn describe_body(&mut self, text: &mut Text<Toy>, body: BodyId) {
+        let at_body = |at| site(at).body() == body;
+        for question in 0..self.toy.questions.len() {
+            if at_body(self.toy.questions[question].site) {
+                self.question(text, question);
+            }
+        }
+        for edge in 0..self.toy.edges.len() {
+            if matches!(self.toy.edges[edge].on, ToyOn::Site(at) if at_body(at)) {
+                self.call(text, edge);
+            }
+        }
+        for answer in 0..self.toy.answers.len() {
+            let here = match self.toy.answers[answer].source {
+                ToySource::Site { site: at, .. } => at_body(at),
+                ToySource::Call { edge, .. } => {
+                    matches!(self.toy.edges[edge].on, ToyOn::Site(at) if at_body(at))
+                }
+                ToySource::Arm { .. } => false,
+            };
+            if here {
+                self.type_by(text, answer);
+            }
+        }
+    }
+
     fn narrowed(&mut self, _: NameId, known: Known<Term>) -> Option<Bounds<Term>> {
         if !self.mode.narrows {
             return None;
@@ -477,6 +506,8 @@ pub(super) fn described<'t, 'l>(
     for edge in 0..toy.edges.len() {
         describer.call(&mut text, edge);
     }
+    // Every name is described by now, so finishing closes nothing more.
+    describer.closings = text.closings.clone();
     match text.finish_described(&mut describer, &lent.graph, &lent.scratch) {
         Ok(graph) => Some((graph, describer)),
         Err(LayError::Grows { .. }) => None,
@@ -753,6 +784,20 @@ proptest! {
         }
     }
 
+    /// Closing holds the knots: built early or late, every answered name of a text component of
+    /// the finished graph lies in one component the builder closed.
+    #[test]
+    fn closing_holds_the_knots(raw in raw()) {
+        let (toy, order, _, _) = drawn_text(raw);
+        for mode in [EARLY, LATE] {
+            let lent = Lent::default();
+            let Some((graph, described)) = described(&toy, mode, &order, &lent) else { return Ok(()) };
+            if let Err(spans) = knots_closed(&graph, &described.closings) {
+                prop_assert!(false, "{mode:?}: {spans}\n{toy:?}");
+            }
+        }
+    }
+
     /// The order of asking does not matter: two orders of first asks give one graph.
     #[test]
     fn the_order_of_asking_does_not_matter(raw in raw()) {
@@ -797,17 +842,62 @@ proptest! {
     }
 }
 
+/// Where closing holds the knots: every answered name of one text component of `graph` lies in
+/// one component of `closings`. `Err` names the first text component that spans two, or holds a
+/// name no component closed.
+fn knots_closed(graph: &Graph<'_, Toy>, closings: &[Vec<NameId>]) -> Result<(), String> {
+    let closed_in = |name: NameId| closings.iter().position(|closed| closed.contains(&name));
+    let mut seen: Vec<(crate::ComponentId, Option<usize>, NameId)> = Vec::new();
+    // An answered name no edge types has no arc, so it lies in no text component.
+    for typing in graph.answers_edges() {
+        let name = typing.name();
+        let Some(component) = graph.name_component(name) else {
+            continue;
+        };
+        let closing = closed_in(name);
+        if closing.is_none() {
+            return Err(format!(
+                "{name:?} of {component:?} lies in no closed component"
+            ));
+        }
+        match seen.iter().find(|(held, ..)| *held == component) {
+            Some(&(_, other, first)) if other != closing => {
+                return Err(format!(
+                    "{component:?} holds {first:?} and {name:?}, closed apart"
+                ));
+            }
+            Some(_) => {}
+            None => seen.push((component, closing, name)),
+        }
+    }
+    Ok(())
+}
+
+/// Whether some text component of `graph` holds a name typed through a call that enters its
+/// callee.
+fn knots_enter(graph: &Graph<'_, Toy>) -> bool {
+    (graph.answers_edges().iter()).any(|typing| match *typing.source() {
+        crate::Source::Call { edge, takes } => {
+            graph.name_component(typing.name()).is_some() && graph.enters(edge, takes)
+        }
+        _ => false,
+    })
+}
+
 /// The generators make each way an ask falls out often enough to matter, and narrow.
 #[test]
 fn asking_bites() {
     let mut totals = Tally::default();
+    // The texts whose knots can hold a take that enters its callee.
+    let mut entering = 0;
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     for _ in 0..256 {
         use proptest::strategy::ValueTree;
         let raw = raw().new_tree(&mut runner).expect("a tree").current();
         let (toy, order, _, _) = drawn_text(raw);
         let lent = Lent::default();
-        if let Some((_, described)) = described(&toy, EARLY, &order, &lent) {
+        if let Some((graph, described)) = described(&toy, EARLY, &order, &lent) {
+            entering += usize::from(knots_enter(&graph));
             let Tally {
                 given,
                 kept_unclosed,
@@ -831,6 +921,7 @@ fn asking_bites() {
         ("kept for a name not closed", kept_unclosed, 16),
         ("kept as undecided", kept_undecided, 64),
         ("narrowed", narrowed, 16),
+        ("knotted through an entering take", entering, 64),
     ] {
         assert!(count >= floor, "{what}: {count} below {floor} ({totals:?})");
     }

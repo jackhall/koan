@@ -119,13 +119,26 @@ written, and there is no order in which the text must be described.
   embedder's describer (`Describe`), and kept, so each is described once. What
   a name needs is what its content can depend on: what its bounds and edges
   mention, its deciding question's reads, and through a call the call's mapped
-  names, its selecting question's reads and the name it takes. One asked for
-  while it is being described is in a **knot**, closed by the rule for a knot
-  under a binding ([instances](#instances)): its members share one content
-  where the knot carries one type, and are each known by their bounds
-  otherwise. A question that reads one waits until the knot closes. A question
-  being written counts among what is described: a name one of its arms is to
-  type needs it, and once written it needs what it reads.
+  names, its selecting question's reads, the name it takes and the callee's
+  body. One asked for while it is being described is in a **knot**, closed by
+  the rule for a knot under a binding ([instances](#instances)): its members
+  share one content where the knot carries one type, and are each known by
+  their bounds otherwise. A question that reads one waits until the knot
+  closes. A question being written counts among what is described: a name one
+  of its arms is to type needs it, and once written it needs what it reads.
+- **A callee's body is described whole** before a name typed through a call
+  into it closes, since a take that enters the callee waits on every name the
+  callee inherits, and a question written later in the body could add one. The
+  describer describes it (`Describe::describe_body`): every question at its
+  sites written, and every call and edge there laid. The text then takes no
+  more at those sites. A body with a question being written at one of its
+  sites is described whole once that question is. Where no description
+  started that question, a name that needs the body before the question is
+  written is never closed, just as a name that needs one minted whole is
+  never closed: nothing is answered early from it, and it is not narrowed. The body needs every name its sites
+  type or read, and each body it encloses or calls. So a name that takes a
+  recursion's result closes with every name of the body that reads that
+  result.
 - **Closing narrows.** A closed set of names that need each other, or a name
   typed through a call, is evaluated once with nothing bound, in a scratch text
   holding only what it reads, each other name an answered name with no edge at
@@ -155,6 +168,9 @@ edges, of the bases of what each edge depends on:
   - its question's reads, for a call on an arm;
   - every name its callee's body, or a body inside it, reads from its lexical
     chain where the call's site sees it;
+  - each name an edge through it takes from outside the callee. Such a take is
+    read off what this call passes, and is no read of the callee's body, so no
+    other call into the callee passes it;
 - an edge on a site depends on the names its term mentions.
 
 An answered name no edge types is based on the bases of the names its bounds
@@ -330,7 +346,8 @@ answered name's content.
 - **Calls.** Each taken call is followed, unless a name it passes has no
   content, and the callee's evaluation is found
   or made under the binding the call passes. That binding holds the mapped
-  names and the names the callee reads from its chain.
+  names, the names the callee reads from its chain, and each name taken
+  through the call from outside the callee.
 - **Onward calls.** Each onward call the node owns is followed where every
   name its target binds and reads is given a content that arrives. The
   target's evaluation is found or made under the owner's binding and those
@@ -504,6 +521,8 @@ components, over and over, of what is still unknown.
   names the text can give, the graph whose closed recursions were narrowed
   answers within, and types each answered name within, what the graph without
   narrowing gives.
+- **Closing holds the knots.** A name the builder closes is closed together
+  with every answered name of its text component in the finished graph.
 - **One owner.** Every question is owned by exactly one `BindingNode`, every
   call has one owner, and every answered name is bound at one `BindingNode`.
   A question's answer under a binding of the sites up to its owner equals the
@@ -542,10 +561,7 @@ components, over and over, of what is still unknown.
 
 ## Open work
 
-The crate's own open work is on [its roadmap](roadmap/README.md), among it:
-
-- [What a take into a callee needs, counted as it is written](roadmap/entering-take-needs.md)
-  — the builder counts less than the graph for a take that enters its callee.
+The crate's own open work is on [its roadmap](roadmap/README.md).
 
 Koan's work over it:
 

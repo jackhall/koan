@@ -14,11 +14,16 @@
 //! names that reading reads, its node binding them: the call's mentions and the taken name, with
 //! what their bounds and the mapped names' bounds mention ([`Graph::waits_on`]).
 //!
+//! A name taken through a call from outside its callee is passed by that call alone
+//! ([lay.rs](lay.rs)), so no other call's take waits on it.
+//!
 //! The arcs come from every arm the text lays, so every knot under every binding lies in one
-//! component that holds a cycle: a **text component**. The evaluation keeps a demand outside
-//! every text component out of Tarjan's books ([evaluate.rs](../bound/evaluate.rs)). A text
-//! component bounds where a knot can form, never what it is
-//! ([the crate's README](../../README.md#instances)). Components are [`grows`]'s Kosaraju.
+//! component that holds a cycle: a **text component**. Where a text is built as it is asked, a
+//! name the builder closes is closed with every answered name of its text component
+//! ([asked.rs](../text/asked.rs)). The evaluation keeps a demand outside every text component
+//! out of Tarjan's books ([evaluate.rs](../bound/evaluate.rs)). A text component bounds where a
+//! knot can form, never what it is ([the crate's README](../../README.md#instances)).
+//! Components are [`grows`]'s Kosaraju.
 
 use bumpstorage::Bump;
 

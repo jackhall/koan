@@ -1299,3 +1299,30 @@ fn a_take_off_what_the_call_passes_waits_on_no_inherited_name() {
         Span::exact(u32::from(NUMBER))
     );
 }
+
+/// `t` takes `r`, which `g`'s entry binds, through `c`; `w` is built over `t`, and `u` takes `w`
+/// off `g`'s chain through `c2`. Only `c2` passes `w`, which nothing in `g` reads, so `t`, which
+/// enters `g` through `c`, does not wait on `w`: no knot can form.
+#[test]
+fn a_take_off_the_callees_chain_is_passed_by_its_own_call_alone() {
+    let mut case = Case::new();
+    let root = case.text.root();
+    let g = case.text.body(root);
+    let p = case.text.name(Site::Entry(g));
+    let [r, t, w, u] = [(); 4].map(|_| case.text.answered_name());
+    let decides = case.ask(Site::Entry(g), &[p], &[(p, Probe::Leaf)], 1);
+    case.text.answers(decides, 0, r, name(p));
+    let s0 = case.text.statement(root);
+    let c = case.call(s0, g, vec![(p, atom(NUMBER))]);
+    case.text.answers_through(c, t, r);
+    case.text.answers_at(s0, w, list(name(t)));
+    let c2 = case.call(s0, g, vec![(p, atom(STR))]);
+    case.text.answers_through(c2, u, w);
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
+    assert!(graph.edge(c2).passes().contains(&w));
+    assert!(!graph.edge(c).passes().contains(&w));
+    for named in [r, t, w, u] {
+        assert_eq!(graph.name_component(named), None, "{named:?}");
+    }
+}

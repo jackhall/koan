@@ -6,13 +6,17 @@
 use bumpstorage::Bump;
 
 use super::harness::{Kept, Lent};
-use super::toy::{Probe, Span, Step, Term, Toy, ToyAnswers, atom, name, union, wide, written_back};
+use super::toy::{
+    Probe, Span, Step, Term, Toy, ToyAnswers, atom, list, name, union, wide, written_back,
+};
 use crate::{BodyId, Bounds, Describe, End, Graph, Known, NameId, QuestionId, Site, Text};
 
 /// A describer for one case: `script` describes a name from what the case set up.
 struct Script {
     answers: ToyAnswers,
     script: fn(&mut Script, &mut Text<Toy>, NameId),
+    /// Describes a body whole: by default, everything at its sites is laid by then.
+    whole: fn(&mut Script, &mut Text<Toy>, BodyId),
     /// Whether a closed recursion's result is given back as narrower bounds.
     narrows: bool,
     /// The case's names, sites and bodies, in the order it made them.
@@ -28,6 +32,7 @@ impl Script {
         Self {
             answers: ToyAnswers { plans: Vec::new() },
             script,
+            whole: |_, _, _| {},
             narrows,
             names: Vec::new(),
             sites: Vec::new(),
@@ -62,6 +67,26 @@ impl Script {
         }
         given
     }
+
+    /// Writes a question at `at` with one arm that keeps a `Leaf` ask over `reads`, and files
+    /// its plan.
+    fn kept(&mut self, text: &mut Text<Toy>, at: Site, reads: &[NameId]) -> QuestionId {
+        let mut draft = text.asking(at, 1);
+        text.keep(&mut draft, reads, Probe::Leaf);
+        let question = text.question(draft).expect("a kept ask lays its question");
+        let step = Step {
+            names: reads.to_vec(),
+            probe: Probe::Leaf,
+            guarded: false,
+        };
+        self.answers.plans.push((vec![step], 1));
+        question
+    }
+}
+
+/// Whether one component the builder closed holds both `x` and `y`.
+fn closed_together(text: &Text<Toy>, x: NameId, y: NameId) -> bool {
+    (text.closings.iter()).any(|closed| closed.contains(&x) && closed.contains(&y))
 }
 
 impl Describe<Toy> for Script {
@@ -73,6 +98,10 @@ impl Describe<Toy> for Script {
 
     fn describe(&mut self, text: &mut Text<Toy>, name: NameId) {
         (self.script)(self, text, name);
+    }
+
+    fn describe_body(&mut self, text: &mut Text<Toy>, body: BodyId) {
+        (self.whole)(self, text, body);
     }
 
     fn narrowed(&mut self, _: NameId, known: Known<Term>) -> Option<Bounds<Term>> {
@@ -299,10 +328,19 @@ fn a_knot_answers_its_outer_ask() {
             text.answers_through(call, name_id, r);
         }
     }
+    // `again` is described whole by describing what its sites type.
+    fn whole(script: &mut Script, text: &mut Text<Toy>, _: BodyId) {
+        let [_, r, rec, _] = script.names[..] else {
+            unreachable!()
+        };
+        text.describe(script, r);
+        text.describe(script, rec);
+    }
     for narrows in [true, false] {
         let mut text: Text<Toy> = Text::new();
         let root = text.root();
         let mut script = Script::new(script, narrows);
+        script.whole = whole;
         let again = text.body(root);
         script.bodies = vec![again];
         let inside: Vec<Site> = (0..2).map(|_| text.statement(again)).collect();
@@ -466,4 +504,133 @@ fn a_long_chain_of_needs_is_walked_without_recursion() {
         text.question(draft).is_none(),
         "an answered ask keeps nothing"
     );
+}
+
+/// A take that enters its callee waits on what the callee inherits: body `c` encloses `f`, whose
+/// entry binds `p` and `r`, decided by a question there over `p`, and a second question there
+/// reads `a`, so `f` inherits `a`. In `c`, `t` takes `r` through a call into `f` mapping `p` to
+/// `x`, and `a` is decided by a question over `t`. The graph knots `t` and `a`, and the builder,
+/// describing `f` whole before `t` closes, closes them together.
+#[test]
+fn a_take_into_a_callee_closes_with_what_the_callee_inherits() {
+    fn script(script: &mut Script, text: &mut Text<Toy>, name_id: NameId) {
+        let [x, p, r, a, t] = script.names[..] else {
+            unreachable!()
+        };
+        let [c, f] = script.bodies[..] else {
+            unreachable!()
+        };
+        let at = script.sites[0];
+        if name_id == x {
+            text.describe_site(x, Site::Entry(c), wide());
+        } else if name_id == p {
+            text.describe_site(p, Site::Entry(f), wide());
+        } else if name_id == r {
+            text.describe_answered(r, wide());
+            let decides = script.kept(text, Site::Entry(f), &[p]);
+            text.answers(decides, 0, r, name(p));
+        } else if name_id == a {
+            text.describe_answered(a, wide());
+            let decides = script.kept(text, at, &[t]);
+            text.answers(decides, 0, a, name(t));
+        } else {
+            text.describe_answered(t, wide());
+            let call = text.passes_at(at, f, vec![(p, name(x))]);
+            text.answers_through(call, t, r);
+        }
+    }
+    fn whole(script: &mut Script, text: &mut Text<Toy>, body: BodyId) {
+        let [_, _, r, a, t] = script.names[..] else {
+            unreachable!()
+        };
+        let [c, f] = script.bodies[..] else {
+            unreachable!()
+        };
+        if body == f {
+            text.describe(script, r);
+            script.kept(text, Site::Entry(f), &[a]);
+        } else if body == c {
+            text.describe(script, t);
+            text.describe(script, a);
+        }
+    }
+    let mut text: Text<Toy> = Text::new();
+    let root = text.root();
+    let mut script = Script::new(script, true);
+    script.whole = whole;
+    let c = text.body(root);
+    let f = text.body(c);
+    script.bodies = vec![c, f];
+    script.sites = vec![text.statement(c)];
+    script.names = (0..5).map(|_| text.later()).collect();
+    let [_, _, _, a, t] = script.names[..] else {
+        unreachable!()
+    };
+    text.describe(&mut script, t);
+    assert!(text.closed(t), "nothing t needs is eager");
+    assert!(closed_together(&text, t, a), "{:?}", text.closings);
+    let lent = Lent::default();
+    let graph = text
+        .finish_described(&mut script, &lent.graph, &lent.scratch)
+        .expect("the text lays");
+    assert!(graph.name_component(t).is_some());
+    assert_eq!(graph.name_component(t), graph.name_component(a));
+}
+
+/// A take off the callee's chain is read off its own call alone: `g`'s entry binds `p` and `r`,
+/// decided there over `p`. At the root's statement, `t` takes `r` through a call into `g`, `w` is
+/// built over `t`, and `u` takes `w` through a second call into `g`. Nothing in `g` reads `w`, so
+/// `t` closes apart from `w`, and the graph holds no knot.
+#[test]
+fn a_take_off_the_callees_chain_closes_apart() {
+    fn script(script: &mut Script, text: &mut Text<Toy>, name_id: NameId) {
+        let [p, r, t, w, u] = script.names[..] else {
+            unreachable!()
+        };
+        let [g] = script.bodies[..] else {
+            unreachable!()
+        };
+        let at = script.sites[0];
+        if name_id == p {
+            text.describe_site(p, Site::Entry(g), wide());
+        } else if name_id == r {
+            text.describe_answered(r, wide());
+            let decides = script.kept(text, Site::Entry(g), &[p]);
+            text.answers(decides, 0, r, name(p));
+        } else if name_id == t {
+            text.describe_answered(t, wide());
+            let call = text.passes_at(at, g, vec![(p, atom(0))]);
+            text.answers_through(call, t, r);
+        } else if name_id == w {
+            text.describe_answered(w, wide());
+            text.answers_at(at, w, list(name(t)));
+        } else {
+            text.describe_answered(u, wide());
+            let call = text.passes_at(at, g, vec![(p, atom(1))]);
+            text.answers_through(call, u, w);
+        }
+    }
+    fn whole(script: &mut Script, text: &mut Text<Toy>, _: BodyId) {
+        let r = script.names[1];
+        text.describe(script, r);
+    }
+    let mut text: Text<Toy> = Text::new();
+    let root = text.root();
+    let mut script = Script::new(script, true);
+    script.whole = whole;
+    script.bodies = vec![text.body(root)];
+    script.sites = vec![text.statement(root)];
+    script.names = (0..5).map(|_| text.later()).collect();
+    let [_, r, t, w, u] = script.names[..] else {
+        unreachable!()
+    };
+    text.describe(&mut script, u);
+    assert!(!closed_together(&text, t, w), "{:?}", text.closings);
+    let lent = Lent::default();
+    let graph = text
+        .finish_described(&mut script, &lent.graph, &lent.scratch)
+        .expect("the text lays");
+    for named in [r, t, w, u] {
+        assert_eq!(graph.name_component(named), None, "{named:?}");
+    }
 }

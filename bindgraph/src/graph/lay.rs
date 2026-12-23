@@ -19,9 +19,11 @@
 //!    in the text whatever order the text was written in.
 //!    Every name's base holds the bases of what its bounds mention too. A call's inputs are
 //!    its mentions, its question's reads, each site name its callee **captures** that the call's
-//!    site sees, and what the bounds of the names it binds mention, bound before its target and
-//!    seen at its site. A body captures the site names bound outside it in the base of a name
-//!    some reader inside it waits on, an edge reading the bounds of the name it types.
+//!    site sees, what the bounds of the names it binds mention, bound before its target and
+//!    seen at its site, and the base of each name taken through it from outside its callee, which
+//!    is no read of the callee's body. A body captures the site names bound outside it in the
+//!    base of a name some reader inside it waits on, an edge reading the bounds of the name it
+//!    types.
 //! 7. Every base a name's bounds mention is bound no later than the name, an answered name they
 //!    mention strictly earlier, so bounds move no placement: an answered name is measured from the
 //!    latest site of its edge base. Every base a question reads, or a call or a term on a site
@@ -34,13 +36,15 @@
 //! 11. A name is read with every name its bounds mention, directly or through others' bounds, and
 //!     a call with what the bounds of the names it binds mention, as its inputs take them.
 //!     Each body's inherited names, a fixpoint that recomputes a call only when what its callee
-//!     inherits grows; each node's relevant names and borrowed questions. Then each
-//!     **onward call**, the latest target first: it passes its mentions and each name its target
-//!     reads that is bound before the target, and is owned at the latest of those, strictly
-//!     before its target. One whose target is no node is dropped; one owned at its own target, or
-//!     binding a statement another binds, is malformed. Last, what each name typed through a call
-//!     reads where it takes off what the call passes: the call's mentions and the taken name, with
-//!     what their bounds and the mapped names' bounds mention, among what the call passes.
+//!     inherits grows; a name taken through a call from outside its callee is that call's alone,
+//!     so no other call into the callee passes it; each node's relevant names and borrowed
+//!     questions. Then each **onward call**, the latest target first: it passes its mentions and
+//!     each name its target reads that is bound before the target, and is owned at the latest of
+//!     those, strictly before its target. One whose target is no node is dropped; one owned at
+//!     its own target, or binding a statement another binds, is malformed. Last, what each name
+//!     typed through a call reads where it takes off what the call passes: the call's mentions
+//!     and the taken name, with what their bounds and the mapped names' bounds mention, among
+//!     what the call passes.
 //! 12. Each edge is filed on its arm, its call or its node.
 //! 13. [`grows`] refuses a closed walk that builds a name over itself; an onward call's mapping
 //!     draws arcs into the names it maps, as a term on a site does, and a name's bounds draw one
@@ -107,6 +111,18 @@ fn reads_base(base: &[Names], reads: impl IntoIterator<Item = NameId>) -> Names 
         union_into(&mut set, &base[read.index()]);
     }
     set
+}
+
+/// Whether `name` is bound in `body` or a body inside it, by its base: a name lies wherever the
+/// latest site of its base does, and every site of a base lies on one chain.
+fn based_in(
+    chains: &Chains,
+    base: &[Names],
+    site_of: impl Fn(NameId) -> Site,
+    body: BodyId,
+    name: NameId,
+) -> bool {
+    (base[name.index()].iter()).any(|&held| chains.within(body, site_of(held).body()))
 }
 
 /// Adds to `body`'s set, and to each encloser's, each of `names` bound outside that body.
@@ -578,7 +594,11 @@ impl<K: Kept> Text<K> {
         for (index, answer) in answers.iter().enumerate() {
             let read: &[NameId] = match &answer.source {
                 SourceText::Arm { question, .. } => &questions[question.index()].reads,
-                SourceText::Call { takes, .. } => std::slice::from_ref(takes),
+                SourceText::Call { edge, takes } => {
+                    // A take from outside the callee is its own call's input.
+                    readers.push((takes.index(), edge.index()));
+                    std::slice::from_ref(takes)
+                }
                 SourceText::Site { .. } => site_names.get(index),
             };
             for read in read {
@@ -606,6 +626,12 @@ impl<K: Kept> Text<K> {
                 SourceText::Arm { .. } | SourceText::Site { .. } => None,
             });
         let through = Index::new(scratch, calls, through);
+        // Per call, the names taken through it.
+        let call_takes = (answers.iter()).filter_map(|answer| match answer.source {
+            SourceText::Call { edge, takes } => Some((edge.index(), takes)),
+            SourceText::Arm { .. } | SourceText::Site { .. } => None,
+        });
+        let call_takes = Index::new(scratch, calls, call_takes);
         let mut work = Worklist::new(scratch, calls + typings + named + questions.len());
         #[cfg(feature = "perf")]
         let mut recomputed: u64 = 0;
@@ -629,6 +655,18 @@ impl<K: Kept> Text<K> {
                     for &name in &captured[edge.callee().index()] {
                         if chains.visible(site_of(name), at) {
                             insert(&mut set, name);
+                        }
+                    }
+                    // What a name taken from outside the callee is based on, which no other
+                    // call into the callee reads.
+                    for &takes in call_takes.get(index) {
+                        if based_in(&chains, &base, site_of, edge.callee(), takes) {
+                            continue;
+                        }
+                        for &name in &base[takes.index()] {
+                            if chains.visible(site_of(name), at) {
+                                insert(&mut set, name);
+                            }
                         }
                     }
                 }
@@ -666,8 +704,14 @@ impl<K: Kept> Text<K> {
                 }
                 let (body, set) = match answer.source {
                     SourceText::Site { site, .. } => (site.body(), &set),
+                    // The callee's body reads only a name it binds; one bound outside it is
+                    // based on no site inside it.
                     SourceText::Call { edge, takes } => {
-                        (edges[edge.index()].callee(), &base[takes.index()])
+                        let callee = edges[edge.index()].callee();
+                        if !based_in(&chains, &base, site_of, callee, takes) {
+                            continue;
+                        }
+                        (callee, &base[takes.index()])
                     }
                     SourceText::Arm { .. } => continue,
                 };
@@ -947,6 +991,25 @@ impl<K: Kept> Text<K> {
             bounded.retain(|&name| named(name) != target && chains.visible(named(name), at));
             bounded
         };
+        // Per call, each name taken through it from outside its callee that its site sees: an
+        // input of that call alone.
+        let taken_outside: Vec<Names> = (edges.iter().enumerate())
+            .map(|(index, edge)| {
+                let mut taken = Names::new();
+                if edge.onward().is_some() {
+                    return taken;
+                }
+                let at = call_site(edge);
+                for &takes in call_takes.get(index) {
+                    if !based_in(&chains, &base, site_of, edge.callee(), takes)
+                        && chains.visible(named(takes), at)
+                    {
+                        insert(&mut taken, takes);
+                    }
+                }
+                taken
+            })
+            .collect();
         let mut inherits: Vec<Names> = vec![Names::new(); bodies.len()];
         // What each reader reads that no body's inherited names change, marked outside its body.
         let mut reads = |body: BodyId, read: &[NameId]| {
@@ -962,20 +1025,25 @@ impl<K: Kept> Text<K> {
             reads(body, &wide(&bounds));
             match answer.source {
                 SourceText::Call { edge, takes } => {
-                    reads(edges[edge.index()].callee(), &wide(&[takes]));
+                    let callee = edges[edge.index()].callee();
+                    if based_in(&chains, &base, site_of, callee, takes) {
+                        reads(callee, &wide(&[takes]));
+                    }
                 }
                 SourceText::Site { .. } => reads(body, &wide(site_names.get(index))),
                 SourceText::Arm { .. } => {}
             }
         }
-        // A call reads its mentions and what the bounds of the names it binds mention, which no
-        // body's inherited names change, and what its callee inherits that its site sees.
+        // A call reads its mentions, each name taken through it from outside its callee and what
+        // the bounds of the names it binds mention, which no body's inherited names change, and
+        // what its callee inherits that its site sees.
         for (index, edge) in edges.iter().enumerate() {
             let at = call_site(edge);
             let mut read: Names = Names::new();
             for &(name, _) in mentions.all(index) {
                 insert(&mut read, name);
             }
+            union_into(&mut read, &taken_outside[index]);
             with_bounds(&mut read);
             union_into(&mut read, &mapped_bounds(&edge.mapping, edge.target, at));
             reads(at.body(), &read);
@@ -1067,6 +1135,7 @@ impl<K: Kept> Text<K> {
                 for name in call_inherits(edge) {
                     insert(&mut passed, name);
                 }
+                union_into(&mut passed, &taken_outside[index]);
                 for name in mapped_bounds(&edge.mapping, edge.target, call_site(edge)) {
                     insert(&mut passed, name);
                 }

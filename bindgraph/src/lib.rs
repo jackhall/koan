@@ -6,9 +6,9 @@
 //!    at each site and the answered names an answer types, the questions each site asks with the
 //!    asks each answer may make, the arms each answer can take, the calls (`PassesName` edges on
 //!    an arm or on a site), the `AnswersName` edges, the contents a frame closes, and the
-//!    `OpenCaller` and staged marks. The builder describes a name when it is first needed, through
-//!    the embedder's [`Describe`], and answers an ask from declared bounds where every name it
-//!    reads is closed.
+//!    `OpenCaller` and staged marks. The builder describes a name when it is first needed, and a
+//!    callee's body whole when a name taken through a call into it is, through the embedder's
+//!    [`Describe`], and answers an ask from declared bounds where every name it reads is closed.
 //! 2. **Graph** ([`Graph`]): finishing the text computes each question's reads, each name's
 //!    base, orders the sites, picks each question's and call's owner (no earlier than a staged
 //!    body's entry around it), binds each answered name, fixes each node's handle width, checks

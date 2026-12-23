@@ -5,8 +5,9 @@
 //! over a name that needs it ([`Text::ask`]), a first need the embedder names ([`Text::describe`]),
 //! or the finish ([`Text::finish_described`]). What a name **needs** is what its content can
 //! depend on: the names its bounds mention, its edges' terms mention and its deciding question
-//! reads, through a call the call's mapped names and mentions, its selecting question's reads and
-//! the callee name it takes, and the names every ask kept while it was described reads.
+//! reads, through a call the call's mapped names and mentions, its selecting question's reads,
+//! the callee name it takes and the callee's body, and the names every ask kept while it was
+//! described reads.
 //!
 //! The builder walks those needs as it describes, by Tarjan's algorithm over an explicit stack of
 //! steps, so a chain of needs as long as the text takes no native stack. A description is a step
@@ -22,6 +23,16 @@
 //! it reads and what each name waiting on it needs, typed by then. So the names a question types
 //! close with what they read, whichever of them started it, and the components are those every
 //! edge known at once would give. Drafts are written innermost first.
+//!
+//! **A callee's body** is a node of the walk too, described whole ([`Describe::describe_body`])
+//! when a name typed through a call into it first needs it: a take that enters the callee waits
+//! on every name the callee inherits, and a question written there later could add one. Once
+//! described, it needs each body it encloses or calls and every name its sites type or read, and
+//! nothing more is written at its sites ([`Text::whole`]). While a question is being written at
+//! one of its sites, the body waits: the visit folds into the question's starter, which needs the
+//! body once its own description ends. Where no description started the question, the name
+//! that needs the body is never closed, as one that needs an eager name is not. A body is never a
+//! member a closing narrows.
 //!
 //! **An ask** over names each closed and not open is answered from their declared bounds, by
 //! [`Graph::bounded`](crate::Graph)'s rule: the domain is asked with each name read at its bounds,
@@ -47,7 +58,7 @@ use bumpstorage::Bump;
 use super::{Draft, DraftNode, DraftWritten, NameText, OnText, SourceText, State, Text, Walked};
 use crate::domain::{Answers, Binding, Bounds, Domain, Facts, Kept, Known, Read};
 use crate::graph::{Edge, Graph, LayError};
-use crate::id::{NameId, QuestionId};
+use crate::id::{BodyId, NameId, QuestionId};
 
 /// The embedder's describer: what describes a name [`Text::later`] minted when it is first needed,
 /// and what the builder reads to answer an ask and to close a recursion.
@@ -61,6 +72,11 @@ pub trait Describe<D: Domain> {
     /// Describes `name`: [`Text::describe_site`] or [`Text::describe_answered`], then the edges
     /// that type it and the question that decides it, asking through `text` what it needs to.
     fn describe(&mut self, text: &mut Text<<D::Facts as Facts>::Kept>, name: NameId);
+
+    /// Describes `body` whole: writes every question at its sites, and lays every call, onward
+    /// call and `AnswersName` edge there, asking through `text` what it needs to. The names they
+    /// type need not be described. Once it returns, nothing more is written at `body`'s sites.
+    fn describe_body(&mut self, text: &mut Text<<D::Facts as Facts>::Kept>, body: BodyId);
 
     /// The bounds `name`, a member of a closed recursion or typed through a call, is declared at
     /// again, given what evaluating its closed part with nothing bound makes known of it. They
@@ -79,19 +95,31 @@ enum Step {
     Settle,
     /// Describes a name where it is pending.
     Visit(NameId),
+    /// Describes a body whole where it is pending and no question is being written at its sites.
+    VisitBody(BodyId),
     /// A name described at its index: what it needs is opened.
     Described(NameId, usize),
+    /// A body described whole at its index: what it needs is opened.
+    BodyDescribed(BodyId, usize),
     /// A node whose needs are being walked.
     Needs(Needs),
 }
 
-/// A node of the walk, a name or a written draft, with what it needs and how far they are walked.
+/// What a node of the walk needs: a name, or a body described whole.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Need {
+    Name(NameId),
+    Body(BodyId),
+}
+
+/// A node of the walk, a name, a written draft or a body, with what it needs and how far they
+/// are walked.
 struct Needs {
     node: Walked,
     index: usize,
     lowlink: usize,
     open: bool,
-    needs: Vec<NameId>,
+    needs: Vec<Need>,
     /// The next need to visit; the one before it was the last visited.
     next: usize,
 }
@@ -199,8 +227,13 @@ impl<K: Kept> Text<K> {
             match step {
                 Step::Settle => self.settle_step(describer, &mut steps),
                 Step::Visit(name) => self.describe_step(describer, name, &mut steps),
+                Step::VisitBody(body) => self.body_step(describer, body, &mut steps),
                 Step::Described(name, index) => {
                     let node = self.described(describer, name, index);
+                    steps.push(Step::Needs(node));
+                }
+                Step::BodyDescribed(body, index) => {
+                    let node = self.body_described(describer, body, index);
                     steps.push(Step::Needs(node));
                 }
                 Step::Needs(mut node) => {
@@ -211,7 +244,11 @@ impl<K: Kept> Text<K> {
                     match node.needs.get(node.next) {
                         Some(&need) => {
                             node.next += 1;
-                            steps.extend([Step::Needs(node), Step::Visit(need), Step::Settle]);
+                            let visit = match need {
+                                Need::Name(name) => Step::Visit(name),
+                                Need::Body(body) => Step::VisitBody(body),
+                            };
+                            steps.extend([Step::Needs(node), visit, Step::Settle]);
                         }
                         None => self.leave(describer, node),
                     }
@@ -238,10 +275,150 @@ impl<K: Kept> Text<K> {
             open: false,
         };
         self.stack.push(Walked::Name(name));
-        self.describing.push(name);
+        self.describing.push(Walked::Name(name));
         describer.describe(self, name);
         self.describing.pop();
         steps.extend([Step::Described(name, index), Step::Settle]);
+    }
+
+    /// The drafts being written at `body`'s sites.
+    fn writing_at(&self, body: BodyId) -> impl Iterator<Item = &super::DraftWalk> {
+        (self.drafts.iter()).filter(move |walk| walk.written.is_none() && walk.site.body() == body)
+    }
+
+    /// Describes `body` whole where it is pending, its first settle done, and pushes what follows.
+    /// Where a question is being written at one of its sites, the body waits for it: the visit
+    /// folds into the question's starter, which needs the body once its own description ends.
+    fn body_step<D, X>(&mut self, describer: &mut X, body: BodyId, steps: &mut Vec<Step>)
+    where
+        D: Domain<Facts: Facts<Kept = K>>,
+        X: Describe<D>,
+    {
+        if self.body_states[body.index()] != State::Pending {
+            return;
+        }
+        let writing: Vec<Option<Walked>> = self.writing_at(body).map(|walk| walk.starter).collect();
+        if !writing.is_empty() {
+            for starter in writing.into_iter().flatten() {
+                if !self.folded.contains(&(starter, body)) {
+                    self.folded.push((starter, body));
+                }
+            }
+            return;
+        }
+        let index = self.next_index;
+        self.next_index += 1;
+        self.body_states[body.index()] = State::Stacked {
+            index,
+            lowlink: index,
+            described: false,
+            open: false,
+        };
+        self.stack.push(Walked::Body(body));
+        self.describing.push(Walked::Body(body));
+        describer.describe_body(self, body);
+        self.describing.pop();
+        assert!(
+            (self.drafts.iter())
+                .all(|walk| walk.starter != Some(Walked::Body(body)) || walk.written.is_some()),
+            "a draft started describing {body:?} is written before the description ends"
+        );
+        let State::Stacked { lowlink, open, .. } = self.body_states[body.index()] else {
+            unreachable!("{body:?} stays on the stack while it is described")
+        };
+        self.body_states[body.index()] = State::Stacked {
+            index,
+            lowlink,
+            described: true,
+            open,
+        };
+        steps.extend([Step::BodyDescribed(body, index), Step::Settle]);
+    }
+
+    /// The node `body`, described whole at `index`, its second settle done: every body it encloses
+    /// or calls, and every name its sites type or read, with the drafts it started folded in.
+    fn body_described<D, X>(&mut self, describer: &mut X, body: BodyId, index: usize) -> Needs
+    where
+        D: Domain<Facts: Facts<Kept = K>>,
+        X: Describe<D>,
+    {
+        let State::Stacked { lowlink, open, .. } = self.body_states[body.index()] else {
+            unreachable!("{body:?} stays on the stack while it is walked")
+        };
+        let (mut lowlink, mut open) = (lowlink, open);
+        for walk in &self.drafts {
+            if walk.starter == Some(Walked::Body(body))
+                && let Some(node) = walk.node
+            {
+                lowlink = lowlink.min(node.lowlink);
+                open |= node.open;
+            }
+        }
+        let mut needs = self.body_needs(describer.reading().0, body);
+        self.unfold(Walked::Body(body), &mut needs);
+        Needs {
+            node: Walked::Body(body),
+            index,
+            lowlink,
+            open,
+            needs,
+            next: 0,
+        }
+    }
+
+    /// Adds to `needs` each body `starter` needs once its description ends, and forgets them.
+    fn unfold(&mut self, starter: Walked, needs: &mut Vec<Need>) {
+        self.folded.retain(|&(held, body)| {
+            if held != starter {
+                return true;
+            }
+            if !needs.contains(&Need::Body(body)) {
+                needs.push(Need::Body(body));
+            }
+            false
+        });
+    }
+
+    /// What `body`, described whole, needs: each body it directly encloses and the callee of each
+    /// call at its sites, each name typed there, and every name read there: each question's
+    /// reads, each call's mapped names and what its terms mention, and each name taken.
+    fn body_needs(&self, facts: &impl Facts<Kept = K>, body: BodyId) -> Vec<Need> {
+        let mut needs: Vec<Need> = Vec::new();
+        // A body's needs can be many, so repeats are told by set.
+        let mut seen: BTreeSet<Need> = BTreeSet::new();
+        let mut add = |need: Need| {
+            let off = matches!(need, Need::Name(name) if name.index() >= self.names.len());
+            if !off && seen.insert(need) {
+                needs.push(need);
+            }
+        };
+        let parts = &self.parts[body.index()];
+        for &inner in &parts.bodies {
+            add(Need::Body(inner));
+        }
+        for &call in &parts.calls {
+            let call = &self.edges[call.index()];
+            if call.onward().is_none() {
+                add(Need::Body(call.callee()));
+            }
+            for &(mapped, term) in &call.mapping {
+                add(Need::Name(mapped));
+                facts.mentions(term, &mut |name, _| add(Need::Name(name)));
+            }
+        }
+        for &question in &parts.questions {
+            for read in self.reads_now(facts, question) {
+                add(Need::Name(read));
+            }
+        }
+        for &typed in &parts.typed {
+            let answer = &self.answers[typed.index()];
+            add(Need::Name(answer.name));
+            if let SourceText::Call { takes, .. } = answer.source {
+                add(Need::Name(takes));
+            }
+        }
+        needs
     }
 
     /// The node `name`, described at `index`, its second settle done: what it needs, with the
@@ -252,7 +429,8 @@ impl<K: Kept> Text<K> {
         X: Describe<D>,
     {
         assert!(
-            (self.drafts.iter()).all(|walk| walk.starter != Some(name) || walk.written.is_some()),
+            (self.drafts.iter())
+                .all(|walk| walk.starter != Some(Walked::Name(name)) || walk.written.is_some()),
             "a draft started describing {name:?} is written before the description ends"
         );
         assert_ne!(
@@ -267,19 +445,21 @@ impl<K: Kept> Text<K> {
         // A name waiting on a draft needs it, and so does the name that started one.
         let awaited = self.awaits[name.index()];
         for walk in &self.drafts {
-            if (awaited == Some(walk.key) || walk.starter == Some(name))
+            if (awaited == Some(walk.key) || walk.starter == Some(Walked::Name(name)))
                 && let Some(node) = walk.node
             {
                 lowlink = lowlink.min(node.lowlink);
                 open |= node.open;
             }
         }
+        let mut needs = self.walk_needs(describer.reading().0, name);
+        self.unfold(Walked::Name(name), &mut needs);
         Needs {
             node: Walked::Name(name),
             index,
             lowlink,
             open,
-            needs: self.needs(describer.reading().0, name),
+            needs,
             next: 0,
         }
     }
@@ -317,19 +497,53 @@ impl<K: Kept> Text<K> {
                 });
                 walk.walking = false;
             }
+            Walked::Body(body) => {
+                self.body_states[body.index()] = State::Stacked {
+                    index,
+                    lowlink,
+                    described: true,
+                    open,
+                };
+            }
         }
         if lowlink == index {
             self.pop(describer, node.node);
         }
     }
 
-    /// Folds what the walk knows of `need`, just visited, into a node's lowlink and openness.
-    fn reached(&self, need: NameId, lowlink: &mut usize, open: &mut bool) {
-        match self.states[need.index()] {
+    /// Folds what the walk knows of `need`, just visited, into a node's lowlink and openness. A
+    /// body left pending waits for the questions being written at its sites: it is reached
+    /// through their starters, and leaves the node open, never closed, where one was started
+    /// outside every description.
+    fn reached(&self, need: Need, lowlink: &mut usize, open: &mut bool) {
+        let state = match need {
+            Need::Name(name) => self.states[name.index()],
+            Need::Body(body) => self.body_states[body.index()],
+        };
+        match state {
             State::Stacked { lowlink: low, .. } => *lowlink = (*lowlink).min(low),
             State::Closed { open: reaches } => *open |= reaches,
             State::Eager => *open = true,
-            State::Pending => unreachable!("{need:?} was just visited"),
+            State::Pending => {
+                let Need::Body(body) = need else {
+                    unreachable!("{need:?} was just visited")
+                };
+                for walk in self.writing_at(body) {
+                    let starter = match walk.starter {
+                        Some(Walked::Name(name)) => self.states[name.index()],
+                        Some(Walked::Body(body)) => self.body_states[body.index()],
+                        Some(Walked::Draft(_)) => unreachable!("a draft starts no draft"),
+                        None => {
+                            *open = true;
+                            continue;
+                        }
+                    };
+                    let State::Stacked { lowlink: low, .. } = starter else {
+                        unreachable!("a draft's starter is described while the draft is written")
+                    };
+                    *lowlink = (*lowlink).min(low);
+                }
+            }
         }
     }
 
@@ -345,9 +559,17 @@ impl<K: Kept> Text<K> {
             .expect("a root is on the stack");
         let popped = self.stack.split_off(at);
         let mut members = Vec::with_capacity(popped.len());
+        let mut bodies = Vec::new();
         let mut open = false;
         for held in popped {
             match held {
+                Walked::Body(body) => {
+                    open |= matches!(
+                        self.body_states[body.index()],
+                        State::Stacked { open: true, .. }
+                    );
+                    bodies.push(body);
+                }
                 Walked::Name(member) => {
                     open |= matches!(
                         self.states[member.index()],
@@ -370,6 +592,13 @@ impl<K: Kept> Text<K> {
         }
         for member in &members {
             self.states[member.index()] = State::Closed { open };
+        }
+        for body in bodies {
+            self.body_states[body.index()] = State::Closed { open };
+        }
+        #[cfg(test)]
+        if !members.is_empty() {
+            self.closings.push(members.clone());
         }
         if !open && !members.is_empty() {
             self.close(describer, &members);
@@ -437,17 +666,19 @@ impl<K: Kept> Text<K> {
         self.drafts[at].completed = true;
         self.drafts[at].walking = true;
         let facts = describer.reading().0;
-        let mut needs = match &self.drafts[at].written {
-            Some(DraftWritten::Kept(question)) => self.reads_now(facts, *question),
+        let mut needs: Vec<Need> = match &self.drafts[at].written {
+            Some(DraftWritten::Kept(question)) => (self.reads_now(facts, *question).into_iter())
+                .filter(|read| read.index() < self.names.len())
+                .map(Need::Name)
+                .collect(),
             Some(DraftWritten::Answered) => Vec::new(),
             None => unreachable!("only a written draft is completed"),
         };
         let waiters = std::mem::take(&mut self.drafts[at].waiters);
         for &waiter in &waiters {
-            needs.extend(self.needs(facts, waiter));
+            needs.extend(self.walk_needs(facts, waiter));
             self.awaits[waiter.index()] = None;
         }
-        needs.retain(|need| need.index() < self.names.len());
         let node = self.drafts[at].node.expect("a completed draft is a node");
         Needs {
             node: Walked::Draft(self.drafts[at].key),
@@ -500,6 +731,24 @@ impl<K: Kept> Text<K> {
         }
         self.asked[name.index()].iter().copied().for_each(&mut add);
         needs.retain(|need| need.index() < self.names.len());
+        needs
+    }
+
+    /// What the walk takes `name` to need: the names [`Text::needs`] gives, and the callee's
+    /// body of each call it is typed through, described whole, since a take that enters the
+    /// callee waits on every name the callee inherits.
+    fn walk_needs(&self, facts: &impl Facts<Kept = K>, name: NameId) -> Vec<Need> {
+        let mut needs: Vec<Need> = (self.needs(facts, name).into_iter())
+            .map(Need::Name)
+            .collect();
+        for &edge in &self.typing[name.index()] {
+            if let SourceText::Call { edge: call, .. } = self.answers[edge.index()].source {
+                let callee = Need::Body(self.edges[call.index()].callee());
+                if !needs.contains(&callee) {
+                    needs.push(callee);
+                }
+            }
+        }
         needs
     }
 

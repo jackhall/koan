@@ -9,7 +9,8 @@
 //! ([`Text::closes`]), and the `OpenCaller` and staged marks ([`Text::staged`]: a body a frame
 //! enters only where the program runs it later). A question is kept only where an ask is, and its
 //! reads are the names its kept asks and the edges on its arms mention: an ask answered early is
-//! no read. Edges may come in any order.
+//! no read. Edges may come in any order, until a body is described whole
+//! ([asked.rs](text/asked.rs)): its sites then take no more.
 //! Nothing here reads a binding: [`Text::finish`] turns the description into a
 //! [`Graph`](crate::Graph), checking it, binding each answered name and refusing a recursion that
 //! grows ([lay.rs](graph/lay.rs)).
@@ -194,10 +195,18 @@ pub struct Text<K: Kept> {
     pub(crate) asked: Vec<Vec<NameId>>,
     /// Per question, the edges on its arms.
     pub(crate) on_arms: Vec<Vec<Edge>>,
-    /// The names and drafts on the walk's stack, the last pushed last.
+    /// Each body's place in the walk, parallel to `bodies`: a body is a node of the walk once a
+    /// name typed through a call into it needs it ([asked.rs](text/asked.rs)).
+    pub(crate) body_states: Vec<State>,
+    /// Per body, what is written at its sites, as it is laid.
+    pub(crate) parts: Vec<BodyParts>,
+    /// Each starter that needs a body once its description ends, where the body was needed
+    /// while a draft it started at one of the body's sites was being written.
+    pub(crate) folded: Vec<(Walked, BodyId)>,
+    /// The names, drafts and bodies on the walk's stack, the last pushed last.
     pub(crate) stack: Vec<Walked>,
-    /// The names being described, the innermost last.
-    pub(crate) describing: Vec<NameId>,
+    /// The names and bodies being described, the innermost last.
+    pub(crate) describing: Vec<Walked>,
     /// The next index the walk gives a name it reaches.
     pub(crate) next_index: usize,
     /// The drafts being written, and those written whose node is still on the walk's stack, in
@@ -209,13 +218,28 @@ pub struct Text<K: Kept> {
     pub(crate) built: Built,
     /// Per name, the draft it waits on, by key: one being written that is to type it.
     pub(crate) awaits: Vec<Option<usize>>,
+    /// The names of each component the walk closed, in the order closed: what the laws read.
+    #[cfg(test)]
+    pub(crate) closings: Vec<Vec<NameId>>,
 }
 
-/// What lies on the walk's stack: a name, or the node of a draft started in a description.
+/// What lies on the walk's stack: a name, the node of a draft started in a description, or a
+/// body described whole.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Walked {
     Name(NameId),
     Draft(usize),
+    Body(BodyId),
+}
+
+/// What is written at a body's sites, each in the order it was laid: the bodies it directly
+/// encloses, the questions kept there, the calls there, and the `AnswersName` edges there.
+#[derive(Default)]
+pub(crate) struct BodyParts {
+    pub(crate) bodies: Vec<BodyId>,
+    pub(crate) questions: Vec<QuestionId>,
+    pub(crate) calls: Vec<EdgeId>,
+    pub(crate) typed: Vec<AnswersId>,
 }
 
 /// A draft as the walk sees it. One started in a description is a node of the walk, once the
@@ -224,9 +248,11 @@ pub(crate) enum Walked {
 /// by then ([asked.rs](text/asked.rs)).
 pub(crate) struct DraftWalk {
     pub(crate) key: usize,
-    /// The name whose description started it; `None` outside every description, where it is no
-    /// node and no name waits on it.
-    pub(crate) starter: Option<NameId>,
+    /// The site its question sits at.
+    pub(crate) site: Site,
+    /// The name or body whose description started it; `None` outside every description, where it
+    /// is no node and no name waits on it.
+    pub(crate) starter: Option<Walked>,
     /// Its place on the walk's stack, once it has one.
     pub(crate) node: Option<DraftNode>,
     /// The names that wait on it.
@@ -275,6 +301,9 @@ impl<K: Kept> Text<K> {
             typing: Vec::new(),
             asked: Vec::new(),
             on_arms: Vec::new(),
+            body_states: vec![State::Pending],
+            parts: vec![BodyParts::default()],
+            folded: Vec::new(),
             stack: Vec::new(),
             describing: Vec::new(),
             next_index: 0,
@@ -283,6 +312,8 @@ impl<K: Kept> Text<K> {
             #[cfg(feature = "perf")]
             built: Built::default(),
             awaits: Vec::new(),
+            #[cfg(test)]
+            closings: Vec::new(),
         }
     }
 
@@ -294,7 +325,11 @@ impl<K: Kept> Text<K> {
     /// A body nested in `encloser`.
     pub fn body(&mut self, encloser: BodyId) -> BodyId {
         self.check_body(encloser);
+        self.check_open_body(encloser);
         let body = BodyId::new(self.bodies.len());
+        self.parts[encloser.index()].bodies.push(body);
+        self.parts.push(BodyParts::default());
+        self.body_states.push(State::Pending);
         self.bodies.push(BodyText {
             encloser: Some(encloser),
             statements: 0,
@@ -397,7 +432,7 @@ impl<K: Kept> Text<K> {
     pub fn awaits(&mut self, name: NameId, draft: DraftId) {
         self.check_name(name);
         assert!(
-            self.describing.last() == Some(&name),
+            self.describing.last() == Some(&Walked::Name(name)),
             "{name:?} is not the name being described"
         );
         let walk = (self.drafts.iter_mut())
@@ -405,7 +440,7 @@ impl<K: Kept> Text<K> {
             .unwrap_or_else(|| panic!("{draft:?} is not being written"));
         let starter = (walk.starter)
             .unwrap_or_else(|| panic!("{draft:?} was started outside every description"));
-        if starter != name && self.awaits[name.index()].is_none() {
+        if starter != Walked::Name(name) && self.awaits[name.index()].is_none() {
             self.awaits[name.index()] = Some(draft.0);
             walk.waiters.push(name);
         }
@@ -414,10 +449,12 @@ impl<K: Kept> Text<K> {
     /// Starts writing a `SiteQuestion` at `site`, whose answer can take one of `arms` arms.
     pub fn asking(&mut self, site: Site, arms: u32) -> Draft<K> {
         self.check_site(site);
+        self.check_open_body(site.body());
         let key = self.next_draft;
         self.next_draft += 1;
         self.drafts.push(DraftWalk {
             key,
+            site,
             starter: self.describing.last().copied(),
             node: None,
             waiters: Vec::new(),
@@ -440,7 +477,7 @@ impl<K: Kept> Text<K> {
             self.check_name(name);
         }
         // What a description keeps an ask over, the name described needs.
-        if let Some(&described) = self.describing.last() {
+        if let Some(&Walked::Name(described)) = self.describing.last() {
             let needs = &mut self.asked[described.index()];
             for &name in names {
                 if !needs.contains(&name) {
@@ -466,6 +503,7 @@ impl<K: Kept> Text<K> {
             arms,
             asks,
         } = draft;
+        self.check_open_body(site.body());
         let at = (self.drafts.iter())
             .position(|walk| walk.key == key)
             .expect("a draft is written once");
@@ -482,6 +520,7 @@ impl<K: Kept> Text<K> {
             None => drop(self.drafts.remove(at)),
         }
         let reads = Vec::new();
+        self.parts[site.body().index()].questions.push(question);
         self.on_arms.push(Vec::new());
         self.questions.push(QuestionText {
             site,
@@ -510,6 +549,7 @@ impl<K: Kept> Text<K> {
         mapping: Vec<(NameId, K::Term)>,
     ) -> EdgeId {
         self.check_question(question);
+        self.check_open_body(self.questions[question.index()].site.body());
         self.call(OnText::Arm { question, arm }, callee, mapping)
     }
 
@@ -522,6 +562,7 @@ impl<K: Kept> Text<K> {
         mapping: Vec<(NameId, K::Term)>,
     ) -> EdgeId {
         self.check_site(site);
+        self.check_open_body(site.body());
         self.call(OnText::Site(site), callee, mapping)
     }
 
@@ -536,6 +577,7 @@ impl<K: Kept> Text<K> {
             "an onward call binds a statement's names"
         );
         self.check_site(site);
+        self.check_open_body(site.body());
         self.edge(OnText::Site(site), site, mapping)
     }
 
@@ -549,6 +591,7 @@ impl<K: Kept> Text<K> {
         content: K::Term,
     ) -> AnswersId {
         self.check_question(question);
+        self.check_open_body(self.questions[question.index()].site.body());
         self.check_open(name);
         let source = SourceText::Arm {
             question,
@@ -566,6 +609,7 @@ impl<K: Kept> Text<K> {
             call.index() < self.edges.len(),
             "{call:?} is not a call of this text"
         );
+        self.check_open_body(self.call_body(call));
         self.check_open(name);
         self.check_name(takes);
         self.answers_edge(name, SourceText::Call { edge: call, takes })
@@ -576,6 +620,7 @@ impl<K: Kept> Text<K> {
     /// mentions.
     pub fn answers_at(&mut self, site: Site, name: NameId, content: K::Term) -> AnswersId {
         self.check_site(site);
+        self.check_open_body(site.body());
         self.check_open(name);
         self.answers_edge(name, SourceText::Site { site, content })
     }
@@ -611,7 +656,17 @@ impl<K: Kept> Text<K> {
             target,
             mapping,
         });
+        let body = self.call_body(edge);
+        self.parts[body.index()].calls.push(edge);
         edge
+    }
+
+    /// The body whose site selects `call`.
+    pub(crate) fn call_body(&self, call: EdgeId) -> BodyId {
+        match self.edges[call.index()].on {
+            OnText::Arm { question, .. } => self.questions[question.index()].site.body(),
+            OnText::Site(site) => site.body(),
+        }
     }
 
     fn answers_edge(&mut self, name: NameId, source: SourceText<K>) -> AnswersId {
@@ -619,6 +674,12 @@ impl<K: Kept> Text<K> {
         if let SourceText::Arm { question, .. } = source {
             self.on_arms[question.index()].push(Edge::Answers(edge));
         }
+        let body = match source {
+            SourceText::Arm { question, .. } => self.questions[question.index()].site.body(),
+            SourceText::Call { edge: call, .. } => self.call_body(call),
+            SourceText::Site { site, .. } => site.body(),
+        };
+        self.parts[body.index()].typed.push(edge);
         self.typing[name.index()].push(edge);
         self.answers.push(AnswersText { name, source });
         edge
@@ -652,6 +713,26 @@ impl<K: Kept> Text<K> {
             open,
             "{name:?} is described: nothing more bounds or types it"
         );
+    }
+
+    /// Checks that `body` is not described whole, so its sites still take questions, calls and
+    /// edges.
+    fn check_open_body(&self, body: BodyId) {
+        assert!(
+            !self.whole(body),
+            "{body:?} is described whole: nothing more is written at its sites"
+        );
+    }
+
+    /// Whether `body` is described whole ([`Describe::describe_body`]).
+    pub(crate) fn whole(&self, body: BodyId) -> bool {
+        matches!(
+            self.body_states[body.index()],
+            State::Stacked {
+                described: true,
+                ..
+            } | State::Closed { .. }
+        )
     }
 
     fn check_question(&self, question: QuestionId) {
