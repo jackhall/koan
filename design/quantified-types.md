@@ -697,7 +697,7 @@ type, so nothing here is checked by consistency.
   — a body returning a value it builds at the name.
 - [What a `FOR ALL` group states of its names](../roadmap/types/group-constraints.md)
   — the constraints a group declares, past one upper bound.
-- [Every unknown type has two bounds](../roadmap/one-build/two-bounds.md) —
+- [One tree application](../roadmap/one-build/one-tree-application.md) —
   what a parameter at a `FOR ALL` name carries, as a name of its own.
 - [Unplanned work](../roadmap/types/README.md#unplanned-work) — the call-only
   split and the fellow refusal, both lifted once every binding is made at load;

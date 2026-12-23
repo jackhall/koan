@@ -31,6 +31,11 @@ PRINT "start"
 PRINT (GO (Hop {c = ints}))
 ```
 
+A parameter declared at a `FOR ALL` name or at a union carries no name of the
+graph. Only a binder holding a module carries one (`beside` in
+[the walk's binders](../../src/dispatch/walk/binders.rs)), so `x :Elt` and
+`y :Elt` are both typed by the one derived name `RETYPED TO Elt`.
+
 **Acceptance criteria.**
 
 - One evaluation over names serves the load, where names are open, and an
@@ -64,6 +69,11 @@ PRINT (GO (Hop {c = ints}))
   PRINT (SPIN ints 3)
   ```
 
+- What a parameter declared at a `FOR ALL` name or at a union carries is a
+  name of the graph, laid at its binder as a module binder's carried name is,
+  between `RETYPED TO Elt` and `Elt` written over names. Every question over a
+  read of the parameter reads it, `x :Elt` and `y :Elt` are two names, and a
+  name whose bounds a binding closes to one type is that type.
 - Every other program prints what it printed, and the property laws hold
   unchanged ([properties](../../src/build/README.md#properties)).
 
@@ -75,6 +85,9 @@ PRINT (GO (Hop {c = ints}))
   answered under the view a call passes. No tree is derived and kept apart.
 - *A member of a body that captures — decided.* A name answered under the view
   its captures give. No capture is written into a tree.
+- *What a parameter at a `FOR ALL` name or a union carries — decided.* A
+  carried name of its binder, the mechanism a module parameter's carried type
+  already has, never keyed by the static type's content.
 - *What a record or union parameter binds — decided.* One name for each part
   its body's own sites read.
 - *A view is its exposure — decided.* A view is canonical by its application
@@ -105,8 +118,6 @@ PRINT (GO (Hop {c = ints}))
 
 **Requires:**
 
-- [Every unknown type has two bounds](two-bounds.md) — what an open part is
-  known by.
 
 **Unblocks:**
 

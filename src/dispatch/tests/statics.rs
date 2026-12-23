@@ -390,6 +390,33 @@ fn a_candidate_that_can_never_admit_is_dropped() {
     assert_eq!(run(&format!("{source}\nPRINT a")), "number");
 }
 
+/// `GO` hands `NEEDS` what `PICK` returns at `x`: at most a list of numbers, strings or booleans,
+/// at least a list of numbers, under which no list of strings lies.
+const NO_BINDING_NEEDS: &str = "\
+EXPR #(NEEDS xs :(LIST OF Str)) -> Str = #(\"strings\")
+EXPR #(PICK n :Number) -> :(LIST OF :(Number | Str)) = #([1 \"a\"])
+EXPR #(PICK s :Str) -> :(LIST OF :(Number | Bool)) = #([1 true])
+EXPR FOR ALL #{Elt: :(Number | Str)} #(GO x :Elt) -> Str = #(NEEDS (PICK x))
+";
+
+#[test]
+fn a_check_no_binding_passes_refuses_at_the_definition() {
+    let refused = "load: <test>:4:61: no overload of `NEEDS _` admits this argument:\n  at least \
+                   :(LIST OF Number), which can never satisfy :(LIST OF Str)";
+    let called = format!(
+        "{NO_BINDING_NEEDS}\
+         EXPR #(OUTER code :Block) -> Str = #(GO (EVAL code -> :(Number | Str)))\n\
+         PRINT \"start\"\n\
+         PRINT (OUTER #(1))"
+    );
+    assert_eq!(run(&called), refused);
+    assert_eq!(
+        run(&format!("{NO_BINDING_NEEDS}PRINT \"start\"")),
+        refused,
+        "with no call of `GO`"
+    );
+}
+
 #[test]
 fn a_use_no_candidate_can_admit_refuses_the_load() {
     assert_eq!(

@@ -664,7 +664,7 @@ impl<'s, 'g, 'f, 'a, 'b, F: Facts, D: Domain<Facts = F>> Session<'s, 'g, 'f, 'a,
 
     /// `known`, worked out for answered `name` of evaluation `at`, kept inside its declared bounds.
     fn within(&self, at: usize, name: NameId, known: Known<D::Content>) -> Known<D::Content> {
-        known.within(self.domain, name, || self.declared(at, name))
+        (self.bound.graph).kept(self.domain, name, known, || self.declared(at, name))
     }
 
     /// What `term`, over `binding`, makes known of answered `name` of evaluation `at`: nothing

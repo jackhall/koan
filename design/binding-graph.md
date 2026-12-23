@@ -683,10 +683,9 @@ is a reference that evaluates the same graph from scratch.
 
 ## Open work
 
-- [Every unknown type has two bounds](../roadmap/one-build/two-bounds.md) — a
-  lower bound beside each name's upper.
 - [One tree application](../roadmap/one-build/one-tree-application.md) — every
-  derived name and path class a name of the graph.
+  derived name and path class a name of the graph, and what a parameter at a
+  `FOR ALL` name carries a name of its own.
 - [Elaboration builds the graph](../roadmap/one-build/elaborate-into-the-graph.md)
   — the text typed and the graph built in one pass.
 - [Every instance is made at load](../roadmap/one-build/instances-at-load.md)

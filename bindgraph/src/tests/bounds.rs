@@ -767,3 +767,38 @@ fn a_name_declared_at_one_content_is_that_content() {
     let outside = between(typed, list(atom(2)), list(atom(2)));
     assert_eq!(outside.within(&Toy, typed, declared), Known::Nothing);
 }
+
+/// A name declared at the widest bounds keeps what it is given without reading them, since no
+/// content lies outside them; a name declared narrower is checked against its bounds.
+#[test]
+fn a_name_declared_widest_keeps_what_it_is_given_unread() {
+    let mut case = Case::new();
+    let body = case.text.body(case.text.root());
+    let [widest, narrower] = [(); 2].map(|_| case.text.name(Site::Entry(body)));
+    let upper = atom(NUMBER);
+    case.text.bound(
+        narrower,
+        Bounds {
+            lower: union(&[]),
+            upper,
+        },
+    );
+    let plan = [(widest, Probe::Leaf), (narrower, Probe::Leaf)];
+    case.ask(Site::Entry(body), &[widest, narrower], &plan, 0);
+    let lent = Lent::default();
+    let (graph, _) = case.lay(&lent);
+    let given = Known::Content(atom(STR));
+    let unread = || panic!("a name declared widest reads no bounds");
+    assert_eq!(graph.kept(&Toy, widest, given, unread), given);
+    let declared = || {
+        Known::between(
+            &Toy,
+            narrower,
+            Bounds {
+                lower: union(&[]),
+                upper,
+            },
+        )
+    };
+    assert_eq!(graph.kept(&Toy, narrower, given, declared), Known::Nothing);
+}

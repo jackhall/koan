@@ -790,7 +790,7 @@ impl<'d, 'g> GraphDomain<'d, 'g, '_, '_, '_, '_> {
     }
 
     /// The name `name` of the graph, the variable `variable` in what reads it, known as `known`. A
-    /// site name at exactly its declared bounds is open.
+    /// site name known between bounds that read to its declared closed ends is open.
     pub(super) fn named(
         &self,
         name: NameId,
@@ -798,12 +798,12 @@ impl<'d, 'g> GraphDomain<'d, 'g, '_, '_, '_, '_> {
         known: Option<Known<Content<'d>>>,
     ) -> Named<'d> {
         let held = self.facts.name(name);
-        let open = Known::Between {
-            name,
-            bounds: Bounds {
-                lower: self.typed(held.lower),
-                upper: self.typed(held.upper),
-            },
+        // Its bounds read at their ends: a bound over an open name reads that name's own ends.
+        let open = |known: &Known<Content<'d>>| match *known {
+            Known::Between { name: at, bounds } => {
+                at == name && self.ends(bounds.ends(self)) == (held.lower, held.upper)
+            }
+            _ => false,
         };
         let site = matches!(held.address, NameAddress::Site(_));
         Named {
@@ -812,7 +812,7 @@ impl<'d, 'g> GraphDomain<'d, 'g, '_, '_, '_, '_> {
             lower: held.lower,
             upper: held.upper,
             content: known
-                .filter(|known| !(site && *known == open))
+                .filter(|known| !(site && open(known)))
                 .and_then(|known| self.written(known)),
         }
     }

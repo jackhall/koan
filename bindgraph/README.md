@@ -81,6 +81,10 @@ between them.
   ask of where a name lies against a closed content reads the same either way,
   and the identity the cut drops, a rigid's or an open name's, is one that no
   judgement relates to another.
+- **The widest bounds are never read.** The domain says which declared bounds
+  no content lies outside (`Facts::widest`), and a name declared at them and
+  never narrowed keeps what it is given unchecked, so only a name declared
+  narrower pays for the check.
 - **A name in a recursion** is known by one rule whatever is bound
   ([below](#instances)), so closing a knot widens nothing.
 - **Crossed bounds mean no content.** Where a name's lower bound does not lie

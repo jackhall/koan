@@ -244,7 +244,9 @@ impl<'g, 'f, 'a, F: Facts> Bound<'g, 'f, 'a, F> {
         );
         if let Some(known) = binding.get(name) {
             let view = self.graph.view(domain, node, binding);
-            return known.within(domain, name, || self.graph.bounded(domain, name, &view));
+            return (self.graph).kept(domain, name, known, || {
+                self.graph.bounded(domain, name, &view)
+            });
         }
         Session::new(self, resting, domain, answers).content(node, binding, name)
     }

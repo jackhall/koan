@@ -1714,6 +1714,24 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         }
     }
 
+    /// The bound the `FOR ALL` name at `unknown` is written with over an encloser's names, as its
+    /// callable's group holds it; `None` for any other unknown and a bound that names none.
+    pub fn rebound(&self, types: &Chain<'_, '_, '_, '_>, unknown: Unknown) -> Option<Parametric> {
+        let Address::Slot(slot) = unknown.at else {
+            return None;
+        };
+        let shape = self.0.shapes().shape_at(unknown.segment);
+        let BinderSymbol::Type(name) = shape.slot_name(slot) else {
+            return None;
+        };
+        let Static::Rigid { value, .. } = self.callable_type(types, shape) else {
+            return None;
+        };
+        let at = value.quantifier_map.get(name)?;
+        let (_, bound) = (value.rebounds.0.iter()).find(|(held, _)| usize::from(*held) == at)?;
+        Some(*bound)
+    }
+
     /// What the load fixed for the callable body `shape`'s type.
     pub fn callable_type(
         &self,

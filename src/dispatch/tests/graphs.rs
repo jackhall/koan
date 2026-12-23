@@ -3,7 +3,9 @@
 
 use bindgraph::{Answers, Binding, Bound, Doors, Graph, NameId, QuestionId, Resting, Site};
 
-use crate::build::lay::{GraphAnswers, GraphFacts, GraphKept, GraphQuestion, NameKind, folded};
+use crate::build::lay::{
+    GraphAnswers, GraphFacts, GraphKept, GraphQuestion, GraphTerm, NameKind, folded,
+};
 use crate::memory::{Bump, BumpVec};
 use crate::program::{CellSubstrate, LoadError};
 use crate::scope::{
@@ -968,6 +970,71 @@ fn an_instance_a_binding_of_a_bound_over_names_admits_none_is_refused() {
                   inner {y = 3}\n)\n";
     assert_eq!(super::run(&format!("{source}PRINT (OUTER 5)")), "3");
     assert!(super::run(&format!("{source}PRINT (OUTER \"a\")")).contains("has no instance under"),);
+}
+
+/// A `FOR ALL` name bounded by an encloser's is declared in the graph under a bound that names it:
+/// `Tee`'s upper bound is a term over `Elt`'s name, which a binding of `Elt` to `Str` closes to
+/// `Str`, so no `Number` lies within it; with `Elt` open, `Tee` reads to `Elt`'s own ends.
+#[test]
+fn a_for_all_name_bounded_by_an_encloser_s_is_declared_under_a_bound_naming_it() {
+    let source = "EXPR #(DESCRIBE n :Number) -> Str = #(\"number\")\n\
+                  EXPR #(DESCRIBE s :Str) -> Str = #(\"string\")\n\
+                  EXPR FOR ALL #[Elt] #(OUTER x :Elt) -> Str = #(\n  \
+                  EXPR FOR ALL #{Tee: Elt} #(INNER y :Tee) -> Str = #(DESCRIBE y)\n  \
+                  INNER x\n)\n\
+                  PRINT (OUTER 1)";
+    assert_eq!(super::run(source), "number");
+    let mut substrate =
+        CellSubstrate::load::<Koan>(source, "<test>", 8, BuildBudget::default(), output())
+            .expect("the program loads");
+    substrate.with(|running| {
+        let laid = running.binding_graph();
+        let (graph, facts) = (&laid.graph, laid.facts);
+        let load = running.program().facts();
+        let (shapes, symbols) = (load.shapes(), running.symbols());
+        let type_name = |spelled: &str| {
+            (graph.nodes().iter())
+                .flat_map(|node| node.names().iter().copied())
+                .find(|name| {
+                    let held = facts.name(*name);
+                    matches!(held.address, NameAddress::Site(Unknown { segment, at: Address::Slot(slot) })
+                        if held.kind == NameKind::Type
+                            && symbols.display(shapes.shape_at(segment).slot_name(slot).symbol())
+                                .to_string() == spelled)
+                })
+                .unwrap_or_else(|| panic!("the graph declares `{spelled}`"))
+        };
+        let (tee, elt) = (type_name("Tee"), type_name("Elt"));
+        let upper = graph.declared(tee).upper;
+        let GraphTerm::Type { mentions, .. } = *facts.term(upper) else {
+            panic!("`Tee`'s upper bound is a type written over names");
+        };
+        assert_eq!(mentions.iter().map(|(name, _)| *name).collect::<Vec<_>>(), [elt]);
+        let bump = Bump::new();
+        let types = reading(running.program().tiers(), &bump);
+        let minted = Minted::new(&bump);
+        let names = |id| load.derived_name(id).or_else(|| minted.get(id));
+        let keep = |name: DerivedName<'_>| minted.keep(name);
+        let domain = GraphDomain {
+            facts,
+            load,
+            types: &types,
+            scratch: &bump,
+            naming: Naming {
+                names: &names,
+                spellings: Spellings::new(symbols),
+                laid: &keep,
+            },
+            noted: None,
+            kept: &Bindings::new(&bump),
+        };
+        let mut binding = Binding::new();
+        binding.bind(elt, Content::Type(KType::STR.into()));
+        let closed = bindgraph::Domain::apply(&domain, upper, &binding).expect("the bound applies");
+        assert_eq!(closed.upper.digest(), Content::Type(KType::STR.into()).digest());
+        let number = Content::Type(KType::NUMBER.into());
+        assert!(!bindgraph::Domain::under(&domain, number, closed.upper));
+    })
 }
 
 /// A member read off a module the load cannot see, called, is typed by the member read whole off

@@ -1059,7 +1059,7 @@ pub fn unsatisfiable(
                 upper: upper.into(),
                 ..value
             };
-            (Shown::at_least(types, value), bound)
+            (Shown::at_least(types, scratch, value), bound)
         }),
     }
 }

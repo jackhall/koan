@@ -1539,6 +1539,11 @@ impl<K: Kept> Text<K> {
             bound_mentions: names_only(&bound_mentions),
             narrowed: bump.alloc_slice_copy(&narrowed),
             narrowed_mentions: names_only(&narrowed_mentions),
+            widest: bump.alloc_slice_fill_iter((declared.iter().zip(&narrowed)).map(
+                |(declared, narrowed)| {
+                    narrowed.is_none() && declared.is_some_and(|bounds| facts.widest(bounds))
+                },
+            )),
             bound_order: bump.alloc_slice_copy(bound_order),
             answered,
             nodes: &[],

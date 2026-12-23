@@ -7303,6 +7303,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             }
             return Ok(Interval::point(KType::NEVER.into()));
         }
+        // Past that check, each argument is judged where it arrives, read through the guards its
+        // ends hold ([`judge::arrived`]): the use's type is guarded on the upper ends again.
+        for each in given.iter_mut() {
+            each.typed = judge::arrived(self, types, scratch, each.typed);
+        }
+        let arguments = typed_of(&given, scratch);
         // A use only its key's hole could answer: an `EVAL` refuses the code while it is unfilled.
         if list.candidates.is_empty() && list.hole.is_some() {
             return Ok(unknown());
@@ -7861,11 +7867,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             BumpVec::with_capacity_in(arms.len(), scratch),
         );
         let runs = built.runs(types, scratch);
+        // The lower ends of the candidates that may run, each decided on its `Run` where a binding
+        // decides that: `Any` where it never runs, so a binding that drops a candidate meets the
+        // rest alone, as a fresh load does.
+        let any = Parametric::from(KType::ANY);
+        let mut lows = BumpVec::with_capacity_in(arms.len(), scratch);
         for ((candidate, _), arm) in built.selection.asked().zip(arms) {
-            let (lower, upper) = match runs.of(candidate) {
-                Some(Run::Never) => (never, never),
-                Some(Run::May) => (never, arm.upper),
-                Some(Run::Selected) => (arm.lower, arm.upper),
+            let (lower, upper, low) = match runs.of(candidate) {
+                Some(Run::Never) => (never, never, any),
+                Some(Run::May) => (never, arm.upper, arm.lower),
+                Some(Run::Selected) => (arm.lower, arm.upper, arm.lower),
                 None => {
                     let question = Question::Runs {
                         selection: built.laid(self.lay),
@@ -7877,11 +7888,33 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     (
                         decided(&[never, never, arm.lower], never),
                         decided(&[never, arm.upper, arm.upper], arm.upper),
+                        decided(&[any, arm.lower, arm.lower], never),
                     )
                 }
             };
             lowers.push(lower);
             uppers.push(upper);
+            if low != any {
+                lows.push(low);
+            }
+        }
+        // A value the use returns lies above the lower end of the candidate that returned it, so
+        // above their meet, met in pairs so a term is as deep as the log of the candidates. Under a
+        // binding where none runs the ends cross, and a name over them is `Never`
+        // ([`Spellings::named`](crate::scope::Spellings::named)): the use gives no value there.
+        while lows.len() > 1 && !lows.contains(&never) {
+            let mut met = BumpVec::with_capacity_in(lows.len().div_ceil(2), scratch);
+            for pair in lows.chunks(2) {
+                met.push(match *pair {
+                    [a, b] => judge::met(self, types, scratch, a, b).unwrap_or(never),
+                    [a] => a,
+                    _ => unreachable!("a chunk holds one or two"),
+                });
+            }
+            lows = met;
+        }
+        if let [below] = lows[..] {
+            lowers.push(below);
         }
         Interval {
             lower: types.union_of(scratch, &lowers),

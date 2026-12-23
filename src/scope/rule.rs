@@ -28,7 +28,7 @@ use super::application::{
     MemberInstance, applied_closed, bounds_refuse, laid_out_closed, member_applied_closed,
     member_instance_closed, wanted_closed,
 };
-use super::derived::Spelled;
+use super::derived::{Spelled, below_every};
 use super::heads::{
     applied, closed_variant, constructed_upper, declared_member, head_params, path_through,
     pin_outside_bound, pinned, shown_view, signature_lacks, signature_value, signature_value_below,
@@ -539,6 +539,12 @@ impl Rule {
             {
                 Some(*b)
             }
+            // `Never` meets every type at `Never`.
+            (Rule::Meet, [DeclaredType::Type(a), DeclaredType::Type(b)])
+                if *a == KType::NEVER.into() || *b == KType::NEVER.into() =>
+            {
+                Some(KType::NEVER.into())
+            }
             // A retype that is a point over names is one at every binding: its head decides it.
             // Spelled otherwise, it is left to the binding (widens).
             (Rule::Retyped, [DeclaredType::Type(declared)]) => {
@@ -559,6 +565,17 @@ impl Rule {
         output: u8,
     ) -> (KType, KType) {
         match (self, operands) {
+            // Every binding's meet lies between the meets of the operands' ends.
+            (Rule::Meet, [DeclaredType::Type(a), DeclaredType::Type(b)]) => (
+                below_every(types, scratch, &[*a, *b]),
+                meet(
+                    types,
+                    scratch,
+                    bound_above(types, scratch, *a),
+                    bound_above(types, scratch, *b),
+                ),
+            ),
+            // A binding at a union retypes to `Never`, so no lower end holds at every binding.
             (Rule::Retyped, [DeclaredType::Type(declared)]) => {
                 (KType::NEVER, bound_above(types, scratch, *declared))
             }
@@ -618,6 +635,7 @@ impl Rule {
                 let bound = bounds.get(usize::from(output / 2)).copied();
                 (KType::NEVER, bound.unwrap_or(KType::ANY))
             }
+            // A binding may make the operand a rule reads `Never`, whose output is `Never`.
             _ => (KType::NEVER, KType::ANY),
         }
     }

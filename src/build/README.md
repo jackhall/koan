@@ -234,6 +234,14 @@ term over earlier names:
 - **a [derived name](#derived-names)**, which binds where the last name its term
   mentions does, and **an answered name**, whose content an answer decides.
 
+A site name is declared between the closed ends its readers' variable lies
+between, and at `Never` and `Any` where no reader knows narrower ones; the
+crate checks no content given a name declared so
+([widest bounds](../../bindgraph/README.md#bounds)). A `FOR ALL` name whose
+bound names an encloser's name is declared under that bound's term:
+`FOR ALL #{Tee: Elt}` nested under `FOR ALL #[Elt]` is at most `Elt`'s name,
+which a binding of `Elt` closes.
+
 A name is told by its **lexical address**, the segment and the
 coordinate the shape binds it at, never by its lattice node, which every body
 numbering its chain alike shares. A mention of a fellow member of its own
@@ -257,9 +265,12 @@ spelling or the closed rule it stands for, written over the names it mentions.
 It is one name to the crate, answered once under a view however many sites read
 it, and in the lattice a rigid variable of its own, named by its term's content.
 Its two bounds are its term read at each end, so `[x]` over `x :Elt` is at most
-`LIST OF Elt`. A variable's bound holds no opaque carrier, so a closed end that
-would hold one is widened past it: the lower end to `Never`, the upper to `Any`;
-the carrier stays in the term. Under
+`LIST OF Elt`, and a decided name lies above the meet of its arms' lower ends.
+A name whose two ends are one type is that type, and one whose closed ends cross
+holds no type and is `Never`, as a call is under a binding where none of its
+candidates runs. A variable's bound holds no opaque carrier, so a closed end
+that would hold one is widened past it: the lower end to `Never`, the upper to
+`Any`; the carrier stays in the term. Under
 
 ```koan
 EXPR FOR ALL #{Elt: :(LIST OF Any)} #(AT xs :Elt) -> Str = #(PRINT (xs 0))
@@ -279,7 +290,8 @@ operands. A solve that fails at load only on conditions
 ([its report](../../lattice/src/types/solving.md#the-unifier-collects-it-does-not-bind))
 types each variable by a decided name on each condition's *fits* question. A
 call that keeps several candidates under a binding is typed by one decided name
-per candidate, joined, so it gives exactly the survivors' join.
+per candidate, joined, so it gives exactly the survivors' join, and above the
+meet of their lower ends, each decided on whether its candidate runs.
 
 A derived name is shown by its term's spelling, `(Elt & Number)` or
 `(Boxed DECLARED OVER :{v :Elt})`, with each operand rendered as any type is,

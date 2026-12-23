@@ -5,9 +5,9 @@ use std::cell::RefCell;
 
 use crate::elaborate::judge::{self, Marks};
 use crate::memory::Bump;
-use crate::scope::{DerivedTerm, OpenKind, Question, Rule};
+use crate::scope::{Answer, Decider, DerivedTerm, OpenKind, Question, Rule};
 use crate::symbols::TypeSymbol;
-use crate::type_lattice::{DeclaredType, KKind, KType, Parametric, Step};
+use crate::type_lattice::{DeclaredType, DerivedId, Interval, KKind, KType, Parametric, Step};
 use crate::values::tests::TestTypes;
 
 /// The kinds each judgement left undecided.
@@ -218,4 +218,76 @@ fn a_signature_application_over_a_name_lies_outside_what_every_pin_does() {
             }
         }
     }
+}
+
+/// A walk's marks that name each arrival guard by the term it was minted for.
+struct Guards<'a>(RefCell<Vec<(DerivedId, DerivedTerm<'a>)>>);
+
+impl Marks for Guards<'_> {
+    fn open(&self, _: OpenKind, _: Option<DeclaredType<Parametric>>, _: DeclaredType<Parametric>) {}
+
+    fn term(&self, id: DerivedId) -> Option<DerivedTerm<'_>> {
+        (self.0.borrow().iter()).find_map(|(held, term)| (*held == id).then_some(*term))
+    }
+}
+
+/// An argument is read through its arrival guards only where its upper end is `Never` at each
+/// binding that makes any guard's operand `Never`: its lower end guarded on `Key` and then `Elt`,
+/// and its upper on `Key` alone, it is `Number` where `Elt` alone is `Never`, so it keeps its
+/// guards; guarded on `Key` alone at both ends, it is read through them.
+#[test]
+fn an_argument_is_read_through_its_guards_only_where_each_operand_makes_it_never() {
+    let (registry, scratch) = (Bump::new(), Bump::new());
+    let types = TestTypes::new(&registry).load();
+    let lexical = |level, name| {
+        let name = TypeSymbol::classify(name).expect("a type name");
+        types.lexical(level, name, KType::ANY)
+    };
+    let (elt, key) = (lexical(0, "Elt"), lexical(1, "Key"));
+    let (never, number) = (
+        Parametric::from(KType::NEVER),
+        Parametric::from(KType::NUMBER),
+    );
+    let guards = Guards(RefCell::new(Vec::new()));
+    let mut minted = 0;
+    let mut guard = |operand: Parametric, arrived: Parametric| {
+        let question = Question::Same {
+            a: DeclaredType::Type(operand),
+            b: DeclaredType::Type(never),
+        };
+        let arms = (0..question.answer_count()).map(|index| {
+            match question.nth_answer(index) == Answer::Bool(true) {
+                true => never,
+                false => arrived,
+            }
+        });
+        let arms: &[Parametric] = scratch.alloc_slice_fill_iter(arms);
+        minted += 1;
+        let id = DerivedId([minted, 0]);
+        let term = DerivedTerm::Decided {
+            decision: Decider::Answer(question),
+            arms,
+        };
+        guards.0.borrow_mut().push((id, term));
+        types.derived(&scratch, id, &[], KType::NEVER, KType::NUMBER)
+    };
+    let on_key = guard(key, number);
+    let on_both = {
+        let on_elt = guard(elt, number);
+        guard(key, on_elt)
+    };
+    let kept = Interval {
+        lower: on_both,
+        upper: on_key,
+    };
+    assert_eq!(judge::arrived(&guards, &types, &scratch, kept), kept);
+    let read = Interval {
+        lower: on_key,
+        upper: on_key,
+    };
+    let through = Interval {
+        lower: number,
+        upper: number,
+    };
+    assert_eq!(judge::arrived(&guards, &types, &scratch, read), through);
 }

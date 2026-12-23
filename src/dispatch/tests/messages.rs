@@ -125,7 +125,7 @@ fn legend(levels: usize, first: usize) -> String {
 fn a_refusal_names_a_derived_name_by_its_term() {
     assert_eq!(
         run(FORK_1A),
-        "load: <test>:2:9: (Elt & Number) has no member size: its bound Any declares none"
+        "load: <test>:2:9: (Elt & Number) has no member size: its bound Number declares none"
     );
     let record =
         ":{b :(Boxed DECLARED OVER :{v :Elt}) c :(LIST OF (Boxed DECLARED OVER :{v :Elt}))}";

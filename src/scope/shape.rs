@@ -2887,7 +2887,7 @@ pub fn shown_against(
     match meet(types, scratch, upper, bound) != KType::NEVER
         && lower_end_outside(types, scratch, typed, bound)
     {
-        true => Shown::at_least(types, typed),
+        true => Shown::at_least(types, scratch, typed),
         false => Shown::Is(typed.upper.into()),
     }
 }
@@ -2963,15 +2963,19 @@ pub enum Shown {
 }
 
 impl Shown {
-    /// `typed` refused by its lower end: at least that end where it is closed and neither `Never`
-    /// nor the upper end, else the upper end.
-    pub fn at_least(types: &Chain<'_, '_, '_, '_>, typed: Interval) -> Shown {
-        match types.concrete(typed.lower) {
+    /// `typed` refused by its lower end: at least that end, read below its names
+    /// ([`below_every`](super::below_every)), where that is neither `Never` nor the upper end,
+    /// else the upper end.
+    pub fn at_least(
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        typed: Interval,
+    ) -> Shown {
+        let lower = super::below_every(types, scratch, &[typed.lower]);
+        match lower != KType::NEVER && spelled_point(typed).is_none() {
             // Not spelled as one, the refusal names the lower end.
-            Some(lower) if lower != KType::NEVER && spelled_point(typed).is_none() => {
-                Shown::AtLeast(lower)
-            }
-            _ => Shown::Is(typed.upper.into()),
+            true => Shown::AtLeast(lower),
+            false => Shown::Is(typed.upper.into()),
         }
     }
 

@@ -317,6 +317,14 @@ pub trait Facts {
         answer: <Self::Kept as Kept>::NameAnswer,
     ) -> bool;
 
+    /// Whether `bounds` are the widest a name can be declared at, so no content lies outside
+    /// them: a name declared so keeps whatever it is given unchecked. `false` by default, which
+    /// checks every name.
+    fn widest(&self, bounds: Bounds<<Self::Kept as Kept>::Term>) -> bool {
+        let _ = bounds;
+        false
+    }
+
     /// How many answers `question` has: at least one.
     fn answer_count(&self, question: <Self::Kept as Kept>::NameQuestion) -> u32;
 

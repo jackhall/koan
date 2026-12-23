@@ -610,6 +610,9 @@ pub struct Graph<'g, K: Kept> {
     /// some, and the names they mention: site names whose bounds mention none.
     narrowed: &'g [Option<Bounds<K::Term>>],
     narrowed_mentions: &'g [&'g [NameId]],
+    /// Per name, whether it was declared at the widest bounds ([`Facts::widest`]) and never
+    /// narrowed, so what it is given is kept unchecked.
+    widest: &'g [bool],
     /// Each name's place in an order where every name its bounds mention comes before it.
     bound_order: &'g [usize],
     /// Per name, where an answered name is bound; `None` for a site name.
@@ -776,6 +779,21 @@ impl<'g, K: Kept> Graph<'g, K> {
         binding.filtered(|name| self.site_le(self.name_site(name), site))
     }
 
+    /// `known`, given `name`, kept inside its bounds ([`Known::within`]), `bounded` read only
+    /// where the name was not declared widest: nothing lies outside the widest bounds.
+    pub(crate) fn kept<D: Domain<Facts: Facts<Kept = K>>>(
+        &self,
+        domain: &D,
+        name: NameId,
+        known: Known<D::Content>,
+        bounded: impl FnOnce() -> Known<D::Content>,
+    ) -> Known<D::Content> {
+        match self.widest[name.index()] {
+            true => known,
+            false => known.within(domain, name, bounded),
+        }
+    }
+
     /// What is known of `name` by its declared bounds alone, `binding` written into them, and a name
     /// they mention that `binding` leaves out known by its own; within its narrowed bounds too,
     /// where it has some.
@@ -871,7 +889,7 @@ impl<'g, K: Kept> Graph<'g, K> {
         for name in order {
             match view.get(name) {
                 Some(known) => {
-                    let kept = known.within(domain, name, || self.bounded(domain, name, &view));
+                    let kept = self.kept(domain, name, known, || self.bounded(domain, name, &view));
                     view.know(name, kept);
                 }
                 None if self.answered_at(name) != Some(node) => self.fill(domain, name, &mut view),
@@ -911,7 +929,7 @@ impl<'g, K: Kept> Graph<'g, K> {
                     None => continue,
                 },
             };
-            let known = known.within(domain, name, || self.bounded(domain, name, &passed));
+            let known = self.kept(domain, name, known, || self.bounded(domain, name, &passed));
             passed.know(name, known);
         }
         passed

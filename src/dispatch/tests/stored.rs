@@ -41,7 +41,7 @@ use crate::values::tests::reading;
 use crate::values::{BuildBudget, Chain, Retype};
 
 use super::super::graph::{Content, Named, Naming, apply, ask};
-use super::generate::{Bound, Desc, inhabited, resumable};
+use super::generate::{Bound, Desc, ModuleAt, Resumable, Statement, inhabited, resumable};
 use super::under::laws::{canonical, levels, narrowed, unlocated};
 use super::under::{Door, opened, subject};
 use super::{Koan, output};
@@ -1747,6 +1747,39 @@ fn a_call_by_name_in_a_tail_over_a_run_bound_name_routes_as_its_binding_decides(
             SiteAnswer::Bool(true),
             SiteAnswer::Bool(false)
         )]
+    );
+}
+
+/// A module typed by a selection, under a binding where no candidate runs: the ends its carried
+/// name is read between cross, so the name is `Never` there, and the stored question refuses in
+/// the words a fresh load with the binding declared refuses in.
+#[test]
+fn a_carried_type_whose_selection_runs_no_candidate_under_a_binding_is_never() {
+    let case = Resumable {
+        key: false,
+        list: false,
+        item: false,
+        module: false,
+        maker: false,
+        picks: false,
+        outer: false,
+        module_at: ModuleAt::Counter,
+        local: false,
+        pair: None,
+        both: false,
+        statements: vec![Statement::UndecidedModule(false)],
+        bound: Bound {
+            elt: Some(Desc::List(Box::new(Desc::Number))),
+            ..Bound::default()
+        },
+    };
+    let decided = opened(&case.render(), |door| decided_lines(door, &case.bound));
+    let refused = restarted_lines(&case.restart(&case.bound), &case.bound)
+        .expect_err("no candidate runs, so the restart refuses");
+    let refused = format!("{REFUSES}{}", unlocated(&refused));
+    assert!(
+        decided.contains(&refused),
+        "{refused} is no stored question's: {decided:#?}"
     );
 }
 

@@ -508,6 +508,10 @@ impl Facts for Toy {
         span.lo == span.hi
     }
 
+    fn widest(&self, bounds: Bounds<Term>) -> bool {
+        bounds == wide()
+    }
+
     fn answer_count(&self, _: Probe) -> u32 {
         256 * BOUNDS
     }

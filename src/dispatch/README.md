@@ -387,7 +387,12 @@ fixed:
   points, since the frame retypes its value to it, and at most it otherwise —
   or at most the join of every kept candidate's return: `Any` where one of them
   is a candidate the load cannot read, a spread or a registration of unknown
-  shape. A use in a quote's code only its key's hole could answer is at most
+  shape. Its lower end is at least the meet of the lower ends of the candidates
+  that may run, each one a binding may drop read as `Any` under that binding,
+  so a binding meets the rest alone, as a fresh load does. Under a binding
+  where none runs the two ends cross, and a type named over them is `Never`
+  there ([derived names](../build/README.md#derived-names)): the use gives no
+  value. A use in a quote's code only its key's hole could answer is at most
   `Any`. A registration with a slot binding a variable, as
   `EXPR #(TWICE body :Expression AS Ty :Type) -> Ty`'s `AS` slot binds `Ty`
   ([a head reading its parameters](../elaborate/README.md#a-head-reading-its-parameters)),
@@ -1010,12 +1015,15 @@ variable's interval: at its least instance for *always*, at its greatest for
 exactly `Any`, which lies outside the `Number | Str` `a` solves `Elt` to, so the
 use refuses the load, naming `box.p`. An argument whose static type is `Never`
 never arrives, so its use drops and ranks nothing and its own static type is
-`Never`. A use left with no candidate refuses the load
-(`ShapeError::NoAdmittingCandidate`), one line for each candidate with a shape.
-A line names a lone argument beside its slot where that argument alone refuses
-the candidate, else every argument beside every slot, each by the end that
-decides as `never_satisfies` names it; a quantified candidate's slots read its
-group, so its line names its arguments beside its whole shape. For `"a" + 1`:
+`Never`. Otherwise each argument is judged where it arrives: read through an
+arrival guard whose operand, never arriving, makes the argument's upper end
+`Never`, since the use's own type is guarded on those upper ends. A use left
+with no candidate refuses the load (`ShapeError::NoAdmittingCandidate`), one
+line for each candidate with a shape. A line names a lone argument beside its
+slot where that argument alone refuses the candidate, else every argument
+beside every slot, each by the end that decides as `never_satisfies` names it;
+a quantified candidate's slots read its group, so its line names its arguments
+beside its whole shape. For `"a" + 1`:
 
 ```text
 no overload of `_ + _` admits these arguments:

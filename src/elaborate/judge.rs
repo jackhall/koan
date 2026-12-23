@@ -2470,11 +2470,49 @@ pub fn varies(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
 /// and guards its own result again on the operand ([`arrives`]); a structural read of the term
 /// the guard's question is over, so it never marks.
 pub fn arriving(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> Parametric {
+    guarded(marks, types, ty, &mut |_| {})
+}
+
+/// `typed` with both ends read through their arrival guards ([`arriving`]), where `typed.upper` is
+/// `Never` at each binding that makes any guard's operand `Never`, so a rule guarding its result
+/// on that upper end again guards it on each operand; else `typed` itself.
+pub fn arrived(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    typed: Interval,
+) -> Interval {
+    let mut operands = BumpVec::new_in(scratch);
+    let mut each = |operand| operands.push(operand);
+    let stripped = Interval {
+        lower: guarded(marks, types, typed.lower, &mut each),
+        upper: guarded(marks, types, typed.upper, &mut each),
+    };
+    // `never_with` keeps its answers for one operand: each operand reads with a table of its own.
+    let covered = (operands.iter()).all(|operand| {
+        never_with(
+            marks,
+            types,
+            typed.upper,
+            *operand,
+            &mut bump_table(scratch),
+        )
+    });
+    if covered { stripped } else { typed }
+}
+
+/// [`arriving`], handing `each` the operand of each guard it reads through.
+fn guarded(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    ty: Parametric,
+    each: &mut dyn FnMut(Parametric),
+) -> Parametric {
     let TypeNode::Derived { term, .. } = types.node(ty) else {
         return ty;
     };
     let Some(DerivedTerm::Decided {
-        decision: Decider::Answer(question @ Question::Same { b, .. }),
+        decision: Decider::Answer(question @ Question::Same { a, b }),
         arms,
     }) = marks.term(term)
     else {
@@ -2483,12 +2521,13 @@ pub fn arriving(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric
     let at = |answer| {
         (0..question.answer_count()).position(|index| question.nth_answer(index) == answer)
     };
-    match (at(Answer::Bool(true)), at(Answer::Bool(false))) {
-        (Some(yes), Some(no))
+    match (at(Answer::Bool(true)), at(Answer::Bool(false)), a) {
+        (Some(yes), Some(no), DeclaredType::Type(operand))
             if b == DeclaredType::Type(KType::NEVER.into())
                 && arms[yes] == Parametric::from(KType::NEVER) =>
         {
-            arriving(marks, types, arms[no])
+            each(operand);
+            guarded(marks, types, arms[no], each)
         }
         _ => ty,
     }

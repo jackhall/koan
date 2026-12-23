@@ -70,6 +70,11 @@ EXPR #(NEEDS n :Number) -> Number = #(n)
 EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 ```
 
+A `FOR ALL` name bounded by an encloser's is read as its own bound's ends,
+not through the encloser's name. Nested under `FOR ALL #[Elt]` over
+`x :Elt`, `EXPR FOR ALL #{Tee: Elt} #(INNER y :Tee) -> Tee = #(x)` loads,
+though `x` lies under `Tee` only where `Tee` is bound to `Elt` itself.
+
 A check over a value held at a union is left to the value the same way, with
 no `FOR ALL` name in sight. `box.p` may hold either record type, so the read
 of `z` loads and is decided as the program runs:
@@ -124,6 +129,22 @@ a member is unhandled from the run that meets it.
   ```
 
   which prints `{size = 6}`, then `{size = 5}`.
+- Every check reads the lower end of its value's static type, as a call's
+  argument check does: one whose lower end can never satisfy the check passes
+  at no binding and is refused at load, called or not. `GO` is refused at its
+  `LET`, the message says the value is at least `:(LIST OF Number)`, which
+  can never satisfy `:(LIST OF Str)`, and nothing is printed:
+
+  ```koan
+  EXPR #(PICK n :Number) -> :(LIST OF :(Number | Str)) = #([1 "a"])
+  EXPR #(PICK s :Str) -> :(LIST OF :(Number | Bool)) = #([1 true])
+  EXPR FOR ALL #{Elt: :(Number | Str)} #(GO x :Elt) -> Str = #(
+    LET ys :(LIST OF Str) = (PICK x)
+    "done"
+  )
+  PRINT "start"
+  ```
+
 - A check that holds at every binding only arm by arm is refused at load:
 
   ```koan
@@ -201,6 +222,10 @@ a member is unhandled from the run that meets it.
   [pattern matching](../../tutorial/06-pattern-matching.md) and
   [errors](../../tutorial/09-errors.md) the programs this item refuses are shown
   with no output yet.
+- A `FOR ALL` name whose bound names an encloser's name is read through that
+  bound: nested under `FOR ALL #[Elt]`,
+  `EXPR FOR ALL #{Tee: Elt} #(INNER y :Tee) -> Elt = #(y)` loads, and
+  `-> Tee = #(x)` over the encloser's `x :Elt` is refused.
 - A check only a wider value would pass is refused at load: `v :{x :Number}`
   handed to a slot `:{x :Number, y :Number}`, which `v` satisfies only where
   it carries a `y`.
@@ -275,8 +300,6 @@ refused until [what a group states of its names](group-constraints.md) and
 
 **Requires:**
 
-- [Every unknown type has two bounds](../one-build/two-bounds.md) — the bounds
-  a check is judged on.
 
 **Unblocks:**
 

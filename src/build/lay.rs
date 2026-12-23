@@ -116,8 +116,14 @@ pub enum NameKind {
     Content,
 }
 
+/// The ends of a name no reader knows narrower ends of.
+const WIDEST: Interval<KType> = Interval {
+    lower: KType::NEVER,
+    upper: KType::ANY,
+};
+
 /// One name of the graph: its address, which of the names there it is, and the closed types it is
-/// declared to lie between, `lower` being `Never` where the load works none out.
+/// declared to lie between, the ends its readers' variables lie between.
 /// The variable it is in the types written over it is the reader's: a capture crossing into a
 /// quote's code is the name its source reads, spelled by a variable of the code's own.
 #[derive(Clone, Copy, Debug)]
@@ -432,6 +438,12 @@ impl Facts for GraphFacts<'_> {
             }
             _ => true,
         }
+    }
+
+    /// The closed `Never` below and `Any` above: no type lies outside them.
+    fn widest(&self, bounds: Bounds<TermId>) -> bool {
+        let closed = |term: TermId, end: KType| matches!(*self.term(term), GraphTerm::Type { ty, .. } if ty == end.into());
+        closed(bounds.lower, KType::NEVER) && closed(bounds.upper, KType::ANY)
     }
 
     /// An ask settles where it is answered: `None` stands for undecided.
@@ -1366,17 +1378,21 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         }
     }
 
-    /// The name `kind` of those `unknown` binds, laid at the site it binds at on first sight. A
-    /// capture crossing into a quote's code is the name its source reads where the code is born. A
-    /// name first laid under no known bound takes the one a reader knows.
-    fn site_name(&mut self, mut unknown: Unknown, kind: NameKind, upper: KType) -> NameId {
+    /// The name `kind` of those `unknown` binds, laid at the site it binds at on first sight,
+    /// between the ends a reader's variable lies between. A capture crossing into a quote's code is
+    /// the name its source reads where the code is born. A name first laid where no end is known
+    /// takes the ends a reader knows.
+    fn site_name(&mut self, mut unknown: Unknown, kind: NameKind, ends: Interval<KType>) -> NameId {
         while let Some(source) = self.shapes.crossed(unknown) {
             unknown = source;
         }
         if let Some(&name) = self.named.get(&(unknown, kind)) {
             let held = &mut self.names[name.index()];
             if held.upper == KType::ANY {
-                held.upper = upper;
+                held.upper = ends.upper;
+            }
+            if held.lower == KType::NEVER {
+                held.lower = ends.lower;
             }
             return name;
         }
@@ -1384,20 +1400,41 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         self.names.push(GraphName {
             address: NameAddress::Site(unknown),
             kind,
-            lower: KType::NEVER,
-            upper,
+            lower: ends.lower,
+            upper: ends.upper,
         });
         self.named.insert((unknown, kind), name);
         name
     }
 
-    /// Declares the bounds of every name laid, each a closed type's term: run once every name has
-    /// the bound its readers know ([`site_name`](Self::site_name)).
+    /// Declares the bounds of every name laid, each a closed type's term but the upper bound of a
+    /// `FOR ALL` name written over an encloser's names, which is that bound's term
+    /// ([`rebound_term`](Self::rebound_term)): run once every name has the bound its readers know
+    /// ([`site_name`](Self::site_name)). A bound's term may lay the names it reads.
     fn lay_bounds(&mut self) {
+        let mut over_names: BumpBackedMap<'x, NameId, TermId> = bump_table(self.scratch);
+        let mut seen = 0;
+        while seen < self.names.len() {
+            let fresh: BumpVec<'x, NameId> = {
+                let mut fresh = BumpVec::new_in(self.scratch);
+                fresh.extend(self.text.names().skip(seen));
+                fresh
+            };
+            seen += fresh.len();
+            for name in fresh {
+                let held = self.names[name.index()];
+                let (NameAddress::Site(unknown), NameKind::Type) = (held.address, held.kind) else {
+                    continue;
+                };
+                if let Some(term) = self.rebound_term(unknown) {
+                    over_names.insert(name, term);
+                }
+            }
+        }
         let mut closed: BumpBackedMap<'x, KType, TermId> = bump_table(self.scratch);
         for name in self.text.names() {
             let GraphName { lower, upper, .. } = self.names[name.index()];
-            let bounds = Bounds { lower, upper }.map(|end| {
+            let mut bounds = Bounds { lower, upper }.map(|end| {
                 *closed.entry(end).or_insert_with(|| {
                     self.term(GraphTerm::Type {
                         ty: end.into(),
@@ -1406,8 +1443,20 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     })
                 })
             });
+            if let Some(&term) = over_names.get(&name) {
+                bounds.upper = term;
+            }
             self.text.bound(name, bounds);
         }
+    }
+
+    /// The upper bound the `FOR ALL` name `unknown` is written with over an encloser's names, as a
+    /// term: `Tee: Elt` names `Elt`. `None` for a name whose bound names none, and for one that
+    /// reads a name no binding writes in, which keeps its closed bound.
+    fn rebound_term(&mut self, unknown: Unknown) -> Option<TermId> {
+        let bound = self.load.rebound(self.types, unknown)?;
+        let (term, _) = self.type_term(unknown.segment, DeclaredType::Type(bound))?;
+        Some(term)
     }
 
     /// The name a call into `callee` maps at `target`: a type name bound at its entry.
@@ -1418,7 +1467,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         };
         self.shapes.level(callee, unknown.at)?;
         let entry = self.shapes.bind_site(unknown).unit == UnitIndex::ENTRY;
-        entry.then(|| self.site_name(unknown, NameKind::Type, KType::ANY))
+        entry.then(|| self.site_name(unknown, NameKind::Type, WIDEST))
     }
 
     /// The carried and content names a call into `callee` maps at its slot `slot`, beside its
@@ -1445,8 +1494,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             return None;
         }
         Some((
-            self.site_name(unknown, NameKind::Carried, KType::ANY),
-            self.site_name(unknown, NameKind::Content, KType::ANY),
+            self.site_name(unknown, NameKind::Carried, WIDEST),
+            self.site_name(unknown, NameKind::Content, WIDEST),
             declared,
         ))
     }
@@ -1472,21 +1521,22 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         };
         for variable in free_variables(self.types, self.scratch, ty).iter() {
             match *variable {
-                Variable::Lexical { level, bound, .. } => {
+                Variable::Lexical { level, .. } => {
                     let level = LexicalLevel::of_node(level);
                     let Some(unknown) = self.shapes.unknown_of_level(segment, level) else {
                         return false;
                     };
-                    let name = self.site_name(unknown, NameKind::Type, bound);
+                    let name = self.site_name(unknown, NameKind::Type, variable.interval());
                     push(into, (name, NameVariable::Level(level.node_level())));
                 }
                 Variable::Derived { term, bound, .. } => {
+                    let ends = variable.interval();
                     let Some(name) = self.load.derived_name(term) else {
                         return false;
                     };
                     match name.term {
                         DerivedTerm::Carried(carried) => {
-                            let name = self.site_name(carried.binder(), NameKind::Carried, bound);
+                            let name = self.site_name(carried.binder(), NameKind::Carried, ends);
                             push(into, (name, NameVariable::Derived(term)));
                             continue;
                         }
@@ -1802,7 +1852,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     segment: caller,
                     at: Address::Slot(slot),
                 };
-                let name = self.site_name(unknown, NameKind::Type, KType::ANY);
+                let name = self.site_name(unknown, NameKind::Type, WIDEST);
                 let mut names = BumpVec::new_in(self.scratch);
                 names.push(name);
                 Some((self.term(GraphTerm::Name(name)), names))
@@ -1830,7 +1880,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             && declared.is_some()
         {
             let names = [NameKind::Carried, NameKind::Content]
-                .map(|kind| self.site_name(binder.unknown(), kind, KType::ANY));
+                .map(|kind| self.site_name(binder.unknown(), kind, WIDEST));
             let mut reads = BumpVec::with_capacity_in(2, self.scratch);
             reads.extend(names);
             return Some((names.map(|name| self.term(GraphTerm::Name(name))), reads));
@@ -1900,7 +1950,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     fn push_names(&mut self, binder: Binder, content: bool, names: &mut BumpVec<'_, NameId>) {
         let content = content.then_some(NameKind::Content);
         for kind in std::iter::once(NameKind::Carried).chain(content) {
-            let name = self.site_name(binder.unknown(), kind, KType::ANY);
+            let name = self.site_name(binder.unknown(), kind, WIDEST);
             push_name(names, name);
         }
     }

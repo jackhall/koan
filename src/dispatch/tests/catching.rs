@@ -363,7 +363,8 @@ fn a_rebuilt_run_is_located_at_the_part_holding_it() {
             "(PRINT %\"{\\(1 != 2)}\")",
             "{from = 1, path = [1], to = 2}",
         ),
-        ("\\(1 != 2)", "{from = 1, path = [], to = 2}"),
+        // The `Str` the first part prints read by the run's `Bool`: the load refuses the read whole.
+        ("\\(1 != 2)", "{from = 0, path = [], to = 2}"),
         (
             "(LET f = (FN :{} -> Str = #((PRINT \"b\") (PRINT (1 GLUE 2 GLUE 3)))))",
             "{from = 5, path = [1, 3], to = 6}",

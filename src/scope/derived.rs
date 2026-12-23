@@ -30,7 +30,7 @@ use crate::source::SourceRef;
 use crate::symbols::{SymbolInterner, ValueSymbol};
 use crate::type_lattice::{
     DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Side, SpellingPiece, Variable,
-    bound_above, join, meet, read_through,
+    bound_above, is_subtype_of, join, meet, read_through,
 };
 use crate::values::Chain;
 use crate::values::digest::{DigestHasher, Tag};
@@ -533,14 +533,17 @@ impl<'a> DerivedTerm<'a> {
                 let bound = (arms.iter()).fold(KType::NEVER, |joined, arm| {
                     join(types, scratch, joined, bound_above(types, scratch, *arm))
                 });
-                (KType::NEVER, bound)
+                (below_every(types, scratch, arms), bound)
             }
+            // A nominal's and a signature's arguments may be `Never` at a binding, which no
+            // closed type lies under but `Never`.
             DerivedTerm::Nominal { .. } => (KType::NEVER, KType::ANY),
             // A signature lies under the empty signature at every binding.
             DerivedTerm::Signature { .. } => (KType::NEVER, KType::EMPTY_SIGNATURE),
-            DerivedTerm::Carried(carried) => {
-                (KType::NEVER, bound_above(types, scratch, carried.bound))
-            }
+            DerivedTerm::Carried(carried) => (
+                below_every(types, scratch, &[carried.lower]),
+                bound_above(types, scratch, carried.bound),
+            ),
             DerivedTerm::Rigid { lower, upper, .. } | DerivedTerm::Open { lower, upper, .. } => {
                 (lower, upper)
             }
@@ -816,11 +819,17 @@ impl<'x> Spellings<'x> {
             .expect("a spelling writes to its scratch");
         let (lower, bound) = term.ends(types, scratch);
         let id = term.id();
-        DerivedName {
-            id,
-            term,
-            ty: types.derived(scratch, id, spelled.finished(), lower, bound),
-        }
+        // A name whose ends are one type is that type at every binding. Ends that cross hold no
+        // type: a binding gives the name no value, as one under which no candidate of a selection
+        // runs gives the use none, so it is `Never`.
+        let ty = if lower == bound && lower != KType::NEVER {
+            lower.into()
+        } else if lower == KType::NEVER || is_subtype_of(types, scratch, lower, bound) {
+            types.derived(scratch, id, spelled.finished(), lower, bound)
+        } else {
+            KType::NEVER.into()
+        };
+        DerivedName { id, term, ty }
     }
 }
 
