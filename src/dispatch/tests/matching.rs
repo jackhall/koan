@@ -234,7 +234,7 @@ fn a_match_runs_the_most_specific_admitting_arm() {
     );
     let f = |arms: &str| {
         format!(
-            "LET f = (FN FOR ALL #[Elt] :{{x :Elt}} -> Str = #(MATCH x WITH {arms}))\nPRINT (f {{x = 0}})\nPRINT (f {{x = 5}})"
+            "LET f = (FN FOR ALL #{{Elt: Number}} :{{x :Elt}} -> Str = #(MATCH x WITH {arms}))\nPRINT (f {{x = 0}})\nPRINT (f {{x = 5}})"
         )
     };
     assert_eq!(
@@ -243,7 +243,7 @@ fn a_match_runs_the_most_specific_admitting_arm() {
     );
     assert_eq!(
         run(
-            "LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Str = #(MATCH x WITH #{true: (\"yes\"), false: (\"no\")}))\n\
+            "LET f = (FN FOR ALL #{Elt: Bool} :{x :Elt} -> Str = #(MATCH x WITH #{true: (\"yes\"), false: (\"no\")}))\n\
              PRINT (f {x = true})\nPRINT (f {x = false})"
         ),
         "yes\nno"
@@ -258,13 +258,13 @@ fn a_match_runs_the_most_specific_admitting_arm() {
 }
 
 #[test]
-fn a_match_no_arm_of_which_admits_at_run_faults() {
-    // A field typed by a union is no name a binding closes: the run finds no arm.
+fn a_match_with_an_uncovered_member_is_refused_and_tied_arms_fault() {
+    // The refusal names the member no arm admits.
     assert_eq!(
         run(
             "LET f = (FN :{b :{x :(Number | Str)}} -> Number = #(MATCH b.x WITH #{Str: (1)}))\nPRINT (f {b = {x = 1}})"
         ),
-        "error: no arm of `MATCH` admits Number\n  in :(FN :{b :{x :(Number | Str)}} -> Number) (f {b = {x = 1}}) at <test>:2:7"
+        "load: <test>:1:52: no arm of `MATCH` admits Number"
     );
     assert_eq!(
         run(
@@ -273,13 +273,19 @@ fn a_match_no_arm_of_which_admits_at_run_faults() {
         ),
         "error: ambiguous `MATCH`: 2 arms admit Number and none ranks first\n  in :(FN :{b :{x :(Number | Str)}} -> Number) (f {b = {x = 1}}) at <test>:2:7"
     );
-    // A parameter typed at a `FOR ALL` name is decided at the call that fixes it: the load makes
-    // the call's instance and refuses its `MATCH`, the call beneath.
+    // A parameter typed at a `FOR ALL` name may carry anything its bound allows, whatever the call.
     assert_eq!(
         run(
             "LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Number = #(MATCH x WITH #{Str: (1)}))\nPRINT (f {x = 1})"
         ),
-        "load: <test>:1:51: no arm of `MATCH` admits Number\n  in (f {x = 1}) at <test>:2:7"
+        "load: <test>:1:51: no arm of `MATCH` admits Elt"
+    );
+    // Its union clause is named as the program wrote it.
+    assert_eq!(
+        run("EXPR FOR ALL #[Elt] #(KIND y :Elt) -> Str = #(\n  \
+             UNION Tree = #{Leaf: Elt, Pair: Null}\n  \
+             MATCH y UNDER Tree WITH #{Leaf: \"l\", Pair: \"p\"}\n)"),
+        "load: <test>:3:3: no arm of `MATCH … UNDER Tree` admits Elt"
     );
 }
 
@@ -340,14 +346,17 @@ fn an_arm_the_scrutinee_s_lower_end_lies_outside_is_dropped() {
 
 #[test]
 fn a_binding_types_a_match_over_a_for_all_name_exactly() {
-    // At the load `Elt` is rigid, so the ascription may hold; the call at `Elt := Number` types the
-    // `MATCH` exactly `Number`, which never satisfies `Str`.
-    let f = "EXPR FOR ALL #[Elt] #(ONLY x :Elt) -> Str = #((MATCH x WITH #{Elt: (it)}) :! Str)";
-    assert_eq!(run(&format!("{f}\nPRINT (ONLY \"s\")")), "s");
-    let refused = run(&format!("{f}\nPRINT (ONLY 1)"));
-    assert!(
-        refused.contains("can never satisfy its ascription Str"),
-        "the call refuses: {refused}"
+    // Two overloads of `KIND` tie at `Number`, which only the call at `Elt := Number`, typing the
+    // `MATCH` exactly `Number`, can tell.
+    let f = "EXPR #(KIND x :(Number | Bool)) -> Str = #(\"bool\")\n\
+             EXPR #(KIND x :(Number | Null)) -> Str = #(\"null\")\n\
+             EXPR FOR ALL #[Elt] #(KIND x :Elt) -> Str = #(\"any\")\n\
+             EXPR FOR ALL #[Elt] #(ONLY x :Elt) -> Str = #(KIND (MATCH x WITH #{Elt: (it)}))";
+    assert_eq!(run(&format!("{f}\nPRINT (ONLY \"s\")")), "any");
+    assert_eq!(
+        run(&format!("{f}\nPRINT (ONLY 1)")),
+        "load: <test>:4:46: ambiguous call of `KIND _`: 2 overloads admit (Number) and none ranks \
+         first\n  in (ONLY 1) at <test>:5:7"
     );
 }
 
@@ -472,7 +481,7 @@ PRINT (SHOWN ([(Result.Ok 3)] 0))";
 }
 
 #[test]
-fn a_bare_family_clause_over_an_unknown_scrutinee_reads_the_familys_bounds() {
+fn a_bare_family_clause_over_an_unknown_scrutinee_is_refused() {
     let nested = |some: &str, none: &str| {
         format!(
             "\
@@ -493,7 +502,10 @@ PRINT (MATCH o UNDER Option WITH #{{
          Any, which can never satisfy Number\n  \
          `it` at <test>:6:12 is read at a type that hides what it holds"
     );
-    assert_eq!(run(&nested("\"some\"", "\"none\"")), "some");
+    assert_eq!(
+        run(&nested("\"some\"", "\"none\"")),
+        "load: <test>:5:6: no arm of `MATCH … UNDER Option` admits Any"
+    );
 }
 
 #[test]

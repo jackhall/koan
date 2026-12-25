@@ -85,19 +85,19 @@ fn a_module_member_is_instantiated_where_it_is_wanted() {
 }
 
 /// An instance wanted at a type a binding may make a function type is each binding's to solve:
-/// one wanted at `Elt` is solved where `Elt` is a function type, and refused `Unfixed` where it is
-/// none, at the call.
+/// one wanted at the `:Type` parameter `Elt` is solved where `Elt` is a function type, and refused
+/// `Unfixed` where it is none, at the call.
 #[test]
 fn an_instance_wanted_at_a_bound_variable_is_solved_at_each_binding() {
-    let give = "EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(\n  \
+    let give = "EXPR #(GIVE x :Elt AT Elt :Type) -> Elt = #(\n  \
                 (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))\n\
                 LET inc = (FN :{n :Number} -> Number = #(n + 1))\n\
-                LET got = (GIVE inc)\n\
+                LET got = (GIVE inc AT :(FN :{n :Number} -> Number))\n\
                 PRINT (got {n = 3})";
     assert_eq!(run(give), "3");
     assert_eq!(
-        run(&format!("{give}\nPRINT (GIVE 5)")),
-        "load: <test>:2:3: Number does not fix `Que`\n  in (GIVE 5) at <test>:6:7"
+        run(&format!("{give}\nPRINT (GIVE 5 AT Number)")),
+        "load: <test>:2:3: Number does not fix `Que`\n  in (GIVE 5 AT Number) at <test>:6:7"
     );
     assert_eq!(
         run(
@@ -109,14 +109,14 @@ fn an_instance_wanted_at_a_bound_variable_is_solved_at_each_binding() {
     );
     // At a candidate's slot, likewise: the candidate is at most *maybe* at the load.
     let same = "EXPR FOR ALL #[Ty] #(SAME x :Ty AS y :Ty) -> Str = #(\"same\")\n\
-                EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Str = #(\n  \
+                EXPR #(GIVE x :Elt AT Elt :Type) -> Str = #(\n  \
                 SAME x AS (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))\n\
                 LET inc = (FN :{n :Number} -> Number = #(n + 1))\n\
-                PRINT (GIVE inc)";
+                PRINT (GIVE inc AT :(FN :{n :Number} -> Number))";
     assert_eq!(run(same), "same");
     assert_eq!(
-        run(&format!("{same}\nPRINT (GIVE 5)")),
-        "load: <test>:3:13: Number does not fix `Que`\n  in (GIVE 5) at <test>:6:7"
+        run(&format!("{same}\nPRINT (GIVE 5 AT Number)")),
+        "load: <test>:3:13: Number does not fix `Que`\n  in (GIVE 5 AT Number) at <test>:6:7"
     );
 }
 
@@ -126,38 +126,37 @@ fn an_instance_wanted_at_a_bound_variable_is_solved_at_each_binding() {
 /// ```text
 /// EXPR FOR ALL #[Ty] #(SAME x :Ty AS y :Ty) -> Str = #("same")
 /// EXPR #(SAME x :Number AS y :(FN :{n :Str} -> Str)) -> Str = #("number")
-/// EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Str = #(
+/// EXPR #(GIVE x :Elt AT Elt :Type) -> Str = #(
 ///   SAME x AS (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))
 /// )
 /// LET inc = (FN :{n :Number} -> Number = #(n + 1))
-/// PRINT (GIVE 5)
-/// PRINT (GIVE inc)
+/// PRINT (GIVE 5 AT Number)
+/// PRINT (GIVE inc AT :(FN :{n :Number} -> Number))
 /// ```
 #[test]
 fn an_instance_wanted_at_a_bound_variable_by_two_overloads_is_each_binding_s() {
     let same = "EXPR FOR ALL #[Ty] #(SAME x :Ty AS y :Ty) -> Str = #(\"same\")\n\
                 EXPR #(SAME x :Number AS y :(FN :{n :Str} -> Str)) -> Str = #(\"number\")\n\
-                EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Str = #(\n  \
+                EXPR #(GIVE x :Elt AT Elt :Type) -> Str = #(\n  \
                 SAME x AS (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))\n\
                 LET inc = (FN :{n :Number} -> Number = #(n + 1))\n\
-                PRINT (GIVE 5)\n\
-                PRINT (GIVE inc)";
+                PRINT (GIVE 5 AT Number)\n\
+                PRINT (GIVE inc AT :(FN :{n :Number} -> Number))";
     assert_eq!(run(same), "number\nsame");
 }
 
-/// `APPLY`'s overloads want `pick` at different types. Inside `BOTH` the binding of `Elt` picks
-/// the overload, so it picks the instance too, whether `pick` is named or written in place; a
-/// binding keeping both overloads is refused at the use, beneath the call making it; and the same
-/// body over `a :(Number | Str)`, whose overloads are kept at every run, is refused where it is
-/// declared.
+/// `APPLY`'s overloads want `pick` at different types. Inside `BOTH` the binding of the `:Type`
+/// parameter `Elt` picks the overload, so it picks the instance too, whether `pick` is named or
+/// written in place; a binding to a union no overload takes whole is refused at the use, beneath the
+/// call making it; and the same body over `a :(Number | Str)` is refused where it is declared.
 ///
 /// ```text
 /// EXPR #(APPLY f :(FN :{n :Number} -> Number) TO x :Number) -> Str = #("number")
 /// EXPR #(APPLY f :(FN :{n :Str} -> Str) TO x :Str) -> Str = #("string")
 /// LET pick = (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))
-/// EXPR FOR ALL #[Elt] #(BOTH a :Elt) -> Str = #(APPLY pick TO a)
-/// PRINT (BOTH 1)
-/// PRINT (BOTH "s")
+/// EXPR #(BOTH a :Elt AT Elt :Type) -> Str = #(APPLY pick TO a)
+/// PRINT (BOTH 1 AT Number)
+/// PRINT (BOTH "s" AT Str)
 /// ```
 #[test]
 fn candidates_wanting_an_instance_at_different_types_are_each_binding_s() {
@@ -165,23 +164,27 @@ fn candidates_wanting_an_instance_at_different_types_are_each_binding_s() {
                  EXPR #(APPLY f :(FN :{n :Str} -> Str) TO x :Str) -> Str = #(\"string\")\n\
                  LET pick = (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))\n";
     let both = format!(
-        "{apply}EXPR FOR ALL #[Elt] #(BOTH a :Elt) -> Str = #(APPLY pick TO a)\n\
-         PRINT (BOTH 1)\nPRINT (BOTH \"s\")"
+        "{apply}EXPR #(BOTH a :Elt AT Elt :Type) -> Str = #(APPLY pick TO a)\n\
+         PRINT (BOTH 1 AT Number)\nPRINT (BOTH \"s\" AT Str)"
     );
     assert_eq!(run(&both), "number\nstring");
     let literal = format!(
-        "{apply}EXPR FOR ALL #[Elt] #(BOTH a :Elt) -> Str = \
+        "{apply}EXPR #(BOTH a :Elt AT Elt :Type) -> Str = \
          #(APPLY (FN FOR ALL #[Que] :{{n :Que}} -> Que = #(n)) TO a)\n\
-         PRINT (BOTH 1)\nPRINT (BOTH \"s\")"
+         PRINT (BOTH 1 AT Number)\nPRINT (BOTH \"s\" AT Str)"
     );
     assert_eq!(run(&literal), "number\nstring");
-    let refusal = "the overloads of `APPLY _ TO _` this call keeps want this function at \
-                   different types; ascribe it";
+    let refusal = "no overload of `APPLY _ TO _` admits these arguments:\n  \
+                   (:(FN FOR ALL #[Que] :{n :Que} -> Que), :(Number | Str)), which may not satisfy \
+                   :(EXPR #(APPLY _ :(FN :{n :Str} -> Str) TO _ :Str) -> Str)\n  \
+                   (:(FN FOR ALL #[Que] :{n :Que} -> Que), :(Number | Str)), which may not satisfy \
+                   :(EXPR #(APPLY _ :(FN :{n :Number} -> Number) TO _ :Number) -> Str)";
     assert_eq!(
         run(&format!(
-            "{both}\nEXPR #(MIXED v :(Number | Str)) -> Str = #(BOTH v)"
+            "{both}\nEXPR #(MIXED v :(Number | Str)) -> Str = \
+             #(BOTH v AT :(Number | Str))"
         )),
-        format!("load: <test>:4:46: {refusal}\n  in (BOTH v) at <test>:7:43")
+        format!("load: <test>:4:44: {refusal}\n  in (BOTH v AT :(Number | Str)) at <test>:7:43")
     );
     assert_eq!(
         run(&format!(
@@ -199,12 +202,14 @@ fn an_instance_a_binding_leaves_unreached_is_worded_as_a_fresh_load() {
                    :(FN :{} -> :{a :Number})";
     assert_eq!(
         run(
-            "EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> :(FN :{} -> Elt) = #(\n  \
+            "EXPR #(GIVE x :Elt AT Elt :Type) -> :(FN :{} -> Elt) = #(\n  \
                (FN FOR ALL #[Que] :{} -> :{a :Number, b :(LIST OF Que)} = #({a = 1, b = []})))\n\
-             LET f = (GIVE {a = 1})\n\
+             LET f = (GIVE {a = 1} AT :{a :Number})\n\
              PRINT ((f {}).a)"
         ),
-        format!("load: <test>:2:3: {refused}\n  in (GIVE {{a = 1}}) at <test>:3:9")
+        format!(
+            "load: <test>:2:3: {refused}\n  in (GIVE {{a = 1}} AT :{{a :Number}}) at <test>:3:9"
+        )
     );
     assert_eq!(
         run("LET f :(FN :{} -> :{a :Number}) = \
@@ -539,8 +544,11 @@ fn candidates_take_an_instance_argument_at_their_own_slots() {
             "{take}{}",
             module("(LET g = (FN :{y :(Number | Str)} -> Str = #(TAKE pick AND y)))")
         )),
-        "load: <test>:3:116: the overloads of `TAKE _ AND _` this call keeps want this function at \
-         different types; ascribe it"
+        "load: <test>:3:116: no overload of `TAKE _ AND _` admits these arguments:\n  \
+         (:(FN FOR ALL #[Elt] :{x :Elt} -> Elt), :(Number | Str)), which may not satisfy \
+         :(EXPR #(TAKE _ :(FN :{x :Str} -> Str) AND _ :Str) -> Str)\n  \
+         (:(FN FOR ALL #[Elt] :{x :Elt} -> Elt), :(Number | Str)), which may not satisfy \
+         :(EXPR #(TAKE _ :(FN :{x :Number} -> Number) AND _ :Number) -> Str)"
     );
 }
 
@@ -611,14 +619,14 @@ fn a_shared_variable_another_argument_leaves_open_is_refused() {
 
 #[test]
 fn other_arguments_that_never_fit_drop_the_candidate() {
-    let pair = "EXPR FOR ALL #[Elt] #(PAIR f :(FN :{x :Elt} -> Elt) WITH y :(LIST OF Elt)) -> Elt = \
-                #(f {x = 1})\n";
+    let pair = "EXPR FOR ALL #[Elt] #(PAIR f :(FN :{x :Elt} -> Elt) WITH y :(LIST OF Elt)) -> Str = \
+                #(\"paired\")\n";
     // The quantified argument is listed at its scheme: no instance of it is made.
     assert_eq!(
         run(&format!("{pair}{}", module("(PAIR pick WITH 1)"))),
         "load: <test>:2:72: no overload of `PAIR _ WITH _` admits these arguments:\n  \
          (:(FN FOR ALL #[Elt] :{x :Elt} -> Elt), Number), which can never satisfy \
-         :(EXPR FOR ALL #[Elt] #(PAIR _ :(FN :{x :Elt} -> Elt) WITH _ :(LIST OF Elt)) -> Elt)"
+         :(EXPR FOR ALL #[Elt] #(PAIR _ :(FN :{x :Elt} -> Elt) WITH _ :(LIST OF Elt)) -> Str)"
     );
 }
 
@@ -746,16 +754,17 @@ fn an_earlier_argument_over_a_lexical_variable_fixes_the_instance_at_each_bindin
 #[test]
 fn an_earlier_argument_over_a_lexical_variables_element_fixes_the_instance() {
     let apply = "EXPR #(APPLY 2 TO 1)\n\
-                 EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(LIST OF Elt)) -> Elt = \
-                 #(f {x = 1})\n";
+                 EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(LIST OF Elt)) -> \
+                 :(LIST OF Elt) = \
+                 #(MATCH (y 0) UNDER Result WITH #{Ok: ([(f {x = it})]), Error: (y)})\n";
     let source = format!(
         "{apply}{}",
         module(
-            "(EXPR FOR ALL #{Outer: :(LIST OF Number)} #(WRAP xs :Outer) -> Number = \
+            "(EXPR FOR ALL #{Outer: :(LIST OF Number)} #(WRAP xs :Outer) -> :(LIST OF Number) = \
              #(APPLY pick TO xs)) (PRINT (WRAP [1])) (PRINT (WRAP [2, 3]))"
         )
     );
-    assert_eq!(run(&source), "1\n1");
+    assert_eq!(run(&source), "[1]\n[2]");
 }
 
 /// A function has no piece to read, so `Outer` is read through its bound, which a run binding it
@@ -765,12 +774,12 @@ fn an_earlier_argument_over_a_lexical_variables_element_fixes_the_instance() {
 fn an_earlier_argument_read_through_a_lexical_bound_fixes_the_instance_at_its_solve() {
     let apply = "EXPR #(APPLY 2 TO 1)\n\
                  EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(FN :{x :Number} -> Elt)) \
-                 -> Elt = #(f {x = 1})\n";
+                 -> Elt = #(f {x = (y {x = 1})})\n";
     let source = format!(
         "{apply}{}",
         module(
-            "(EXPR FOR ALL #{Outer: :(FN :{x :Number} -> Number)} #(WRAP g :Outer) -> Number = \
-             #(APPLY pick TO g)) (PRINT (WRAP (FN :{x :Number} -> Number = #(x))))"
+            "(EXPR #(WRAP g :Outer AT Outer :Type) -> Number = #(APPLY pick TO g)) \
+             (PRINT (WRAP (FN :{x :Number} -> Number = #(x)) AT :(FN :{x :Number} -> Number)))"
         )
     );
     assert_eq!(run(&source), "1");
@@ -787,9 +796,10 @@ fn an_instance_argument_at_a_piece_of_a_stored_solve_is_solved_at_each_binding()
                  :(Holder.size) = #(f)\n";
     let go = |read: &str| {
         format!(
-            "(EXPR FOR ALL #{{Outer: :(FN :{{v :Number}} -> Number)}} #(GO g :Outer) -> Number = \
+            "(EXPR #(GO g :Outer AT Outer :Type) -> Number = \
              #((LET k = (APPLY {{size = (FN :{{v :Number}} -> Number = #(v + 1))}} AND g WITH \
-             {read})) (k {{v = 1}}))) (PRINT (GO (FN :{{v :Number}} -> Number = #(v))))"
+             {read})) (k {{v = 1}}))) (PRINT (GO (FN :{{v :Number}} -> Number = #(v)) \
+             AT :(FN :{{v :Number}} -> Number)))"
         )
     };
     let solved = format!(
@@ -812,7 +822,7 @@ fn a_candidate_over_a_lexical_variable_fixes_an_instance_argument() {
         wrap(
             "Outer",
             "(EXPR #(APPLY 2 TO 1)) \
-             (EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :Elt) -> Outer = \
+             (EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :Elt) -> Elt = \
              #(f {x = y})) \
              (APPLY pick TO a)"
         )
@@ -837,11 +847,11 @@ fn a_shared_variable_a_reproducible_solve_fixes_takes_its_point() {
 #[test]
 fn an_earlier_contribution_that_never_admits_drops_the_candidate() {
     let apply = "EXPR #(APPLY 2 TO 1)\n\
-                 EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(LIST OF Elt)) -> Elt = \
-                 #(f {x = 1})\n";
+                 EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(LIST OF Elt)) -> Str = \
+                 #(\"applied\")\n";
     let refused = run(&format!(
         "{apply}{}",
-        module("(LET g = (FN :{m :((LIST OF Number) | Null)} -> Number = #(APPLY pick TO m)))")
+        module("(LET g = (FN :{m :((LIST OF Number) | Null)} -> Str = #(APPLY pick TO m)))")
     ));
     assert!(
         refused.starts_with("load:") && refused.contains("no overload of `APPLY _ TO _`"),
@@ -941,19 +951,19 @@ fn a_later_argument_a_binding_makes_one_type_fixes_the_instance_site() {
         )),
         "1"
     );
-    let listed = r#"EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(LIST OF Elt)) -> Elt = #(
-  f {x = 1}
+    let listed = r#"EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Elt) TO y :(LIST OF Elt)) -> :(LIST OF Elt) = #(
+  MATCH (y 0) UNDER Result WITH #{Ok: ([(f {x = it})]), Error: (y)}
 )
 MODULE lib = (
   LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))
-  EXPR FOR ALL #[Tee] #(WRAP a :Tee) -> Number = #(
+  EXPR FOR ALL #[Tee] #(WRAP a :Tee) -> :(LIST OF :(Tee | Number)) = #(
     APPLY pick TO [a, 1]
   )
   PRINT (WRAP 1)
   PRINT (WRAP "s")
 )
 "#;
-    assert_eq!(run(listed), "1\n1");
+    assert_eq!(run(listed), "[1]\n[s]");
 }
 
 /// Whether loading `source` refuses with a diagnostic ending in `message`; a refused load prints

@@ -1538,14 +1538,19 @@ ascription or a call by name that does not hold at every type it may meet, a
 slot, a return,
 an `EVAL`'s result or an annotation declared at a bare erasing type, a return
 or an `EVAL`'s result declared `Module`, a use of an opaque value other than
-holding it, naming the read that made it opaque, a member read of a
+holding it, naming the read that made it opaque, a field or member read some
+value of the static type may lack (**no field**), a member read of a
 signature lacking the member (**no member**) or of a quantified member over an
 unpinned head parameter (**unpinned member**), a type capture a module's `OVER`
 list leaves out, a call-only name read anywhere but the head of a call, through
 `$` included, or a quantified function spliced or offered by an `EVAL`
 (**quantified read**), a body's last statement binding a keyworded quantified
 function (**quantified value**), a quantified function read as a value by a
-fellow member of its own component (**fellow instance**), and the load's
+fellow member of its own component (**fellow instance**), a construction whose
+payload does not fit its head (**payload never fits**) or whose head
+**constructs nothing**, a dict literal's key that is no scalar (**key never
+scalar**), a data member that holds itself with no newtype between (**no finite
+type**), and the load's
 other checks; **no admitting arm**, a
 `MATCH` whose arms do not cover its scrutinee, and **ambiguous arms**, a `MATCH`
 whose arms all always admit with none ranking first, each naming the
@@ -1701,6 +1706,8 @@ type outside the one error that lists names, and on a retired lifetime name.
 
 ## Open work
 
+- [Spliced code is typed at load](../../roadmap/types/spliced-code-typed-at-load.md)
+  — a `NEEDING` parameter that admits composed code with no test first.
 - [Dict defaults](../../roadmap/features/dict-defaults.md) — a value dict's `_`
   default, which lifts the dict-default refusal.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — `CLOSE

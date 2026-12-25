@@ -30,7 +30,7 @@ use crate::scope::{
     Answer, Asked, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer,
     Contribution, DerivedId, Fixed, InstanceRead, Laying, MatchArm, Members, NameAddress, Passing,
     Payload, Point, Question, Run, Segment, Selectable, Selection, ShapeError, SiteAnswer, SiteAsk,
-    SiteQuestion, SiteRule, Slot, Spellings, StaticInstance, Target, decide, each_part,
+    SiteQuestion, SiteRule, Slot, Spellings, StaticInstance, Target, Terms, decide, each_part,
     free_variables, rigid_answer,
 };
 use crate::symbols::SymbolInterner;
@@ -212,9 +212,11 @@ fn rigid_drift(source: &str) -> (Vec<String>, usize) {
         for question in load.own_questions() {
             for (index, ask) in question.asks.iter().enumerate() {
                 let scratch = Bump::new();
-                let rigid = rigid_answer(&types, &scratch, &terms, &ask.posed.question);
+                let rigid = rigid_answer(&types, &scratch, &Terms(&terms), &ask.posed.question);
                 compared += 1;
-                if rigid != ask.posed.rigid {
+                // The walk knows the bounds of the names it reads, which this reader does not, so it
+                // may lay an answer where this one has none.
+                if rigid.is_some() && rigid != ask.posed.rigid {
                     drift.push(format!(
                         "{:?} at {:?} ask {index}: laid {:?}, rigid {rigid:?}",
                         question.rule(),
@@ -1409,14 +1411,14 @@ fn a_call_by_name_leaving_its_instance_slot_unfixed_refuses_in_its_words() {
 ///
 /// ```text
 /// SIG Zeroed = #[(VAL zero :Any)]
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
+/// EXPR #(SUBJECT x :Elt AT Elt :Type) -> Elt = #(
 ///   LET v = (x :| Zeroed)
 ///   x)
 /// ```
 #[test]
 fn a_view_over_a_run_bound_name_lays_its_question() {
     let source = "SIG Zeroed = #[(VAL zero :Any)]\n\
-                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
+                  EXPR #(SUBJECT x :Elt AT Elt :Type) -> Elt = #(\n  \
                   LET v = (x :| Zeroed)\n  \
                   x)";
     let mut laid = Vec::new();
@@ -1429,8 +1431,8 @@ fn a_view_over_a_run_bound_name_lays_its_question() {
                     &mut AskedBy(|index| {
                         let posed = question.asks[usize::from(index)].posed;
                         posed.rigid.or(Some(match posed.question {
-                            Question::NeverSatisfies { .. } if module => Answer::Satisfiable,
-                            Question::NeverSatisfies { .. } => Answer::Never,
+                            Question::Satisfies { .. } if module => Answer::Satisfiable,
+                            Question::Satisfies { .. } => Answer::Never,
                             Question::Kind { .. } => Answer::Kind(KKind::Signature),
                             // `x` arrives.
                             Question::Same { b, .. } if b == KType::NEVER.into() => {
@@ -1465,20 +1467,20 @@ fn a_view_over_a_run_bound_name_lays_its_question() {
 /// refuses the spread in its words.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
+/// EXPR #(SUBJECT x :Elt AT Elt :Type) -> Elt = #(
 ///   LET sp = [..x 1]
 ///   x)
 /// ```
 #[test]
 fn a_spread_over_a_run_bound_name_lays_its_refusal() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
+    let source = "EXPR #(SUBJECT x :Elt AT Elt :Type) -> Elt = #(\n  \
                   LET sp = [..x 1]\n  \
                   x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
         if question.rule() == SiteRule::Splice {
-            let outside = decide(question, &mut AskedBy(|_| Some(Answer::Bool(true))));
-            let within = decide(question, &mut AskedBy(|_| Some(Answer::Bool(false))));
+            let outside = decide(question, &mut AskedBy(|_| Some(Answer::Never)));
+            let within = decide(question, &mut AskedBy(|_| Some(Answer::Satisfiable)));
             let worded = match outside {
                 SiteAnswer::Refused(at) => matches!(
                     question.arms[usize::from(at)],
@@ -1527,13 +1529,13 @@ fn guards_a_binding_may_make_alike_lay_their_refusal() {
 /// the callable: where `Elt` is `Str`, the body's `Number` can never satisfy the declared return.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(
+/// EXPR #(SUBJECT x :Elt AT Elt :Type) -> Str = #(
 ///   LET g = (FN :{} -> Elt = #(0))
 ///   "s")
 /// ```
 #[test]
 fn a_return_over_a_run_bound_name_lays_its_check_in_the_closing() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str = #(\n  \
+    let source = "EXPR #(SUBJECT x :Elt AT Elt :Type) -> Str = #(\n  \
                   LET g = (FN :{} -> Elt = #(0))\n  \
                   \"s\")";
     let mut laid = Vec::new();
@@ -1608,15 +1610,15 @@ fn a_match_over_a_run_bound_guard_lays_which_arms_run() {
 /// refuses where `Elt` is no `Number`.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
+/// EXPR #(SUBJECT x :Elt AT Elt :Type) -> Elt = #(
 ///   LET w :(FN :{y :Elt} -> Number) = (FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y))
-///   w)
+///   x)
 /// ```
 #[test]
 fn an_instance_wanted_over_a_run_bound_name_lays_its_question() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(\n  \
+    let source = "EXPR #(SUBJECT x :Elt AT Elt :Type) -> Elt = #(\n  \
                   LET w :(FN :{y :Elt} -> Number) = (FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y))\n  \
-                  w)";
+                  x)";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
         if question.rule() == SiteRule::InstanceAtFunction {
@@ -1643,12 +1645,12 @@ fn an_instance_wanted_over_a_run_bound_name_lays_its_question() {
 /// refusing `NoInstance` (arm 2) where it is not.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(
+/// EXPR #(GIVE x :Elt AT Elt :Type) -> Elt = #(
 ///   (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))
 /// ```
 #[test]
 fn an_instance_wanted_at_a_bound_variable_asks_whether_it_is_a_function() {
-    let source = "EXPR FOR ALL #[Elt] #(GIVE x :Elt) -> Elt = #(\n  \
+    let source = "EXPR #(GIVE x :Elt AT Elt :Type) -> Elt = #(\n  \
                   (FN FOR ALL #[Que] :{n :Que} -> Que = #(n)))";
     let mut laid = Vec::new();
     stored(source, &mut |_, question, _| {
@@ -1694,12 +1696,12 @@ impl Asks for Fitting<'_> {
 ///
 /// ```text
 /// EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(PICK x)
+/// EXPR #(SUBJECT x :Elt AT Elt :Type) -> Number = #(PICK x)
 /// ```
 #[test]
 fn a_tail_call_over_a_run_bound_name_routes_as_its_binding_decides() {
     let source = "EXPR FOR ALL #[Tee] #(PICK x :Tee) -> Tee = #(x)\n\
-                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(PICK x)";
+                  EXPR #(SUBJECT x :Elt AT Elt :Type) -> Number = #(PICK x)";
     let mut routed = Vec::new();
     stored(source, &mut |_, question, recorded| {
         if question.rule() == SiteRule::Selection {
@@ -1722,12 +1724,12 @@ fn a_tail_call_over_a_run_bound_name_routes_as_its_binding_decides() {
 /// `Number`.
 ///
 /// ```text
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(
+/// EXPR #(SUBJECT x :Elt AT Elt :Type) -> Number = #(
 ///   (FN :{y :Elt} -> Elt = #(y)) {y = x})
 /// ```
 #[test]
 fn a_call_by_name_in_a_tail_over_a_run_bound_name_routes_as_its_binding_decides() {
-    let source = "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(\n  \
+    let source = "EXPR #(SUBJECT x :Elt AT Elt :Type) -> Number = #(\n  \
                   (FN :{y :Elt} -> Elt = #(y)) {y = x})";
     let mut routed = Vec::new();
     stored(source, &mut |_, question, _| {
@@ -1801,7 +1803,7 @@ proptest! {
     }
 
     /// Each laid ask's rigid answer is its question's rigid answer, whichever door the walk read
-    /// it from.
+    /// it from, or one the bounds only the walk knows add.
     #[test]
     fn each_laid_ask_s_rigid_answer_is_its_question_s(case in resumable()) {
         let (drift, _) = rigid_drift(&case.render());

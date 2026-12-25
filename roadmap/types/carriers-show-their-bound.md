@@ -22,6 +22,22 @@ error: <input>:4:37: no overload of `NEEDS _` admits this argument:
   in (USE (ints :| Counter)) at <input>:6:7
 ```
 
+Under a `FOR ALL` name the program starts and stops later, since the body is
+judged at the bound and the view given for the name lies outside it:
+
+```koan
+SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+EXPR FOR ALL #{Elt: Counter} #(NEXT m :Elt) -> Number = #(m.zero + 1)
+PRINT "start"
+PRINT (NEXT (ints :| Counter))
+```
+
+```text
+start
+error: no overload of `_ + _` admits (Carrier, Number)
+```
+
 The caller passed a module that fits `Counter`, and is refused inside a body it
 did not write. The lattice reads a carrier's bound in one place, where a type is
 checked against an asked head parameter's bound (`within_head_bound` in
@@ -31,6 +47,9 @@ checked against an asked head parameter's bound (`within_head_bound` in
 
 - The program above loads and prints `0` twice. Without the bound on `Carrier`,
   `USE` is refused where it is written.
+- The program over `Elt: Counter` above prints `start`, then `1`. So it does
+  with the body `(LET q = m) (q.zero + 1)`, and with the body `m.zero` it prints
+  `start`, then `0`.
 - `(ints :| Counter).zero + 1` is `1`. A view's member declared
   `(VAL succ :(FN :{x :Carrier} -> Carrier))` still refuses `{x = 5}`.
 - `EXPR FOR ALL #{Cr: Number} #(STEP m :(Counter WITH {Carrier = Cr})) -> Number = #(m.zero)`
@@ -71,7 +90,5 @@ checked against an asked head parameter's bound (`within_head_bound` in
 
 - [A view hides by type alone](views-hide-by-type.md) — a carrier's value that
   is the source's own, with no seal to take off.
-- [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
-  — a body that may rely on its signature's bound.
 
 **Unblocks:** none — a leaf.

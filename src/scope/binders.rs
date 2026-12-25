@@ -120,11 +120,12 @@ pub struct Seam {
 }
 
 /// Why the frame binds a statement seam: a frontier reads the slot, and it is a binder its
-/// statement gives its content, one a path through an open tree is rooted at, or a type name
-/// whose declaration the load left open.
+/// statement gives its content, one a path through an open tree is rooted at, one given through
+/// other names whose own carried type is read, or a type name whose declaration the load left open.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum SeamKind {
     Named,
     Rooted,
+    Carried,
     Type,
 }

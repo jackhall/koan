@@ -63,7 +63,7 @@ fn a_member_read_through_a_signature_typed_parameter_is_exactly_its_declared_typ
 #[test]
 fn a_member_at_an_unpinned_parameter_reads_at_what_the_module_fits() {
     let source = format!(
-        "{COUNTER}LET bump = (FN :{{m :Counter}} -> Number = #(m.succ {{x = m.zero}}))\n\
+        "{COUNTER}LET bump = (FN :{{m :Counter}} -> m.Carrier = #(m.succ {{x = m.zero}}))\n\
          PRINT (bump {{m = ints}})"
     );
     assert_eq!(run(&source), "1");
@@ -275,9 +275,9 @@ fn a_quantified_keyworded_member_returns_what_its_declared_shape_returns() {
     );
 }
 
-/// A surfaced head reads only the head parameters its shape names: over a module the load does
-/// not know, `GET` names no `Carrier`, so its head is closed and the load reads its return
-/// exactly, through `:!` and `:|` alike.
+/// A surfaced head reads only the head parameters its shape names: over a module the load knows by
+/// its signature alone, `GET` names no `Carrier`, so its head is closed and the load reads its
+/// return exactly, through `:!` and `:|` alike.
 #[test]
 fn a_surfaced_head_reads_only_the_parameters_its_shape_names() {
     for ascription in [":!", ":|"] {
@@ -286,7 +286,7 @@ fn a_surfaced_head_reads_only_the_parameters_its_shape_names() {
              #[(VAL zero :Carrier) (EXPR FOR ALL #[Elt] #(GET x :Elt) -> :{{x :Elt}})]\n\
              MODULE m = ((LET zero = 0) \
              (EXPR FOR ALL #[Elt] #(GET x :Elt) -> :{{x :Elt, y :Str}} = #({{x = x, y = \"leak\"}})))\n\
-             EXPR #(TRY g :Module) -> Str = #(\n  USING (g {ascription} Viewed) SCOPE (ATTR (GET 1) y)\n)\n\
+             EXPR #(TRY g :Viewed) -> Str = #(\n  USING (g {ascription} Viewed) SCOPE (ATTR (GET 1) y)\n)\n\
              PRINT \"start\"\nPRINT (TRY m)"
         );
         assert_eq!(
@@ -426,14 +426,15 @@ fn a_function_over_a_piece_fits_a_signature_by_its_piece() {
 
 /// A type name a `USING … SCOPE` surfaces, which its signature leaves abstract, leaves its block
 /// read through its bound: a callable's return check outside the block reads no name only the
-/// block binds, whether the operand is held in place or bound by a `LET`.
+/// block binds, whether the operand is held in place or bound by a `LET`. The parameter's pin is
+/// what the return needs of the name.
 #[test]
 fn a_surfaced_type_name_leaves_its_block_read_through_its_bound() {
     let shaped = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
                   MODULE m = (LET s = 5)\n";
     for (operand, bound) in [("(n :! Shaped)", ""), ("k", "  LET k = (n :! Shaped)\n")] {
         let source = format!(
-            "{shaped}EXPR #(OPEN n :Shaped) -> Number = #(\n\
+            "{shaped}EXPR #(OPEN n :(Shaped WITH {{Shape = Number}})) -> Number = #(\n\
              {bound}  USING {operand} SCOPE (\n\
              \x20   LET x :Shape = s\n\
              \x20   x))\n\

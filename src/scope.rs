@@ -79,12 +79,12 @@ pub use build_layer::BuildLayer;
 pub use builtins::Builtins;
 pub use closure::{ClosureBindings, Encloser};
 pub use composition::{ComposedSyntax, Composition, quote_paths};
-#[cfg(test)]
-pub use derived::SPELLED;
 pub use derived::{
     Binds, CarriedTerm, Carrier, Decider, Derived, DerivedName, DerivedTerm, Holds, LevelsOnly,
-    NameAddress, Spellings, Visit, Visited, below_every, handed, lone_arm,
+    NameAddress, Spellings, Visit, Visited, below_every, handed, lone_arm, spelled_above,
 };
+#[cfg(test)]
+pub use derived::{Operand, SPELLED};
 pub use facts::{
     Address, Binding, Bound, Cut, Frontier, Mark, Noted, OpenKind, OpenMark, PartAt, Store, UnitId,
     Unknown, settle_marks,
@@ -99,9 +99,10 @@ pub use groups::{BuiltinGroup, GroupFrame, is_equal, is_equality, is_unequal};
 pub use header::{HalfHeader, RegionHeader};
 pub use heads::{
     applied, applied_union, applied_variant, bare_family, closed_variant, constructed_upper,
-    declared_field, declared_member, declared_variant, fixes_member, head_params, judge_signed,
-    needing, path_through, pin_outside_bound, pin_pieces, pinned, shown_view, signature_outside,
-    tag_union, unbuilt, variant_label, variant_named, variants, view_signature,
+    declared_field, declared_member, declared_variant, fixes_member, head_bound, head_params,
+    judge_signed, may_be_quantified, needing, path_through, pin_outside_bound, pin_pieces, pinned,
+    shown_view, signature_outside, tag_union, unbuilt, variant_label, variant_named, variants,
+    view_signature,
 };
 pub use keyed::{Keyed, KeyedEntry};
 pub use nominal::{Handed, Nominals, Schema, Showing, sealed_nominals};
@@ -113,14 +114,15 @@ pub use record_types::{CloseLaying, Closed, Closer, Laying, Named, rebuilt_close
 pub(crate) use record_types::{read_types, tree_own_types, tree_types};
 pub use records::{
     AtRun, BodyAt, BodyRef, BodySignature, Born, CaptureRead, Closing, CodeSyntax, ComposedRoot,
-    Facts, FactsOver, Fixed, Folds, Held, Holder, Layers, LoadFacts, LoadRecords, NamedVariable,
-    Restamp, Retypes, Summary, Traced, Typed, UnitFacts, UnitRecord, UseRead, Written,
+    Facts, FactsOver, Fixed, Folds, Held, Layers, LoadFacts, LoadRecords, NamedVariable, Restamp,
+    Retypes, Summary, Traced, Typed, UnitFacts, UnitRecord, UseRead, Written,
 };
 #[cfg(test)]
 pub(crate) use records::{REBOUND, RIGID_AT_RUN, RecordSource, TERM_PROBES, rigid_at_run};
 pub use rigid::{
-    apart, bare_variable, is_variable, kind_varies, lower_end_outside_signed, may_be_never,
-    rigid_answer, rigid_verdict, rigid_within, signature_name, spelled_point, variable_outside,
+    NameFacts, NoNames, Terms, apart, bare_variable, holds_above, is_variable, kind_varies,
+    lower_end_outside_signed, may_be_never, rigid_answer, rigid_verdict, rigid_within,
+    signature_name, spelled_point, takes_argument, variable_outside, verdict_bounded,
 };
 pub use rule::Rule;
 #[cfg(test)]
@@ -132,7 +134,7 @@ pub use shape::{
     Listed, ListedMember, Located, Mention, MentionClass, NeverSatisfied, Offer, PathId, Position,
     QuotedPart, Ranking, Registration, Repeated, Scalar, Segment, ShapeError, ShapeKind, Shown,
     Site, Sites, Slot, SpelledPath, SurfacedHead, Target, TopLevel, TypeExpression, Unit,
-    UnitHolds, UnitIndex, UnitWork, ViewRefused, Which, arm_refused, follow, in_body_of,
+    UnitHolds, UnitIndex, UnitWork, Unstated, ViewRefused, Which, arm_refused, follow, in_body_of,
     refused_lines, role_source, selection_refused, shown_against, source_of, spelled, view_refused,
 };
 #[cfg(test)]

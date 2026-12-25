@@ -9,6 +9,7 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, TestCaseError, TestRunner};
 
+use crate::elaborate::judge;
 use crate::memory::Bump;
 use crate::program::Program;
 use crate::scope::BuiltinIndex;
@@ -246,48 +247,57 @@ fn law(
             .map(|(index, slot)| slot.given(pick(index, slot), named))
             .collect();
         let typed = typed(
-            &crate::elaborate::judge::NoMarks,
+            &judge::NoMarks,
             native,
             declared,
             &given,
             world.types,
             &scratch,
         );
-        // A call a need drops never runs.
-        match typed.dropped {
-            Some(_) => Interval::point(KType::NEVER.into()),
-            None => typed.read,
-        }
+        // A read of a member a module's type may lack is refused beside the rule, by the walk.
+        let lacks = matches!(native, Native::ModuleMember)
+            && matches!(given[1].names, Some([name]) if judge::may_lack(
+                &judge::NoMarks, world.types, &scratch, given[0].typed, *name));
+        // A call a need drops is refused, so it has no static type to hold anything within.
+        (typed.dropped.is_none() && !lacks).then_some(typed.read)
     };
 
-    for named in [true, false] {
-        let inner = over(&|_, slot| slot.inner, named);
-        let outer = over(&|_, slot| slot.outer, named);
+    // What the load admits over `J` it admits over every `I` within, at a type within.
+    let lies_within = |inner: Option<Interval>, outer: Option<Interval>, what: &str| {
+        let Some(outer) = outer else {
+            return Ok(());
+        };
+        let inner = inner.ok_or_else(|| TestCaseError::fail(format!("only {what} is admitted")))?;
         prop_assert!(
             world.within(inner, outer),
-            "over I, {} lies outside {} over J",
+            "{} lies outside {} over {what}",
             world.render(inner),
             world.render(outer)
         );
+        Ok(())
+    };
+    for named in [true, false] {
+        let inner = over(&|_, slot| slot.inner, named);
+        // An argument the load knows nothing of is its binding's to judge.
+        let unknown = (drawn.iter()).any(|slot| slot.outer.upper == KType::ANY.into());
+        if inner.is_some() || !unknown {
+            lies_within(inner, over(&|_, slot| slot.outer, named), "J")?;
+        }
+    }
+    // Names a slot holds may need a field no record there has, which drops the call.
+    if let inner @ Some(_) = over(&|_, slot| slot.inner, true) {
+        lies_within(inner, over(&|_, slot| slot.inner, false), "no names")?;
     }
 
-    let inner = over(&|_, slot| slot.inner, true);
-    let unnamed = over(&|_, slot| slot.inner, false);
-    prop_assert!(
-        world.within(inner, unnamed),
-        "{} over names lies outside {} over none",
-        world.render(inner),
-        world.render(unnamed)
-    );
-
-    let returns = over(&|index, _| Interval::within(declared_slots[index]), true);
     let ret = shape_return(declared, world.types).expect("a builtin is a shape");
-    prop_assert!(
-        world.below(returns.upper, ret.into()),
-        "{} over its declared slots lies above its declared {}",
-        world.render(returns),
-        display_name(ret, world.types, program.symbols())
-    );
+    if let Some(returns) = over(&|index, _| Interval::within(declared_slots[index]), true) {
+        prop_assert!(
+            world.below(returns.upper, ret.into()),
+            "{} over its declared slots lies above its declared {}",
+            world.render(returns),
+            display_name(ret, world.types, program.symbols())
+        );
+    }
     Ok(())
 }
 
@@ -354,14 +364,19 @@ fn a_projection_carries_its_record_s_carried_type() {
 
 #[test]
 fn a_projection_over_names_the_load_cannot_read_is_retyped_at_run() {
-    let source = format!("{RETYPED}{KIND}LET names = #[x]\nLET p = (names FROM r)\n");
+    let source = format!("{RETYPED}LET names = #[x]\nLET p = (names FROM r)\n");
     loaded(&source, |program| {
         assert_eq!(
             ends(program, program.shape(), "p"),
             ("Never".to_string(), ":{}".to_string())
         );
     });
-    assert_eq!(run(&format!("{source}PRINT (KIND p)")), "number or str");
+    // The static type names no field, so the run's is read through a `MATCH`.
+    let kind = "#{:(:{x :Number}): \"number\", :(:{x :(Number | Str)}): \"number or str\", _: \"neither\"}";
+    assert_eq!(
+        run(&format!("{source}PRINT (MATCH p WITH {kind})")),
+        "number or str"
+    );
 }
 
 #[test]

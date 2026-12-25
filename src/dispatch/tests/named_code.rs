@@ -368,25 +368,26 @@ fn a_body_that_can_never_be_code_is_refused_at_load() {
 }
 
 #[test]
-fn a_body_found_not_code_where_the_callable_is_born_is_an_error_there() {
+fn a_body_that_may_not_be_code_is_refused_at_load() {
     assert_eq!(
         run(
             "EXPR #(LIFT b :{code :(Number | Code)}) -> :(FN :{x :Number} -> Number) = #((LET code = b.code) (FN :{x :Number} -> Number = code))
 LET g = (LIFT {code = 5})
 PRINT \"unreached\""
         ),
-        "error: this body is Number, which is not code for a callable to run\n  in :(FN :{b :{code :(Code | Number)}} -> :(FN :{x :Number} -> Number)) (LIFT {code = 5}) at <test>:2:9"
+        "load: <test>:1:126: this body is :(Code | Number), which may not be code: write the body \
+         as a quote, #(…), or name code"
     );
-    // A parameter typed at a `FOR ALL` name is the name of the type it carries, which a call the
-    // text fixes passes it: the load refuses the body as a fresh load would.
+    // A parameter typed at a `FOR ALL` name may carry anything its bound allows, so the load
+    // refuses the body where it is written, whatever a call passes.
     assert_eq!(
         run(
             "EXPR FOR ALL #[Elt] #(LIFT code :Elt) -> :(FN :{x :Number} -> Number) = #(FN :{x :Number} -> Number = code)
 LET g = (LIFT 5)
 PRINT \"unreached\""
         ),
-        "load: <test>:1:103: this body is Number, which can never be code: write the body as a \
-         quote, #(…), or name code\n  in (LIFT 5) at <test>:2:9"
+        "load: <test>:1:103: this body is Elt, which may not be code: write the body as a quote, \
+         #(…), or name code"
     );
 }
 

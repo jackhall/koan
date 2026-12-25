@@ -687,6 +687,15 @@ this value is Some, which can never satisfy its annotation None
 A `MATCH` arm the same test judges *never* is dropped rather than refused
 ([matching](#matching)).
 
+A check that some values of the static type would pass and others fail is
+refused as one that `may not satisfy` the type
+([`satisfies_decided`](../elaborate/judge.rs)). Where a `FOR ALL` name's bound
+says too little, the refusal says so (`ShapeError::Unstated`): it gives the
+bound to write where the value is read off the name, and says that none can
+where the check is at the name itself, since a bound says only what the name is
+at most. A refusal spells each type over names the program writes
+([`wording.rs`](walk/wording.rs)).
+
 A static type's ends are
 [parametric](../../lattice/src/types/identity.md#typed-handles), since they may hold
 lexical variables, and are compared by *fits*; what a call reads at run time
@@ -1072,6 +1081,57 @@ licensed by `Elt`'s bound: it loads where the bound guarantees the field or,
 for a signature bound, declares the member, and is refused at load otherwise,
 `NoField` worded over the bound as written (`its bound Ord declares none`).
 
+A field or member read over a union loads only where every member of the union
+shows the name, and a type member read through a value held at one likewise. What
+overloads return, where each call selects one as a `:Type` parameter does, is no
+such union: only the selected one runs, so a read off `(PICK x)` loads where one
+of them shows the name, and is refused at a call that selects another. A read off
+a value that may be a module and may be a record is refused though both show the
+name, since one read does not do both. A read off a value whose static type is
+unknown, such as `m.zero.a` over `m :Module`, shows nothing. A list, dict, record,
+function or tagged value shows its fields whatever its parts are, so `r.zz` over
+`LET r = [x]` and `x :Elt` is refused with no binding of `Elt`. A read off a `$`
+name in quoted code is left to the code's entry, unless the name's type is
+closed. Each is refused with
+
+```text
+:(:{x :Number} | :{z :Number}) may have no field z; read it through a `MATCH`
+```
+
+A read off a value typed at one signature, a `MATCH` arm's `it` included, is
+refused as `NoMember` where the signature declares no such member, whether the
+name is a value member's or a type member's. `Module` declares no members, so a
+read off a value held there, such as `r.m.zero` over `r :{m :Module}`, is refused
+whatever modules the program passes:
+
+```text
+Module declares no member zero; read it through a `MATCH … WITH` guard naming a signature that does
+```
+
+A read at `Module` loads only where a call or the text gives the module, which
+its static type shows: the type is exactly what a `:Module` parameter, or a name
+a code's entry gives, carries (`Shapes::given`); it is the signature of a module
+the text writes; or it is a choice the call decides, whose every arm is one of
+these. Each call then checks the read, a value member's or a type member's,
+against the module it passes, and names that module's signature where it lacks
+the member. A union, which may hold either of two modules, names no one module.
+So the parameter is read through a `LET` alias, a capture, `(ID m)`, the field
+`m` of `{m = m}`, `(Result.Ok m)` once matched, and a `MODULE` body that binds
+it. Refused are a value declared at `Module`, a `:Module` guard's `it`, even over
+a parameter, and the element of `[m]`, whose type is one the list gives its
+elements together. Refused too is a read off a value at a `FOR ALL` name bounded
+by `Module`, since a body relies on the bound alone.
+
+A module held at a `FOR ALL` name or at a carrier only *fits* the bound, and its
+members are read at the types the bound declares, through a member of a member
+and through a `LET` alias alike: over `m :Mid` and
+`SIG Mid FOR ALL #{Md: Leaf} = #[(VAL k :Md)]`, `m.k.c` is read as `Leaf`
+declares `c`. A member declared at a function's type is the exception, since a
+module that declares it quantified fits the bound too and a scheme lies under no
+function type. Off a carrier, `LET g :(FN :{x :Number} -> Number) = m.k.f` is
+judged at each call, on the module it passes. Off a `FOR ALL` name no call
+judges it, so the same annotation is refused where it is written.
+
 A use left with no *maybe* candidate, holding one candidate or only closed
 ones, is ranked as a call ranks. A lone survivor, or a builtin among several, is
 selected; several survivors with no builtin among them refuse the load
@@ -1094,7 +1154,13 @@ a spread, a comparison, and an `EVAL`'s operand and result are each checked over
 the whole of the operand's static type: every member of a union, and every type
 a `FOR ALL` name's or a module carrier's bound allows. One that fails at any of
 them refuses the load, whether or not the body is ever called, and so does one
-over a value whose static type is unknown. A value declared at a union is read
+over a value whose static type is unknown. So is a construction's payload,
+checked against the newtype's representation (`ShapeError::PayloadNeverFits`),
+a dict literal's key, against the scalars (`ShapeError::KeyNeverScalar`), and
+the arms of a `MATCH`, against [its scrutinee](#matching). Where a call or a
+code's entry decides a payload's or a key's check, over a `:Type` parameter or
+an opaque view, the check is a [stored question](../build/README.md#stored-questions) the call answers,
+and the call is refused at load. A value declared at a union is read
 through a `MATCH … WITH`, the one place a body narrows
 ([what a body may ask](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name)). A
 check over a `:Type` parameter, which declares no bound, is judged under each
@@ -1242,7 +1308,10 @@ reads the fellow's own type. So in `LET a = {next = b, v = x}` and
 **What a rule asks and records.** A rule types its operands by asking for their
 types, asks each judgement through one door
 ([`judge`](../elaborate/judge.rs)), and returns its own type. A judgement that
-holds at every binding leaves nothing. Any other is kept in the
+holds at every binding leaves nothing. A check over `FOR ALL` names alone that
+does not hold at every binding refuses the load, so none is left to a binding.
+Any other judgement, such as which candidate a use runs or a check over a
+`:Type` parameter, is kept in the
 [question](../build/README.md#stored-questions) the rule leaves in the graph,
 which takes its reads from what its asks mention, so no rule says what a fact
 waits on. A rule holds no writer and never asks which store it runs over
@@ -1509,28 +1578,29 @@ type may leave open, or a tree not closed that is neither a body nor a leaf on a
 binder — the path names its root binder: the frame binds the root and its
 parts at its statement, and the path is read off what it holds.
 
+A path through a value that is neither a module nor a type value, such as
+`:(b.Kind)` over `b :Number`, refuses the load where it is written:
+`Number has no member Kind`.
+
 A path whose root holds, at every run, a signature declaring no such member
 refuses the load as `NoSuchMember`. Where that signature is written over the
 names a binding gives, its bound is what the body may read: this is refused
-where it is written, since a `Module` declares no members, and loads where `m`
-is declared at a signature with a head parameter `Missing`:
+where it is written, since a `Module` declares no members, and loads where
+`Elt` is bounded by a signature with a head parameter `Missing`. Declared
+`m :Module`, it loads, and each call passing a module without a `Missing` is
+refused:
 
 ```koan
-EXPR #(MISSING m :Module) -> Number = #(
+EXPR FOR ALL #{Elt: Module} #(MISSING m :Elt) -> Number = #(
   LET Ks = :(m.Missing)
   1)
 ```
 
 A path adds no capture to the body spelling it. A class is **reachable** from a
-shape by its content alone: where a binder the shape reaches through its blocks
-and builder captures holds a module of the class's tree — the leaf binder the
-tree reads through, a module binder whose content tree it is, or a value member
-of a module body or of a retyped module one holds, however deep they nest. The
-binders read are the shape's own text's, out to the first callable or module
-around it, then what that one captures, so what a callable reaches is fixed by
-its text. Whether a class is reachable is all the search answers: which holder
-answers it changes no question. A use records the class's variable by the class
-alone. A path through a record's field is rooted at the binder holding the
+shape by its content alone: where any shape on the chain the reading shape sits
+on resolved a path of the class, since a binding gives the class one type for
+them all. Which binder holds the module changes no question. A use records the
+class's variable by the class alone. A path through a record's field is rooted at the binder holding the
 record value, and is read through the field as through a module's member. A
 static type read across a callable or module boundary reads each path variable
 whose class is not reachable through its bounds, its upper end from above and
@@ -1668,8 +1738,10 @@ never does — and *maybe* otherwise. A *never* arm is dropped, not refused, sin
 coverage forces arms a narrow scrutinee never reaches; a *maybe* arm an
 *always* guarded one outranks is dropped where every guard is closed, and `_`
 beside an *always* guarded arm. The arms **cover** the scrutinee: each member of
-its static type has an arm that admits it, or the `MATCH` has `_`, and one that
-does not is refused, naming the member left over. Arms that all always admit
+its static type has an arm that admits it, or a `MATCH … WITH` has `_`, and one
+that does not is refused, naming the member left over. Under `UNDER` the labels
+and `_` cover the clause's union alone, so the scrutinee's static type lies under
+that union, or the `MATCH` is refused. Arms that all always admit
 with none ranking first refuse the load too. A `MATCH … WITH` guard over an
 [opaque](#erasing-types) scrutinee refuses the load, naming the read that made
 it opaque, since a guard would narrow what the program erased. Where every arm left always
@@ -1822,7 +1894,7 @@ and one an `EVAL`'s entry makes of its code, where it is a fault unless an
 | a dict key that is no scalar | `:(LIST OF Number) cannot be a dict key` |
 | a spread of what is no list | `` `..` spreads a list, and Number is none `` |
 | a read by what is neither an index nor a slice record | ``:(LIST OF Number) is read by a `Number` or by a slice record naming `from` or `to` as `Number`s, not by :{x :Number}`` |
-| no `MATCH` arm admitting | ``no arm of `MATCH … UNDER :(Some \| None)` admits Number`` |
+| no `MATCH` arm admitting | ``no arm of `MATCH … UNDER Maybe` admits Number`` |
 | two `MATCH` arms admitting, none ranking first | ``ambiguous `MATCH`: 2 arms admit Number and none ranks first`` |
 | a node with no reading | `nothing evaluates <node>` |
 
@@ -2174,6 +2246,9 @@ capture, a retype, a member read, a surfaced name or a view, and one whose
 binding gives its carried type alone, refusing the load where the text decides a
 refusal and instanced at the load where it does not, and a recursion passing a
 member of its parameter to itself building;
+[checks](tests/checks.rs) — a check over a `FOR ALL` name, a module's carrier or
+a value held at a union refusing the load wherever some binding or member fails
+it, and loading where all pass, with no check question laid over names alone;
 [parts](tests/parts.rs) — a path through a field of a record or a newtype a body
 is handed, read through relays, captures, nesting and a recursion down a chain;
 [held modules](tests/held_modules.rs) — a path through a module a body is handed
@@ -2344,9 +2419,6 @@ tutorial snippet is checked against its shown output by
   typing refusal's `kind` apart from `Shape`.
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
-- [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)
-  — a check a binding or a union's member decides, refused at load, a use held
-  to a candidate that takes all it reads, and a `MATCH`'s arms to covering it.
 - [A small union split where it is bound](../../roadmap/one-build/small-unions-split.md)
   — a use over a union judged member by member.
 - [Every instance is made at load](../../roadmap/one-build/instances-at-load.md)
@@ -2358,8 +2430,11 @@ tutorial snippet is checked against its shown output by
   — a member of a view read through its signature's bound.
 - [Elaboration builds the graph](../../roadmap/one-build/elaborate-into-the-graph.md)
   — the typing rules asking the graph, in
-  [`elaborate`](../elaborate/README.md), and what a generic call returns
-  bounded by the order alone.
+  [`elaborate`](../elaborate/README.md), what a generic call returns bounded by
+  the order alone, and each read of a module's members at one type however the
+  module is held.
+- [A function member read off a `FOR ALL` name is one its signature declares](../../roadmap/types/function-members-at-their-bound.md)
+  — a function-type annotation on such a read, admitted.
 - [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)
   — the call-only split and the `FellowInstance` refusal lifted once every
   instance is made at load; a scheme with a slot-bound or piece variable as an

@@ -265,6 +265,14 @@ impl<'to, L: Lays<'to>> Relay<L> {
                 member,
                 at,
             },
+            ShapeError::PayloadNeverFits { refused, head, at } => {
+                ShapeError::PayloadNeverFits { refused, head, at }
+            }
+            ShapeError::ConstructsNothing { head, at } => {
+                ShapeError::ConstructsNothing { head, at }
+            }
+            ShapeError::NoFiniteType { name, at } => ShapeError::NoFiniteType { name, at },
+            ShapeError::KeyNeverScalar { value, at } => ShapeError::KeyNeverScalar { value, at },
             ShapeError::SpreadNeverAList { value, at } => {
                 ShapeError::SpreadNeverAList { value, at }
             }
@@ -274,10 +282,12 @@ impl<'to, L: Lays<'to>> Relay<L> {
             ShapeError::NoAdmittingArm {
                 scrutinee,
                 union,
+                written,
                 at,
             } => ShapeError::NoAdmittingArm {
                 scrutinee,
                 union,
+                written,
                 at,
             },
             ShapeError::AmbiguousArms {
@@ -320,6 +330,10 @@ impl<'to, L: Lays<'to>> Relay<L> {
             ShapeError::Type { error, at } => ShapeError::Type { error, at },
             ShapeError::Opaque { read, refusal } => ShapeError::Opaque {
                 read,
+                refusal: resident(self.lay, self.error(refusal)),
+            },
+            ShapeError::Unstated { unstated, refusal } => ShapeError::Unstated {
+                unstated,
                 refusal: resident(self.lay, self.error(refusal)),
             },
             ShapeError::OpaqueUse { use_, at } => ShapeError::OpaqueUse { use_, at },

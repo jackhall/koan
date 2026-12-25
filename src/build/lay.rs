@@ -2204,7 +2204,9 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                             push(into, (name, NameVariable::Derived(term)));
                             continue;
                         }
-                        DerivedTerm::Rigid { .. } | DerivedTerm::Open { .. } => return false,
+                        DerivedTerm::Rigid { .. } => return false,
+                        // A name a quote's code is run with: its entry gives it, no binding does.
+                        DerivedTerm::Open { .. } => continue,
                         DerivedTerm::Decided {
                             decision: Decider::Answer(question),
                             arms,

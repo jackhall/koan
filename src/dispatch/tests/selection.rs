@@ -42,12 +42,15 @@ fn a_keyworded_call_solves_a_group_class_by_class_and_a_call_by_name_jointly() {
                 #(\"paired\")\n";
     let mixed = "LET mixed = ({v = [1, \"x\"]} :! :{v :(:(LIST OF :(Number | Str)) | Number)})\n";
     assert_eq!(
-        run(&format!(
-            "{pair}{mixed}PRINT (PAIR [1, \"x\"] WITH [1])\nPRINT (PAIR [1] WITH mixed.v)"
-        )),
-        "paired\nerror: no overload of `PAIR _ WITH _` admits \
-         (:(LIST OF Number), :(LIST OF :(Number | Str)))",
-        "the first class fixes `Elt`, and the second must lie under it"
+        run(&format!("{pair}PRINT (PAIR [1, \"x\"] WITH [1])")),
+        "paired"
+    );
+    assert_eq!(
+        run(&format!("{pair}{mixed}PRINT (PAIR [1] WITH mixed.v)")),
+        "load: <test>:3:7: no overload of `PAIR _ WITH _` admits these arguments:\n  \
+         (:(LIST OF Number), :((LIST OF :(Number | Str)) | Number)), which may not satisfy \
+         :(EXPR FOR ALL #[Elt] #(PAIR _ :(LIST OF Elt) WITH _ :(LIST OF Elt)) -> Str)",
+        "the first class fixes `Elt`, and each member of the second must lie under it"
     );
     assert_eq!(
         run(&format!("{pair}PRINT (PAIR [1] WITH [1, \"x\"])")),
@@ -104,25 +107,33 @@ fn a_variable_a_class_did_not_admit_reads_as_its_bound_later() {
 
 #[test]
 fn two_admitting_candidates_neither_ranks_first_are_ambiguous_wherever_declared() {
-    let expected = "error: ambiguous call of `PICK _`: 2 overloads admit (Number) and none ranks \
-                    first";
+    // Only the run of the composed code tells what `m.sample` is, which the two overloads at
+    // `Number` then tie over; the third takes whatever it may be, so the use loads.
+    let sampled = "PRINT \"loaded\"\n\
+                   SIG Sampled FOR ALL #[Sample] = #[(VAL sample :Sample)]\n\
+                   LET parts = [#(MODULE built = (LET sample = 1))]\n\
+                   LET m = (EVAL #($..parts) -> Sampled)\n\
+                   EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Str = #(\"any\")\n";
+    let ambiguous = "ambiguous call of `PICK _`: 2 overloads admit (Number) and none ranks first";
     assert_eq!(
-        run("EXPR #(PICK x :Number) -> Str = #(\"a\")\n\
+        run(&format!(
+            "{sampled}EXPR #(PICK x :Number) -> Str = #(\"a\")\n\
              EXPR #(PICK x :Number) -> Str = #(\"b\")\n\
-             LET r = ({v = 1} :! :{v :(Number | Str)})\n\
-             PRINT (PICK r.v)"),
-        expected,
+             PRINT (PICK m.sample)"
+        )),
+        format!("loaded\nerror: <test>:8:7: {ambiguous}"),
         "one scope"
     );
     assert_eq!(
-        run("EXPR #(PICK x :Number) -> Str = #(\"outer\")\n\
-             LET r = ({v = 1} :! :{v :(Number | Str)})\n\
+        run(&format!(
+            "{sampled}EXPR #(PICK x :Number) -> Str = #(\"outer\")\n\
              EXPR #(INNER) -> Str = #(\n  \
              EXPR #(PICK x :Number) -> Str = #(\"inner\")\n  \
-             PICK r.v\n\
+             PICK m.sample\n\
              )\n\
-             PRINT (INNER)"),
-        format!("{expected}\n  in :(FN :{{}} -> Str) (INNER) at <test>:7:7"),
+             PRINT (INNER)"
+        )),
+        format!("loaded\nerror: <test>:9:3: {ambiguous}"),
         "no scope shadows another's overload"
     );
 }
@@ -154,7 +165,9 @@ fn a_certain_ambiguity_refuses_the_load() {
 fn no_admitting_candidate_is_a_miss_naming_the_argument_types() {
     assert_eq!(
         run("LET r = ({v = \"a\"} :! :{v :(Number | Str)})\nPRINT (r.v + 1)"),
-        "error: no overload of `_ + _` admits (Str, Number)"
+        "load: <test>:2:7: no overload of `_ + _` admits these arguments:\n  \
+         (:(Number | Str), Number), which may not satisfy (Number, Number)",
+        "a use no candidate takes the whole of refuses the load"
     );
     assert_eq!(
         run("PRINT (\"a\" + 1)"),
@@ -277,14 +290,14 @@ fn a_head_over_a_piece_outranks_one_over_free_variables() {
     assert_eq!(run(source), "1\n1");
 }
 
-/// `count` nominal types and an overload of `PICK` at each, beside a `FOR ALL` use of `PICK` that
-/// keeps every one, called at the sixth.
+/// `count` overloads of `PICK`, one taking anything and the others each at a nominal type of its
+/// own, beside a `FOR ALL` use of `PICK` that keeps every one, called at the sixth.
 pub(super) fn overloads(count: usize) -> String {
-    let mut source = String::new();
-    for at in 0..count {
+    let mut source = String::from("EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Number = #(0)\n");
+    for at in 1..count {
         source.push_str(&format!("NEWTYPE Ty{at} = Number\n"));
     }
-    for at in 0..count {
+    for at in 1..count {
         source.push_str(&format!("EXPR #(PICK x :Ty{at}) -> Number = #({at})\n"));
     }
     source.push_str("EXPR FOR ALL #[Elt] #(TRY x :Elt) -> Number = #(PICK x)\n");

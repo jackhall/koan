@@ -23,16 +23,16 @@ fn refused(source: &str) -> String {
 /// field, a union's the union of its members', and agrees with the value read of the field.
 #[test]
 fn a_projection_off_a_for_all_name_is_licensed_by_its_bound() {
-    let sizeof = "EXPR FOR ALL #{Elt: :{size :Any}} #(SIZEOF x :Elt) -> :(Number | Str) = #(\n  \
+    let sizeof = "EXPR FOR ALL #{Elt: :{size :(Number | Str)}} #(SIZEOF x :Elt) -> :(Number | Str) = #(\n  \
                   LET n :(Elt.size) = (x.size)\n  \
                   n)\n\
                   EXPR #(GO y :(:{size :Number} | :{size :Str})) -> :(Number | Str) = #(SIZEOF y)\n\
                   PRINT (GO {size = 5})";
     assert_eq!(run(sizeof), "5");
-    let resizer = "EXPR FOR ALL #{Elt: :{size :Any}} #(RESIZER x :Elt) -> :(FN :{n :Number} -> Elt) = #(\n  \
-                   (FN :{n :(Elt.size)} -> Elt = #(x)))\n\
-                   LET grow = (RESIZER {size = 5, width = 2})\n\
-                   PRINT (grow {n = 6})";
+    let resizer = "EXPR FOR ALL #{Elt: :{size :Any}} #(RESIZER x :Elt) -> Elt = #(\n  \
+                   LET keep = (FN :{n :(Elt.size)} -> Elt = #(x))\n  \
+                   keep {n = (x.size)})\n\
+                   PRINT (RESIZER {size = 5, width = 2})";
     assert_eq!(run(resizer), "{size = 5, width = 2}");
     let closed = "LET n :((:{size :Number} | :{size :Str}).size) = \"big\"\nPRINT n";
     assert_eq!(
@@ -175,7 +175,7 @@ fn a_type_declared_over_a_for_all_name_licenses_what_its_declaration_shows() {
     );
     assert_eq!(
         run(&subject(
-            "UNION (Item -> Tree) = #{Leaf: Item, Pair: :{l :Elt}}\n  \
+            "UNION (Item -> Tree) = #{Leaf: Item, Pair: :{l :Number}}\n  \
              LET t :(Number -> Tree) = (Tree.Leaf 1)\n  (PRINT t)\n  0"
         )),
         ":(Leaf {Item = Number})(1)\n0"
@@ -216,18 +216,20 @@ fn a_field_read_through_a_for_all_name_is_licensed_by_its_bound() {
     assert_eq!(
         run(&format!(
             "{}\nPRINT (SIZE {{size = 3}})",
-            size(":{size :Any}")
+            size(":{size :Number}")
         )),
         "3"
     );
     let member = "SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
                   MODULE ints = (LET zero = 0)\n\
-                  EXPR FOR ALL #{Elt: Ord} #(ZERO m :Elt) -> Number = #(m.zero)\n\
+                  EXPR FOR ALL #{Elt: :(Ord WITH {Carrier = Number})} #(ZERO m :Elt) -> Number = #(m.zero)\n\
                   PRINT (ZERO ints)";
     assert_eq!(run(member), "0", "a signature bound licenses its members");
     let undeclared = refused(&member.replace("(m.zero)", "(m.one)"));
     assert!(
-        undeclared.contains("Elt has no field one: its bound Ord declares none"),
+        undeclared.contains(
+            "Elt has no field one: its bound :(Ord WITH {Carrier = Number}) declares none"
+        ),
         "{undeclared}"
     );
 }
@@ -248,18 +250,18 @@ fn a_member_read_through_a_union_holding_a_for_all_name_is_licensed_by_its_bound
         )
     };
     assert_eq!(run(&union("Named")), "0\nnone");
-    // A meet over the name declares what either of its operands does.
+    // A meet over a name declares what either of its operands does.
     let met = "SIG Shaped FOR ALL #[Shape] = #[(VAL make :Shape)]\n\
                SIG Fixed = #[(LET Shape = Number) (VAL size :Number)]\n\
                MODULE nums = ((LET make = 3) (LET Shape = Number) (LET size = 1))\n\
-               EXPR FOR ALL #[Elt] #(SHAPE x :Elt) -> Elt = #(\n  \
+               EXPR #(SHAPE Elt :Type) -> Str = #(\n  \
                  LET Both = :((Shaped WITH {Shape = Elt}) & Fixed)\n  \
-                 LET take = (FN :{n :Both} -> Elt = #(\n    \
+                 LET take = (FN :{n :Both} -> Str = #(\n    \
                    LET s :(n.Shape) = n.make\n    \
-                   s))\n  \
+                   PRINT s))\n  \
                  take {n = nums})\n\
-               PRINT (SHAPE 1)";
-    assert_eq!(run(met), "3");
+               PRINT (SHAPE :Number)";
+    assert_eq!(run(met), "3\n3");
     let refusal = refused(&union("Any"));
     assert!(
         refusal.contains("has no field zero: its bound Any declares none"),

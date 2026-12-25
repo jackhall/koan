@@ -198,13 +198,14 @@ fn a_signature_application_over_a_name_lies_outside_what_every_pin_does() {
             needs.push((record_type(&types, &scratch, fields), true));
         }
         for (need, lacks) in needs {
-            let outside = judge::lower_end_outside(
+            let judged = judge::satisfies_decided(
                 &judge::NoMarks,
                 &types,
                 &scratch,
                 Interval::point(over_name),
-                need,
+                need.into(),
             );
+            let outside = judged == Some(crate::scope::Answer::Never);
             assert_eq!(outside, lacks, "the judge reads the names every pin keeps");
             if !outside {
                 continue;

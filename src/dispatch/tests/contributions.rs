@@ -46,7 +46,7 @@ fn an_eval_result_declared_any_refuses_the_load() {
 
 #[test]
 fn a_static_type_that_cannot_fit_its_solving_slot_refuses_the_load() {
-    let first = "EXPR FOR ALL #[Elt] #(FIRST xs :(LIST OF Elt)) -> Elt = #(1)\n\
+    let first = "EXPR FOR ALL #[Elt] #(FIRST xs :(LIST OF Elt)) -> Number = #(1)\n\
                  EXPR #(USE m :((LIST OF Number) | Null)) -> Number = #(FIRST m)";
     let refused = run(first);
     assert!(
@@ -113,7 +113,8 @@ fn a_closure_captures_a_type_only_where_a_call_in_it_contributes_it() {
     let make = |inner: &str, ret: &str| {
         format!(
             "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Type = #(Elt)\n\
-             EXPR FOR ALL #[Outer] #(MAKE a :Outer AND b :Outer) -> :(FN :{{}} -> {ret}) = \
+             EXPR FOR ALL #{{Outer: :(Number | Str)}} \
+             #(MAKE a :Outer AND b :Outer) -> :(FN :{{}} -> {ret}) = \
              #(FN :{{}} -> {ret} = #({inner}))\n\
              EXPR #(WIDE p :(Number | Str) AND q :(Number | Str)) -> Bool = \
              #((MAKE p AND q) == (MAKE 1 AND 1))\n\
@@ -219,7 +220,7 @@ fn a_call_by_name_whose_closed_solve_fails_refuses_the_load() {
                   EXPR #(USE a :(Number | Str)) -> Number = #(only {x = a})";
     let refused = run(source);
     assert!(
-        refused.starts_with("load:") && refused.contains("which can never satisfy the parameters"),
+        refused.starts_with("load:") && refused.contains("which may not satisfy the parameters"),
         "{refused}"
     );
 }
@@ -234,12 +235,13 @@ fn a_call_by_name_reads_a_rigid_contribution_where_it_runs() {
     assert_eq!(run(source), ":(Number | Str)");
 }
 
-/// `b`'s static type is `Outer`, which the load cannot admit at `LIST OF Elt`; the call still
+/// `b`'s static type is `Outer`, which the load admits at `LIST OF Elt` through its bound; the call
 /// solves from what `Outer` is bound to, as a keyworded call would, not from `b`'s carried list.
 #[test]
-fn a_call_by_name_solves_from_a_rigid_field_the_load_cannot_admit() {
+fn a_call_by_name_solves_from_a_rigid_field_the_load_admits_through_its_bound() {
     let source = "LET first = FN EXPR FOR ALL #[Elt] #(FIRST y :(LIST OF Elt)) -> Type = #(Elt)\n\
-                  EXPR FOR ALL #[Outer] #(ONE b :Outer) -> Type = #(first {y = b})\n\
+                  EXPR FOR ALL #{Outer: :((LIST OF Number) | (LIST OF Str))} \
+                  #(ONE b :Outer) -> Type = #(first {y = b})\n\
                   EXPR #(WIDE q :((LIST OF Number) | (LIST OF Str))) -> Type = #(ONE q)\n\
                   PRINT (WIDE [1])";
     assert_eq!(run(source), ":(Number | Str)");
@@ -263,17 +265,23 @@ fn a_call_by_name_whose_argument_never_fits_below_refuses_the_load_as_its_keywor
     assert!(which("WHICH x").starts_with("load:"));
 }
 
-/// `f`'s parameter record is laid onto its slots end by end: a value under `g`'s upper end may be
-/// a record naming `x`, and one `g`'s declared return makes exact is not.
+/// `f`'s parameter record is laid onto its slots end by end: `g`'s declared return makes its value
+/// exactly that type, so one returned at `Any` shows no field, whatever `g` builds.
 #[test]
 fn a_call_by_name_reads_its_argument_at_both_ends() {
     let f = "LET f = (FN :{x :Number, y :Str} -> Str = #(y))\n";
-    assert_eq!(
+    let returning = |ret: &str| {
         run(&format!(
-            "{f}LET call = (FN :{{g :(FN :{{}} -> Any)}} -> Str = #(f (g {{}})))\n\
+            "{f}LET call = (FN :{{g :(FN :{{}} -> {ret})}} -> Str = #(f (g {{}})))\n\
              PRINT (call {{g = (FN :{{}} -> :{{x :Number, y :Str}} = #({{x = 1, y = \"s\"}}))}})"
-        )),
-        "s"
+        ))
+    };
+    assert_eq!(returning(":{x :Number, y :Str}"), "s");
+    let erased = returning("Any");
+    assert!(
+        erased.starts_with("load:")
+            && erased.contains("this argument is Any, which can never satisfy the parameters"),
+        "{erased}"
     );
     let exact = run(&format!(
         "{f}LET call = (FN :{{g :(FN :{{}} -> :{{y :Str}})}} -> Str = #(f (g {{}})))"
@@ -316,7 +324,7 @@ fn a_call_by_name_one_of_whose_fields_never_arrives_never_returns() {
 #[test]
 fn a_call_by_name_of_an_exact_callee_is_exactly_its_return() {
     let source = "LET f = (FN :{x :Number} -> :{r :Number} = #({r = x}))\n\
-                  LET use = FN EXPR #(USE a :(Number | Str)) -> :{r :Number} = #(\n  \
+                  LET use = FN EXPR #(USE a :Number) -> :{r :Number} = #(\n  \
                   LET called = (f {x = a})\n  \
                   called\n\
                   )\n";
@@ -375,24 +383,22 @@ fn a_reproducible_solve_over_a_lexical_variable_admits_every_call() {
     assert_eq!(run(&source), "Number");
 }
 
-/// `y` reads `Elt` at its greatest instance, `Outer` at its ends: `WRAP "s"` binds `Outer` to `Str`.
+/// `y` reads `Elt` at its greatest instance, `Outer`: `m` lies under it at every binding, and `"s"`
+/// only where `Outer` holds `Str`, so the load refuses it, called or not.
 #[test]
 fn a_later_slot_reads_an_earlier_lexical_solution_at_its_ends() {
-    let source = format!(
-        "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str = #(\"paired\")\n{}",
-        wrap(
-            "Outer",
-            "Str",
-            "PAIR m WITH \"s\"",
-            "PRINT (WRAP \"s\")\nPRINT (WRAP 1)"
+    let source = |call: &str| {
+        format!(
+            "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :Elt) -> Str = #(\"paired\")\n{}",
+            wrap("Outer", "Str", call, "PRINT (WRAP \"s\")")
         )
-    );
-    let refused = run(&source);
-    assert!(
-        refused.starts_with(
-            "load: <test>:2:50: no overload of `PAIR _ WITH _` admits these arguments:\n"
-        ) && refused.ends_with("\n  in (WRAP 1) at <test>:6:7"),
-        "{refused}"
+    };
+    assert_eq!(run(&source("PAIR m WITH m")), "paired");
+    assert_eq!(
+        run(&source("PAIR m WITH \"s\"")),
+        "load: <test>:2:50: no overload of `PAIR _ WITH _` admits these arguments:\n  \
+         (Outer, Str), which may not satisfy \
+         :(EXPR FOR ALL #[Elt] #(PAIR _ :Elt WITH _ :Elt) -> Str)"
     );
 }
 
@@ -410,7 +416,7 @@ fn a_call_by_name_over_a_lexical_variable_is_judged_by_a_reproducible_solve() {
     ));
     assert_eq!(
         refused,
-        "load: <test>:2:70: this argument is :{y :((LIST OF Any) | Null)}, which can never \
+        "load: <test>:2:70: this argument is :{y :((LIST OF Outer) | Null)}, which may not \
          satisfy the parameters of :(FN FOR ALL #[Elt] :{y :(LIST OF Elt)} -> Type)"
     );
     let same =
@@ -457,10 +463,10 @@ fn a_member_a_binding_closes_to_any_contributes_any() {
 ///
 /// ```text
 /// EXPR FOR ALL #[Tee] #(ID y :Tee) -> Tee = #(y)
-/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(
+/// EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> :(Number | Str) = #(
 ///   LET s0 = (MATCH x WITH #{:Number: (1), _: ("s")})
 ///   LET t0 = (ID s0)
-///   LET n :Number = t0
+///   LET n :(Number | Str) = t0
 ///   n
 /// )
 /// PRINT (SUBJECT 5)
@@ -468,24 +474,25 @@ fn a_member_a_binding_closes_to_any_contributes_any() {
 #[test]
 fn a_match_over_a_for_all_name_contributes_every_arm() {
     let source = "EXPR FOR ALL #[Tee] #(ID y :Tee) -> Tee = #(y)\n\
-                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Number = #(\n  \
+                  EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> :(Number | Str) = #(\n  \
                   LET s0 = (MATCH x WITH #{:Number: (1), _: (\"s\")})\n  \
                   LET t0 = (ID s0)\n  \
-                  LET n :Number = t0\n  \
+                  LET n :(Number | Str) = t0\n  \
                   n\n)\n\
                   PRINT (SUBJECT 5)";
     assert_eq!(run(source), "1");
 }
 
 /// A declared union's member the load drops because the carried record, read from above, does
-/// not fit it may admit at a binding of `Outer`, so the choice is stored whole for the run.
+/// not fit it may admit at a binding of the `:Type` parameter `Outer`, so the choice is stored whole
+/// for the run.
 #[test]
 fn a_member_dropped_over_a_lexical_variable_is_chosen_where_the_call_runs() {
     let source = r#"EXPR FOR ALL #[Elt] #(PICK x :(:{v :Elt, n :Number} | (LIST OF Elt))) -> Str = #("picked")
-EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Str = #(
+EXPR #(WRAP a :Outer AT Outer :Type) -> Str = #(
   PICK {v = "s", n = a}
 )
-PRINT (WRAP 1)"#;
+PRINT (WRAP 1 AT Number)"#;
     assert_eq!(run(source), "picked");
 }
 
@@ -494,12 +501,12 @@ PRINT (WRAP 1)"#;
 #[test]
 fn a_member_dropped_beside_a_free_member_is_chosen_at_each_binding() {
     let source = r#"EXPR FOR ALL #{Elt: :(Number | Str), Key: Any} #(PICK x :(:{v :Elt, n :Number} | Key)) -> :(LIST OF Elt) = #([])
-EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Str = #(
+EXPR #(WRAP a :Outer AT Outer :Type) -> Str = #(
   LET picked = (PICK {v = "s", n = a})
   "wrapped"
 )
-PRINT (WRAP 1)
-PRINT (WRAP "x")"#;
+PRINT (WRAP 1 AT Number)
+PRINT (WRAP "x" AT Str)"#;
     assert_eq!(run(source), "wrapped\nwrapped");
 }
 
@@ -541,9 +548,10 @@ fn stored_runs(source: &str) -> usize {
     crate::scope::STORED_RUNS.with(std::cell::Cell::get)
 }
 
-/// `ONLY`'s one condition: `Elt`'s join `Outer` fits its bound `Number`.
+/// `ONLY`'s one condition: `Elt`'s join `Outer` fits its bound `Number`. `Outer` is a `:Type`
+/// parameter, so each binding of it decides the condition.
 const ONLY: &str = "EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Elt = #(x)
-EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Outer = #(
+EXPR #(WRAP a :Outer AT Outer :Type) -> Outer = #(
   LET got = (ONLY a)
   got
 )
@@ -553,7 +561,7 @@ EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Outer = #(
 /// load lays no stored solve, so a run makes none of a stored solve's rules.
 #[test]
 fn a_solve_resting_on_a_condition_asks_it_and_is_written_over_names() {
-    let source = format!("{ONLY}PRINT (WRAP 5)");
+    let source = format!("{ONLY}PRINT (WRAP 5 AT Number)");
     assert_eq!(run(&source), "5");
     let (posed, laid) = posed_and_laid(&source);
     assert!(posed.contains(&"Fits Outer Number".to_owned()), "{posed:?}");
@@ -592,10 +600,10 @@ PRINT (WRAP double)"#;
 #[test]
 fn a_call_where_a_condition_fails_is_refused_at_the_load() {
     assert_eq!(
-        run(&format!("{ONLY}PRINT (WRAP \"s\")")),
+        run(&format!("{ONLY}PRINT (WRAP \"s\" AT Str)")),
         "load: <test>:3:13: no overload of `ONLY _` admits this argument:\n  \
          Str, which can never satisfy :(EXPR FOR ALL #{Elt: Number} #(ONLY _ :Elt) -> Elt)\n  \
-         in (WRAP \"s\") at <test>:6:7"
+         in (WRAP \"s\" AT Str) at <test>:6:7"
     );
 }
 
@@ -605,16 +613,16 @@ fn a_call_where_a_condition_fails_is_refused_at_the_load() {
 fn a_meet_over_a_name_is_its_derived_name() {
     let source = r#"EXPR #(BOTH 1 AND 1)
 EXPR FOR ALL #[Elt] #(BOTH f :(FN :{x :Elt} -> Null) AND g :(FN :{x :Elt} -> Null)) -> Str = #(PRINT Elt)
-EXPR FOR ALL #[Outer] #(WRAP h :(FN :{x :Outer} -> Null)) -> Str = #(
+EXPR #(WRAP h :(FN :{x :Outer} -> Null) AT Outer :Type) -> Str = #(
   LET k = (FN :{x :Number} -> Null = #(null))
   BOTH h AND k
 )
 LET n = (FN :{x :Number} -> Null = #(null))
 LET s = (FN :{x :Str} -> Null = #(null))
 LET u = (FN :{x :(Number | Str)} -> Null = #(null))
-WRAP n
-WRAP s
-WRAP u"#;
+WRAP n AT Number
+WRAP s AT Str
+WRAP u AT :(Number | Str)"#;
     assert_eq!(run(source), "Number\nNever\nNumber");
     let (_, laid) = posed_and_laid(source);
     assert!(
@@ -686,11 +694,11 @@ PRINT "loaded""#;
 /// it fails is refused.
 #[test]
 fn an_instance_resting_on_a_condition_asks_it() {
-    let source = r#"EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Str = #(
+    let source = r#"EXPR #(WRAP a :Outer AT Outer :Type) -> Str = #(
   LET pick :(FN :{x :Outer} -> Outer) = (FN FOR ALL #{Elt: Number} :{x :Elt} -> Elt = #(x))
   "wrapped"
 )
-PRINT (WRAP 1)"#;
+PRINT (WRAP 1 AT Number)"#;
     assert_eq!(run(source), "wrapped");
     let (posed, _) = posed_and_laid(source);
     assert!(posed.contains(&"Fits Outer Number".to_owned()), "{posed:?}");
@@ -699,68 +707,68 @@ PRINT (WRAP 1)"#;
         "{posed:?}"
     );
     assert_eq!(
-        run(&format!("{source}\nPRINT (WRAP \"s\")")),
+        run(&format!("{source}\nPRINT (WRAP \"s\" AT Str)")),
         "load: <test>:2:3: :(FN FOR ALL #{Elt: Number} :{x :Elt} -> Elt) has no instance under \
-         :(FN :{x :Str} -> Str)\n  in (WRAP \"s\") at <test>:6:7"
+         :(FN :{x :Str} -> Str)\n  in (WRAP \"s\" AT Str) at <test>:6:7"
     );
 }
 
-/// A family's construction over `Outer` fails a fit during admission, which is no condition:
-/// the construction faults where a run's payload does not fit.
+/// A family's construction over the `:Type` parameter `Outer` fails a fit during admission, which is
+/// no condition: the construction faults where a run's payload does not fit.
 #[test]
-fn a_construction_failing_a_fit_over_a_name_faults_where_it_runs() {
+fn a_construction_failing_a_fit_over_a_name_refuses_the_call() {
     let source = r#"UNION (Elem -> Pairing) = #{Both: :{v :Elem, n :Number}, None: Null}
-EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Str = #(
+EXPR #(WRAP a :Outer AT Outer :Type) -> Str = #(
   LET built = (Pairing.Both {v = "s", n = a})
   "wrapped"
 )
-PRINT (WRAP 1)
-PRINT (WRAP "x")"#;
+PRINT (WRAP 1 AT Number)
+PRINT (WRAP "x" AT Str)"#;
     assert_eq!(
         run(source),
-        "wrapped\nerror: Both cannot be solved against :{v :Str n :Str}\n  \
-         in :(FN FOR ALL #[Outer] :{a :Outer} -> Str) (WRAP \"x\") at <test>:7:7"
+        "load: <test>:3:15: Both cannot be solved against :{v :Str n :Str}\n  \
+         in (WRAP \"x\" AT Str) at <test>:7:7"
     );
 }
 
 /// A fit that fails during admission is stored whole and runs, and a later class checking a
 /// variable an earlier class answers on a condition loads, and refuses the call whose binding
-/// breaks that check.
+/// breaks that check. `Outer` is a `:Type` parameter, so its binding decides both.
 #[test]
 fn a_solve_stored_whole_keeps_its_answers() {
     let take = r#"EXPR FOR ALL #[Elt] #(TAKE r :{v :Elt, n :Number}) -> Str = #("taken")
-EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Str = #(
+EXPR #(WRAP a :Outer AT Outer :Type) -> Str = #(
   TAKE {v = "s", n = a}
 )
-PRINT (WRAP 1)"#;
+PRINT (WRAP 1 AT Number)"#;
     assert_eq!(run(take), "taken");
     let applied = r#"EXPR #(APPLY 1 TO 1 THEN 2)
 EXPR FOR ALL #[Elt] #(APPLY f :(FN :{x :Elt} -> Null) TO y :Elt THEN z :Elt) -> Str = #("applied")
-EXPR FOR ALL #[Outer] #(WRAP h :(FN :{x :Outer} -> Null)) -> Str = #(
+EXPR #(WRAP h :(FN :{x :Outer} -> Null) AT Outer :Type) -> Str = #(
   APPLY h TO 1 THEN "s"
 )
 "#;
     assert_eq!(run(&format!("{applied}PRINT \"loaded\"")), "loaded");
     let called = run(&format!(
-        "{applied}LET n = (FN :{{x :Number}} -> Null = #(null))\nWRAP n"
+        "{applied}LET n = (FN :{{x :Number}} -> Null = #(null))\nWRAP n AT Number"
     ));
     assert!(
-        called.starts_with("load: ") && called.contains("in (WRAP n)"),
+        called.starts_with("load: ") && called.contains("in (WRAP n AT Number)"),
         "{called}"
     );
 }
 
-/// `PAIR`'s first class solves `Elt` on the condition that `Outer` fits `Number`; its second
-/// solves `Key` from a slot typed at `Elt` too, so a binding solves `Key` again: `Key` is
-/// downstream, judged again where the call runs, while `Elt` is written over names.
+/// `PAIR`'s first class solves `Elt` on the condition that the `:Type` parameter `Outer` fits
+/// `Number`; its second solves `Key` from a slot typed at `Elt` too, so a binding solves `Key`
+/// again: `Key` is downstream, judged again where the call runs, while `Elt` is written over names.
 #[test]
 fn a_later_class_solving_from_a_conditional_variable_is_judged_again() {
     use crate::elaborate::judge::{STORED_WHOLE, WHY};
     let source = r#"EXPR FOR ALL #{Elt: Number, Key: Any} #(PAIR x :Elt WITH p :{a :Elt, b :Key}) -> Key = #(p.b)
-EXPR FOR ALL #[Outer] #(WRAP a :Outer) -> Str = #(
+EXPR #(WRAP a :Outer AT Outer :Type) -> Str = #(
   PAIR a WITH {a = 1, b = "k"}
 )
-PRINT (WRAP 5)"#;
+PRINT (WRAP 5 AT Number)"#;
     STORED_WHOLE.with(|table| table.set([[0; WHY]; 4]));
     assert_eq!(run(source), "k");
     let [call, ..] = STORED_WHOLE.with(std::cell::Cell::get);

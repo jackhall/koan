@@ -250,14 +250,14 @@ fn a_value_retyped_by_its_fit_is_pinned_at_its_paths() {
                   EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = \
                   #(elem.zero)\n\
                   MODULE ints = ((LET zero = 0))\n\
-                  LET outer = (FN :{h :Counter, b :{g :(Counter | Number)}} -> Number = #(\n  \
+                  LET outer = (FN :{h :Counter, b :{g :Counter}} -> Number = #(\n  \
                   LET g = b.g\n  LET z = h.zero\n  LET k = (ECHO h)\n  \
                   LET a :Counter = g\n  LET az = a.zero\n  LET ak = (ECHO a)\n  \
                   LET m = (g :! Counter)\n  LET mz = m.zero\n  LET mk = (ECHO m)\n  \
                   LET mw :(m.Carrier) = mz\n  \
-                  z\n))\n\
+                  1\n))\n\
                   PRINT (outer {h = ints, b = {g = ints}})";
-    assert_eq!(run(source), "0");
+    assert_eq!(run(source), "1");
     loaded(source, |program| {
         let outer = body(program, program.shape(), "outer");
         let bump = Bump::new();
@@ -348,13 +348,20 @@ fn a_cyclic_binding_and_a_quote_s_hole_are_typed() {
         let (_, code) = program.shape().nested_shapes()[0];
         let parts = typed_parts(program, code);
         assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].upper, KType::ANY.into(), "a hole is `Any`");
+        assert_eq!(parts[0].lower, parts[0].upper, "a hole is one name");
+        let bump = Bump::new();
+        let types = reading(program.tiers(), &bump);
+        let TypeNode::Derived { lower, bound, .. } = types.node(parts[0].upper) else {
+            panic!("a hole is a name its code's entry binds");
+        };
+        assert_eq!((lower, bound), (KType::NEVER, KType::ANY));
+        let printed = (program.facts())
+            .statement_type(&program.tiers().resting(), code, 0)
+            .expect("the code's statement is typed");
         assert_eq!(
-            program
-                .facts()
-                .statement_type(&program.tiers().resting(), code, 0),
-            Some(Interval::point(KType::STR.into())),
-            "`PRINT`'s hole holds nothing, so the builtin alone answers"
+            display_name(printed.upper, &types, program.symbols()).to_string(),
+            "(ONE OF Str, Never)",
+            "`PRINT`'s hole holds nothing, so the builtin alone answers, where what fills it arrives"
         );
     });
 }
@@ -367,27 +374,50 @@ fn a_use_with_one_admitting_candidate_selects_it() {
     assert_eq!(run(&format!("{source}\nPRINT a")), "1");
 }
 
+/// A union overload takes every shape and `Circle`'s only some, so the use loads, and which runs is
+/// each binding's.
 #[test]
 fn a_use_several_candidates_may_admit_joins_their_returns() {
-    let source = format!("{AREAS}LET a = (AREA (EITHER))");
-    assert_eq!(narrowing(&source, "a"), "kept maybe maybe");
-    assert_eq!(top(&source, "a"), ":(Number | Str)");
-    let source = format!(
-        "{AREAS}LET r = ({{v = (Circle {{r = 1}})}} :! :{{v :(Circle | Square)}})\nLET a = (AREA r.v)"
+    let source = "NEWTYPE Circle = :{r :Number}\n\
+                  NEWTYPE Square = :{s :Number}\n\
+                  EXPR #(AREA c :Circle) -> Number = #(1)\n\
+                  EXPR #(AREA s :(Circle | Square)) -> Str = #(\"shape\")\n\
+                  EXPR FOR ALL #{Elt: :(Circle | Square)} #(WRAP x :Elt) -> :(Number | Str) = #(\n  \
+                  LET a = (AREA x)\n  a\n)\n";
+    loaded(source, |program| {
+        let wrap = super::generic::expressed(program, program.shape(), "WRAP");
+        // Candidates are listed last declared first.
+        assert_eq!(let_narrowing(program, wrap, "a"), "kept always maybe");
+        let joined = binder(program, wrap, "a");
+        assert!(
+            joined.contains("Number") && joined.contains("Str"),
+            "{joined}"
+        );
+    });
+    assert_eq!(
+        run(&format!(
+            "{source}PRINT (WRAP (Circle {{r = 1}}))\nPRINT (WRAP (Square {{s = 1}}))"
+        )),
+        "1\nshape"
     );
-    assert_eq!(narrowing(&source, "a"), "kept maybe maybe");
-    assert_eq!(top(&source, "a"), ":(Number | Str)");
+    assert_eq!(
+        run(&format!("{AREAS}LET a = (AREA (EITHER))")),
+        "load: <test>:6:9: no overload of `AREA _` admits this argument:\n  \
+         :(Circle | Square), which may not satisfy Square\n  \
+         :(Circle | Square), which may not satisfy Circle",
+        "an overload at each member takes no union whole"
+    );
 }
 
+/// The overload at `Bool` alone can take none of what `EITHER` returns.
 #[test]
 fn a_candidate_that_can_never_admit_is_dropped() {
-    let source = "EXPR #(PICK x :Number) -> Str = #(\"number\")\n\
-                  EXPR #(PICK x :Str) -> Str = #(\"str\")\n\
+    let source = "EXPR #(PICK x :(Number | Str)) -> Str = #(\"either\")\n\
                   EXPR #(PICK x :Bool) -> Str = #(\"bool\")\n\
                   EXPR #(EITHER) -> (Number | Str) = #(1)\n\
                   LET a = (PICK (EITHER))";
-    assert_eq!(narrowing(source, "a"), "kept maybe maybe");
-    assert_eq!(run(&format!("{source}\nPRINT a")), "number");
+    assert_eq!(narrowing(source, "a"), "selected");
+    assert_eq!(run(&format!("{source}\nPRINT a")), "either");
 }
 
 /// `GO` hands `NEEDS` what `PICK` returns at `x`: at most a list of numbers, strings or booleans,
@@ -395,7 +425,7 @@ fn a_candidate_that_can_never_admit_is_dropped() {
 const NO_BINDING_NEEDS: &str = "\
 EXPR #(NEEDS xs :(LIST OF Str)) -> Str = #(\"strings\")
 EXPR #(PICK n :Number) -> :(LIST OF :(Number | Str)) = #([1 \"a\"])
-EXPR #(PICK s :Str) -> :(LIST OF :(Number | Bool)) = #([1 true])
+EXPR #(PICK s :(Number | Str)) -> :(LIST OF :(Number | Bool)) = #([1 true])
 EXPR FOR ALL #{Elt: :(Number | Str)} #(GO x :Elt) -> Str = #(NEEDS (PICK x))
 ";
 
@@ -438,6 +468,12 @@ fn a_use_no_candidate_can_admit_refuses_the_load() {
     );
     assert_eq!(
         run("EXPR FOR ALL #[Elt] #(PLUS x :Elt) -> Number = #(x + 1)\nPRINT (PLUS 1)"),
+        "load: <test>:1:49: no overload of `_ + _` admits these arguments:\n  (Elt, Number), which \
+         may not satisfy (Number, Number)",
+        "some binding fails it"
+    );
+    assert_eq!(
+        run("EXPR FOR ALL #{Elt: Number} #(PLUS x :Elt) -> Number = #(x + 1)\nPRINT (PLUS 1)"),
         "2"
     );
 }
@@ -476,7 +512,8 @@ fn a_body_that_can_never_meet_its_return_refuses_the_load() {
         run(
             "LET r = ({v = 1} :! :{v :(Number | Str)})\nEXPR #(LATE) -> Str = #(r.v)\nPRINT \"loaded\""
         ),
-        "loaded"
+        "load: <test>:2:24: this body returns :(Number | Str), which may not satisfy its declared \
+         return Str"
     );
     assert_eq!(
         run(
@@ -487,7 +524,7 @@ fn a_body_that_can_never_meet_its_return_refuses_the_load() {
     assert_eq!(
         run("MODULE lib = (LET no = (FN FOR ALL #{Elt: Str} :{x :Elt} -> Elt = #(1)))"),
         "load: <test>:1:68: this body returns Number, which can never satisfy its declared \
-         return Str"
+         return Elt"
     );
     assert_eq!(
         run(&format!(
@@ -538,7 +575,13 @@ fn a_quantified_candidate_is_selected_when_it_always_admits() {
     let source = "EXPR #(EITHER) -> :(Number | Str) = #(1)\n\
                   EXPR FOR ALL #[Elt] #(BOTH x :Elt AND y :Elt) -> Str = #(\"both\")\n\
                   LET b = (BOTH \"s\" AND (EITHER))";
-    assert_eq!(narrowing(source, "b"), "full", "its `y` may miss the solve");
+    assert_eq!(
+        run(source),
+        "load: <test>:3:9: no overload of `BOTH _ AND _` admits these arguments:\n  \
+         (Str, :(Number | Str)), which may not satisfy \
+         :(EXPR FOR ALL #[Elt] #(BOTH _ :Elt AND _ :Elt) -> Str)",
+        "its `y` may miss the solve"
+    );
 }
 
 /// Each call of a quantified function solves its group from that call's arguments, at load.
@@ -603,10 +646,12 @@ fn a_surfaced_quantified_head_returns_exactly_its_solved_return() {
 
 #[test]
 fn a_surfaced_head_reads_the_ascription_s_pins() {
-    let stack = "SIG Stack FOR ALL #{Elt: Any} = #[(EXPR #(PUSH _ :Elt) -> :(LIST OF Elt))]\n";
+    let stack = "SIG Stack FOR ALL #{Elt: Any} = \
+                 #[(VAL zero :Elt) (EXPR #(PUSH _ :Elt) -> :(LIST OF Elt))]\n";
     let using = |ascribed: &str, returns: &str, body: &str| {
         format!(
-            "{stack}EXPR #(OPEN s :Stack) -> {returns} = #(USING (s :! {ascribed}) SCOPE ({body}))"
+            "{stack}EXPR #(OPEN s :{ascribed}) -> {returns} = \
+             #(USING (s :! {ascribed}) SCOPE ({body}))"
         )
     };
     // Pinned, the head is closed: every overload the header offers is retyped to it, so its
@@ -636,7 +681,7 @@ fn a_surfaced_head_reads_the_ascription_s_pins() {
         ),
         "{refused}"
     );
-    let open = using("Stack", "Number", "(LET a = (PUSH 1)) (0)");
+    let open = using("Stack", "Number", "(LET a = (PUSH zero)) (0)");
     using_block(&open, |program, block| {
         let typed = interval(program, block, "a");
         assert_eq!(
@@ -646,7 +691,7 @@ fn a_surfaced_head_reads_the_ascription_s_pins() {
                 program.symbols()
             )
             .to_string(),
-            "(ONE OF Never, :(LIST OF Elt), :(LIST OF Elt))",
+            "(ONE OF (ONE OF Never, :(LIST OF Elt), :(LIST OF Elt)), Never)",
             "an unpinned parameter reads as the block's own type name: at most the head's return \
              while the head is open, exactly it once a binding closes the head and retypes to it"
         );
@@ -749,23 +794,27 @@ fn a_signature_with_more_members_is_always_at_one_with_fewer_and_outranks_it() {
 
 #[test]
 fn a_fellow_in_a_knot_reads_its_seed_whatever_order_the_members_are_typed_in() {
-    let knot = "LET a = {next = b, v = 1}\nLET b = {next = a, v = \"s\"}";
-    let swapped = "LET b = {next = a, v = 1}\nLET a = {next = b, v = \"s\"}";
-    assert_eq!(top(knot, "a"), ":{next :Any v :Number}");
-    assert_eq!(top(knot, "b"), ":{next :Any v :Str}");
-    assert_eq!(top(swapped, "b"), top(knot, "a"));
-    assert_eq!(top(swapped, "a"), top(knot, "b"));
+    let node = "NEWTYPE Node = :{next :{next :Node, v :Str}, v :Number}\n";
+    let (a, b) = (
+        "LET a = (Node {next = b, v = 1})\n",
+        "LET b = {next = a, v = \"s\"}\n",
+    );
+    for knot in [format!("{node}{a}{b}"), format!("{node}{b}{a}")] {
+        assert_eq!(top(&knot, "a"), "Node", "{knot}");
+        assert_eq!(top(&knot, "b"), ":{next :Node v :Str}", "{knot}");
+    }
 }
 
 #[test]
 fn an_annotated_fellow_is_read_at_its_annotation() {
-    let knot = "LET a :{next :Any v :Number} = {next = b, v = 1}\nLET b = {next = a, v = \"s\"}";
-    assert_eq!(top(knot, "b"), ":{next :{next :Any v :Number} v :Str}");
+    let knot =
+        "LET a :(FN :{} -> Any) = (FN :{} -> :(LIST OF :(FN :{} -> Any)) = #(b))\nLET b = [a]";
+    assert_eq!(top(knot, "b"), ":(LIST OF :(FN :{} -> Any))");
 }
 
 #[test]
 fn a_fellow_s_callable_body_reads_the_fellow_s_own_type() {
-    let source = "LET a = {next = b, v = 1}\nLET b = {next = a, f = (FN :{} -> :{next :Any v :Number} = #(a))}";
+    let source = "LET a = {next = b, v = 1}\nLET b = {f = (FN :{} -> :{v :Number} = #(a))}";
     loaded(source, |program| {
         let (_, f) = (program.shape().nested_shapes().iter())
             .find(|(_, nested)| nested.kind() == ShapeKind::Callable)
@@ -780,7 +829,7 @@ fn a_fellow_s_callable_body_reads_the_fellow_s_own_type() {
             program.symbols(),
         )
         .to_string();
-        assert_eq!(rendered, ":{next :Any v :Number}");
+        assert_eq!(rendered, ":{next :{f :(FN :{} -> :{v :Number})} v :Number}");
     });
 }
 
@@ -1028,15 +1077,17 @@ fn the_load_settles_who_gives_each_module_binder_its_content() {
     loaded("MODULE ints = ((LET zero = 0))", |program| {
         assert_eq!(giver(program, program.shape(), "ints"), "text");
     });
-    // A `:Module` parameter carries a name its entry binds; a view over it is given by it.
+    // A `:Module` parameter carries a name its entry binds; a retype of a parameter to a
+    // signature with fewer members is given by it.
     let viewed = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
-EXPR #(GO p :Module) -> Number = #(
-  LET r1 = (p :! Shaped)
+SIG Full FOR ALL #[Shape] = #[(VAL s :Shape) (VAL size :Number)]
+EXPR #(GO p :Module q :Full) -> Number = #(
+  LET r1 = (q :! Shaped)
   MODULE user OVER #[r1] = (
-    LET b :(r1.Shape) = 1)
-  user.b)
-MODULE ma = (LET s = 1)
-PRINT (GO ma)";
+    LET b :(r1.Shape) = r1.s)
+  1)
+MODULE ma = ((LET s = 1) (LET size = 1))
+PRINT (GO ma ma)";
     loaded(viewed, |program| {
         let go = super::generic::expressed(program, program.shape(), "GO");
         assert_eq!(giver(program, go, "p"), "entry named");

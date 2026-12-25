@@ -368,10 +368,14 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
         E::QuantifiedValue { .. } => E::QuantifiedValue { at },
         E::NotAGuard { .. } => E::NotAGuard { at },
         E::NoAdmittingArm {
-            scrutinee, union, ..
+            scrutinee,
+            union,
+            written,
+            ..
         } => E::NoAdmittingArm {
             scrutinee,
             union,
+            written,
             at,
         },
         E::AmbiguousArms {
@@ -511,6 +515,10 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
             ascribed,
             at,
         },
+        E::PayloadNeverFits { refused, head, .. } => E::PayloadNeverFits { refused, head, at },
+        E::ConstructsNothing { head, .. } => E::ConstructsNothing { head, at },
+        E::NoFiniteType { name, .. } => E::NoFiniteType { name, at },
+        E::KeyNeverScalar { value, .. } => E::KeyNeverScalar { value, at },
         E::SpreadNeverAList { value, .. } => E::SpreadNeverAList { value, at },
         E::SpliceNeverCode { value, .. } => E::SpliceNeverCode { value, at },
         E::SpliceInKnot { .. } => E::SpliceInKnot { at },
@@ -532,6 +540,7 @@ pub(super) fn unlocated(error: ShapeError) -> ShapeError {
             first: at,
             at,
         },
+        E::Unstated { unstated, refusal } => E::Unstated { unstated, refusal },
         E::UnderCall { refusal, .. } => E::UnderCall { call: at, refusal },
         E::Grows { name, .. } => E::Grows { name, at },
         E::BindingRead { piece, .. } => E::BindingRead { at, piece },

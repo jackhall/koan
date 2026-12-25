@@ -624,7 +624,7 @@ fn a_guard_written_twice_refuses_the_arm_set() {
 #[test]
 fn an_enclosing_for_all_name_keeps_its_level_along_the_chain() {
     let source = "EXPR FOR ALL #[Elt] #(FUN x :Elt) -> :(FN :{y :Elt} -> Elt) = \
-                  #(FN :{y :Elt} -> Elt = #(:(LIST OF Elt)))";
+                  #(FN :{y :Elt} -> Elt = #((LET items :(LIST OF Elt) = [y]) (y)))";
     loaded(source, |program| {
         let facts = program.facts();
         let inner = nested(registered(program), ShapeKind::Callable);
@@ -735,7 +735,8 @@ fn a_path_through_a_parameter_reads_through_its_declared_application() {
 fn a_path_through_an_annotated_binder_reads_after_the_binders() {
     let source = "SIG Counter FOR ALL #[Carrier] = \
                   #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]\n\
-                  EXPR FOR ALL #[Elt] #(WRAP x :Elt AND mk :(FN :{} -> Counter)) -> Elt = #(\n  \
+                  EXPR FOR ALL #[Elt] #(WRAP x :Elt \
+                  AND mk :(FN :{} -> (Counter WITH {Carrier = :(LIST OF Elt)}))) -> Elt = #(\n  \
                   LET Items = :(LIST OF Elt)\n  \
                   LET n :(Counter WITH {Carrier = Items}) = (mk {})\n  \
                   LET Holder = :{b :(n.Carrier)}\n  x\n)";

@@ -6,7 +6,8 @@ use super::run;
 use crate::dispatch::graph::COMPARED;
 
 /// `Counter`, two modules at it that carry different types, the types and functions the
-/// programs hold and make modules by, and `NAME`, one overload to each carried type.
+/// programs hold and make modules by, and `NAME`, one overload to each carried type and one taking
+/// whatever a carrier may be, so that a call over an open carrier loads.
 const GIVEN: &str = "\
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Outer = #[(VAL inner :Counter)]
@@ -23,6 +24,7 @@ EXPR #(MKO c :Counter) -> Outer = #(MODULE q OVER #[c] = (LET inner = c))
 EXPR #(MKN c :Counter) -> Outer = #(MODULE q OVER #[c] = (LET inner = (MKM c)))
 EXPR #(NAME x :Number) -> Str = #(\"number\")
 EXPR #(NAME x :Str) -> Str = #(\"str\")
+EXPR FOR ALL #[Elt] #(NAME x :Elt) -> Str = #(\"other\")
 ";
 
 /// The local module `LOCAL` builds in the body itself, at no signature.
@@ -369,7 +371,8 @@ fn a_built_module_a_match_gives_is_read_wherever_it_is_held() {
 }
 
 /// A module built over a `FOR ALL` name and held at a meet of two signatures leaving `Carrier`
-/// open is typed at what it carries, never at the parameter's bound.
+/// open is typed at what it carries, never at the parameter's bound, and a path through the binder
+/// is that type.
 #[test]
 fn a_module_held_at_a_meet_is_read_at_the_type_it_carries() {
     for make in [
@@ -396,7 +399,8 @@ fn a_module_held_at_a_meet_is_read_at_the_type_it_carries() {
                  (LET m :(Counter & Stack) = {make})\n  {reading}\n)\n\
                  PRINT (GO 1)\nPRINT (GO \"a\")"
             );
-            assert_eq!(run(&source), "number\nstr", "{source}");
+            let printed = run(&source);
+            assert_eq!(printed, "number\nstr", "{source}");
         }
     }
 }

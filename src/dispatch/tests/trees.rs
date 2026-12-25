@@ -259,14 +259,19 @@ fn a_call_unfolds_into_the_tree_its_function_builds() {
 /// what a tree unfolds before the tree is read, whatever order the text declares it in.
 #[test]
 fn a_call_unfolds_through_a_pick_among_bodies_written_later() {
-    let [out, via, texts, numbers] = [
+    let [out, via, others, texts, numbers] = [
         "EXPR #(OUT u :Number) -> Str = #(\n  (LET r = (VIA ints))\n  \
          (LET z :(r.Carrier) = r.zero)\n  (\"ok\")\n)\n",
         "EXPR #(VIA m :Counter) -> Counter = #(PICK m.zero)\n",
+        // `m.zero` may be any type, so one overload takes every type.
+        "EXPR FOR ALL #[Elem] #(PICK x :Elem) -> Counter = #(strs)\n",
         "EXPR #(PICK x :Str) -> Counter = #(strs)\n",
         "EXPR #(PICK x :Number) -> Counter = #(ints)\n",
     ];
-    for order in [[out, via, texts, numbers], [numbers, texts, via, out]] {
+    for order in [
+        [out, via, others, texts, numbers],
+        [numbers, texts, others, via, out],
+    ] {
         let source = format!(
             "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
              MODULE ints = (LET zero = 0)\nMODULE strs = (LET zero = \"s\")\n\
@@ -476,7 +481,8 @@ fn a_path_through_a_parameter_lays_its_chain_once() {
         let path = "a.".repeat(n);
         let signatures = nested_signatures(n);
         format!(
-            "{signatures}LET f = (FN :{{p :Sig{n}}} -> Number = #(LET x :(p.{path}Elem) = 1))\n"
+            "{signatures}LET f = (FN :{{p :Sig{n}}} -> Number = #(\
+             (LET Held = :(p.{path}Elem)) (1)))\n"
         )
     };
     assert_linear("chain labels", |n| load_counts(&program(n)).chain_labels);

@@ -18,6 +18,10 @@ const COUNTER: &str = "SIG Counter FOR ALL #[Carrier] = \
                        (LET succ = (FN :{x :Number} -> Number = #(x + 1))))\n\
                        EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n";
 
+/// An overload of `SAME` over any two arguments, beside [`COUNTER`]'s over two of one type.
+const ANY_TWO: &str =
+    "EXPR FOR ALL #[Left Right] #(SAME a :Left AND b :Right) -> Str = #(\"apart\")\n";
+
 /// `(SAME a AND b)` bound by `LET s` in `source`'s top level, after `COUNTER`: its narrowing.
 fn same(source: &str) -> String {
     narrowing(&format!("{COUNTER}{source}"), "s")
@@ -75,8 +79,8 @@ fn a_path_through_a_parameters_member_closes_under_the_frames_binding() {
                   MODULE ints = ((LET zero = 0))\n\
                   SIG Outer = #[(VAL inner :Counter)]\n\
                   MODULE outer = ((LET inner = ints))\n\
-                  EXPR #(INNER o :Outer) -> Number = #(ECHO o.inner)\n\
-                  PRINT (INNER outer)";
+                  EXPR #(INNER o :Outer) -> Str = #(PRINT (ECHO o.inner))\n\
+                  (INNER outer)";
     crate::scope::REBOUND.with(|count| count.set(0));
     crate::scope::RIGID_AT_RUN.with(|count| count.set(0));
     assert_eq!(run(source), "0");
@@ -100,21 +104,22 @@ fn beside_a_holder(holder: &str, read: &str) -> String {
 
 /// A unit reading a module parameter beside a holder bound later seams at the holder, and the
 /// frame binds the parameter at its entry all the same: its path closes under the frame's binding,
-/// so no rigid contribution reaches the run.
+/// so no rigid contribution reaches the run. The two members are of two types, so a use wanting one
+/// type for both is refused where the body is written.
 #[test]
 fn a_parameter_read_beside_a_later_holder_closes_under_the_frames_binding() {
     crate::scope::RIGID_AT_RUN.with(|count| count.set(0));
-    let view = beside_a_holder("(m :| Counter)", "(FIRST k.zero AND c.zero)");
-    assert_eq!(run(&view), "o");
-    assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
-    let call = beside_a_holder("(WRAP m)", "(SAME k.zero AND c.zero)");
-    let refused = run(&call);
-    assert_eq!(
-        refused.lines().next(),
-        Some("error: no overload of `SAME _ AND _` admits (Str, Carrier)"),
-        "{refused}"
-    );
-    assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
+    for holder in ["(m :| Counter)", "(WRAP m)"] {
+        let held = beside_a_holder(holder, "(FIRST k.zero AND c.zero)");
+        assert_eq!(run(&held), "o", "{holder}");
+        assert_eq!(crate::scope::RIGID_AT_RUN.with(std::cell::Cell::get), 0);
+        let refused = run(&beside_a_holder(holder, "(SAME k.zero AND c.zero)"));
+        assert!(
+            refused.starts_with("load: <test>:9:11: no overload of `SAME _ AND _` admits")
+                && refused.contains("(Carrier, Carrier), which may not satisfy"),
+            "{refused}"
+        );
+    }
 }
 
 /// The frame's binding closes every type a layer's table closes, as the table closes it: a view
@@ -142,7 +147,8 @@ fn a_frames_binding_closes_what_the_layers_close() {
 
 /// The load reads two paths by their content trees: opaque views of bodies of different code are
 /// *never* one type, two views of one module *always*, a member a body binds or `:!` solves is the
-/// type it is, and a parameter's path against any other is *maybe*.
+/// type it is, and a parameter's path against any other is *maybe*, so a use wanting them one type
+/// is refused unless another overload takes any two.
 #[test]
 fn two_paths_compare_by_their_content_trees() {
     assert_eq!(
@@ -178,17 +184,19 @@ fn two_paths_compare_by_their_content_trees() {
         )),
         "1"
     );
-    loaded(
-        &format!(
-            "{COUNTER}LET v = (ints :| Counter)\n\
-             LET f = (FN :{{p :Counter}} -> Number = \
-             #((LET s = (SAME p.zero AND v.zero)) (0)))"
-        ),
-        |program| {
-            let f = body(program, program.shape(), "f");
-            assert_eq!(let_narrowing(program, f, "s"), "full");
-        },
+    let against = "LET v = (ints :| Counter)\n\
+                   LET f = (FN :{p :Counter} -> Number = \
+                   #((LET s = (SAME p.zero AND v.zero)) (0)))";
+    let refused = run(&format!("{COUNTER}{against}"));
+    assert!(
+        refused.starts_with("load: <test>:5:")
+            && refused.contains("(Carrier, Carrier), which may not satisfy"),
+        "{refused}"
     );
+    loaded(&format!("{COUNTER}{ANY_TWO}{against}"), |program| {
+        let f = body(program, program.shape(), "f");
+        assert_eq!(let_narrowing(program, f, "s"), "kept always maybe");
+    });
 }
 
 /// `SIG Ordered`, two modules of different content that fit it, two signatures over a head
@@ -339,13 +347,14 @@ fn a_path_through_a_name_a_quote_leaves_open_is_left_for_its_eval() {
 /// Once the load ends, each path over a tree with a leaf reads back that tree: through a parameter,
 /// a leaf on it; through a call that unfolds, the view it builds over the leaf it binds.
 /// `SIG Mapper`, whose `apply` is quantified over its own `Elt` and the signature's `Carrier`,
-/// `MODULE nums`, which fits it at `Number`, and `PASS`, which returns its argument at `Mapper`
-/// with `Carrier` pinned to `Number`, and `LOOSE`, which leaves it unpinned.
+/// `MODULE nums`, which fits it at `Number`, and `PASS`, which takes and returns a `Mapper` with
+/// `Carrier` pinned to `Number`, and `LOOSE`, which leaves it unpinned.
 const MAPPER: &str = "SIG Mapper FOR ALL #[Carrier] = #[(VAL seed :Carrier) \
                       (VAL apply :(FN FOR ALL #[Elt] :{x :Carrier, y :Elt} -> Elt))]\n\
                       MODULE nums = ((LET seed = 1) \
                       (LET apply = (FN FOR ALL #[Elt] :{x :Number, y :Elt} -> Elt = #(y))))\n\
-                      EXPR #(PASS m :Mapper) -> (Mapper WITH {Carrier = Number}) = #(m)\n\
+                      EXPR #(PASS m :(Mapper WITH {Carrier = Number})) -> \
+                      (Mapper WITH {Carrier = Number}) = #(m)\n\
                       EXPR #(LOOSE m :Mapper) -> Mapper = #(m)\n";
 
 /// A quantified member read through any module-valued expression is instanced at load where the
@@ -369,15 +378,22 @@ fn a_quantified_member_through_a_module_is_instanced_where_the_load_names_its_pa
         )),
         "2"
     );
-    // Over a parameter, `LOOSE m` is held where it is written, as a `LET` holds it.
+    // Over a parameter, `HAND m` is held where it is written, as a `LET` holds it: `apply` returns
+    // its `Carrier`, which the wanted type takes whatever it is.
+    let tagger = "SIG Tagger FOR ALL #[Carrier] = \
+                  #[(VAL apply :(FN FOR ALL #[Elt] :{y :Elt} -> :{seed :Carrier, out :Elt}))]\n\
+                  MODULE tags = (LET apply = (FN FOR ALL #[Elt] :{y :Elt} -> \
+                  :{seed :Number, out :Elt} = #({seed = 1, out = y})))\n\
+                  EXPR #(HAND m :Tagger) -> Tagger = #(m)\n";
+    let tagged = "LET go :(FN :{y :Number} -> :{seed :Any, out :Number})";
     for held in [
-        format!("{wanted} = (LOOSE m).apply"),
-        format!("LET held = (LOOSE m)\n  {wanted} = held.apply"),
+        format!("{tagged} = (HAND m).apply"),
+        format!("LET held = (HAND m)\n  {tagged} = held.apply"),
     ] {
         let via =
-            format!("EXPR #(VIA m :Mapper) -> Number = #(\n  {held}\n  go {{x = 1, y = 2}}\n)\n");
+            format!("EXPR #(VIA m :Tagger) -> Number = #(\n  {held}\n  (go {{y = 2}}).out\n)\n");
         assert_eq!(
-            run(&format!("{MAPPER}{via}PRINT (VIA nums)")),
+            run(&format!("{tagger}{via}PRINT (VIA tags)")),
             "2",
             "{held}"
         );
@@ -392,21 +408,31 @@ fn a_quantified_member_through_a_module_is_instanced_where_the_load_names_its_pa
 }
 
 /// A quantified member read through a module parameter is over the parameter's path for each
-/// head parameter it names, so whether it has an instance under the type it is wanted at is a
-/// question the call's module answers: `nums` takes a `Number` where `strs` cannot.
+/// head parameter it names, so it is instanced where it is wanted at that path, whatever module
+/// the call passes, and wanted at `Number`, which the path need not be, it is refused uncalled.
 #[test]
 fn a_quantified_member_over_a_parameter_s_path_is_instanced_where_the_module_binds() {
-    let direct = "EXPR #(DIRECT m :Mapper) -> :(FN :{x :Number, y :Number} -> Number) = \
-                  #(LET go :(FN :{x :Number, y :Number} -> Number) = m.apply)\n";
-    assert_eq!(
-        run(&format!("{MAPPER}{direct}PRINT (DIRECT nums)")),
-        ":(FN :{x :Number y :Number} -> Number)"
-    );
+    let direct = |wanted: &str| {
+        format!(
+            "EXPR #(DIRECT m :Mapper) -> Number = #(\n  \
+             LET go :(FN :{{x :{wanted}, y :Number}} -> Number) = m.apply\n  \
+             go {{x = m.seed, y = 2}}\n)\n"
+        )
+    };
     let strs = "MODULE strs = ((LET seed = \"a\") \
                 (LET apply = (FN FOR ALL #[Elt] :{x :Str, y :Elt} -> Elt = #(y))))\n";
+    let over_its_path = direct("(m.Carrier)");
+    assert_eq!(
+        run(&format!(
+            "{MAPPER}{strs}{over_its_path}PRINT (DIRECT nums)\nPRINT (DIRECT strs)"
+        )),
+        "2\n2"
+    );
+    let refused = run(&format!("{MAPPER}{}", direct("Number")));
     assert!(
-        run(&format!("{MAPPER}{strs}{direct}PRINT (DIRECT strs)")).starts_with("load: "),
-        "`strs` takes no `Number`"
+        refused.starts_with("load: <test>:6:52: ")
+            && refused.ends_with("has no instance under :(FN :{x :Number y :Number} -> Number)"),
+        "{refused}"
     );
 }
 
@@ -428,7 +454,7 @@ fn a_quantified_member_through_a_spliced_module_parameter_is_instanced_under_the
 #[test]
 fn each_open_path_reads_back_its_tree() {
     let source = format!(
-        "{ORDERED}EXPR #(USE p :Zeroed) -> Number = #(LET x :(p.Carrier) = 1)\n\
+        "{ORDERED}EXPR #(USE p :Zeroed) -> Number = #((LET x :(p.Carrier) = p.zero) (1))\n\
          LET one = (asc :| Ordered)\nLET a = (BUILD one)\nLET z = a.zero"
     );
     loaded(&source, |program| {
@@ -633,9 +659,10 @@ proptest! {
     })]
 
     /// The load's verdict on two paths through drawn modules, views and functor calls holds at
-    /// every run: where it selects `SAME` over two `zero` members the run prints one, where it
-    /// refuses the use the run faults there — at the load, or at the decision over a binder its
-    /// paths are rooted at — and otherwise the run is the unnarrowed one.
+    /// every run: where it selects `SAME` over two `zero` members the run prints one; where it says
+    /// the use can never be satisfied the run faults there — at the load, or at the decision over a
+    /// binder its paths are rooted at; where it says the use may not be, the unnarrowed run faults
+    /// or returns a value; and otherwise the run is the unnarrowed one.
     #[test]
     fn a_load_verdict_on_two_paths_holds_at_the_run(program in functors()) {
         let (source, line) = program.render();
@@ -648,8 +675,9 @@ proptest! {
                 narrowed,
                 source
             );
+            let faults = whole.starts_with("error: ") && !whole.contains('\n');
             prop_assert!(
-                whole.starts_with("error: ") && !whole.contains('\n'),
+                faults || !whole.starts_with("load: ") && narrowed.contains("may not satisfy"),
                 "{} unnarrowed ran {:?}\nin\n{}",
                 narrowed,
                 whole,
@@ -872,7 +900,7 @@ fn a_path_through_a_records_field_types_a_use() {
             "(NAMED n.zero)",
         ],
         &["(NAMED (r.a.zero :! (r.a.Carrier)))"],
-        &["(NAMED (MATCH r.a.zero WITH #{:(r.a.Carrier): it, _: \"none\"}))"],
+        &["(NAMED (MATCH r.a.zero WITH #{:(r.a.Carrier): it, _: (r.a.zero)}))"],
         &[
             "(LET f = (FN :{x :(r.a.Carrier)} -> (r.a.Carrier) = #(x)))",
             "(NAMED (f {x = r.a.zero}))",
@@ -896,7 +924,8 @@ fn a_path_steps_through_the_field_of_a_record_the_run_binds() {
              EXPR #(NAMED y :Number) -> Str = #(\"number\")\n\
              LET g = (FN :{{m :Counter}} -> Str = #(\n  \
              (LET r = (MATCH m.zero WITH #{{:Number: {{a = m}}, _: {{a = m}}}}))\n  \
-             (LET x :(r.a.Carrier) = r.a.zero)\n  \
+             (LET held = r.a)\n  \
+             (LET x :(held.Carrier) = held.zero)\n  \
              (NAMED x)))\n\
              PRINT (g {{m = ints}})"
         )),
@@ -1061,7 +1090,7 @@ fn a_path_through_a_functors_view_is_read_through_its_binder() {
             .collect();
         let ran = subject("SUBJECT n :Number", &statements, "(SUBJECT 1)");
         assert!(
-            ran.contains("Carrier does not fix `Elt`"),
+            ran.contains("has no instance under"),
             "{statements:?}: {ran}"
         );
     }
@@ -1266,32 +1295,44 @@ const WIDENED: &str = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
 /// A path off a closed tree whose module the load does not know exactly is read through its root
 /// binder, which the run binds at its statement: a retype of `ma` solves `Sh` off the module it
 /// carries, through `ma` itself, an alias of it, a parameter bound to it and a callable reading
-/// it. A hold the solved type never satisfies faults where the run binds `ma`, ahead of the
-/// statements after it.
+/// it. A hold at a type that does not take every value `s` may hold is refused at load.
 #[test]
 fn a_hold_over_a_module_no_binding_closes_reads_its_root_at_run() {
     let run_after = |source: &str| run(&format!("{WIDENED}{source}"));
     assert_eq!(run_after("PRINT (READ (ma :! Shaped))"), "1");
     assert_eq!(run_after("LET q = ma\nPRINT (READ (q :! Shaped))"), "1");
     assert_eq!(
-        run_after("EXPR #(GO p :Module) -> :(Number | Str) = #(READ (p :! Shaped))\nPRINT (GO ma)"),
-        "1"
-    );
-    assert_eq!(
         run_after(
-            "EXPR #(INNER u :Number) -> :(Number | Str) = #(READ (ma :! Shaped))\n\
-             PRINT (INNER 0)"
+            "EXPR #(GO p :Module) -> Str = #(\n  \
+             MATCH p WITH #{Shaped: (PRINT (READ (it :! Shaped))), _: (\"none\")}\n)\n\
+             (GO ma)"
         ),
         "1"
     );
+    // What the retyped module's `Shape` is, only the binder says: a return names it by that path.
+    let unnamed = run_after("EXPR #(INNER u :Number) -> :(Number | Str) = #(READ (ma :! Shaped))");
+    assert!(
+        unnamed
+            .ends_with("returns Shape, which may not satisfy its declared return :(Number | Str)"),
+        "{unnamed}"
+    );
     assert_eq!(
-        run_after("LET z :Number = (READ (ma :! Shaped))\nPRINT z"),
+        run_after(
+            "LET held = (ma :! Shaped)\n\
+             EXPR #(INNER u :Number) -> (held.Shape) = #(READ held)\nPRINT (INNER 0)"
+        ),
         "1"
     );
-    assert_eq!(
-        run_after("PRINT \"first\"\nLET z :Str = (READ (ma :! Shaped))\nPRINT z"),
-        "error: <test>:6:1: this value is Number, which can never satisfy its annotation Str"
-    );
+    for narrow in ["Number", "Str"] {
+        let refused = run_after(&format!(
+            "PRINT \"first\"\nLET z :{narrow} = (READ (ma :! Shaped))\nPRINT z"
+        ));
+        assert!(
+            refused.starts_with("load: <test>:6:1: ")
+                && refused.ends_with(&format!("which may not satisfy its annotation {narrow}")),
+            "{refused}"
+        );
+    }
 }
 
 /// A `:|` of a module's kind is held as a part, as a call is, so the view the run builds binds
@@ -1357,7 +1398,7 @@ fn called_through_two_chains(depth: usize) -> String {
     };
     let ((over_m, through_m), (over_k, through_k)) = (chain("m", "b", "v"), chain("k", "c", "w"));
     format!(
-        "{COUNTER}LET outer = (FN :{{m :Counter, k :Counter}} -> Str = #(\n  {over_m}\n  {over_k}\n  \
+        "{COUNTER}{ANY_TWO}LET outer = (FN :{{m :Counter, k :Counter}} -> Str = #(\n  {over_m}\n  {over_k}\n  \
          (LET x0 = {through_m}v.zero)\n  (LET y0 = {through_k}w.zero)\n  \
          (LET z0 = (SAME x0 AND y0))\n  (LET z1 = (SAME y0 AND x0))\n  \"done\"))\n\
          PRINT (outer {{m = ints, k = ints}})"

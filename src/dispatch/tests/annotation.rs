@@ -1,6 +1,6 @@
 //! `LET <name> <type> = <value>`: a value binder held to the type it states, as `:!` holds its
 //! operand — refused at load where the two can never meet, settled where the value always
-//! satisfies it, and checked and retyped at run otherwise.
+//! satisfies it, and refused where it may not.
 
 use crate::type_lattice::display_name;
 
@@ -52,23 +52,22 @@ fn an_annotation_the_value_s_lower_end_lies_outside_refuses_the_load() {
 }
 
 #[test]
-fn an_annotation_the_value_misses_at_run_faults() {
+fn an_annotation_the_value_may_miss_refuses_the_load() {
     assert_eq!(
         run(
             "LET r = ({v = {v = \"s\"}} :! :{v :(:{v :Number} | :{v :Str})})\n\
              LET n :{v :Number} = r.v\nPRINT \"bound\""
         ),
-        "error: :{v :Str} does not satisfy its annotation :{v :Number}"
+        "load: <test>:2:1: this value is :(:{v :Number} | :{v :Str}), which may not satisfy its \
+         annotation :{v :Number}"
     );
 }
 
 #[test]
 fn an_annotated_function_recurses_through_its_own_name() {
     let source = "NEWTYPE Link = :{next :(Link | Null)}\n\
-                  EXPR #(NEXT l :Link WITH f :(FN :{l :(Link | Null)} -> Str)) -> Str = \
-                  #(f {l = (ATTR l next)})\n\
-                  EXPR #(NEXT l :Null WITH f :(FN :{l :(Link | Null)} -> Str)) -> Str = \
-                  #(\"done\")\n\
+                  EXPR #(NEXT l :(Link | Null) WITH f :(FN :{l :(Link | Null)} -> Str)) -> Str = \
+                  #(MATCH l WITH #{Link: (f {l = it.next}), null: (\"done\")})\n\
                   LET walk :(FN :{l :(Link | Null)} -> Str) = \
                   (FN :{l :(Link | Null)} -> Str = #(NEXT l WITH walk))\n\
                   PRINT (walk {l = (Link {next = (Link {next = null})})})";
@@ -79,7 +78,9 @@ fn an_annotated_function_recurses_through_its_own_name() {
 #[test]
 fn a_using_over_an_annotated_binder_surfaces_its_annotation_s_names() {
     let source = "SIG Boxes = #[(EXPR FOR ALL #[Elt] #(BOX _ :Elt) -> :(LIST OF Elt))]\n\
-                  EXPR #(OPEN m :Module) -> :(LIST OF Number) = #(\n  \
+                  SIG Counted = #[(EXPR FOR ALL #[Elt] #(BOX _ :Elt) -> :(LIST OF Elt)) \
+                  (VAL count :Number)]\n\
+                  EXPR #(OPEN m :Counted) -> :(LIST OF Number) = #(\n  \
                   LET held :Boxes = m\n  \
                   USING held SCOPE (LET a = (BOX 1))\n\
                   )";
@@ -112,16 +113,17 @@ fn an_annotated_data_member_of_a_cycle_is_born_at_its_annotation() {
     );
 }
 
-/// A member whose value misses its annotation is still tied at its own memo, and its slot faults
-/// as at the top level rather than the tie refusing.
+/// A member whose value may miss its annotation is refused at its slot, as at the top level, rather
+/// than by the tie.
 #[test]
-fn an_annotated_data_member_of_a_cycle_that_misses_still_faults() {
+fn an_annotated_data_member_of_a_cycle_that_may_miss_refuses_the_load() {
     let source = "LET z = ({v = 1} :! :{v :(Number | Str)})\n\
                   LET r :{x :Str} = {x = z.v, f = g}\n\
                   LET g = (FN :{} -> :{x :Str} = #(r))\n\
                   PRINT \"tied\"";
     assert_eq!(
         run(source),
-        "error: :{x :Number f :(FN :{} -> :{x :Str})} does not satisfy its annotation :{x :Str}"
+        "load: <test>:2:1: this value is :{x :(Number | Str) f :(FN :{} -> :{x :Str})}, which may \
+         not satisfy its annotation :{x :Str}"
     );
 }

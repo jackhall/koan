@@ -65,32 +65,29 @@ fn each_use_of_a_module_over_an_opaque_value_holds_it_at_its_erased_type() {
     }
 }
 
-/// A module over an opaque parameter, passed through a `:Module` slot the load does not follow, is
-/// `SIG (s: Any)` at the run, so the `:!` asking for `s` at `Number` faults.
+/// A module over an opaque parameter, passed through a `:Module` slot, is `SIG (s: Any)` at the
+/// run, so a guard asking for `s` at `Number` does not take it, though its member carries one.
 #[test]
 fn a_module_over_an_opaque_parameter_never_satisfies_a_member_at_number() {
     let source = "\
 SIG HasNumber = #[(VAL s :Number)]
 EXPR #(DOUBLE n :Number) -> Number = #(n)
-EXPR #(OPEN n :Module) -> Number = #(DOUBLE (n :! HasNumber).s)
+EXPR #(OPEN n :Module) -> Number = #(MATCH n WITH #{HasNumber: (DOUBLE it.s), _: 0})
 EXPR #(LAUNDER box :{p :Any}) -> Number = #(
   MODULE m OVER #[box] = ((LET s = box.p))
   OPEN m)
-PRINT (LAUNDER {p = 1})";
-    assert_eq!(
-        run(source),
-        "error: <test>:3:45: this value is SIG (s: Any), which can never satisfy its ascription \
-         SIG (s: Number)\n  in :(FN :{n :Module} -> Number) (OPEN m) at <test>:6:3\n  in \
-         :(FN :{box :{p :Any}} -> Number) (LAUNDER {p = 1}) at <test>:7:7"
-    );
+MODULE seen = (LET s = 1)
+PRINT (LAUNDER {p = 1})
+PRINT (OPEN seen)";
+    assert_eq!(run(source), "0\n1");
 }
 
 /// `(MK 5)` and `(MK box.p)` build modules of equal content, but the second states `s` at `Any`,
 /// so their views at `Shaped` have two carriers and `va.Shape` does not admit `vb.s`. The load
-/// does not follow the modules a generic call builds, so the run faults.
+/// does not follow the modules a generic call builds, so it refuses the call as one that may fail.
 #[test]
 fn views_over_equal_content_one_opaque_have_two_carriers() {
-    let source = "\
+    let views = "\
 SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
 EXPR FOR ALL #[Elem] #(MK x :Elem) -> Shaped = #(
   MODULE made OVER #[x] = ((LET s = x)))
@@ -98,11 +95,14 @@ LET box :{p :Any} = {p = 5}
 LET va = ((MK 5) :| Shaped)
 LET vb = ((MK box.p) :| Shaped)
 EXPR #(TAKE v :(va.Shape)) -> Str = #(\"taken\")
-PRINT (TAKE va.s)
-PRINT (TAKE vb.s)";
+PRINT (TAKE va.s)";
     assert_eq!(
-        run(source),
-        "error: <test>:9:7: no overload of `TAKE _` admits this argument:\n  Shape, which can never \
-         satisfy Shape\n  these are two different carriers, both named `Shape`"
+        run(&format!("{views}\nPRINT (va.Shape == vb.Shape)")),
+        "taken\nfalse"
+    );
+    assert_eq!(
+        run(&format!("{views}\nPRINT (TAKE vb.s)")),
+        "load: <test>:9:7: no overload of `TAKE _` admits this argument:\n  Shape, which may not \
+         satisfy :(EXPR #(TAKE _ :Shape) -> Str)"
     );
 }

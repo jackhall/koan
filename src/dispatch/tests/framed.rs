@@ -291,9 +291,9 @@ EXPR FOR ALL #[Other] #(TAKE a :Other) -> Str = #(\"any\")
              PRINT (SUBJECT ints)"
         )
     };
-    let refused = super::run(&generic("x.zero", "Number"));
+    let refused = super::run(&generic("PRINT x.zero", "Str"));
     assert!(refused.contains("Elt has no field zero"), "{refused}");
-    assert_eq!(super::run(&declared("x.zero", "Number")), "0");
+    assert_eq!(super::run(&declared("PRINT x.zero", "Str")), "0\n0");
     assert_eq!(super::run(&generic("TAKE x", "Str")), "counter");
     assert_eq!(super::run(&declared("TAKE x", "Str")), "counter");
 }

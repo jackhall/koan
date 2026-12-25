@@ -17,6 +17,14 @@ const DEPTH: u32 = if cfg!(miri) { 2 } else { 300 };
 /// How many top-level statements the slab-cap test writes.
 const STATEMENTS: usize = if cfg!(miri) { 8 } else { 200 };
 
+/// The load's refusal of `source`, rendered.
+fn refused(source: &str) -> String {
+    match CellSubstrate::load::<Mini>(source, "<test>", 2, BuildBudget::default(), output()) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("`{source}` is refused"),
+    }
+}
+
 /// The address a described list sits at.
 fn address(described: &str) -> &str {
     described
@@ -45,7 +53,7 @@ fn independent_statements_run_in_source_order_without_interleaving() {
 #[test]
 fn a_forward_capture_runs_its_binder_first() {
     let mut substrate = loaded(
-        "LET f = (FN :{x :Number} -> Number = #(g))\nLET g = 5\nLET r = (f 0)",
+        "LET f = (FN :{x :Number} -> Number = #(g))\nLET g = 5\nLET r = (f {x = 0})",
         2,
     );
     assert_eq!(run_and_read(&mut substrate, &["r", "g"]), ["5", "5"]);
@@ -71,7 +79,7 @@ fn a_top_level_binding_is_built_in_the_root_from_the_start() {
     // through a frame whose last statement forwards it there.
     // The call's list is long, so the verdict pins it rather than copying it out of the frame.
     let mut substrate = loaded(
-        "LET xs = [1 2 3]\nLET f = (FN :{n :Number} -> :(LIST OF Number) = #([4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35]))\nLET ys = (f 0)",
+        "LET xs = [1 2 3]\nLET f = (FN :{n :Number} -> :(LIST OF Number) = #([4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35]))\nLET ys = (f {n = 0})",
         2,
     );
     reset();
@@ -98,7 +106,7 @@ fn a_result_built_in_its_own_region_crosses_into_the_root_at_the_verdicts_price(
     let source = format!(
         "LET f = (FN :{{n :Number}} -> :(LIST OF Number) = #((LET big = [{long}]) (LET small = [n n])))\n\
          LET g = (FN :{{n :Number}} -> :(LIST OF Number) = #((LET small = [n n]) (LET big = [{long}])))\n\
-         LET copied = (f 1)\nLET pinned = (g 1)"
+         LET copied = (f {{n = 1}})\nLET pinned = (g {{n = 1}})"
     );
     let mut substrate = loaded(&source, 2);
     reset();
@@ -126,7 +134,7 @@ fn a_called_bodys_evaluations_run_in_the_frames_own_step() {
     // In a frame, `xs` is built in the frame's own step, at its own brand, and the read after it
     // finds it where it lies.
     let mut substrate = loaded(
-        "LET f = (FN :{n :Number} -> :(LIST OF Number) = #((LET xs = [n n]) (xs)))\nLET r = (f 7)",
+        "LET f = (FN :{n :Number} -> :(LIST OF Number) = #((LET xs = [n n]) (xs)))\nLET r = (f {n = 7})",
         2,
     );
     reset();
@@ -159,7 +167,7 @@ fn a_component_is_one_unit_bound_from_one_knot() {
 fn an_eager_part_is_supplied_by_site_in_one_wake() {
     let mut substrate = loaded(
         "LET g = (FN :{x :Number} -> Number = #(x))\n\
-         LET a = [(g 1) f (g 2)]\n\
+         LET a = [(g {x = 1}) f (g {x = 2})]\n\
          LET f = (FN :{x :Number} -> :(LIST OF :((FN :{x :Number} -> Any) | Number)) = #(a))",
         2,
     );
@@ -177,8 +185,8 @@ fn an_eager_part_in_a_frame_is_supplied_by_site_in_one_retry() {
     let mut substrate = loaded(
         "LET g = (FN :{x :Number} -> Number = #(x))\n\
          LET h = (FN :{n :Number} -> :(LIST OF :((FN :{x :Number} -> Any) | Number)) = #(\
-         (LET a = [(g 1) f (g n)]) (LET f = (FN :{x :Number} -> :(LIST OF :((FN :{x :Number} -> Any) | Number)) = #(a))) (a)))\n\
-         LET r = (h 2)",
+         (LET a = [(g {x = 1}) f (g {x = n})]) (LET f = (FN :{x :Number} -> :(LIST OF :((FN :{x :Number} -> Any) | Number)) = #(a))) (a)))\n\
+         LET r = (h {n = 2})",
         2,
     );
     SUPPLIED_TIES.with(|ties| ties.set(0));
@@ -193,8 +201,8 @@ fn an_eager_part_in_a_frame_is_supplied_by_site_in_one_retry() {
 #[test]
 fn a_recursion_deeper_than_the_slab_cap_runs_on_tree_cells() {
     let source = format!(
-        "LET count = (FN :{{n :Number}} -> Number = #(WHEN n THEN (count (n MINUS 1)) ELSE 0))\n\
-         LET r = (count {DEPTH})"
+        "LET count = (FN :{{n :Number}} -> Number = #(WHEN n THEN (count {{n = (n MINUS 1)}}) ELSE 0))\n\
+         LET r = (count {{n = {DEPTH}}})"
     );
     let mut substrate = loaded(&source, 2);
     assert_eq!(run_and_read(&mut substrate, &["r"]), ["0"]);
@@ -220,13 +228,13 @@ fn a_module_binder_runs_its_body_inline_then_ties() {
 #[test]
 fn a_whole_program() {
     let source = format!(
-        "LET count = (FN :{{n :Number}} -> Number = #(WHEN n THEN (count (n MINUS 1)) ELSE n))\n\
+        "LET count = (FN :{{n :Number}} -> Number = #(WHEN n THEN (count {{n = (n MINUS 1)}}) ELSE n))\n\
          LET g = (FN :{{x :Number}} -> Number = #(x))\n\
-         LET a = [(g 1) f (g 2)]\n\
+         LET a = [(g {{x = 1}}) f (g {{x = 2}})]\n\
          LET f = (FN :{{x :Number}} -> :(LIST OF :((FN :{{x :Number}} -> Any) | Number)) = #(a))\n\
-         MODULE m = ((LET inner = (g 3)))\n\
-         LET deep = (count {DEPTH})\n\
-         LET last = (f 0)"
+         MODULE m = ((LET inner = (g {{x = 3}})))\n\
+         LET deep = (count {{n = {DEPTH}}})\n\
+         LET last = (f {{x = 0}})"
     );
     let mut substrate = loaded(&source, 2);
     let read = run_and_read(&mut substrate, &["deep", "m"]);
@@ -242,7 +250,7 @@ fn a_whole_program() {
 #[test]
 fn a_quantified_definition_is_called_by_name() {
     let mut substrate = loaded(
-        "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\nLET r = (id 7)",
+        "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\nLET r = (id {x = 7})",
         2,
     );
     let read = run_and_read(&mut substrate, &["r"]);
@@ -265,7 +273,7 @@ fn a_call_binds_each_type_parameter_to_its_solution() {
     // what it solved, so the body reads the argument's own type.
     let mut substrate = loaded(
         "LET which = FN EXPR FOR ALL #[Elt] #(WHICH x :Elt) -> Elt = #((Elt) (x))\n\
-         LET n = (which 7)\nLET s = (which \"a\")",
+         LET n = (which {x = 7})\nLET s = (which {x = \"a\"})",
         2,
     );
     assert_eq!(read_types(&mut substrate), ["read Number", "read Str"]);
@@ -276,7 +284,7 @@ fn a_call_binds_each_type_parameter_to_its_solution() {
 #[test]
 fn contributions_for_other_parameters_misname_the_call() {
     let mut substrate = loaded(
-        "LET which = FN EXPR FOR ALL #[Elt] #(WHICH x :Elt) -> Elt = #(x)\nLET r = (which 7)",
+        "LET which = FN EXPR FOR ALL #[Elt] #(WHICH x :Elt) -> Elt = #(x)\nLET r = (which {x = 7})",
         2,
     );
     reset();
@@ -305,7 +313,7 @@ fn each_type_parameter_is_bound_by_name_not_by_slot_order() {
     let mut substrate = loaded(
         "LET ab = FN EXPR FOR ALL #[Held Unused] #(AB x :(LIST OF Held)) -> Type = #(Unused)\n\
          LET ba = FN EXPR FOR ALL #[Unused Held] #(BA x :(LIST OF Held)) -> Type = #(Unused)\n\
-         LET one = (ab [1 2])\nLET two = (ba [1 2])",
+         LET one = (ab {x = [1 2]})\nLET two = (ba {x = [1 2]})",
         2,
     );
     let read = run_and_read(&mut substrate, &["one", "two"]);
@@ -321,7 +329,7 @@ fn a_generic_function_carries_types_and_code() {
     // A `FOR ALL` parameter's default bound is `Any`, so it stands for a type or a quote too.
     let mut substrate = loaded(
         "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
-         LET t = (id Number)\nLET q = (id #(1))",
+         LET t = (id {x = Number})\nLET q = (id {x = #(1)})",
         2,
     );
     let read = run_and_read(&mut substrate, &["t", "q"]);
@@ -335,7 +343,7 @@ fn a_generic_function_carries_types_and_code() {
 #[test]
 fn a_capitalized_name_holds_only_a_type() {
     // Whether the refusal comes at load or at run is not this test's business.
-    let refused = |source: &str| match CellSubstrate::load::<Mini>(
+    let refuses = |source: &str| match CellSubstrate::load::<Mini>(
         source,
         "<test>",
         2,
@@ -345,10 +353,10 @@ fn a_capitalized_name_holds_only_a_type() {
         Err(_) => true,
         Ok(mut substrate) => substrate.with(|running| running.ran()) != Ok(Ran::Completed),
     };
-    assert!(!refused("LET Foo = Number"), "a type under a type name");
-    assert!(refused("LET Foo = 1"), "a number under a type name");
+    assert!(!refuses("LET Foo = Number"), "a type under a type name");
+    assert!(refuses("LET Foo = 1"), "a number under a type name");
     assert!(
-        refused("LET t = Number\nLET Foo = t"),
+        refuses("LET t = Number\nLET Foo = t"),
         "a type read from a value name under a type name"
     );
 }
@@ -356,26 +364,14 @@ fn a_capitalized_name_holds_only_a_type() {
 #[test]
 fn a_call_whose_argument_does_not_fit_its_parameter_is_refused() {
     // `Held` is reached only under a list, so a bare number admits nowhere and the walk refuses
-    // before the frame binds anything.
-    let mut substrate = loaded(
-        "LET first = FN EXPR FOR ALL #[Held] #(HEAD x :(LIST OF Held)) -> Held = #(x)\nLET r = (first 7)",
-        2,
-    );
+    // the call where it is written.
     assert_eq!(
-        substrate.with(|running| running.ran()),
-        Ok(Ran::Uncaught),
-        "an argument its parameter does not admit faults"
-    );
-    let [error] = &written()[..] else {
-        panic!("one error written");
-    };
-    assert!(
-        error.starts_with("error: :(FN FOR ALL #[Held]")
-            && error.ends_with(
-                "cannot be called with :{x :Number}\n  in :(FN FOR ALL #[Held] :{x :(LIST OF \
-                 Held)} -> Held) (first 7) at <test>:2:9"
-            ),
-        "{error}"
+        refused(
+            "LET first = FN EXPR FOR ALL #[Held] #(HEAD x :(LIST OF Held)) -> :(LIST OF Held) = #(x)\n\
+             LET r = (first {x = 7})"
+        ),
+        "<test>:2:9: this argument is :{x :Number}, which can never satisfy the parameters of \
+         :(FN FOR ALL #[Held] :{x :(LIST OF Held)} -> :(LIST OF Held))"
     );
 }
 
@@ -390,7 +386,7 @@ fn a_call_returning_its_argument_hands_back_its_storage() {
         .join(" ");
     let mut substrate = loaded(
         &format!(
-            "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\nLET xs = [{elements}]\nLET r = (id xs)"
+            "LET id = FN EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\nLET xs = [{elements}]\nLET r = (id {{x = xs}})"
         ),
         2,
     );
@@ -401,21 +397,24 @@ fn a_call_returning_its_argument_hands_back_its_storage() {
 #[test]
 fn a_bounded_type_parameter_refuses_an_argument_outside_its_bound() {
     let mut substrate = loaded(
-        "LET num = FN EXPR FOR ALL #{Elt: Number} #(NUM x :Elt) -> Elt = #(x)\nLET r = (num 7)",
+        "LET num = FN EXPR FOR ALL #{Elt: Number} #(NUM x :Elt) -> Elt = #(x)\nLET r = (num {x = 7})",
         2,
     );
     assert_eq!(run_and_read(&mut substrate, &["r"]), ["7"]);
-    for source in [
-        "LET num = FN EXPR FOR ALL #{Elt: Number} #(NUM x :Elt) -> Elt = #(x)\nLET r = (num \"a\")",
+    for (source, refusal) in [
+        (
+            "LET num = FN EXPR FOR ALL #{Elt: Number} #(NUM x :Elt) -> Elt = #(x)\nLET r = (num {x = \"a\"})",
+            "<test>:2:9: this argument is :{x :Str}, which can never satisfy the parameters of \
+             :(FN FOR ALL #{Elt: Number} :{x :Elt} -> Elt)",
+        ),
         // A quote is code, not a value.
-        "LET v = FN EXPR FOR ALL #{Elt: Value} #(VALUED x :Elt) -> Elt = #(x)\nLET q = (v #(1))",
+        (
+            "LET v = FN EXPR FOR ALL #{Elt: Value} #(VALUED x :Elt) -> Elt = #(x)\nLET q = (v {x = #(1)})",
+            "<test>:2:9: this argument is :{x :Literal}, which can never satisfy the parameters of \
+             :(FN FOR ALL #{Elt: Value} :{x :Elt} -> Elt)",
+        ),
     ] {
-        let mut substrate = loaded(source, 2);
-        assert_eq!(
-            substrate.with(|running| running.ran()),
-            Ok(Ran::Uncaught),
-            "`{source}` refuses"
-        );
+        assert_eq!(refused(source), refusal, "`{source}`");
     }
 }
 
@@ -423,7 +422,7 @@ fn a_bounded_type_parameter_refuses_an_argument_outside_its_bound() {
 fn a_type_parameter_no_argument_reaches_binds_its_bound() {
     let mut substrate = loaded(
         "LET which = FN EXPR FOR ALL #{Unused: Value, Held: Any} #(WHICH x :(LIST OF Held)) -> Type = #(Unused)\n\
-         LET t = (which [1 2])",
+         LET t = (which {x = [1 2]})",
         2,
     );
     assert_eq!(run_and_read(&mut substrate, &["t"]), ["Value"]);
@@ -466,8 +465,8 @@ fn a_lambda_returned_from_a_frame_keeps_its_captures() {
          #(FN :{{y :Number}} -> :(LIST OF Number) = #(x)))\n\
          LET wasteful = (FN :{{x :(LIST OF Number)}} -> :(FN :{{y :Number}} -> :(LIST OF Number)) = \
          #((LET big = [{long}]) (FN :{{y :Number}} -> :(LIST OF Number) = #(x))))\n\
-         LET pinned = (constantly [{first}])\nLET copied = (wasteful [{second}])\n\
-         LET r = (pinned 0)\nLET s = (copied 0)"
+         LET pinned = (constantly {{x = [{first}]}})\nLET copied = (wasteful {{x = [{second}]}})\n\
+         LET r = (pinned {{y = 0}})\nLET s = (copied {{y = 0}})"
     );
     let mut substrate = loaded(&source, 2);
     reset();
@@ -524,7 +523,7 @@ fn a_lambda_returned_from_a_frame_keeps_its_captures() {
 fn a_lambda_in_a_knot_reads_its_fellow_through_an_edge() {
     // `a` is long, so the verdict pins the call's value rather than copying it out of the frame.
     let mut substrate = loaded(
-        "LET a = [(FN :{y :Number} -> :(LIST OF :((FN :{y :Number} -> Any) | Number)) = #(a)) 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35]\nLET g = (FIRST a)\nLET r = (g 0)",
+        "LET a = [(FN :{y :Number} -> :(LIST OF :((FN :{y :Number} -> Any) | Number)) = #(a)) 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35]\nLET g = (FIRST a)\nLET r = (g {y = 0})",
         2,
     );
     reset();
@@ -570,7 +569,10 @@ const TWICE: &str =
 
 #[test]
 fn eval_runs_code_whose_dollar_name_binds_where_it_is_written() {
-    let mut substrate = loaded(&format!("{TWICE}\nLET r = (twice #($x MINUS 1))"), 4);
+    let mut substrate = loaded(
+        &format!("{TWICE}\nLET r = (twice {{body = #($x MINUS 1)}})"),
+        4,
+    );
     assert_eq!(run_and_read(&mut substrate, &["r"]), ["6"]);
 }
 
@@ -583,7 +585,10 @@ fn a_hole_is_unbound_when_eval_runs_whatever_the_callee_declares() {
             "#((LET x = 3) (EVAL body -> Number))",
         ),
     ] {
-        let mut substrate = loaded(&format!("{twice}\nLET r = (twice #(x MINUS 1))"), 4);
+        let mut substrate = loaded(
+            &format!("{twice}\nLET r = (twice {{body = #(x MINUS 1)}})"),
+            4,
+        );
         reset();
         let outcome = substrate.with(|running| running.ran());
         assert_eq!(outcome, Ok(Ran::Uncaught), "{twice}");
@@ -592,7 +597,7 @@ fn a_hole_is_unbound_when_eval_runs_whatever_the_callee_declares() {
             written(),
             [
                 "error: unbound name 'x'\n  in :(FN :{body :Expression} -> Number) \
-                 (twice #(x MINUS 1)) at <test>:3:9"
+                 (twice {body = #(x MINUS 1)}) at <test>:3:9"
             ],
             "the refusal is a fault the top level reports"
         );
@@ -603,12 +608,12 @@ fn a_hole_is_unbound_when_eval_runs_whatever_the_callee_declares() {
 /// beside a builtin overload holds no function, so `x MINUS 1` above runs.
 #[test]
 fn a_required_keyworded_hole_is_unbound_when_eval_runs() {
-    let mut substrate = loaded(&format!("{TWICE}\nLET r = (twice #(NOPE 1))"), 4);
+    let mut substrate = loaded(&format!("{TWICE}\nLET r = (twice {{body = #(NOPE 1)}})"), 4);
     assert_eq!(substrate.with(|running| running.ran()), Ok(Ran::Uncaught));
     assert_eq!(
         written(),
         [
-            "error: unbound key (NOPE _)\n  in :(FN :{body :Expression} -> Number) (twice #(NOPE 1)) \
+            "error: unbound key (NOPE _)\n  in :(FN :{body :Expression} -> Number) (twice {body = #(NOPE 1)}) \
              at <test>:3:9"
         ]
     );
@@ -619,7 +624,7 @@ fn a_parameter_needing_a_name_is_offered_it_where_eval_is_written() {
     let mut substrate = loaded(
         "LET twice = (FN :{body :(Expression NEEDING #[it])} -> Number = \
          #((LET it = 5) (EVAL body -> Number)))\n\
-         LET r = (twice #(\\it MINUS 1))",
+         LET r = (twice {body = #(\\it MINUS 1)})",
         4,
     );
     assert_eq!(run_and_read(&mut substrate, &["r"]), ["4"]);
@@ -629,7 +634,7 @@ fn a_parameter_needing_a_name_is_offered_it_where_eval_is_written() {
 fn a_function_built_from_code_carries_its_bindings_as_captures() {
     let mut substrate = loaded(
         "LET make = (FN :{v :Number} -> :(FN :{} -> Number) = #(EVAL #(FN :{} -> Number = #($v)) -> :(FN :{} -> Number)))\n\
-         LET a = (make 1)\nLET b = (make 1)\nLET c = (make 2)",
+         LET a = (make {v = 1})\nLET b = (make {v = 1})\nLET c = (make {v = 2})",
         4,
     );
     substrate.with(|running| running.ran().expect("the program runs"));
@@ -653,7 +658,7 @@ fn a_binder_capturing_an_eval_statement_declared_after_it_runs_after_it() {
     let mut substrate = loaded(
         "LET f = (FN :{n :Number} -> Number = #(y))\n\
          LET y = (EVAL #(7 MINUS 2) -> Number)\n\
-         LET r = (f 0)",
+         LET r = (f {n = 0})",
         4,
     );
     assert_eq!(run_and_read(&mut substrate, &["r", "y"]), ["5", "5"]);
@@ -677,7 +682,7 @@ fn a_marked_type_name_in_a_signature_the_code_writes_binds_where_the_quote_is_wr
     let mut substrate = loaded(
         "LET Alias = Number\n\
          LET g = (EVAL #(FN :{v :($Alias)} -> Number = #(v)) -> :(FN :{v :Number} -> Number))\n\
-         LET r = (g 4)",
+         LET r = (g {v = 4})",
         4,
     );
     assert_eq!(run_and_read(&mut substrate, &["r"]), ["4"]);
@@ -685,15 +690,23 @@ fn a_marked_type_name_in_a_signature_the_code_writes_binds_where_the_quote_is_wr
 
 #[test]
 fn a_refused_tie_faults_and_ends_the_program_uncaught() {
-    let mut substrate = loaded("LET before = 1\nLET a = [b]\nLET b = [a]\nLET after = 2", 2);
+    assert_eq!(
+        refused("LET before = 1\nLET a = [b]\nLET b = [a]\nLET after = 2"),
+        "<test>:3:9: `b` holds itself with no newtype between, so its value has no finite type"
+    );
+    // The load leaves the code an `EVAL` runs to the run, which refuses the same tie there.
+    let mut substrate = loaded(
+        "LET before = 1\n\
+         LET r = (EVAL #((LET a = [b]) (LET b = [a]) (a)) -> :(LIST OF Any))\n\
+         LET after = 2",
+        4,
+    );
     assert_eq!(substrate.with(|running| running.ran()), Ok(Ran::Uncaught));
     let [error] = &written()[..] else {
         panic!("one error written");
     };
-    // The members are named in component order, which is by symbol.
     assert!(
-        error == "error: these bindings build values of no finite type: `a` `b`"
-            || error == "error: these bindings build values of no finite type: `b` `a`",
+        error.contains("`b` holds itself with no newtype between"),
         "{error}"
     );
     assert_eq!(
@@ -709,7 +722,9 @@ fn a_frame_s_value_is_retyped_to_its_declared_return() {
     // owes the contract; the second's is a `LET`, which the frame holds to it as it ends.
     for body in ["#([1 2])", "#((LET xs = [1 2]))"] {
         let mut substrate = loaded(
-            &format!("LET f = (FN :{{n :Number}} -> (LIST OF Any) = {body})\nLET r = (f 0)"),
+            &format!(
+                "LET f = (FN :{{n :Number}} -> (LIST OF Any) = {body})\nLET r = (f {{n = 0}})"
+            ),
             2,
         );
         run_and_read(&mut substrate, &[]);
@@ -721,7 +736,7 @@ fn a_frame_s_value_is_retyped_to_its_declared_return() {
 fn a_frame_retypes_each_argument_to_its_declared_type() {
     // A parameter declared `LIST OF Any` retypes the argument to it, so what `r` carries is that.
     let mut substrate = loaded(
-        "LET f = (FN :{xs :(LIST OF Any)} -> :(LIST OF Any) = #(xs))\nLET r = (f [1 2])",
+        "LET f = (FN :{xs :(LIST OF Any)} -> :(LIST OF Any) = #(xs))\nLET r = (f {xs = [1 2]})",
         2,
     );
     run_and_read(&mut substrate, &[]);
@@ -735,8 +750,8 @@ fn a_call_in_tail_position_is_retyped_to_its_callees_return_then_its_frames() {
     // then to `outer`'s.
     let mut substrate = loaded(
         "LET inner = (FN :{n :Number} -> (LIST OF Number) = #([1 2]))\n\
-         LET outer = (FN :{n :Number} -> (LIST OF Any) = #(inner n))\n\
-         LET r = (outer 0)",
+         LET outer = (FN :{n :Number} -> (LIST OF Any) = #(inner {n = n}))\n\
+         LET r = (outer {n = 0})",
         3,
     );
     run_and_read(&mut substrate, &[]);
@@ -744,23 +759,15 @@ fn a_call_in_tail_position_is_retyped_to_its_callees_return_then_its_frames() {
 }
 
 #[test]
-fn a_return_that_misses_its_declared_type_faults() {
+fn a_return_that_misses_its_declared_type_is_refused() {
+    // A body holding a `Number | Str` may return either, so the load refuses it, called or not.
     for body in ["#(n)", "#((LET m = n))"] {
-        let mut substrate = loaded(
-            &format!("LET f = (FN :{{n :(Number | Str)}} -> Str = {body})\nLET r = (f 1)"),
-            2,
-        );
         assert_eq!(
-            substrate.with(|running| running.ran()),
-            Ok(Ran::Uncaught),
-            "{body}"
-        );
-        assert_eq!(
-            written(),
-            [
-                "error: :(FN :{n :(Number | Str)} -> Str) returned Number, which does not satisfy Str\n  in :(FN \
-              :{n :(Number | Str)} -> Str) (f 1) at <test>:2:9"
-            ],
+            refused(&format!(
+                "LET f = (FN :{{n :(Number | Str)}} -> Str = {body})"
+            )),
+            "<test>:1:44: this body returns :(Number | Str), which may not satisfy its declared \
+             return Str",
             "{body}"
         );
     }
@@ -771,8 +778,8 @@ fn a_return_that_misses_its_declared_type_faults() {
 fn peak_counting_down(depth: u32) -> usize {
     let mut substrate = loaded(
         &format!(
-            "LET count = (FN :{{n :Number}} -> Number = #(WHEN n THEN (count (n MINUS 1)) ELSE n))\n\
-             LET r = (count {depth})"
+            "LET count = (FN :{{n :Number}} -> Number = #(WHEN n THEN (count {{n = (n MINUS 1)}}) ELSE n))\n\
+             LET r = (count {{n = {depth}}})"
         ),
         2,
     );

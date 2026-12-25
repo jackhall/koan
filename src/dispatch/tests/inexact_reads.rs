@@ -7,32 +7,26 @@ use super::statics::{loaded, slot};
 
 /// A path through a retype read in a nested body, where an alias of the retype's class names the
 /// class itself in its application: the class is read off its own recipe, never the alias, so the
-/// read settles, and a hold it can never satisfy refuses the load.
+/// read settles, and a value nothing says is the class's refuses the load.
 #[test]
 fn a_class_read_through_an_alias_of_its_application_is_read_once() {
+    let source = |held: &str| {
+        format!(
+            "PRINT \"before\"\n\
+             SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
+             EXPR #(GO p :Shaped) -> Str = #(\n  \
+             LET r1 = (p :! Shaped)\n  \
+             MODULE user OVER #[r1] = (\n    \
+             LET b :(r1.Shape) = {held})\n  \
+             PRINT user.b)\n\
+             MODULE ma = (LET s = 1)\n\
+             PRINT (GO ma)"
+        )
+    };
+    assert_eq!(run(&source("r1.s")), "before\n1\n1");
     assert_eq!(
-        run("SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
-         EXPR #(GO p :Module) -> Number = #(\n  \
-         LET r1 = (p :! Shaped)\n  \
-         MODULE user OVER #[r1] = (\n    \
-         LET b :(r1.Shape) = 1)\n  \
-         user.b)\n\
-         MODULE ma = (LET s = 1)\n\
-         PRINT (GO ma)"),
-        "1"
-    );
-    assert_eq!(
-        run("PRINT \"before\"\n\
-         SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
-         EXPR #(GO p :Module) -> Number = #(\n  \
-         LET r1 = (p :! Shaped)\n  \
-         MODULE user OVER #[r1] = (\n    \
-         LET b :(r1.Shape) = \"s\")\n  \
-         user.b)\n\
-         MODULE ma = (LET s = 1)\n\
-         PRINT (GO ma)"),
-        "load: <test>:5:28: this value is Str, which can never satisfy its annotation Number\n  \
-         in (GO ma) at <test>:9:7"
+        run(&source("\"s\"")),
+        "load: <test>:5:28: this value is Str, which may not satisfy its annotation Shape"
     );
 }
 
@@ -65,7 +59,7 @@ fn an_inexact_module_binder_is_the_type_it_carries() {
          MODULE ma = (LET s = (WIDE 1))\n\
          LET r1 = (ma :! Shaped)\n\
          MODULE user = (\n  \
-         LET b :(r1.Shape) = 1)\n\
+         LET b :(r1.Shape) = r1.s)\n\
          PRINT user.b"),
         "1"
     );
@@ -76,7 +70,7 @@ fn an_inexact_module_binder_is_the_type_it_carries() {
          LET q :Module = ma\n\
          LET r1 = (q :! Shaped)\n\
          MODULE user = (\n  \
-         LET b :(r1.Shape) = 1)\n\
+         LET b :(r1.Shape) = r1.s)\n\
          PRINT user.b"),
         "1"
     );
@@ -87,7 +81,7 @@ fn an_inexact_module_binder_is_the_type_it_carries() {
          MODULE ma = (LET s = (WIDE 1))\n\
          LET r1 = (ma :! Shaped)\n\
          EXPR #(FF x :Number) -> Number = #(\n  \
-         LET b :(r1.Shape) = 1\n  \
+         LET b :(r1.Shape) = r1.s\n  \
          x)\n\
          PRINT (FF 1)"),
         "1"
@@ -122,21 +116,21 @@ fn an_inexact_module_binder_is_the_type_it_carries() {
         run("SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
          EXPR FOR ALL #[Sh] #(READ a :(Shaped WITH {Shape = Sh})) -> Sh = #(a.s)\n\
          EXPR #(PICK y :Number) -> :(Number | Str) = #(y)\n\
-         EXPR FOR ALL #[Item] #(SUBJECT y :Item) -> :(Number | Str) = #(\n  \
-         MODULE m OVER #[y] = (LET s = (MATCH y WITH #{:Number: (PICK y), _: (\"s\")}))\n  \
-         READ m)\n\
-         PRINT (SUBJECT 1)"),
+         EXPR FOR ALL #[Item] #(SUBJECT y :Item) -> Str = #(\n  \
+         MODULE m OVER #[y] = (LET s = (MATCH y WITH #{:Number: (PICK it), _: (\"s\")}))\n  \
+         PRINT (READ m))\n\
+         SUBJECT 1"),
         "1"
     );
     assert_eq!(
         run("SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
          EXPR FOR ALL #[Sh] #(READ a :(Shaped WITH {Shape = Sh})) -> Sh = #(a.s)\n\
          EXPR #(PICK y :Number) -> :(Number | Str) = #(y)\n\
-         EXPR FOR ALL #[Item] #(SUBJECT y :Item) -> :(Number | Str) = #(\n  \
-         MODULE m OVER #[y] = (LET s = (MATCH y WITH #{:Number: (PICK y), _: (\"s\")}))\n  \
+         EXPR FOR ALL #[Item] #(SUBJECT y :Item) -> Str = #(\n  \
+         MODULE m OVER #[y] = (LET s = (MATCH y WITH #{:Number: (PICK it), _: (\"s\")}))\n  \
          MODULE mb OVER #[m] = (LET inner = m)\n  \
-         READ (mb.inner :! Shaped))\n\
-         PRINT (SUBJECT 1)"),
+         PRINT (READ (mb.inner :! Shaped)))\n\
+         SUBJECT 1"),
         "1"
     );
 }
@@ -184,11 +178,11 @@ fn a_class_closes_through_the_type_its_content_shows() {
          EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)\n\
          EXPR FOR ALL #[Sh] #(READ a :(Shaped WITH {Shape = Sh})) -> Sh = #(a.s)\n\
          MODULE ma = (LET s = (WIDE 1))\n\
-         EXPR #(GO p :Module) -> :(Number | Str) = #(\n  \
+         EXPR #(GO p :Shaped) -> Str = #(\n  \
          MODULE mb OVER #[p] = (LET inner = (p :! Shaped))\n  \
-         READ mb.inner)\n\
+         PRINT (READ mb.inner))\n\
          PRINT (GO ma)"),
-        "1"
+        "1\n1"
     );
     assert_eq!(
         run("SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
@@ -204,9 +198,9 @@ fn a_class_closes_through_the_type_its_content_shows() {
          EXPR FOR ALL #[Sh] #(READ a :(Shaped WITH {Shape = Sh})) -> Sh = #(a.s)\n\
          EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)\n\
          SIG Outer = #[(VAL inner :Shaped)]\n\
-         EXPR #(MK x :Number) -> Shaped = #(MODULE m OVER #[x] = (LET s = x))\n\
-         EXPR #(MK x :Str) -> Shaped = #(MODULE m OVER #[x] = (LET s = x))\n\
-         LET mz = (MK (WIDE 1))\n\
+         EXPR #(MK x :(Number | Str) LEFT n :Number) -> Shaped = #(MATCH n WITH #{\n  \
+         0: (MODULE m OVER #[x] = (LET s = x)), _: (MK x LEFT (n - 1))})\n\
+         LET mz = (MK (WIDE 1) LEFT 1)\n\
          MODULE mb = (LET inner = mz)\n\
          LET o = (mb :! Outer)\n\
          PRINT (READ o.inner)"),
@@ -216,10 +210,10 @@ fn a_class_closes_through_the_type_its_content_shows() {
         run("SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
          EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)\n\
          EXPR FOR ALL #[Sh] #(READ a :(Shaped WITH {Shape = Sh})) -> Sh = #(a.s)\n\
-         EXPR #(GO p :Module) -> :(Number | Str) = #(READ (p :! Shaped))\n\
+         EXPR #(GO p :Shaped) -> Str = #(PRINT (READ (p :! Shaped)))\n\
          MODULE ma = (LET s = (WIDE 1))\n\
          PRINT (GO ma)"),
-        "1"
+        "1\n1"
     );
     assert_eq!(
         run("SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n\
@@ -351,20 +345,26 @@ fn an_eval_s_code_ending_in_a_module_reads_it_through_its_bound() {
     );
 }
 
-/// A tail call to a member read off a module the load cannot see may be quantified, which a call
-/// by name never solves: the call decides its route.
+/// A tail call to a member read off a module the load cannot see is refused: nothing says what the
+/// member takes. A signature declaring the member quantified loads, and the call decides its route.
 #[test]
-fn a_call_to_a_member_of_an_unseen_module_routes_at_the_call() {
-    assert_eq!(
-        run(
-            "EXPR FOR ALL #[Elt] #(USE x :Elt WITH p :Module) -> Elt = #(\n  \
-         p.inner {y = x}\n\
-         )\n\
-         MODULE holder = (LET inner = (FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y)))\n\
-         PRINT (USE 5 WITH holder)"
-        ),
-        "5"
+fn a_call_to_a_member_of_a_module_is_licensed_by_its_signature() {
+    let source = |declared: &str| {
+        format!(
+            "SIG Keeps = #[(VAL inner :(FN FOR ALL #[Tee] :{{y :Tee}} -> Tee))]\n\
+             EXPR FOR ALL #[Elt] #(USE x :Elt WITH p :{declared}) -> Elt = #(\n  \
+             p.inner {{y = x}}\n\
+             )\n\
+             MODULE holder = (LET inner = (FN FOR ALL #[Tee] :{{y :Tee}} -> Tee = #(y)))\n\
+             PRINT (USE 5 WITH holder)"
+        )
+    };
+    let unseen = run(&source("Module"));
+    assert!(
+        unseen.starts_with("load: ") && unseen.contains("may not be read by :{y :Elt}"),
+        "{unseen}"
     );
+    assert_eq!(run(&source("Keeps")), "5");
 }
 
 /// A member read off an inexact module contributes what the module carries: `SHOW` selects its

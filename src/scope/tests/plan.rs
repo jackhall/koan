@@ -1596,6 +1596,9 @@ struct Renderer<'p> {
     statement: u32,
     /// Whether to write the plan as a program the load's walk accepts ([`program_source`]).
     typed: bool,
+    /// Whether to write each read closing a cycle of values through a lambda
+    /// ([`finite_source`]).
+    finite: bool,
 }
 
 /// The source of the program `choices` plans, as the knot suite runs a plan: well-typed, so the
@@ -1604,13 +1607,63 @@ struct Renderer<'p> {
 /// joined with `(LIST OF Any)` and each arm after it its head joined with a list type no other arm
 /// names. Every planned read
 /// stays a mention where it was.
+///
+/// A plan may hold a value within itself, which has no finite type, so the program is refused;
+/// [`finite_source`] writes the same plan with no such value.
 pub(crate) fn program_source(choices: &[u32]) -> String {
+    typed_source(choices, false)
+}
+
+/// [`program_source`] with each read by which a list would hold itself written
+/// `(FN :{} -> (LIST OF Any) = #(aa))`: a lambda's type names no value it captures, so every value
+/// has a finite type, and each component's members still read one another.
+pub(crate) fn finite_source(choices: &[u32]) -> String {
+    typed_source(choices, true)
+}
+
+/// The source of the program `choices` plans, well-typed, its cycles of values cut where `finite`.
+fn typed_source(choices: &[u32], finite: bool) -> String {
     let mut generator = Generator::new(choices);
     let program = generator.program();
     let mut renderer = Renderer::new(&program, 0);
-    renderer.typed = true;
+    (renderer.typed, renderer.finite) = (true, finite);
     renderer.program(&program);
     renderer.out.source
+}
+
+/// The reads by which a list of `scope` would hold itself, each a `LET` statement's index beside
+/// the name it reads. Without them, the lists its statements bind hold one another in no cycle.
+fn closing(scope: &Scope) -> BTreeSet<(usize, Name)> {
+    let mut kept: Vec<Vec<usize>> = vec![Vec::new(); scope.statements.len()];
+    let mut closing = BTreeSet::new();
+    for (reader, statement) in scope.statements.iter().enumerate() {
+        let BuiltinShape::Let(carriers) = &statement.form else {
+            continue;
+        };
+        for carrier in carriers {
+            let Carrier::Read(read) = carrier else {
+                continue;
+            };
+            let bound = (scope.statements.iter()).position(|other| {
+                matches!(other.form, BuiltinShape::Let(_)) && other.binder == Some(read.name)
+            });
+            // A quote's `\` read is resolved where its code is built, which no load reaches.
+            let listed = read.class == Class::Deferred && read.mark == Marking::Unmarked;
+            let Some(bound) = bound.filter(|_| listed) else {
+                continue;
+            };
+            let (mut reached, mut next) = (BTreeSet::from([bound]), vec![bound]);
+            while let Some(at) = next.pop() {
+                next.extend(kept[at].iter().filter(|to| reached.insert(**to)));
+            }
+            if reached.contains(&reader) {
+                closing.insert((reader, read.name));
+            } else {
+                kept[reader].push(bound);
+            }
+        }
+    }
+    closing
 }
 
 /// A program's source: one line per statement.
@@ -1648,6 +1701,7 @@ impl<'p> Renderer<'p> {
             scope: 0,
             statement: 0,
             typed: false,
+            finite: false,
         }
     }
 
@@ -1753,7 +1807,12 @@ impl<'p> Renderer<'p> {
                 self.text("LET ");
                 self.other(statement.binder.expect("a LET binds"));
                 self.text(" = ");
-                self.carriers(carriers);
+                let scope = self.out.scopes[self.scope].scope;
+                let closing: BTreeSet<Name> = (closing(scope).into_iter())
+                    .filter(|(reader, _)| self.finite && *reader == index)
+                    .map(|(_, name)| name)
+                    .collect();
+                self.carriers(carriers, &closing);
             }
             BuiltinShape::Function(callable) => {
                 self.text("LET ");
@@ -1794,7 +1853,7 @@ impl<'p> Renderer<'p> {
             }
             BuiltinShape::Bare(carriers) => {
                 self.text("(");
-                self.carriers(carriers);
+                self.carriers(carriers, &BTreeSet::new());
                 self.text(")");
             }
             BuiltinShape::Expr { key, body } => {
@@ -1811,8 +1870,9 @@ impl<'p> Renderer<'p> {
     }
 
     /// A right-hand side: the deferred carriers in a list, the eager ones as a call's arguments
-    /// inside it — or a lone carrier where it stands.
-    fn carriers(&mut self, carriers: &'p [Carrier]) {
+    /// inside it — or a lone carrier where it stands. A deferred read of a name in `closing` is
+    /// written through a lambda.
+    fn carriers(&mut self, carriers: &'p [Carrier], closing: &BTreeSet<Name>) {
         let (deferred, eager): (Vec<&Carrier>, Vec<&Carrier>) =
             carriers.iter().partition(|carrier| match carrier {
                 Carrier::Read(read) => read.class == Class::Deferred,
@@ -1826,8 +1886,17 @@ impl<'p> Renderer<'p> {
                 Carrier::Read(read) if read.name.is_type() => self.call(&eager),
                 Carrier::Lambda(_, callable) => {
                     self.text("(");
-                    self.lambda(callable);
-                    self.text(" 1)");
+                    self.lambda(callable, self.typed);
+                    self.text(" {");
+                    for (index, parameter) in callable.body.parameters.iter().enumerate() {
+                        if index > 0 {
+                            self.text(", ");
+                        }
+                        // A field's name in a record is no name the walk meets.
+                        self.text(&parameter.text());
+                        self.text(if self.typed { " = null" } else { " = 1" });
+                    }
+                    self.text("})");
                 }
                 // Alone, a quote would be a deferred one.
                 Carrier::Quote(..) => self.call(&eager),
@@ -1838,7 +1907,7 @@ impl<'p> Renderer<'p> {
                 let Carrier::Lambda(_, callable) = deferred[0] else {
                     unreachable!("matched a lambda");
                 };
-                self.lambda(callable);
+                self.lambda(callable, false);
             }
             (1, 0) if matches!(deferred[0], Carrier::Quote(..)) => {
                 let Carrier::Quote(_, code) = deferred[0] else {
@@ -1854,8 +1923,13 @@ impl<'p> Renderer<'p> {
                         self.text(" ");
                     }
                     match carrier {
+                        Carrier::Read(read) if closing.contains(&read.name) => {
+                            self.text("(FN :{} -> (LIST OF Any) = #(");
+                            self.read(read);
+                            self.text("))");
+                        }
                         Carrier::Read(read) => self.read(read),
-                        Carrier::Lambda(_, callable) => self.lambda(callable),
+                        Carrier::Lambda(_, callable) => self.lambda(callable, false),
                         Carrier::Quote(_, code) => {
                             self.text("#");
                             self.body(code);
@@ -1893,7 +1967,7 @@ impl<'p> Renderer<'p> {
     fn eager(&mut self, carrier: &'p Carrier) {
         match carrier {
             Carrier::Read(read) => self.read(read),
-            Carrier::Lambda(_, callable) => self.lambda(callable),
+            Carrier::Lambda(_, callable) => self.lambda(callable, false),
             Carrier::Quote(_, code) => {
                 self.text("#");
                 self.body(code);
@@ -1956,7 +2030,9 @@ impl<'p> Renderer<'p> {
         }
     }
 
-    fn lambda(&mut self, callable: &'p Callable) {
+    /// A `FN` value, each parameter's planned type joined with `Null` where `nullable`, so a call
+    /// handing it `null` is well-typed whatever the plan reads there.
+    fn lambda(&mut self, callable: &'p Callable, nullable: bool) {
         self.text("(FN :{");
         for (index, (parameter, ty)) in callable
             .body
@@ -1969,8 +2045,11 @@ impl<'p> Renderer<'p> {
                 self.text(", ");
             }
             self.other(*parameter);
-            self.text(" :");
+            self.text(if nullable { " :(" } else { " :" });
             self.read(ty);
+            if nullable {
+                self.text(" | Null)");
+            }
         }
         self.text("} -> ");
         self.returns(&callable.returns);

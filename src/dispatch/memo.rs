@@ -86,7 +86,6 @@ impl<'p, K: Eq + Hash, V: Copy, T: Copy> Memo<'p, K, V, T> {
 /// Each of the walk's memo tables.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MemoName {
-    Reached,
     Trees,
     Binders,
     Fits,
@@ -94,7 +93,6 @@ pub enum MemoName {
     Restamps,
     Steps,
     Sides,
-    RetypedMembers,
     LeafBinders,
     TermLeaves,
     Peeks,
@@ -107,8 +105,7 @@ pub enum MemoName {
 #[cfg(test)]
 impl MemoName {
     /// Every table, in the order each indexes a count by.
-    pub const ALL: [MemoName; 16] = [
-        MemoName::Reached,
+    pub const ALL: [MemoName; 14] = [
         MemoName::Trees,
         MemoName::Binders,
         MemoName::Fits,
@@ -116,7 +113,6 @@ impl MemoName {
         MemoName::Restamps,
         MemoName::Steps,
         MemoName::Sides,
-        MemoName::RetypedMembers,
         MemoName::LeafBinders,
         MemoName::TermLeaves,
         MemoName::Peeks,

@@ -13,7 +13,7 @@
 use crate::memory::{BumpAllocator, BumpVec};
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, KType, MeetMember, Parametric, TypeNode, meet_member, member,
+    DeclaredType, KType, MeetMember, NodeSchema, Parametric, TypeNode, meet_member, member,
 };
 use crate::values::Chain;
 
@@ -34,6 +34,7 @@ pub fn declared_through<U>(
     label: TypeSymbol,
 ) -> Option<Parametric> {
     let held = walked(marks, types, scratch, declared, chain)?;
+    let held = judge::module_bound(marks, types, held).unwrap_or(held);
     // Any other variable — the type a `:Module` binder carries, a view's name — is a signature
     // pinning every head parameter at every binding, so no application: the path reads its own
     // member.
@@ -55,23 +56,38 @@ pub fn declared_through<U>(
 }
 
 /// `declared`, a root's declared type, walked through the value members and record fields `chain`
-/// names: a `FOR ALL` name's variable read through its bound. `None` where a step names no part at
-/// one type.
-fn walked<U>(
+/// names: a `FOR ALL` name's variable, a carrier and a head parameter left unpinned each read
+/// through its bound. `None` where a step names no part at one type.
+pub fn walked<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     declared: Parametric,
     chain: &[ValueSymbol],
 ) -> Option<Parametric> {
-    let mut held = match judge::name_bound(types, declared) {
-        Some(bound) => bound.into(),
-        None => declared,
-    };
+    let mut held = judge::name_bound(types, declared).map_or(declared, Parametric::from);
+    // The signature whose head parameters `held`, a record it declares, may name unpinned.
+    let mut open = None;
     for step in chain {
-        held = match stepped(marks, types, scratch, held, *step)? {
-            (inner, None) => inner,
-            _ => return None,
+        let holder = judge::module_bound(marks, types, held).unwrap_or(held);
+        let (inner, unpinned) = stepped(marks, types, scratch, holder, *step)?;
+        let record = matches!(
+            judge::node_unless_variable(types, inner),
+            Some(TypeNode::Record { .. })
+        );
+        let within = match unpinned {
+            Some(_) => Some(holder),
+            None => open,
+        };
+        (held, open) = match judge::head_parameter(types, inner) {
+            // A member declared at a head parameter itself fits what bounds the parameter.
+            Some(label) => (
+                crate::scope::head_bound(types, within?, label)?.into(),
+                None,
+            ),
+            None if record => (inner, within),
+            None if within.is_some() && judge::static_of(types, inner).is_none() => return None,
+            None => (inner, None),
         };
     }
     Some(held)
@@ -88,6 +104,11 @@ fn stepped<U>(
     held: Parametric,
     step: ValueSymbol,
 ) -> Option<(Parametric, Option<TypeSymbol>)> {
+    // A newtype's fields are its representation's.
+    let held = match types.member_schema(held) {
+        Some(NodeSchema::NewType(representation)) => representation.into(),
+        _ => held,
+    };
     if let Some(TypeNode::Record { fields }) = judge::node_unless_variable(types, held) {
         return fields.get(step.symbol()).map(|field| (field, None));
     }
@@ -198,6 +219,9 @@ pub fn member_module(
 ) -> Option<KType> {
     let mut held = signature;
     for step in chain {
+        if let Some(NodeSchema::NewType(representation)) = types.member_schema(held) {
+            held = representation;
+        }
         held = match judge::closed_type_node(types, held) {
             TypeNode::Record { fields } => fields.get(step.symbol())?,
             _ => member_type(types, scratch, held, BinderSymbol::Value(*step))?,

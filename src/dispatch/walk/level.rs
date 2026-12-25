@@ -62,11 +62,6 @@ impl ChainLevel {
     pub(super) fn down_to(self, first: ChainLevel) -> impl Iterator<Item = ChainLevel> {
         (first.0..=self.0).rev().map(ChainLevel)
     }
-
-    /// This level and each one inside it up to `last`, outermost first.
-    pub(super) fn up_to(self, last: ChainLevel) -> impl Iterator<Item = ChainLevel> {
-        (self.0..=last.0).map(ChainLevel)
-    }
 }
 
 /// The walk's chain of shapes, innermost last, indexed by [`ChainLevel`] alone.

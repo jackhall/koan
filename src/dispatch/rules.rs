@@ -4,8 +4,8 @@
 //!
 //! The rule types a call at the load. `statics` hands it each slot's static type
 //! and what the slot holds as written, types a builtin's call at [`typed`]'s return, and drops a
-//! candidate an argument's lower end lies outside a need of — the judge's own test,
-//! [`lower_end_outside`](crate::elaborate::judge::lower_end_outside) — naming the field or member
+//! candidate one of whose needs an argument may not satisfy — the judge's own test,
+//! [`satisfies_decided`](crate::elaborate::judge::satisfies_decided) — naming the field or member
 //! the argument lacks ([`Lacks`]). The run reads no rule: each native reads its operands through
 //! [the door](crate::values::Surface), so its value carries its rule's exact return, which the
 //! evaluator checks against the static type in debug builds. `FROM` and `ATTR` over a record have
@@ -70,7 +70,7 @@ pub(super) enum Lacks {
 
 /// What a rule gives one call.
 pub(super) struct Typed<'x> {
-    /// The first slot whose argument's lower end lies outside its need, beside what it lacks
+    /// The first slot whose argument may not satisfy its need, beside what it lacks
     /// where the rule narrowed that need by a name.
     pub dropped: Option<(usize, Option<Lacks>)>,
     /// The call's return with no need checked: what it returns wherever no need drops it.
@@ -87,22 +87,56 @@ pub(super) struct SlotNeed<'x> {
     pub narrowed: Option<Narrowed<'x>>,
 }
 
-/// A need narrowed where `gate` answers `answer`, beside whether the load's door so answered.
+/// A need of `value` narrowed where `gate` answers `answer`, beside whether the load's door so
+/// answered. A binding judges it by [`question`](Self::question).
 #[derive(Clone, Copy)]
 pub(super) struct Narrowed<'x> {
     pub gate: Question<'x>,
     pub answer: Answer,
+    pub value: Interval,
     pub need: KType,
     pub taken: bool,
 }
 
-impl SlotNeed<'_> {
-    /// The need the load checks.
-    fn checked(&self) -> KType {
-        match self.narrowed {
-            Some(narrowed) if narrowed.taken => narrowed.need,
-            _ => self.need,
+impl Narrowed<'_> {
+    /// What is asked of the need, *never* dropping the candidate. Which members a `:Module`
+    /// parameter has is its binding's to say, so a member's need asks whether the operand can
+    /// never satisfy it.
+    pub fn question(&self) -> Question<'static> {
+        let (value, wanted) = (self.value, self.need.into());
+        match self.answer {
+            Answer::Kind(_) => Question::NeverSatisfies { value, wanted },
+            _ => Question::Satisfies { value, wanted },
         }
+    }
+}
+
+impl SlotNeed<'_> {
+    /// Whether the load drops the candidate over an argument typed `typed`.
+    fn drops(
+        &self,
+        marks: &dyn Marks,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        typed: Interval,
+    ) -> bool {
+        let question = match self.narrowed {
+            Some(narrowed) if narrowed.taken => narrowed.question(),
+            _ => Question::Satisfies {
+                value: typed,
+                wanted: self.need.into(),
+            },
+        };
+        let answer = match question {
+            Question::NeverSatisfies { value, wanted } => {
+                judge::never_satisfies_decided(marks, types, scratch, value, wanted)
+            }
+            Question::Satisfies { value, wanted } => {
+                judge::satisfies_decided(marks, types, scratch, value, wanted)
+            }
+            _ => unreachable!("a need asks whether its argument satisfies it"),
+        };
+        answer == Some(Answer::Never)
     }
 }
 
@@ -118,13 +152,13 @@ pub(super) fn typed<'x, U>(
 ) -> Typed<'x> {
     let needs = needs(marks, native, declared, given, types, scratch);
     let dropped = (given.iter().zip(needs.iter()))
-        .position(|(given, need)| {
-            judge::lower_end_outside(marks, types, scratch, given.typed, need.checked())
-        })
-        .map(|slot| match lacks(native, given, slot, types, scratch) {
-            Lackable::Rigid(lacks) => (slot, Some(lacks)),
-            Lackable::Nothing | Lackable::Named(_) => (slot, None),
-        });
+        .position(|(given, need)| need.drops(marks, types, scratch, given.typed))
+        .map(
+            |slot| match lacks(marks, native, given, slot, types, scratch) {
+                Lackable::Rigid(lacks) => (slot, Some(lacks)),
+                Lackable::Nothing | Lackable::Named(_) => (slot, None),
+            },
+        );
     let read = returns(marks, native, declared, given, types, scratch);
     Typed {
         dropped,
@@ -288,9 +322,10 @@ pub(super) fn member_read<U>(
 
 /// What the argument at `slot` of `native`'s call may lack, where a need the rule narrowed by the
 /// names the call reads drops it ([`Lackable`]): the first name, in the order written, a record
-/// lower end lacks, or the one member a module read names. A lower end that is a variable lacks
+/// lower end lacks, or the one member a module read names. A lower end a binding decides lacks
 /// what its binding lacks, a record its field or a signature its member.
 pub(super) fn lacks<'x>(
+    marks: &dyn Marks,
     native: Native,
     given: &[Given<'x>],
     slot: usize,
@@ -310,7 +345,12 @@ pub(super) fn lacks<'x>(
             .map_or(given[slot].typed.lower, Parametric::from),
         _ => given[slot].typed.lower,
     };
-    let Some(node) = judge::node_unless_variable(types, lower) else {
+    let node = judge::node_unless_variable(types, lower).filter(|_| {
+        // The lower end of a module a binding gives is as a variable.
+        native != Native::ModuleMember
+            || !judge::shown_by_binding(marks, types, given[slot].typed.upper)
+    });
+    let Some(node) = node else {
         return match read {
             true => Lackable::Named(names),
             false => Lackable::Nothing,
@@ -362,6 +402,13 @@ fn needs<'x>(
     };
     match (native, named(given, native)) {
         (Native::Project, Some(names)) => needs[1].need = holding(&distinct(names, scratch)),
+        // A read needs the field of every value its operand may be, so a record type naming none
+        // drops it, and a union with a member that holds none.
+        (Native::Field, Some(names @ [name]))
+            if judge::may_lack_field(types, scratch, given[0].typed.upper, *name) =>
+        {
+            needs[0].need = holding(names);
+        }
         // Over a tagged value the run reads the field off the record its layers peel to, so a
         // field that record holds needs nothing narrower, and one it lacks drops the read.
         (Native::Field, Some(names @ [name]))
@@ -376,10 +423,14 @@ fn needs<'x>(
             needs[0].narrowed = (answered == Some(true)).then(|| Narrowed {
                 gate: Question::Defined { rule, operands },
                 answer: Answer::Bool(true),
+                value: given[0].typed,
                 need: holding(names),
                 taken: true,
             });
         }
+        // Everything the operand may be holds the field, so the read needs nothing narrower.
+        (Native::Field, Some([name]))
+            if judge::shows_field(marks, types, scratch, given[0].typed.upper, *name) => {}
         // Over a lower end no record, `ATTR` reads a type, a tagged value or a module, and faults
         // on its own. Over a module it never reads a field, so a record holding the label is what
         // it needs, which no module is. A variable whose bound guarantees the field has it at
@@ -393,12 +444,18 @@ fn needs<'x>(
             needs[0].narrowed = (answered != Some(false)).then(|| Narrowed {
                 gate,
                 answer: Answer::Bool(true),
+                value: given[0].typed,
                 need: holding(names),
                 taken: answered == Some(true),
             });
         }
-        // Over a lower end that is a signature, a module naming the label is what a read needs.
+        // Over a lower end that is a signature, a module naming the label is what a read needs. The
+        // lower end is asked, since a module parameter's upper end is `Module` under every binding.
         (Native::ModuleMember, Some([name])) => {
+            // Everything the operand may be is a module, so the slot asks nothing.
+            if judge::shows_module(marks, types, scratch, given[0].typed.upper) {
+                needs[0].need = KType::ANY;
+            }
             let lower = given[0].typed.lower;
             let kind = judge::kind_decided(marks, types, scratch, lower);
             if kind.is_some_and(|kind| kind != KKind::Signature) {
@@ -416,6 +473,7 @@ fn needs<'x>(
             needs[0].narrowed = Some(Narrowed {
                 gate: Question::Kind { ty: lower },
                 answer: Answer::Kind(KKind::Signature),
+                value: Interval::point(lower),
                 need: types.signature(scratch, draft),
                 taken: kind.is_some(),
             });
@@ -433,6 +491,7 @@ fn needs<'x>(
                     (answered != Some(Answer::Bool(false))).then_some(Narrowed {
                         gate,
                         answer: Answer::Bool(true),
+                        value: at.typed,
                         need: KType::NEVER,
                         taken: answered == Some(Answer::Bool(true)),
                     });

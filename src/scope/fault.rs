@@ -418,10 +418,10 @@ impl<X: Knotted> FaultDisplay<'_, '_, '_, '_, '_, Value<'_, X>> {
                 ..
             } => selection_refused(f, key, at, Some(count), symbols),
             Fault::NoArm { scrutinee, union } => {
-                arm_refused(f, scrutinee.concrete_ktype(), union, None)
+                arm_refused(f, scrutinee.concrete_ktype(), union.map(ktype), None)
             }
             Fault::AmbiguousArms { scrutinee, count } => {
-                arm_refused(f, scrutinee.concrete_ktype(), None, Some(count))
+                arm_refused(f, scrutinee.concrete_ktype(), None::<&str>, Some(count))
             }
             Fault::NoField { of, field } => {
                 let field = symbols.display(field);
@@ -1153,7 +1153,9 @@ fn located(error: &ShapeError<'_>) -> (EntryKind, SourceRef) {
         ShapeError::Overlaps { at, .. } => (EntryKind::Overlap, *at),
         ShapeError::Unbound { at, .. } => (EntryKind::Unbound, *at),
         ShapeError::UnderCall { call, refusal } => (located(refusal).0, *call),
-        ShapeError::Opaque { refusal, .. } => located(refusal),
+        ShapeError::Unstated { refusal, .. } | ShapeError::Opaque { refusal, .. } => {
+            located(refusal)
+        }
         _ => (EntryKind::Shape, error.at()),
     }
 }

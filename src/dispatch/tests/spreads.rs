@@ -18,7 +18,7 @@ fn a_spread_lays_a_list_s_elements_into_a_list_literal() {
 }
 
 #[test]
-fn a_spread_of_what_is_no_list_is_refused_where_the_load_can_tell_and_faults_otherwise() {
+fn a_spread_of_what_may_be_no_list_is_refused_at_load() {
     assert_eq!(
         run("PRINT [..(5)]"),
         "load: <test>:1:7: `..` spreads a list, and this value is Number, which can never be one"
@@ -27,16 +27,20 @@ fn a_spread_of_what_is_no_list_is_refused_where_the_load_can_tell_and_faults_oth
         run(
             "LET f = (FN :{b :{v :(Number | (LIST OF Number))}} -> :(LIST OF Number) = #([..b.v]))\nPRINT (f {b = {v = 5}})"
         ),
-        "error: `..` spreads a list, and Number is none\n  in :(FN :{b :{v :((LIST OF Number) | Number)}} -> :(LIST OF Number)) (f {b = {v = 5}}) at <test>:2:7"
+        "load: <test>:1:77: `..` spreads a list, and this value is :((LIST OF Number) | Number), which may not be one"
     );
-    // A parameter at a `FOR ALL` name is the name of the type it carries, which a call the text
-    // fixes passes it: the load makes the call's instance and refuses it, the call beneath.
+    // A value at a `FOR ALL` name is a list at no more than some bindings, so the declaration is
+    // refused, whatever a call passes.
     assert_eq!(
         run(
             "LET f = (FN FOR ALL #[Elt] :{v :Elt} -> :(LIST OF Any) = #([..v]))\nPRINT (f {v = 5})"
         ),
-        "load: <test>:1:60: `..` spreads a list, and this value is Number, which can never be one\n  \
-         in (f {v = 5}) at <test>:2:7"
+        "load: <test>:1:60: `..` spreads a list, and this value is Elt, which may not be one"
+    );
+    // One at `Any` may hold a list, though nothing says so.
+    assert_eq!(
+        run("LET f = (FN :{b :{v :Any}} -> :(LIST OF Any) = #([..b.v]))\nPRINT (f {b = {v = 5}})"),
+        "load: <test>:1:50: `..` spreads a list, and this value is Any, which may not be one"
     );
 }
 
@@ -92,15 +96,16 @@ fn a_recursive_list_spreads_lists_from_outside_its_group_and_lists_within_it() {
 fn a_spread_cycle_or_a_spread_of_no_list_refuses_its_group() {
     assert_eq!(
         run("LET xs = [..zs 1]\nLET zs = [..xs 2]\nPRINT xs"),
-        "error: these bindings build values of no finite type: `xs` `zs`"
+        "load: <test>:1:10: `xs` holds itself with no newtype between, so its value has no finite \
+         type"
     );
-    let not_a_list = "error: `..` in `xs` spreads what is not a list";
     let length = "(FN :{} -> Number = #(LENGTH xs))";
     assert_eq!(
         run(&format!(
             "LET xs = [..zs 1]\nLET zs = {{a = {length}}}\nPRINT xs"
         )),
-        not_a_list
+        "load: <test>:1:10: `..` spreads a list, and this value is :{a :(FN :{} -> Number)}, which \
+         can never be one"
     );
     assert_eq!(
         run(&format!("LET v = 5\nLET xs = [..v {length}]\nPRINT xs")),

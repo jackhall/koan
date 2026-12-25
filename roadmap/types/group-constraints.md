@@ -58,8 +58,8 @@ Six things a body needs of a name have no bound that says them:
   ([a check settled arm by arm](checks-by-arm.md)).
 - **A use some candidate admits.** A body uses a keyworded expression shape
   over the name where one candidate takes all the name's bound allows
-  ([a check over a `FOR ALL` name](checks-at-every-binding.md)), and no bound
-  says "whatever has a candidate".
+  ([what a body may ask of a `FOR ALL` name](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name)),
+  and no bound says "whatever has a candidate".
 
 **Acceptance criteria.**
 
@@ -74,9 +74,9 @@ Six things a body needs of a name have no bound that says them:
   one or [bounded from below](bounds-from-below.md), which admit the program
   above that needs it.
 - For each check that
-  [a check over a `FOR ALL` name](checks-at-every-binding.md) refuses, the
-  same table names the constraint whose declaration admits it or says that
-  none does, applying a value typed by the name among them.
+  [what a body may ask of a `FOR ALL` name](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name)
+  refuses, the same table names the constraint whose declaration admits it or
+  says that none does, applying a value typed by the name among them.
 - Each change the ruling asks of the
   [type lattice](../../lattice/src/types/README.md) is listed beside the
   [laws](../../lattice/src/types/laws.md) it touches.
@@ -110,7 +110,7 @@ Six things a body needs of a name have no bound that says them:
 - *A use some candidate admits — decided.* No constraint: a signature the
   caller passes as a module, as a program writes today. A use with no
   candidate that takes all the bound allows is refused
-  ([a check over a `FOR ALL` name](checks-at-every-binding.md)).
+  ([what a body may ask of a `FOR ALL` name](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name)).
 - *A predicate type — open.* A type of the values of a base type that pass a
   check, such as a `Length` no negative `Number` inhabits. It constrains
   values and not a name, so it is no group constraint, though once declared

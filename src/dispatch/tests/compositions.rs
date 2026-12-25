@@ -117,9 +117,9 @@ fn a_loop_composing_code_each_hop_holds_o1_compositions() {
             &program(
                 depth,
                 &format!(
-                    "{quotes}EXPR #(LOOP link :Link) -> Number = #((EVAL #($..qs) -> Number) \
-                     (EVAL #($..rs) -> Number) (EVAL #($..ss) -> Number) (LOOP (ATTR link next)))
-EXPR #(LOOP end :Null) -> Number = #(7)
+                    "{quotes}EXPR #(LOOP link :(Link | Null)) -> Number = #((MATCH link WITH \
+                     #{{Link: ((EVAL #($..qs) -> Number) (EVAL #($..rs) -> Number) \
+                     (EVAL #($..ss) -> Number) (LOOP (ATTR it next))), Null: (7)}}))
 PRINT (LOOP chain)"
                 ),
             ),
@@ -626,9 +626,9 @@ fn a_loop_in_composed_code_finds_its_instance_after_the_first_hop() {
              (MODULE ints = ((LET held = 1)))\n  \
              (EXPR #(TELL x :Number) -> Str = #(\"num\"))\n  \
              (EXPR #(TELL x :Str) -> Str = #(\"str\"))\n  \
-             (EXPR #(WALK m :Hold link :Chain) -> Number = \
-             #((PRINT (TELL m.held)) (WALK m (ATTR link next))))\n  \
-             (EXPR #(WALK m :Hold end :Null) -> Number = #(7))\n  \
+             (EXPR FOR ALL #[Kind] #(TELL x :Kind) -> Str = #(\"other\"))\n  \
+             (EXPR #(WALK m :Hold link :(Chain | Null)) -> Number = #((MATCH link WITH \
+             #{{Chain: ((PRINT (TELL m.held)) (WALK m (ATTR it next))), Null: (7)}})))\n  \
              (WALK ints {chain}))\nLET qs = [q]\nEVAL #($..qs) -> Number"
         )
     };

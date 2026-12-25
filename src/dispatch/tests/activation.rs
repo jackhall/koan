@@ -130,9 +130,8 @@ fn a_type_expression_is_never_elaborated_at_the_run() {
 }
 
 /// `WALK`, a `Fresh` loop over the chain whose every hop calls `WRAP` on load content: a number.
-const WALK: &str = "EXPR #(WALK link :Link) -> Number = \
-                    #((LET seen = (WRAP 1)) (WALK (ATTR link next)))\n\
-                    EXPR #(WALK end :Null) -> Number = #(7)\n";
+const WALK: &str = "EXPR #(WALK link :(Link | Null)) -> Number = #(MATCH link WITH #{\
+                    Link: ((LET seen = (WRAP 1)) (WALK (ATTR it next))), Null: (7)})\n";
 
 #[test]
 fn a_loop_calling_a_quantified_callee_on_load_content_prints_at_every_depth() {
@@ -148,11 +147,12 @@ fn a_loop_calling_a_quantified_callee_on_load_content_prints_at_every_depth() {
 }
 
 /// `MAKE`, a recursive functor the load never unfolds, and `USE`, which binds what it returns at
-/// a statement: a module the facts hold only as a leaf, whose `zero` `PICK` reads.
-const MAKE: &str = "EXPR #(MAKE m :Counter link :Link) -> Counter = #(MAKE m (ATTR link next))\n\
-                    EXPR #(MAKE m :Counter end :Null) -> Counter = #(m)\n\
+/// a statement: a module the facts hold only as a leaf, whose `zero` `PICK` reads. One `PICK`
+/// takes any carrier, and one a number alone.
+const MAKE: &str = "EXPR #(MAKE m :Counter link :(Link | Null)) -> Counter = #(\n\
+                    \x20 MATCH link WITH #{Link: (MAKE m (ATTR it next)), Null: (m)})\n\
                     EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                    EXPR #(PICK x :Str) -> Number = #(1)\n\
+                    EXPR FOR ALL #[Other] #(PICK x :Other) -> Number = #(1)\n\
                     EXPR #(USE n :Number) -> (Str | Number) = \
                     #((LET r = (MAKE ints chain)) (LET p = (PICK r.zero)) (p))\n";
 
@@ -194,25 +194,24 @@ fn unlocated(message: &str) -> &str {
 
 #[test]
 fn a_statement_binding_that_cannot_type_faults_where_the_load_would() {
-    // `r` is `words` at run, so `PICK r.zero` reads a string, which no overload admits: the
-    // activation refuses at `r`'s statement, worded as the load words the use with `r` declared.
-    let picks = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                 EXPR #(PICK x :Bool) -> Number = #(1)\n";
+    // `r` is `words` at run, so `p` holds a string, which `Want`, a type `USE` is handed, does not
+    // admit: the activation refuses at `r`'s statement, worded as the load words the annotation
+    // with `r` declared.
     let make = MAKE.lines().take(2).collect::<Vec<_>>().join("\n");
     let run = format!(
-        "{make}\n{picks}EXPR #(USE n :Number) -> (Str | Number) = \
-         #((LET r = (MAKE words chain)) (LET p = (PICK r.zero)) (p))\nPRINT (USE 1)\n"
+        "{make}\nEXPR #(USE Want :Type) -> Str = \
+         #((LET r = (MAKE words chain)) (LET p :Want = r.zero) (\"done\"))\nPRINT (USE :Number)\n"
     );
     let declared = format!(
-        "{make}\n{picks}EXPR #(USE n :Number) -> (Str | Number) = #((LET p = (PICK words.zero)) (p))\n\
-         PRINT (USE 1)\n"
+        "{make}\nEXPR #(USE Want :Type) -> Str = #((LET p :Want = words.zero) (\"done\"))\n\
+         PRINT (USE :Number)\n"
     );
     let ran = ran_under(2, &run, BuildBudget::default());
     let (fault, trace) = (ran.printed.strip_prefix("error: "))
         .and_then(|printed| printed.split_once("\n  in "))
         .expect("the run faults in `USE`'s frame");
     assert!(
-        trace.starts_with(":(FN :{n :Number} -> :(Number | Str)) (USE 1) at "),
+        trace.starts_with(":(FN :{Want :Type} -> Str) (USE :Number) at "),
         "{trace}"
     );
     let refused = super::run(&super::caching::program(2, &declared));
@@ -221,7 +220,8 @@ fn a_statement_binding_that_cannot_type_faults_where_the_load_would() {
         .expect("the declared program refuses");
     for message in [fault, refused] {
         assert!(
-            unlocated(message).starts_with("no overload of `PICK _` admits"),
+            unlocated(message)
+                .starts_with("this value is Str, which can never satisfy its annotation Number"),
             "{message}"
         );
     }
@@ -409,20 +409,20 @@ fn an_eval_whose_registrations_wait_on_a_dollar_name_checks_their_overlap_in_its
 }
 
 #[test]
-fn a_type_member_of_a_body_s_module_is_checked_at_the_call_as_a_fresh_load_checks_it() {
-    // `t`'s annotation is `inner.Tag`, the carrier `c` binds: the call `WRAP held 5` binds `c`, so
-    // the load refuses `"s"` at `Number` there, as it does where `c` is declared.
+fn a_type_member_of_a_body_s_module_is_checked_where_the_body_is_written() {
+    // `t`'s annotation is `inner.Tag`, `c`'s carrier, which nothing says is a string: the load
+    // refuses `"s"` there, called or not, and at `Number` where `c` is declared.
     // `Counter` and `ints` are the prelude's.
     let counter = "LET held :Counter = ints\n";
     let body = "#(\n  MODULE inner OVER #[c extra] = \
                 ((LET Tag = c.Carrier) (LET base = c.zero) (LET more = extra))\n  \
                 LET t :(inner.Tag) = \"s\"\n  t\n)\n";
     let bound = format!(
-        "{counter}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Number = {body}\
-         PRINT \"loaded\"\nPRINT (WRAP held 5)\n"
+        "{counter}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Str = {body}\
+         PRINT \"loaded\"\n"
     );
     let declared = format!(
-        "{counter}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Number = {}\
+        "{counter}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Str = {}\
          PRINT (WRAP 5)\n",
         body.replace("#[c extra]", "#[extra]")
     );
@@ -436,8 +436,10 @@ fn a_type_member_of_a_body_s_module_is_checked_at_the_call_as_a_fresh_load_check
         declared.starts_with("this value is Str, which can never satisfy its annotation Number"),
         "{declared}"
     );
-    assert!(bound.starts_with(declared.trim_end()), "{bound}");
-    assert!(bound.contains("in (WRAP held 5)"), "{bound}");
+    assert!(
+        bound.starts_with("this value is Str, which may not satisfy its annotation Tag"),
+        "{bound}"
+    );
 }
 
 /// The segment and site of the `PICK r.zero` the callable `g` is, and whether the load selected it.
@@ -493,9 +495,9 @@ fn an_escaping_callable_keeps_its_enclosers_decisions() {
     assert!(chosen.contains(&(segment, site)), "{chosen:?}");
 }
 
-/// `BOTH`, whose overloads tell a pair of numbers from a pair holding a string.
+/// `BOTH`, whose overloads tell a pair of numbers from any other pair.
 const BOTH: &str = "EXPR #(BOTH x :Number AND y :Number) -> Str = #(\"nn\")\n\
-                    EXPR FOR ALL #[Other] #(BOTH x :Other AND y :Str) -> Number = #(1)\n";
+                    EXPR FOR ALL #[Left Right] #(BOTH x :Left AND y :Right) -> Number = #(1)\n";
 
 /// The segment and site of `g`'s last statement, a call, and whether the load selected it.
 fn gs_last(source: &str, names: &[&str]) -> (Segment, Site, bool) {
@@ -619,31 +621,30 @@ fn a_view_a_binder_holds_over_a_module_bound_in_an_activation_is_refused_where_i
 
 #[test]
 fn a_refusal_at_each_of_two_sites_a_binding_refuses_names_its_own_site() {
-    // `TELL` takes a number or a string. `g` hands `show` the modules its `Hold` parameters hold,
-    // so each binding decides `TELL m.held` and `TELL k.held`: one holding a list refuses its
-    // site's selection, and the load's refusal names that site.
+    // `g` hands `show` the modules its `Hold` parameters hold and the type `Number`, so each
+    // binding decides both annotations at `Want`: a module holding a list refuses its site's
+    // annotation, and the load's refusal names that site.
     let source = "SIG Hold FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
                   MODULE ints = ((LET held = 1))\n\
                   MODULE lists = ((LET held = [1]))\n\
-                  EXPR #(TELL x :Number) -> Str = #(\"num\")\n\
-                  EXPR #(TELL x :Str) -> Str = #(\"str\")\n\
                   LET id = (FN :{x :Hold} -> Hold = #(x))\n\
-                  LET show = (FN :{m :Hold, n :Hold} -> Str = #(\n\
-                  \x20 PRINT (TELL m.held)\n\
+                  LET show = (FN :{m :Hold, n :Hold, Want :Type} -> Str = #(\n\
+                  \x20 LET first :Want = m.held\n\
                   \x20 LET k = (id {x = n})\n\
-                  \x20 TELL k.held\n\
+                  \x20 LET second :Want = k.held\n\
+                  \x20 \"num\"\n\
                   ))\n\
-                  LET g = (FN :{a :Hold, b :Hold} -> Str = #(show {m = a, n = b}))\n";
+                  LET g = (FN :{a :Hold, b :Hold} -> Str = #(show {m = a, n = b, Want = :Number}))\n";
     let ran = |call: &str| super::run(&format!("{source}PRINT ({call})\n"));
-    assert_eq!(ran("g {a = ints, b = ints}"), "num\nnum");
+    assert_eq!(ran("g {a = ints, b = ints}"), "num");
     let first = ran("g {a = lists, b = ints}");
     assert!(
-        first.starts_with("load: <test>:8:9: no overload of `TELL _` admits"),
+        first.starts_with("load: <test>:6:3: this value is :(LIST OF Number), which can never satisfy its annotation Number"),
         "{first}"
     );
     let second = ran("g {a = ints, b = lists}");
     assert!(
-        second.starts_with("load: <test>:10:3: no overload of `TELL _` admits"),
+        second.starts_with("load: <test>:8:3: this value is :(LIST OF Number), which can never satisfy its annotation Number"),
         "{second}"
     );
 }
@@ -677,14 +678,15 @@ fn a_frame_binds_at_its_statements_what_the_load_names() {
     for (source, printed) in [
         (
             "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
-EXPR #(GO p :Module) -> Number = #(
+EXPR #(GO p :Shaped) -> Str = #(
   LET r1 = (p :! Shaped)
   MODULE user OVER #[r1] = (
-    LET b :(r1.Shape) = 1)
-  user.b)
+    LET b :(r1.Shape) = r1.s)
+  PRINT user.b
+  \"done\")
 MODULE ma = (LET s = 1)
 PRINT (GO ma)",
-            "1",
+            "1\ndone",
         ),
         (
             "SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
@@ -706,14 +708,15 @@ PRINT ma.s",
         (
             "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE ints = (LET zero = 0)
-EXPR #(GIVE m :Counter x :Number) -> Counter = #(m)
+EXPR FOR ALL #[Item] #(GIVE m :Counter x :Item) -> Counter = #(m)
 EXPR #(GIVE m :Counter x :Str) -> Counter = #(m)
-EXPR #(USE n :(Number | Str)) -> Number = #(
+EXPR FOR ALL #[Elt] #(USE n :Elt) -> Str = #(
   LET r = (GIVE ints n)
-  r.zero
+  PRINT r.zero
+  \"done\"
 )
 PRINT (USE 1)",
-            "0",
+            "0\ndone",
         ),
         (
             "SIG Holds FOR ALL #[Zero] = #[(VAL zero :Zero)]
@@ -740,7 +743,7 @@ fn a_captured_module_is_bound_where_the_load_names_it() {
     // `inside` and fail at the run.
     let refused = super::run(
         "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
-EXPR #(USE p :Module) -> Number = #(
+EXPR #(USE p :Shaped) -> Number = #(
   LET r = (p :! Shaped)
   EVAL #(
     (PRINT \"inside\")

@@ -134,7 +134,7 @@ neither `DOUBLE` takes, so `DOUBLE x` is refused until
 member by member.
 
 **What bounds the answer.** The roadmap already carries the second as an item
-of its own, and [a check over a `FOR ALL` name](../roadmap/types/checks-at-every-binding.md)
+of its own, and [what a body may ask of a `FOR ALL` name](quantified-types.md#what-a-body-may-ask-of-a-for-all-name)
 leaves `TWICE` to it. Inside that item, settling an arm whose return
 is written over its own argument's type reads that type through
 [a head reading its parameters](../src/elaborate/README.md#a-head-reading-its-parameters).

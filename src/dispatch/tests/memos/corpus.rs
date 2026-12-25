@@ -23,24 +23,29 @@ SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 ";
 
 /// Overloads deciding by the types of the members two modules built at run hold.
-const SAMPLED: &str = r#"SIG Sampled = #[(VAL sample :(Number | Str))]
+const SAMPLED: &str = r#"SIG Sampled FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(BOTH a :Number b :Number) -> Str = #("two numbers")
 EXPR #(BOTH a :Number b :Str) -> Str = #("number, string")
 EXPR #(BOTH a :Str b :Number) -> Str = #("string, number")
+EXPR FOR ALL #[Left Right] #(BOTH a :Left b :Right) -> Str = #("others")
 "#;
 
-/// `MAKE`, a recursion handing back its module parameter, so its result is known at run alone.
+/// `MAKE`, a recursion handing back its module parameter.
 const MAKE: &str = r#"NEWTYPE Link = :{next :(Link | Null)}
 LET chain = (Link {next = (Link {next = null})})
-EXPR #(MAKE m :Counter link :Link) -> Counter = #(MAKE m (ATTR link next))
+EXPR #(MAKE m :Counter link :Link) -> Counter = #(
+  MATCH link.next WITH #{Link: (MAKE m it), Null: (MAKE m it)}
+)
 EXPR #(MAKE m :Counter end :Null) -> Counter = #(m)
 "#;
 
-/// Two overloads of `PICK`, and of `BOTH … AND …`, deciding by a member's type.
+/// Overloads of `PICK`, and of `BOTH … AND …`, deciding by a member's type.
 const PICK: &str = r#"EXPR #(PICK x :Number) -> Str = #("n")
 EXPR #(PICK x :Str) -> Number = #(1)
+EXPR FOR ALL #[Other] #(PICK x :Other) -> Str = #("other")
 EXPR #(BOTH x :Number AND y :Number) -> Str = #("nn")
 EXPR FOR ALL #[Other] #(BOTH x :Other AND y :Str) -> Number = #(1)
+EXPR FOR ALL #[Left Right] #(BOTH x :Left AND y :Right) -> Str = #("others")
 "#;
 
 /// Each program, by name: its preludes, then its own text.
@@ -298,12 +303,12 @@ PRINT (pair.c)
         r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = #(elem.zero)
 MODULE ints = (LET zero = 0)
-EXPR #(HELD g :Module) -> Number = #(
+EXPR #(HELD g :(Counter WITH {Carrier = Number})) -> Number = #(
   LET m = (g :! Counter)
   LET f = (FN :{} -> Number = #(ECHO m))
   f {}
 )
-EXPR #(TWICE g :Module) -> Number = #(
+EXPR #(TWICE g :(Counter WITH {Carrier = Number})) -> Number = #(
   PRINT (HELD g)
   HELD g
 )
@@ -316,9 +321,9 @@ PRINT (TWICE ints)
         r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = #(elem.zero)
 MODULE ints = (LET zero = 0)
-SIG Outer = #[(VAL inner :Counter)]
+SIG Outer = #[(VAL inner :(Counter WITH {Carrier = Number}))]
 MODULE outer = (LET inner = ints)
-EXPR #(GO g :Module) -> Number = #(
+EXPR #(GO g :Outer) -> Number = #(
   LET o = (g :! Outer)
   LET f = (FN :{} -> Number = #(ECHO o.inner))
   f {}

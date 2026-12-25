@@ -63,9 +63,9 @@ use crate::build::lay::{
 use crate::memory::{Bump, BumpAllocator, BumpVec, DigestTable, collect, resident};
 use crate::scope::{
     Answer, Bare, BinderPart, Binds, CloseLaying, Closed, Closer, Decision, DerivedName,
-    DerivedTerm, Holds, Identity, LoadFacts, NameAddress, Payload, Question, Resolved, Segment,
-    ShapeError, ShapeKind, SiteAnswer, SiteRule, Spellings, Unknown, answer, free_variables,
-    rebound, rigid_answer, spelled_point,
+    DerivedTerm, Holds, Identity, LoadFacts, NameAddress, NoNames, Payload, Question, Resolved,
+    Segment, ShapeError, ShapeKind, SiteAnswer, SiteRule, Spellings, Terms, Unknown,
+    free_variables, rebound, rigid_answer, spelled_point,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -399,7 +399,7 @@ impl Binds for Writes<'_, '_, '_> {
         question: &Question<'_>,
     ) -> Option<Answer> {
         let Some(key) = Decision::key(question) else {
-            return rigid_answer(types, scratch, &|_| None, question);
+            return rigid_answer(types, scratch, &NoNames, question);
         };
         let (decisions, word) = (self.kept.decisions, key.bits() as u64);
         let decision = kept_at(&decisions.held, word, key).or_else(|| {
@@ -524,13 +524,8 @@ fn asked_under<'w, 'g>(
     if let Question::Runs { .. } | Question::Arms { .. } = asked {
         return writes.rigid(types, scratch, &asked);
     }
-    let terms = |id| (naming.names)(id).map(|name| name.term);
-    rigid_answer(types, scratch, &terms, &asked).or_else(|| match asked {
-        // A verdict holds an answer, *maybe*, that stands for every binding of the names left
-        // open.
-        Question::Verdict { .. } => answer(types, scratch, &asked),
-        _ => None,
-    })
+    let terms = Terms(&|id| (naming.names)(id).map(|name| name.term));
+    rigid_answer(types, scratch, &terms, &asked)
 }
 
 /// `term`, written over `names`, under the binding they hold: each name's content written in, each

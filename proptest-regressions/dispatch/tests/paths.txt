@@ -12,3 +12,4 @@ cc c11d276d2bdebf15e868bbd47c318593076f4b6621a0b8fb9538e7fe464e08de # shrinks to
 cc 45f33cc680b64db5caecc068d31da2c9e65de87715eb8f05a80a2b01f3077de1 # shrinks to program = Functors { modules: [(0, 1), (0, 1)], bindings: [Wrap(Module(0)), Module(0)], pair: (2, 0) }
 cc 7f05371a4e91a62057eb3c7ffe1c663636603f5e100dfc6386dab2f6fa3a3715 # shrinks to program = Functors { modules: [(0, 1), (0, 1)], bindings: [Module(0), Wrap(Module(0))], pair: (1, 0) }
 cc b0a69cb16a69e3c952b8b156b11ec6cb96396a9b501b96e31cf2cd1227c5a966 # shrinks to program = Functors { modules: [(0, 1), (0, 1)], bindings: [Build(Module(0)), Build(Module(0))], pair: (0, 0) }
+cc 76a25d64128be4086c8aaeaa6fbabe2139c5e70e62a2904485a9bfb55f3bad4d # shrinks to program = Functors { modules: [(0, 1), (0, 1)], bindings: [Lift, Hold(Earlier(0))], pair: (0, 1) }

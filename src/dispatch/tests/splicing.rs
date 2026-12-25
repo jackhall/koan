@@ -74,7 +74,7 @@ fn an_empty_splice_adds_no_statement() {
 
 #[test]
 fn a_loop_composing_code_from_composed_code_runs_each_hop() {
-    let source = "LET step = (FN FOR ALL #[Elt] :{acc :Elt, i :Number} -> Code = \
+    let source = "LET step = (FN FOR ALL #{Elt: :(LIST OF Code)} :{acc :Elt, i :Number} -> Code = \
                   #((LET more = [#(PRINT $i)]) (#($..acc $..more))))\n\
                   LET a = #((PRINT 0))\nLET b = (step {acc = [a], i = 1})\n\
                   LET c = (step {acc = [b], i = 2})\nEVAL c -> Str\n\
@@ -155,20 +155,20 @@ fn a_splice_naming_a_fellow_member_is_refused() {
 }
 
 #[test]
-fn a_splice_of_no_list_or_of_no_code_faults() {
-    // `x` reads a field typed at a union with a list of code in it: the run splices what it holds.
+fn a_splice_of_what_may_be_no_list_of_code_is_refused_at_load() {
+    // `x` reads a field typed at a union with a list of code in it, which some values are not.
     for splice in ["$..x", "[($..x)]"] {
         let splicer = format!(
             "LET f = (FN :{{b :{{x :(Number | (LIST OF Number) | (LIST OF Code))}}}} -> Code = #((LET x = b.x) (#(PRINT {splice}))))\n"
         );
-        assert_eq!(
-            run(&format!("{splicer}PRINT (f {{b = {{x = 5}}}})")),
-            "error: `$..` splices a list of code, and Number is none\n  in :(FN :{b :{x :((LIST OF Code) | (LIST OF Number) | Number)}} -> Code) (f {b = {x = 5}}) at <test>:2:7"
-        );
-        assert_eq!(
-            run(&format!("{splicer}PRINT (f {{b = {{x = [1]}}}})")),
-            "error: a spliced element is no code: Number\n  in :(FN :{b :{x :((LIST OF Code) | (LIST OF Number) | Number)}} -> Code) (f {b = {x = [1]}}) at \
-             <test>:2:7"
+        let refused = run(&splicer);
+        assert!(
+            refused.starts_with("load: <test>:1:")
+                && refused.ends_with(
+                    "`$..` splices a list of code, and this value is :((LIST OF Code) | (LIST OF \
+                     Number) | Number), which may not be one"
+                ),
+            "{refused}"
         );
     }
 }
@@ -252,8 +252,9 @@ fn a_loop_appending_a_statement_per_hop_lays_n_log_n_bytes() {
         let (printed, bytes) = written(&program(
             hops,
             "EXPR #(GROW acc :Code FROM link :Link) -> Code = #((LET accs = [acc]) \
-             (LET more = [#(PRINT 1)]) (GROW #($..accs $..more) FROM (ATTR link next)))\n\
-             EXPR #(GROW acc :Code FROM end :Null) -> Code = #(acc)\n\
+             (LET more = [#(PRINT 1)]) (NEXT #($..accs $..more) FROM (ATTR link next)))\n\
+             EXPR #(NEXT acc :Code FROM link :(Link | Null)) -> Code = \
+             #(MATCH link WITH #{Link: (GROW acc FROM it), null: (acc)})\n\
              PRINT (LENGTH (GROW #((PRINT 0) (PRINT 0)) FROM chain))",
         ));
         assert_eq!(printed, (hops + 2).to_string());
@@ -268,16 +269,20 @@ fn a_loop_appending_a_statement_per_hop_lays_n_log_n_bytes() {
 }
 
 /// Spliced code is carried unbuilt: a parameter needing names admits it only once `BUILD` has
-/// given it its exact type.
+/// given it its exact type, which a guard tells from the run's.
 #[test]
 fn a_needing_parameter_admits_spliced_code_only_once_built() {
     let source = "LET stmts = [#(LET x = 4), #(PRINT (x + \\y))]\nLET s = #($..stmts)\n\
-                  LET take = (FN :{c :(Block NEEDING #[y])} -> Str = #((LET y = 2) (EVAL c -> Str)))\n\
-                  take {c = (BUILD s)}\ntake {c = s}";
+                  LET take = (FN :{c :(Block NEEDING #[y])} -> Str = #((LET y = 2) (EVAL c -> Str)))\n";
+    let given = "LET Needing = :(Block NEEDING #[y])\n\
+                 LET give = (FN :{c :Code} -> Str = \
+                 #(MATCH c WITH #{:Needing: (take {c = it}), _: (PRINT \"unbuilt\")}))\n\
+                 give {c = (BUILD s)}\ngive {c = s}";
+    assert_eq!(run(&format!("{source}{given}")), "6\nunbuilt");
     assert_eq!(
-        run(source),
-        "6\nerror: :(FN :{c ::(Block NEEDING #[y])} -> Str) cannot be called with \
-         :{c ::(UNBUILT Block)}\n  in :(FN :{c ::(Block NEEDING #[y])} -> Str) (take {c = s}) at <test>:5:1"
+        run(&format!("{source}take {{c = s}}")),
+        "load: <test>:4:1: this argument is :{c ::(UNBUILT Block)}, which may not satisfy the \
+         parameters :{c ::(Block NEEDING #[y])} of :(FN :{c ::(Block NEEDING #[y])} -> Str)"
     );
 }
 
@@ -353,7 +358,8 @@ fn a_filled_mark_prints_bare_and_compares_by_its_fill() {
 fn using_returns_built_code() {
     let source = "LET stmts = [#(LET x = 4), #(PRINT (x + \\y))]\nLET s = #($..stmts)\n\
                   LET take = (FN :{c :(Block NEEDING #[y])} -> Str = #((LET y = 2) (EVAL c -> Str)))\n\
-                  take {c = (s USING {z = 1})}";
+                  LET Needing = :(Block NEEDING #[y])\n\
+                  MATCH (s USING {z = 1}) WITH #{:Needing: (take {c = it}), _: (PRINT \"unbuilt\")}";
     assert_eq!(run(source), "6");
 }
 
@@ -365,7 +371,8 @@ fn a_filled_use_keeps_a_block_a_block() {
                   (EXPR #(WAVE x :Str) -> Str = #(\"bye\")))\n\
                   LET b = (#((PRINT (GREET \"a\")) (PRINT (WAVE \"b\"))) USING greet)\n\
                   LET blocks = (FN :{c :Block} -> Str = #(EVAL c -> Str))\n\
-                  PRINT (LENGTH b)\nblocks {c = b}";
+                  PRINT (LENGTH b)\n\
+                  MATCH b WITH #{:Block: (blocks {c = it}), _: (PRINT \"no block\")}";
     assert_eq!(run(source), "2\nhi\nbye");
 }
 

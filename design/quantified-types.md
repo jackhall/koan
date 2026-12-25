@@ -689,8 +689,6 @@ type, so nothing here is checked by consistency.
 
 ## Open work
 
-- [A check over a `FOR ALL` name holds at every binding](../roadmap/types/checks-at-every-binding.md)
-  — a body's checks held to the bound as its spellings are.
 - [A check settled arm by arm](../roadmap/types/checks-by-arm.md) — a check
   that holds on every arm of the selection it reads.
 - [A carrier lies under its declared bound](../roadmap/types/carriers-show-their-bound.md)
@@ -699,6 +697,10 @@ type, so nothing here is checked by consistency.
   a member's name no slot solves, bound to the type a signature shows.
 - [A `FOR ALL` name bounded from below](../roadmap/types/bounds-from-below.md)
   — a body returning a value it builds at the name.
+- [A function member read off a `FOR ALL` name is one its signature declares](../roadmap/types/function-members-at-their-bound.md)
+  — a body calling `m.f` whichever kind of function the module holds.
+- [A field every member of a union bound has](../roadmap/types/fields-every-member-has.md)
+  — `x.n` where a newtype is among the members.
 - [What a `FOR ALL` group states of its names](../roadmap/types/group-constraints.md)
   — the constraints a group declares, past one upper bound.
 - [Unplanned work](../roadmap/types/README.md#unplanned-work) — the call-only

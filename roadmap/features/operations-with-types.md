@@ -7,8 +7,8 @@ use in another module wherever a value of that type arrives.
 and the registrations visible where it is written
 ([keyworded uses](../../src/scope/README.md#keyworded-uses)), and the list is
 fixed per site ([selection](../../src/dispatch/README.md#selection)). A use in
-a quantified body is selected once per binding, but among those candidates
-alone. Inside one body that is enough: a callable's body sees a registration
+a quantified body is refused where it is written unless one of those candidates
+takes all the name's bound allows. Inside one body that is enough: a callable's body sees a registration
 written after it, so an overload added for a new type reaches every use beside
 it. Across a module's boundary it is not. A module's generic body never sees
 an overload its caller declares for the caller's own type:
@@ -26,7 +26,7 @@ PRINT
 
 ```text
 error: <input>:3:49: no overload of `SHOW _` admits this argument:
-  Point, which can never satisfy Number
+  Elt, which may not satisfy Number
 ```
 
 A program instead writes `SHOW` into a module, declares a signature for it,
@@ -46,7 +46,8 @@ type: a `Point` built in the first passes a slot typed at the second's.
 - A program declares a keyworded definition with a nominal type, and a
   keyworded use in another module whose argument's type is that type selects
   among the use's own candidates and the type's operations at the use's key.
-- The program above prints `point`, with `lib` unchanged.
+- The program above prints `point`. `lib` may state the bound its `TELL` needs,
+  and is otherwise unchanged.
 - Two declarations of one nominal content are one type where they declare the
   same operations and two types where they differ: a value of a `Point`
   declared with a `SHOW` does not pass a slot typed at a `Point` declared

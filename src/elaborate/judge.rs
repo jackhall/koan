@@ -31,12 +31,12 @@
 //! judgement whose operands are [`KType`] alone, which holds no variable by its type.
 
 use crate::memory::collect;
-use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, bump_table};
+use crate::memory::{Bump, BumpAllocator, BumpBackedMap, BumpVec, bump_table};
 pub use crate::scope::free_variables;
 use crate::scope::{
-    Answer, Decider, DerivedId, DerivedTerm, Holds, NeverSatisfied, Nominals, OpenKind, Question,
-    Rebounds, Restamp, Rule, Shaped, Showing, Signed, Unwalked, bare_variable, constructed_upper,
-    handed, is_module, is_variable, kind_varies, lone_arm, rigid_verdict,
+    Answer, Decider, DerivedId, DerivedTerm, Holds, NameFacts, NeverSatisfied, Nominals, OpenKind,
+    Question, Rebounds, Restamp, Rule, Shaped, Showing, Signed, Unwalked, bare_variable,
+    constructed_upper, handed, is_module, is_variable, kind_varies, lone_arm, rigid_verdict,
 };
 pub use crate::scope::{rigid_answer, rigid_within, variable_outside};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
@@ -150,6 +150,62 @@ pub trait Marks {
         let _ = level;
         false
     }
+
+    /// The bound `variable` is declared with, where its node does not hold it
+    /// ([`NameFacts::bound`]): none outside a walk.
+    fn bound(&self, variable: Variable) -> Option<Parametric> {
+        let _ = variable;
+        None
+    }
+
+    /// The bound the signature an opaque view shows puts on the carrier `variable` it hides: none
+    /// outside a walk.
+    fn sealed_bound(&self, variable: Variable) -> Option<Parametric> {
+        let _ = variable;
+        None
+    }
+
+    /// The identity of the module the paths of `class` read off, and the signature they are read
+    /// through ([`NameFacts::path`]): none outside a walk.
+    fn path(&self, class: PathClass) -> Option<(crate::scope::Identity, Parametric)> {
+        let _ = class;
+        None
+    }
+
+    /// The signature the paths of `class` are read through, where they read off what `binder` holds
+    /// ([`NameFacts::reads`]): none outside a walk.
+    fn reads(&self, class: PathClass, binder: crate::scope::Unknown) -> Option<Option<Parametric>> {
+        let _ = (class, binder);
+        None
+    }
+
+    /// The type the surfaced type name `variable` is another name of ([`NameFacts::surfaced`]):
+    /// none outside a walk.
+    fn surfaced(&self, variable: Variable) -> Option<Parametric> {
+        let _ = variable;
+        None
+    }
+
+    /// Whether a check over `variable` waits for a call or an `EVAL`'s entry to give it its type
+    /// ([`NameFacts::waits`]): every one outside a walk.
+    fn waits(&self, variable: Variable) -> bool {
+        let _ = variable;
+        true
+    }
+
+    /// Whether a call or an `EVAL`'s entry gives the module binder `binder` its module
+    /// ([`Shapes::given`](crate::scope::Shapes::given)): every one outside a walk.
+    fn given(&self, binder: crate::scope::Unknown) -> bool {
+        let _ = binder;
+        true
+    }
+
+    /// Whether an `EVAL`'s entry gives `binder` what it holds
+    /// ([`Shapes::entered`](crate::scope::Shapes::entered)): none outside a walk.
+    fn entered(&self, binder: crate::scope::Unknown) -> bool {
+        let _ = binder;
+        false
+    }
 }
 
 /// Where a door names what it hands back over names: marks that also name each
@@ -198,7 +254,36 @@ pub fn rigid<M: Marks + ?Sized>(
 ) -> Option<Answer> {
     let declared = at_declared(marks, types, scratch, question);
     let judged = declared.as_ref().unwrap_or(question);
-    rigid_answer(types, scratch, &|id| marks.term(id), judged)
+    rigid_answer(types, scratch, &Marked(marks), judged)
+}
+
+/// What the marks a door reads know of the names it judges.
+struct Marked<'m, M: ?Sized>(&'m M);
+
+impl<M: Marks + ?Sized> NameFacts for Marked<'_, M> {
+    fn term(&self, id: DerivedId) -> Option<DerivedTerm<'_>> {
+        self.0.term(id)
+    }
+
+    fn bound(&self, variable: Variable) -> Option<Parametric> {
+        self.0.bound(variable)
+    }
+
+    fn path(&self, class: PathClass) -> Option<(crate::scope::Identity, Parametric)> {
+        self.0.path(class)
+    }
+
+    fn reads(&self, class: PathClass, binder: crate::scope::Unknown) -> Option<Option<Parametric>> {
+        self.0.reads(class, binder)
+    }
+
+    fn surfaced(&self, variable: Variable) -> Option<Parametric> {
+        self.0.surfaced(variable)
+    }
+
+    fn waits(&self, variable: Variable) -> bool {
+        self.0.waits(variable)
+    }
 }
 
 /// `question` as the declared union types each union parameter it reads
@@ -375,7 +460,7 @@ pub fn judged_verdict<'x, U>(
     let mut verdict = judged.verdict;
     let (shape, arguments) = verdict_read(types, scratch, &question);
     let declared = at_declared(marks, types, scratch, &question).unwrap_or(question);
-    let rigid = rigid_verdict(types, &declared, verdict);
+    let rigid = rigid_verdict(types, scratch, &Marked(marks), &declared, judged);
     if rigid.is_none() {
         verdict = Verdict::Maybe;
     }
@@ -686,6 +771,109 @@ pub fn never_satisfies_decided(
     answer
 }
 
+/// Whether every value of the static type `value` satisfies `wanted`, a check's judgement:
+/// [`Answer::Satisfiable`] where it holds at every binding, [`Answer::Never`] where the check is
+/// refused where it is written, else `None`, marked [`Satisfies`](OpenKind::Satisfies): a name
+/// either reads waits for a call or an entry ([`Marks::waits`]).
+pub fn satisfies_decided(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    value: Interval,
+    wanted: Parametric,
+) -> Option<Answer> {
+    let question = Question::Satisfies { value, wanted };
+    let answer = ask(marks, types, scratch, question);
+    if answer.is_none() {
+        let slot = Some(DeclaredType::Type(wanted));
+        mark_interval(marks, types, OpenKind::Satisfies, slot, value);
+    }
+    answer
+}
+
+/// `ty` as a refusal spells it ([`spelled_above`](crate::scope::spelled_above)): it words a
+/// judgement made already, so it never marks.
+pub fn spelled(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> Parametric {
+    crate::scope::spelled_above(types, scratch, &Marked(marks), ty)
+}
+
+/// Whether `(head argument)` over a head of the static type `head` and an argument typed `payload`
+/// is refused where it is written: `head` does not take the argument at every binding
+/// ([`takes_argument`](crate::scope::takes_argument)), and no name either reads waits for a call or
+/// an entry ([`Marks::waits`]).
+pub fn application_refused(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    head: Parametric,
+    payload: Interval,
+) -> bool {
+    !crate::scope::takes_argument(types, scratch, &Marked(marks), head, payload)
+        && !application_waits(marks, types, scratch, head, payload)
+}
+
+/// Whether what `(head argument)` reads of a head typed `head` holds at every binding: `head` is
+/// [`settled`], or a list, which an index reads whatever its elements are.
+pub fn head_settled(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    head: Interval,
+) -> bool {
+    let list = matches!(types.node(head.upper), TypeNode::List { .. })
+        && !crate::values::held_opaque(types, scratch, head);
+    list || settled(marks, types, scratch, head.upper)
+}
+
+/// Whether what `(head argument)` does over these static types waits for a call or an entry.
+pub fn application_waits(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    head: Parametric,
+    payload: Interval,
+) -> bool {
+    let read = Question::Satisfies {
+        value: payload,
+        wanted: head,
+    };
+    waits(marks, types, scratch, &read)
+}
+
+/// Whether some name `question` reads waits for a call or an entry to give it its type
+/// ([`Marks::waits`]).
+pub fn waits<M: Marks + ?Sized>(
+    marks: &M,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    question: &Question<'_>,
+) -> bool {
+    let mut waits = false;
+    question.each_type(&mut |ty| {
+        waits = waits
+            || (free_variables(types, scratch, ty).iter()).any(|variable| marks.waits(*variable));
+    });
+    waits
+}
+
+/// Whether the verdict question `question`, which no rule answers for every binding, is a binding's
+/// to answer: a name it reads [`waits`], or it is *always* but where an opaque view's carrier lies
+/// outside the bound its signature declares ([`verdict_bounded`](crate::scope::verdict_bounded)).
+pub fn verdict_waits(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    question: &Question<'_>,
+) -> bool {
+    waits(marks, types, scratch, question)
+        || crate::scope::verdict_bounded(types, scratch, &Marked(marks), question)
+}
+
 /// Whether no value of the static type `value` can ever satisfy `wanted`: [`never_satisfies`] for
 /// a rule that words no refusal.
 pub fn never_satisfied(
@@ -785,36 +973,6 @@ pub fn outranks(
     }
     mark_shaped(marks, types, question.kind(), Some(b.ty), a);
     mark_bounds(marks, types, question.kind(), b);
-    None
-}
-
-/// Whether `value`'s lower end lies outside `bound`: named where it does; else marked
-/// [`LowerEndOutside`](OpenKind::LowerEndOutside).
-pub fn lower_end_outside(
-    marks: &dyn Marks,
-    types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
-    value: Interval,
-    bound: impl Into<DeclaredType<Parametric>>,
-) -> bool {
-    lower_end_outside_decided(marks, types, scratch, value, bound) == Some(true)
-}
-
-/// [`lower_end_outside`] where a rule acts on either answer: `None` where a binding decides,
-/// marked alike.
-pub fn lower_end_outside_decided(
-    marks: &dyn Marks,
-    types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
-    value: Interval,
-    bound: impl Into<DeclaredType<Parametric>>,
-) -> Option<bool> {
-    let bound = bound.into();
-    let question = Question::LowerEndOutside { value, bound };
-    if let Some(Answer::Bool(outside)) = ask(marks, types, scratch, question) {
-        return Some(outside);
-    }
-    mark_interval(marks, types, OpenKind::LowerEndOutside, Some(bound), value);
     None
 }
 
@@ -972,6 +1130,82 @@ enum Built<'x> {
         conditions: &'x [Condition],
         built: Parametric,
     },
+}
+
+/// Whether `head`, a type applied to a payload, is no newtype and no family, so it builds nothing.
+pub fn constructs_nothing(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    head: KType,
+) -> bool {
+    let built = built(types, scratch, (head, KType::NEVER.into()));
+    matches!(
+        built,
+        Err(crate::values::ConstructionRefused::NotConstructible(_))
+    )
+}
+
+/// A check of a value's static type: what it holds the value to, the question it asks, and the
+/// load's answer, `None` where a call or an entry decides it.
+pub struct Checked<'x> {
+    pub wanted: Parametric,
+    pub question: Question<'x>,
+    pub answer: Option<Answer>,
+}
+
+/// The check `(head payload)` makes of `payload`, its payload's static type: that it satisfies a
+/// newtype's representation, or that a family solves over it ([`Rule::Constructed`]).
+pub fn construction_checked<'x>(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    (head, payload): (KType, Interval),
+) -> Checked<'x> {
+    use crate::type_lattice::NodeSchema;
+    if let Some(NodeSchema::NewType(representation)) = types.member_schema(head) {
+        let wanted = Parametric::from(representation);
+        return Checked {
+            wanted,
+            question: Question::Satisfies {
+                value: payload,
+                wanted,
+            },
+            answer: satisfies_decided(marks, types, scratch, payload, wanted),
+        };
+    }
+    let builds = |payload| built(types, scratch, (head, payload)).is_ok();
+    let holds = crate::scope::holds_above(types, scratch, &Marked(marks), payload.upper, builds);
+    let wanted = Parametric::from(head);
+    let operands = [
+        DeclaredType::Type(wanted),
+        DeclaredType::Type(payload.upper),
+    ];
+    let question = Question::Defined {
+        rule: Rule::Constructed,
+        operands: collect(scratch, operands.into_iter()),
+    };
+    let open = waits(marks, types, scratch, &question);
+    let answer = match holds {
+        true if settled(marks, types, scratch, payload.upper) => Some(true),
+        false if !open => Some(false),
+        _ => None,
+    };
+    Checked {
+        wanted,
+        question,
+        answer: answer.map(Answer::Bool),
+    }
+}
+
+/// Whether what a check reads of `ty` through its bound holds at every binding: `ty` is closed or
+/// written over `FOR ALL` names alone, so no opaque view hides the bound behind a carrier.
+pub fn settled(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> bool {
+    types.concrete(ty).is_some() || over_for_all_names(marks, types, scratch, ty)
 }
 
 /// The lower end of `(head payload)` over a static payload type ([`built`]). Where a run may solve
@@ -1141,7 +1375,15 @@ pub fn instance<'l, 'run: 'l, U>(
 ) -> (SolveRecord<'l>, &'l [Question<'l>]) {
     let record = instance_under(types, scratch, scheme, wanted);
     let Some(report) = record.report else {
-        if rebounds.is_empty() {
+        // Each name solved within its bound as written, the solve is every binding's.
+        let within = |solved: Solution<'_>| {
+            (rebounds.0.iter()).all(|(at, bound)| {
+                let solved = Interval::point(solved.types[usize::from(*at)]);
+                satisfies_decided(marks, types, scratch, solved, *bound)
+                    == Some(Answer::Satisfiable)
+            })
+        };
+        if rebounds.is_empty() || record.solved.is_some_and(within) {
             return (record, &[]);
         }
         return instance_at_stored(marks, types, scratch, (scheme, rebounds), wanted, record);
@@ -1464,7 +1706,7 @@ pub fn is_view(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric)
 /// a `:Module` binder carries ([`is_carried`]), or a signature written over names
 /// ([`DerivedTerm::Signature`]). Bookkeeping on the name, so it never marks.
 pub fn is_signature_name(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
-    crate::scope::signature_name(types, &|id| marks.term(id), ty)
+    crate::scope::signature_name(types, &Marked(marks), ty)
 }
 
 /// The member `name` a module's own signature written over names declares, read off its
@@ -1676,6 +1918,900 @@ pub fn tagged_record(
     (record != closed && matches!(types.node(record), TypeNode::Record { .. })).then_some(record)
 }
 
+/// Whether some value of the static type `ty` shows no field `name`: `ty` is a closed record
+/// naming none, a module's type, a tagged type over either, or a union some closed member of which
+/// is one or is no record. A type written over names is its binding's.
+pub fn may_lack_field(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let holds = |ty: KType| match types.node(crate::values::untagged(types, scratch, ty)) {
+        TypeNode::Record { fields } => Some(fields.get(name.symbol()).is_some()),
+        // A module has members, never a field.
+        TypeNode::Signature { .. }
+        | TypeNode::SignatureApply { .. }
+        | TypeNode::SignatureMeet { .. } => Some(false),
+        _ => None,
+    };
+    match (types.node(ty), types.concrete(ty)) {
+        (TypeNode::Union { members }, _) => (members.iter())
+            .filter_map(|member| types.concrete(member))
+            .any(|member| holds(member) != Some(true)),
+        (_, Some(closed)) => holds(closed) == Some(false),
+        _ => false,
+    }
+}
+
+/// What `ty` shows of the modules under it: `ty` itself where it is a signature or a union as it
+/// stands, and the bound of a module binder's carried type where that is one.
+pub fn module_shown(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    ty: Parametric,
+) -> Option<Parametric> {
+    let shows = |ty: &Parametric| is_union(types, *ty) || is_signature(types, *ty);
+    let bound = || carried(marks, types, ty).map(|ends| ends.upper);
+    Some(ty).filter(shows).or_else(|| bound().filter(shows))
+}
+
+/// Whether each value of `ty` is a module of one signature its bound shows, so a member that
+/// signature lacks is no value's to have.
+pub fn shows_signature(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> bool {
+    let read = arriving(marks, types, ty);
+    let shown = module_shown(marks, types, read).unwrap_or(read);
+    let bound = crate::type_lattice::bound_above(types, scratch, shown);
+    bound != KType::EMPTY_SIGNATURE && is_signature(types, bound.into())
+}
+
+/// Whether `ty` is a signature, an application of one or a meet as it stands, no name read through.
+fn is_signature(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    matches!(
+        types.node(ty),
+        TypeNode::Signature { .. }
+            | TypeNode::SignatureApply { .. }
+            | TypeNode::SignatureMeet { .. }
+    )
+}
+
+/// Whether `ty` is a union as it stands, no name read through.
+fn is_union(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    matches!(types.node(ty), TypeNode::Union { .. })
+}
+
+/// Whether a read `x.name` over a value of the static type `typed` is refused where it is written:
+/// some value of it may show no `name`, and no name it reads waits for a call or an entry
+/// ([`Marks::waits`]). A union shows what each member does; a value read off a module no part of
+/// the load sees, at `Module` or at a path no bound closes, shows nothing, and a list, dict, record
+/// or function shows its fields whatever its parts are. A `:Module` parameter is
+/// read off the module its call gives, and an opaque value's read no slot admits, so neither is
+/// refused here.
+pub fn may_lack(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    typed: Interval,
+    name: BinderSymbol,
+) -> bool {
+    let read = arriving(marks, types, typed.upper);
+    if crate::type_lattice::bound_above(types, scratch, read) == KType::EMPTY_SIGNATURE {
+        return !is_given(marks, types, scratch, read);
+    }
+    let ty = module_shown(marks, types, read).unwrap_or(read);
+    let erased = |closed| crate::values::erasing(types, scratch, closed);
+    if crate::values::held_opaque(types, scratch, typed) || types.concrete(ty).is_some_and(erased) {
+        return false;
+    }
+    shown_lacking(marks, types, scratch, ty, name) || off_unseen(marks, types, scratch, ty)
+}
+
+/// Whether `ty` is a list, dict, record, function or tagged type, whose head alone shows which
+/// fields its values have, whatever the names inside it stand for.
+fn is_structural(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    matches!(
+        types.node(ty),
+        TypeNode::List { .. }
+            | TypeNode::Dict { .. }
+            | TypeNode::Record { .. }
+            | TypeNode::KFunction { .. }
+            | TypeNode::ConstructorApply { .. }
+            | TypeNode::SetMember { .. }
+    ) || matches!(declared(marks, types, ty), Some(Declared::Nominal { .. }))
+}
+
+/// Whether some value of `ty`, as the text shows it ([`heads`]), lacks a field or member `name`.
+fn shown_lacking(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let declares = |ty| declares_member(marks, types, scratch, ty, name);
+    let lacks = |head| match signed_member(marks, types, head, name) {
+        Some(member) => member.is_none(),
+        None if is_view(marks, types, head) => false,
+        // A carrier is read between the bounds its signature gives it.
+        None if let TypeNode::Path {
+            class,
+            name: carrier,
+            bound,
+        } = types.node(head) =>
+        {
+            let variable = Variable::Path {
+                class,
+                name: carrier,
+                bound,
+            };
+            match marks.sealed_bound(variable) {
+                // A read through the seal reads a field, never a module's member.
+                Some(bound) => !bound_holds_field(types, scratch, bound, name),
+                None => !crate::scope::holds_above(types, scratch, &Marked(marks), head, declares),
+            }
+        }
+        None => !declares(head),
+    };
+    let work = Bump::new();
+    let calls = |by| call_chooses(marks, types, &work, by);
+    heads(marks, types, &work, ty, &mut bump_table(&work)).lacks(&lacks, &calls)
+}
+
+/// Whether `ty` is a type a value may carry whole, known where it is written.
+pub fn shows_closed(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    types
+        .concrete(ty)
+        .is_some_and(|closed| closed != KType::ANY)
+}
+
+/// Whether a value of `ty` may be a module and may be something else, as the text shows it
+/// ([`heads`]) and no call chooses: a read by name reads a module's member or a value's field, and
+/// no one read does both.
+pub fn shows_mixed(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> bool {
+    let is_module =
+        |each| crate::type_lattice::is_subtype_of(types, scratch, each, KType::EMPTY_SIGNATURE);
+    // Whether some value under a bound of `head` is a module, or is not, as `module` asks.
+    let shows = |head, module: bool| {
+        crate::scope::holds_above(types, scratch, &Marked(marks), head, |ty| {
+            let bound = crate::type_lattice::bound_above(types, scratch, ty);
+            match types.node(bound) {
+                _ if bound == KType::ANY => false,
+                TypeNode::Union { members } => {
+                    (members.iter()).any(|each| is_module(each) == module)
+                }
+                _ => is_module(bound) == module,
+            }
+        })
+    };
+    let work = Bump::new();
+    let calls = |by| call_chooses(marks, types, &work, by);
+    let heads = heads(marks, types, &work, ty, &mut bump_table(&work));
+    (heads.gives(&calls) || heads.lacks(&|head| shows(head, true), &calls))
+        && heads.lacks(&|head| shows(head, false), &calls)
+}
+
+/// Whether everything the text shows a value of `ty` may be ([`heads`]) is a record holding the
+/// field `name`, or a tagged value over one, so every binding's value holds it. Marks nothing.
+pub fn shows_field(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let holds = |bound: KType| bound_holds_field(types, scratch, bound.into(), name);
+    shows(marks, types, scratch, ty, &holds)
+}
+
+/// Whether every value under the bound of `ty` is a record holding the field `name`, or a tagged
+/// value over one.
+fn bound_holds_field(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let holds = |each| match types.node(crate::values::untagged(types, scratch, each)) {
+        TypeNode::Record { fields } => fields.get(name.symbol()).is_some(),
+        _ => false,
+    };
+    let bound = crate::type_lattice::bound_above(types, scratch, ty);
+    match types.node(bound) {
+        TypeNode::Union { members } => members.iter().all(holds),
+        _ => holds(bound),
+    }
+}
+
+/// Whether everything the text shows a value of `ty` may be ([`heads`]) is a module, so every
+/// binding's value is one. Marks nothing.
+pub fn shows_module(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> bool {
+    shows(marks, types, scratch, ty, &|bound| {
+        crate::type_lattice::is_subtype_of(types, scratch, bound, KType::EMPTY_SIGNATURE)
+    })
+}
+
+/// Whether `ty`, written over names, shows all its value may be, `holds` of the bound of each, a
+/// union's of each member.
+fn shows(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    holds: &dyn Fn(KType) -> bool,
+) -> bool {
+    if types.concrete(ty).is_some() {
+        return false;
+    }
+    let holding = |ty| {
+        let bound = crate::type_lattice::bound_above(types, scratch, ty);
+        match types.node(bound) {
+            TypeNode::Union { members } => members.iter().all(holds),
+            _ => holds(bound),
+        }
+    };
+    let work = Bump::new();
+    let heads = heads(marks, types, &work, ty, &mut bump_table(&work));
+    let (mut any, mut all) = (false, heads.whole);
+    heads.each(&mut |head| {
+        any = true;
+        all = all && crate::scope::holds_above(types, scratch, &Marked(marks), head, holding);
+    });
+    any && all
+}
+
+/// Whether a binding gives the value of `ty` what the text shows nothing of ([`heads`]).
+pub fn shown_by_binding(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    let work = Bump::new();
+    types.concrete(ty).is_none() && !heads(marks, types, &work, ty, &mut bump_table(&work)).whole
+}
+
+/// The type a refusal names a value of `ty` by: where a rule gives `ty`, the union of all the text
+/// and the call may make it ([`heads`]), each at its bound, else `ty` itself, as written.
+pub fn named_by(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> Parametric {
+    if !is_derived(types, ty) {
+        return ty;
+    }
+    let work = Bump::new();
+    let mut bounds = BumpVec::new_in(scratch);
+    heads(marks, types, &work, ty, &mut bump_table(&work)).each(&mut |head| {
+        let above = spelled(marks, types, scratch, head);
+        bounds.push(crate::type_lattice::bound_above(types, scratch, above));
+    });
+    match bounds.is_empty() {
+        true => ty,
+        false => types.union_of(scratch, &bounds).into(),
+    }
+}
+
+/// The types the text shows a value may be, those of the modules a call gives it, the choices a
+/// binding makes among types, and whether these are all it may be.
+#[derive(Clone, Copy)]
+struct Heads<'x> {
+    shown: &'x [Parametric],
+    given: &'x [Parametric],
+    chosen: &'x [Choice<'x>],
+    whole: bool,
+}
+
+/// What each arm of the choice typed `by`, or of the candidates `by` is one of, shows.
+#[derive(Clone, Copy)]
+struct Choice<'x> {
+    by: Parametric,
+    arms: &'x [Heads<'x>],
+}
+
+impl Heads<'_> {
+    /// Whether `other` shows the same types and choices.
+    fn same(&self, other: &Heads<'_>) -> bool {
+        self.shown == other.shown
+            && self.given == other.given
+            && (self.chosen.iter().map(|choice| choice.by))
+                .eq(other.chosen.iter().map(|choice| choice.by))
+    }
+
+    /// Hand `each` every type here, a given module's and each arm's included.
+    fn each(&self, each: &mut dyn FnMut(Parametric)) {
+        (self.shown.iter().chain(self.given)).for_each(|head| each(*head));
+        for arm in self.chosen.iter().flat_map(|choice| choice.arms) {
+            arm.each(each);
+        }
+    }
+
+    /// Whether a module the call gives is some value here, `calls` as [`lacks`](Self::lacks) reads it.
+    fn gives(&self, calls: &dyn Fn(Parametric) -> bool) -> bool {
+        !self.given.is_empty()
+            || self.chosen.iter().any(|choice| {
+                let count = choice.arms.iter().filter(|arm| arm.gives(calls)).count();
+                count > 0 && (count == choice.arms.len() || !calls(choice.by))
+            })
+    }
+
+    /// Whether some value here lacks what `lacks` asks of a type: one the text shows does, or an
+    /// arm of a choice; every arm, where the call makes the choice (`calls`), since only one runs.
+    /// `calls` reads every name the choice does, so it is asked only where the arms differ.
+    fn lacks(
+        &self,
+        lacks: &dyn Fn(Parametric) -> bool,
+        calls: &dyn Fn(Parametric) -> bool,
+    ) -> bool {
+        let chosen = |choice: &Choice<'_>| {
+            let lacking = |arm: &Heads<'_>| arm.lacks(lacks, calls);
+            let count = choice.arms.iter().filter(|arm| lacking(arm)).count();
+            count > 0 && (count == choice.arms.len() || !calls(choice.by))
+        };
+        self.shown.iter().any(|head| lacks(*head)) || self.chosen.iter().any(chosen)
+    }
+}
+
+/// The question a binding answers to choose `ty`, and the type on each answer. `None` for a type no
+/// such choice gives, a rule's output and its fallback ([`Question::Defined`]) included.
+fn choice<'m>(
+    marks: &'m dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    ty: Parametric,
+) -> Option<(Question<'m>, &'m [Parametric])> {
+    let TypeNode::Derived { term, .. } = types.node(ty) else {
+        return None;
+    };
+    let DerivedTerm::Decided { decision, arms } = marks.term(term)? else {
+        return None;
+    };
+    let Decider::Answer(question) = decision;
+    (!matches!(question, Question::Defined { .. })).then_some((question, arms))
+}
+
+/// Whether the call makes the choice typed `by`, rather than a binding of `FOR ALL` names.
+fn call_chooses(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    by: Parametric,
+) -> bool {
+    choice(marks, types, by).is_some_and(|(question, _)| waits(marks, types, scratch, &question))
+}
+
+/// The types the text shows a value of `ty` may be: each closed, structural ([`is_structural`]), a
+/// signature or view, or a name or carrier its bound judges. `ty` is read through a union's
+/// members, a choice's arms, a binder the body binds and the members of modules the text writes; it
+/// is not `whole` where a binding gives one. `met` holds what each type met shows, a type met
+/// inside itself adding nothing. `scratch` is the caller's own, freed with its answer.
+fn heads<'x>(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    ty: Parametric,
+    met: &mut BumpBackedMap<'x, Parametric, Heads<'x>>,
+) -> Heads<'x> {
+    if let Some(heads) = met.get(&ty) {
+        return *heads;
+    }
+    let nothing = Heads {
+        shown: &[],
+        given: &[],
+        chosen: &[],
+        whole: true,
+    };
+    met.insert(ty, nothing);
+    // What `ty` shows itself, the types it is read through, and a choice's arms.
+    let (mut shown, mut given) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
+    let (mut parts, mut arms) = (BumpVec::new_in(scratch), BumpVec::new_in(scratch));
+    let (mut by, mut whole) = (ty, true);
+    match types.node(ty) {
+        // The answer of a candidate that does not run.
+        TypeNode::Never => {}
+        // What each candidate a binding may select returns, `Never` where it is not, is one choice.
+        TypeNode::Union { members } => {
+            for member in members.iter() {
+                match choice(marks, types, member) {
+                    Some((_, each)) if each.contains(&KType::NEVER.into()) => {
+                        by = member;
+                        arms.push(member);
+                    }
+                    _ => parts.push(member),
+                }
+            }
+        }
+        _ if types.concrete(ty).is_some()
+            || is_structural(marks, types, ty)
+            || is_signature(types, ty) =>
+        {
+            shown.push(ty);
+        }
+        TypeNode::Path { .. } => shown.push(ty),
+        TypeNode::Derived { term, .. } => match marks.term(term) {
+            Some(
+                DerivedTerm::Signature { .. }
+                | DerivedTerm::Output {
+                    rule: Rule::View, ..
+                },
+            ) => shown.push(ty),
+            // What a quote's entry gives is that entry's to judge.
+            Some(DerivedTerm::Carried(carried)) if marks.entered(carried.binder()) => {
+                whole = false;
+            }
+            Some(DerivedTerm::Carried(carried)) => {
+                // Past `Module`, what the call gives shows its upper end.
+                let upper = carried.ends().upper;
+                let unseen = upper == KType::EMPTY_SIGNATURE.into();
+                match unseen && marks.given(carried.binder()) {
+                    true => given.push(ty),
+                    false => parts.push(upper),
+                }
+            }
+            // A member of a module the text writes is what its body binds it to, whether or not
+            // the read is typed on the module declaring it.
+            Some(
+                DerivedTerm::Output {
+                    rule:
+                        Rule::SignatureValue(member)
+                        | Rule::FieldAbove(BinderSymbol::Value(member))
+                        | Rule::MemberInstance { name: member, .. },
+                    operands: [DeclaredType::Type(holder), ..],
+                    ..
+                }
+                | DerivedTerm::Decided {
+                    decision:
+                        Decider::Answer(Question::Defined {
+                            rule: Rule::SignatureValue(member),
+                            operands: [DeclaredType::Type(holder), ..],
+                        }),
+                    ..
+                },
+            ) => {
+                let holders = heads(marks, types, scratch, *holder, met);
+                // No part of the load sees a member of a module the call gives.
+                if !holders.given.is_empty() {
+                    shown.push(KType::ANY.into());
+                }
+                whole = holders.whole;
+                let mut holding = BumpVec::new_in(scratch);
+                holding.extend(holders.shown.iter().copied());
+                for choice in holders.chosen {
+                    match call_chooses(marks, types, scratch, choice.by) {
+                        true => whole = false,
+                        false => (choice.arms.iter())
+                            .for_each(|arm| arm.each(&mut |head| holding.push(head))),
+                    }
+                }
+                for holder in holding {
+                    let held = member_held(marks, types, scratch, holder, member);
+                    parts.extend(held);
+                    whole &= held.is_some();
+                }
+            }
+            // The arm where the rule answers: the other is the read's fallback.
+            Some(DerivedTerm::Decided {
+                decision: Decider::Answer(Question::Defined { .. }),
+                arms: [.., answered],
+            }) => parts.push(*answered),
+            Some(DerivedTerm::Decided { arms: each, .. }) => arms.extend(each.iter().copied()),
+            _ => whole = false,
+        },
+        _ if over_for_all_names(marks, types, scratch, ty) => shown.push(ty),
+        _ => whole = false,
+    }
+    whole &= given.is_empty();
+    // The arms that show something, each once: a lone one is what the choice gives.
+    let mut runs: BumpVec<'_, Heads<'_>> = BumpVec::new_in(scratch);
+    for arm in arms {
+        let read = heads(marks, types, scratch, arm, met);
+        let shows = !(read.whole && read.shown.is_empty() && read.chosen.is_empty());
+        match runs.iter_mut().find(|run| run.same(&read)) {
+            Some(run) => run.whole &= read.whole,
+            None if shows => runs.push(read),
+            None => {}
+        }
+    }
+    let mut reads = BumpVec::new_in(scratch);
+    reads.extend(
+        parts
+            .iter()
+            .map(|part| heads(marks, types, scratch, *part, met)),
+    );
+    let mut chosen: BumpVec<'_, Choice<'_>> = BumpVec::new_in(scratch);
+    match runs.len() {
+        0 | 1 => reads.extend(runs),
+        _ => {
+            whole &= runs.iter().all(|run| run.whole);
+            chosen.push(Choice {
+                by,
+                arms: runs.leak(),
+            });
+        }
+    }
+    // Two reads of one module show the same types: kept once, or nesting doubles them.
+    for read in reads {
+        whole &= read.whole;
+        for (kept, read) in [(&mut shown, read.shown), (&mut given, read.given)] {
+            for head in read {
+                if !kept.contains(head) {
+                    kept.push(*head);
+                }
+            }
+        }
+        for choice in read.chosen {
+            if !chosen.iter().any(|kept| kept.by == choice.by) {
+                chosen.push(*choice);
+            }
+        }
+    }
+    // A type the text shows no other way still shows a structural bound.
+    if !whole
+        && shown.is_empty()
+        && chosen.is_empty()
+        && matches!(types.node(ty), TypeNode::Derived { .. })
+    {
+        let bound = crate::type_lattice::bound_above(types, scratch, ty).into();
+        if is_structural(marks, types, bound) {
+            shown.push(bound);
+            whole = true;
+        }
+    }
+    let read = Heads {
+        shown: shown.leak(),
+        given: given.leak(),
+        chosen: chosen.leak(),
+        whole,
+    };
+    met.insert(ty, read);
+    read
+}
+
+/// The type of what the value members and fields `chain` names read off a value of `held`: the union
+/// over everything the text shows it may be ([`heads`]). `None` where that is not all it may be, or
+/// a step names no part of one.
+pub fn held_through(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    mut held: Parametric,
+    chain: &[ValueSymbol],
+) -> Option<Parametric> {
+    for step in chain {
+        let work = Bump::new();
+        let heads = heads(marks, types, &work, held, &mut bump_table(&work));
+        let (mut members, mut whole) = (BumpVec::new_in(scratch), heads.whole);
+        heads.each(&mut |head| {
+            let member = member_held(marks, types, scratch, head, *step);
+            whole &= member.is_some();
+            members.extend(member);
+        });
+        if !whole || members.is_empty() {
+            return None;
+        }
+        held = match members[..] {
+            [only] => only,
+            _ => types.union_of(scratch, &members),
+        };
+    }
+    Some(held)
+}
+
+/// The type of the value member or field `name` of a value of the type `holder`, one the text
+/// shows ([`heads`]): `Any` where `holder` is unknown, and `None` where it shows no such name.
+fn member_held(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    holder: Parametric,
+    name: ValueSymbol,
+) -> Option<Parametric> {
+    if holder == KType::ANY.into() {
+        return Some(holder);
+    }
+    if let Some(signed) = signed_member(marks, types, holder, BinderSymbol::Value(name)) {
+        return signed?.as_type();
+    }
+    // A `FOR ALL` name's members are its bound's, and so are a carrier's.
+    if let Some(bound) = name_bound(types, holder) {
+        return member_held(marks, types, scratch, bound.into(), name);
+    }
+    if let TypeNode::Path {
+        class,
+        name: carrier,
+        bound,
+    } = types.node(holder)
+    {
+        let carrier = Variable::Path {
+            class,
+            name: carrier,
+            bound,
+        };
+        return member_held(marks, types, scratch, marks.bound(carrier)?, name);
+    }
+    // A signature's members are read at its pins, a view's as the application it shows.
+    let shown = match types.node(holder) {
+        TypeNode::Derived { term, .. } => match marks.term(term) {
+            Some(DerivedTerm::Output {
+                rule: Rule::View,
+                operands: [DeclaredType::Type(shown), ..],
+                ..
+            }) => Some(shown),
+            _ => None,
+        },
+        _ => (types.concrete(holder).is_none() && is_signature(types, holder)).then_some(&holder),
+    };
+    if let Some(shown) = shown {
+        let member = BinderSymbol::Value(name);
+        return super::members::signature_member(&NoMarks, types, scratch, *shown, member)?
+            .declared
+            .as_type();
+    }
+    let field = types.projection(scratch, holder, Step::Field(BinderSymbol::Value(name)));
+    field.or_else(|| {
+        let closed = DeclaredType::Type(types.concrete(holder)?);
+        let read = Rule::SignatureValue(name).closed(types, scratch, &[closed])?;
+        read.first().copied().map(Parametric::from)
+    })
+}
+
+/// The type a type-member path reads its member off, where the root it is read through holds a
+/// value of the type `held`: what `held` shows of a module ([`module_shown`]), else `held` itself
+/// where it is closed, else `Module` where that is all it shows, else `held` where no value of it
+/// has a member `name` ([`shown_lacking`]).
+pub fn path_owner(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    held: Parametric,
+    name: BinderSymbol,
+) -> Option<Parametric> {
+    let bound = crate::type_lattice::bound_above(types, scratch, held);
+    module_shown(marks, types, held)
+        .or_else(|| types.concrete(held).map(Parametric::from))
+        .or_else(|| {
+            (bound == KType::EMPTY_SIGNATURE || off_unseen(marks, types, scratch, held))
+                .then(|| KType::EMPTY_SIGNATURE.into())
+        })
+        .or_else(|| shown_lacking(marks, types, scratch, held, name).then_some(held))
+}
+
+/// [`may_lack`] of a type member a path reads off a value of the type `held`. A value held at a
+/// type that erases what it is has none to read.
+pub fn may_lack_type(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    held: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let erased = |closed| crate::values::erasing(types, scratch, closed);
+    types.concrete(held).is_some_and(erased)
+        || may_lack(marks, types, scratch, Interval::point(held), name)
+}
+
+/// Whether `ty` is one closed type that lists what its values have: no union, nor `Module`.
+pub fn is_single_type(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    types
+        .concrete(ty)
+        .is_some_and(|closed| closed != KType::EMPTY_SIGNATURE)
+        && !is_union(types, ty)
+}
+
+/// Whether a call gives the module a value of the type `ty`, which shows only `Module`, is: `ty` is
+/// exactly what a parameter carries, through any binder the body binds to it, the signature of a
+/// module the text writes, or a choice the call decides, every arm of which is. A union, which may
+/// hold either of two modules, and a type a rule gives over what a parameter carries, as a list's
+/// element, name no one module. Each shared term is met once.
+fn is_given(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> bool {
+    let mut asked: BumpBackedMap<Parametric, ()> = bump_table(scratch);
+    let mut open = BumpVec::new_in(scratch);
+    open.push(ty);
+    while let Some(ty) = open.pop() {
+        if asked.insert(ty, ()).is_some() {
+            continue;
+        }
+        let given = match types.node(ty) {
+            TypeNode::Derived { term, .. } => match marks.term(term) {
+                Some(DerivedTerm::Carried(carried)) => {
+                    if !marks.given(carried.binder()) {
+                        open.push(carried.ends().upper);
+                    }
+                    true
+                }
+                Some(DerivedTerm::Decided { arms, .. }) => {
+                    open.extend(arms.iter().copied());
+                    true
+                }
+                // A member of a module the text writes is what its body binds it to.
+                Some(DerivedTerm::Output {
+                    rule:
+                        Rule::SignatureValue(name)
+                        | Rule::FieldAbove(BinderSymbol::Value(name))
+                        | Rule::MemberInstance { name, .. },
+                    operands: [DeclaredType::Type(holder), ..],
+                    ..
+                }) => {
+                    let signed = signed_member(marks, types, *holder, BinderSymbol::Value(name));
+                    let member = signed.flatten().and_then(|member| member.as_type());
+                    open.extend(member);
+                    member.is_some()
+                }
+                _ => is_signature_name(marks, types, ty),
+            },
+            // A part of a type a rule gives, or of what a `FOR ALL` name is bound to.
+            TypeNode::Union { .. } | TypeNode::Projection { .. } => false,
+            // A body relies on a `FOR ALL` name's bound alone, whatever module a call gives it.
+            _ if over_for_all_names(marks, types, scratch, ty) => false,
+            _ => types.concrete(ty) != Some(KType::EMPTY_SIGNATURE),
+        };
+        if !given {
+            return false;
+        }
+    }
+    true
+}
+
+/// The question whether the module a binding gives a value of the type `ty` declares the member
+/// `name`, asked of the module a parameter carries where `ty` is that of a binder the body binds to
+/// it. `None` where `ty` shows more than `Module`, and where no binding gives that module: the text
+/// signs it, or the load knows only that it is one.
+pub fn member_given<'x>(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    ty: Parametric,
+    name: BinderSymbol,
+) -> Option<Question<'x>> {
+    let mut module = arriving(marks, types, ty);
+    let work = Bump::new();
+    let heads = heads(marks, types, &work, module, &mut bump_table(&work));
+    if let (&[], &[], &[given]) = (heads.shown, heads.chosen, heads.given) {
+        module = given;
+    } else if crate::type_lattice::bound_above(types, scratch, module) != KType::EMPTY_SIGNATURE {
+        return None;
+    }
+    let signed = signed_member(marks, types, module, name).is_some();
+    if signed || types.concrete(module).is_some() {
+        return None;
+    }
+    let through = DeclaredType::Type(KType::EMPTY_SIGNATURE.into());
+    let module = DeclaredType::Type(module);
+    let (rule, operands): (_, &[_]) = match name {
+        BinderSymbol::Value(name) => (Rule::SignatureValue(name), &[module]),
+        BinderSymbol::Type(label) => (Rule::PathThrough(label), &[module, through]),
+        BinderSymbol::Registration(_) | BinderSymbol::Key(_) => return None,
+    };
+    let operands = scratch.alloc_slice_copy(operands);
+    Some(Question::Defined { rule, operands })
+}
+
+/// The type a path's steps are read off where `held`, its root's, names no part at one type: the
+/// bound above it.
+pub fn stepped_from(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    held: Parametric,
+) -> Parametric {
+    crate::type_lattice::bound_above(types, scratch, held).into()
+}
+
+/// The ends of the type a module binder carries, where `ty` is its name.
+fn carried(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> Option<Interval> {
+    let TypeNode::Derived { term, .. } = types.node(ty) else {
+        return None;
+    };
+    match marks.term(term)? {
+        DerivedTerm::Carried(carried) => Some(carried.ends()),
+        _ => None,
+    }
+}
+
+/// Whether `ty` is read, member by member, off a `:Module` parameter, whose carried type no bound
+/// says anything of, or off a module whose closed signature declares the member at `Module`: a
+/// read's candidates, a guard's arms and a module's own signature are each followed once.
+fn off_unseen(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+) -> bool {
+    let unseen = Interval {
+        lower: KType::NEVER.into(),
+        upper: KType::EMPTY_SIGNATURE.into(),
+    };
+    let mut asked: BumpBackedMap<Parametric, ()> = bump_table(scratch);
+    let mut open = BumpVec::new_in(scratch);
+    open.push(ty);
+    while let Some(ty) = open.pop() {
+        if types.concrete(ty).is_some() || asked.insert(ty, ()).is_some() {
+            continue;
+        }
+        match types.node(ty) {
+            TypeNode::Union { members } => open.extend(members.iter()),
+            TypeNode::Derived { term, .. } => match marks.term(term) {
+                Some(DerivedTerm::Decided { arms, .. }) => open.extend(arms.iter().copied()),
+                Some(DerivedTerm::Output {
+                    rule:
+                        Rule::SignatureValue(name)
+                        | Rule::FieldAbove(BinderSymbol::Value(name))
+                        | Rule::MemberInstance { name, .. },
+                    operands: [DeclaredType::Type(holder), ..],
+                    ..
+                }) => {
+                    if carried(marks, types, *holder) == Some(unseen) {
+                        return true;
+                    }
+                    match signed_member(marks, types, *holder, BinderSymbol::Value(name)) {
+                        Some(member) => open.extend(member.and_then(|member| member.as_type())),
+                        // Its holder's closed signature declares it at `Module`.
+                        None if carried(marks, types, *holder)
+                            .is_some_and(|ends| types.concrete(ends.upper).is_some())
+                            && crate::type_lattice::bound_above(types, scratch, ty)
+                                == KType::EMPTY_SIGNATURE =>
+                        {
+                            return true;
+                        }
+                        None => open.push(*holder),
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the bound of `ty` alone shows that each of its values has a field or a member `name`: a
+/// record's field, a tagged value's over its representation, a member a signature declares. A type
+/// value's members are the run's to read, and the empty signature, `Module`, declares none.
+fn declares_member(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let bound = crate::type_lattice::bound_above(types, scratch, ty);
+    if crate::type_lattice::is_subtype_of(types, scratch, bound, KType::ANY_TYPE) {
+        return true;
+    }
+    // Each member of a union declares it, the bound of a name included.
+    if let TypeNode::Union { members } = types.node(bound) {
+        let declares = |each: KType| declares_member(marks, types, scratch, each.into(), name);
+        return (members.iter()).all(declares);
+    }
+    if let Some(Declared::Nominal {
+        shown:
+            crate::scope::Showing::Member {
+                representation: Some(representation),
+                ..
+            },
+        ..
+    }) = declared(marks, types, ty)
+    {
+        return declares_member(marks, types, scratch, representation, name);
+    }
+    types.projection(scratch, ty, Step::Field(name)).is_some()
+        || bound_declares(marks, types, scratch, ty, name)
+}
+
 /// Whether every module of `ty`, a type a binding decides, declares the member `name`, by the
 /// bound alone: an application declares what its signature does whatever its pins, a union where
 /// each member does, a meet where one does, and a name where its bound does. A newtype bound
@@ -1757,6 +2893,41 @@ pub fn own_variable<'n>(
     variable: Parametric,
 ) -> TypeNode<'n, Parametric> {
     types.node(variable)
+}
+
+/// The label of the head parameter `ty` is itself, which a reader takes at its bound, so it never
+/// marks.
+pub fn head_parameter(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> Option<TypeSymbol> {
+    match types.node(ty) {
+        TypeNode::Parameter { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+/// [`may_be_quantified`](crate::scope::may_be_quantified) of a member declared at `ty`, off a
+/// module that only fits its signature. It reads bounds, so it never marks.
+pub fn may_be_quantified(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    within: bool,
+) -> bool {
+    crate::scope::may_be_quantified(types, scratch, &Marked(marks), ty, within)
+}
+
+/// The bound every module of the type `ty` fits, where `ty` is a `FOR ALL` name's variable or a
+/// carrier no opaque view hides. Read only to choose the application a path through it is fit at,
+/// so it never marks.
+pub fn module_bound<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    ty: Parametric,
+) -> Option<Parametric> {
+    match types.node(ty) {
+        TypeNode::Path { class, name, bound } => marks.bound(Variable::Path { class, name, bound }),
+        _ => name_bound(types, ty).map(Parametric::from),
+    }
 }
 
 /// The bound of `ty` where it is a `FOR ALL` name's variable — a lexical variable, as a body reads

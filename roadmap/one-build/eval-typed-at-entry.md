@@ -142,6 +142,17 @@ printed, written or sent.
 - A name the entry binds has the static type it was written at: the `RUN` and
   `WITH_SEVEN` programs above each print `before`, then `0`, and never
   `inside`.
+- A read off a `$` name is judged at that type too, a `FOR ALL` name's at its
+  bound. This is refused where the program loads and prints nothing, as the
+  body `v.n` is, where today it prints `start` and stops with the message
+  `:{n :Number} has no field n`:
+
+  ```koan
+  EXPR FOR ALL #[Elt] #(GO v :Elt) -> Number = #(EVAL #($v.n) -> Number)
+  PRINT "start"
+  PRINT (GO {n = 1})
+  ```
+
 - A `$` name's written type counts in code equality. This prints `false`:
 
   ```koan
@@ -176,8 +187,8 @@ printed, written or sent.
   the code runs, so a handler knows nothing ran.
 - *How strictly — decided.* As the load judges the program's own text,
   under the rule that
-  [a check holds at every binding](../types/checks-at-every-binding.md), by the
-  same pass.
+  [a check holds at every binding](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name),
+  by the same pass.
 - *A refusal's `kind` — decided.* `Returned` for the declared-result check,
   `Type` for every other refusal the typing makes, those the entry made before
   this item among them, and `Shape` only for code written wrong.

@@ -16,12 +16,12 @@ use crate::memory::{BumpAllocator, BumpVec};
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     DeclaredType, DispatchTokenElement, Interval, KType, Parametric, Scheme, TypeNode, Verdict,
-    instantiate_quantified, is_subtype_of, judge_by_class, lower_end_outside, shape_return,
+    instantiate_quantified, is_subtype_of, judge_by_class, shape_return,
 };
 use crate::values::{Chain, record_type, retyped_to, under};
 
 use super::heads::{applied_union, member_declared};
-use super::rigid::spelled_point;
+use super::rigid::{NoNames, spelled_point, takes_argument};
 
 /// What one closed end of a read's head is.
 #[derive(Clone, Copy)]
@@ -66,32 +66,16 @@ fn bounds(types: &Chain<'_, '_, '_, '_>, end: KType) -> Option<[Option<KType>; 2
     }
 }
 
-/// Whether a slice's argument whose lower end is the closed `lower` can never read a list or a
-/// string: a record naming neither `from` nor `to`, or a bound outside `Number`.
-pub fn bounds_refuse(
-    types: &Chain<'_, '_, '_, '_>,
-    scratch: BumpAllocator<'_>,
-    lower: KType,
-) -> bool {
-    bounds(types, lower).is_some_and(|named| {
-        named.iter().all(Option::is_none)
-            || named.iter().flatten().any(|bound| {
-                let bound = Interval::point(Parametric::from(*bound));
-                lower_end_outside(types, scratch, bound, Parametric::from(KType::NUMBER))
-            })
-    })
-}
-
 /// The closed read of `head` by `payload`, as the walk's read types it over closed ends: `None`
-/// where the head is no container at either end; `Some(None)` where the argument can never read
-/// it, a refusal; else its interval, `Result` — the family `result` — at what it reads.
+/// where the head is no container at either end, else its interval, `Result` — the family
+/// `result` — at what it reads.
 pub fn read_closed(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     result: KType,
     head: Interval<KType>,
     payload: Interval<KType>,
-) -> Option<Option<Interval<KType>>> {
+) -> Option<Interval<KType>> {
     let shape = match (
         container(types, scratch, head.upper),
         container(types, scratch, head.lower),
@@ -105,24 +89,7 @@ pub fn read_closed(
         (None, Some(other)) => other,
         (None, None) => return None,
     };
-    let interval = Interval {
-        lower: Parametric::from(payload.lower),
-        upper: Parametric::from(payload.upper),
-    };
-    let outside = |slot: KType| lower_end_outside(types, scratch, interval, Parametric::from(slot));
     let union = |members: &[KType]| types.union_of(scratch, members);
-    let refused = match shape {
-        Container::Dict { key, .. } => {
-            outside(union(&[KType::STR, KType::NUMBER, KType::BOOL])) || outside(key)
-        }
-        _ => {
-            outside(union(&[KType::NUMBER, KType::EMPTY_RECORD]))
-                || bounds_refuse(types, scratch, payload.lower)
-        }
-    };
-    if refused {
-        return Some(None);
-    }
     let (ok, error) = match shape {
         Container::Dict { key, value } => {
             let error = match is_subtype_of(types, scratch, payload.upper, key) {
@@ -162,10 +129,10 @@ pub fn read_closed(
     ];
     arguments.sort_unstable_by_key(|(name, _)| *name);
     let upper = types.concrete(applied_union(types, scratch, result, &arguments))?;
-    Some(Some(Interval {
+    Some(Interval {
         lower: KType::NEVER,
         upper,
-    }))
+    })
 }
 
 /// The record a call by name of the closed function `head` wants its argument at: its parameters,
@@ -215,80 +182,41 @@ pub fn laid_out_closed<'x>(
     Some(laid.leak())
 }
 
-/// The closed call by name of `head` over `payload`, as the walk types one of a function no group
-/// quantifies: `None` where `head` is no function; `Some(None)` where the argument can never name
-/// or fit its parameters, a refusal; else its interval: `Never` where an argument never arrives,
-/// at most the return of a callee known at most, and else the return, exactly where its retype is
-/// a point.
+/// The closed call by name of `head` over `payload`, which it takes, as the walk types one of a
+/// function no group quantifies: `None` where `head` is no function; else its interval: `Never`
+/// where an argument never arrives, at most the return of a callee known at most, and else the
+/// return, exactly where its retype is a point.
 pub fn call_closed(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
     head: Interval<KType>,
     payload: Interval<KType>,
-) -> Option<Option<Interval<KType>>> {
+) -> Option<Interval<KType>> {
     let TypeNode::KFunction { params, ret } = types.node(head.upper) else {
         return None;
     };
-    let never = Interval::point(KType::NEVER);
-    if payload.upper == KType::NEVER {
-        return Some(Some(never));
-    }
-    // A head not spelled as one type gives at most the return (widens).
-    let exact = spelled_point(head).is_some();
-    let at_most = |ret: KType| {
-        let at_most = under(ret.into());
-        Interval {
-            lower: types.concrete(at_most.lower).unwrap_or(KType::NEVER),
-            upper: ret,
-        }
-    };
     let mut names = BumpVec::with_capacity_in(params.len(), scratch);
     names.extend(params.iter().map(|(name, _)| name));
-    names.sort_unstable_by_key(|name| name.symbol());
-    let Some(laid) = laid_out_closed(types, scratch, &names, payload) else {
-        return match exact {
-            true => Some(None),
-            false => Some(Some(at_most(ret))),
-        };
+    let laid = laid_out_closed(types, scratch, &names, payload);
+    if payload.upper == KType::NEVER
+        || laid.is_some_and(|laid| laid.iter().any(|each| each.upper == KType::NEVER))
+    {
+        return Some(Interval::point(KType::NEVER));
+    }
+    // A head not spelled as one type gives at most the return (widens).
+    let returned = match spelled_point(head) {
+        Some(_) => retyped_to(types, scratch, ret.into()),
+        None => under(ret.into()),
     };
-    let mut laid_over = BumpVec::with_capacity_in(laid.len(), scratch);
-    laid_over.extend(laid.iter().map(|each| Interval {
-        lower: Parametric::from(each.lower),
-        upper: Parametric::from(each.upper),
-    }));
-    let laid = laid_over;
-    if laid.iter().any(|each| each.upper == KType::NEVER.into()) {
-        return Some(Some(never));
-    }
-    if !exact {
-        return Some(Some(at_most(ret)));
-    }
-    let mut elements = BumpVec::with_capacity_in(names.len(), scratch);
-    let mut sorted = BumpVec::with_capacity_in(params.len(), scratch);
-    sorted.extend(params.iter());
-    sorted.sort_unstable_by_key(|(name, _)| name.symbol());
-    elements.extend(
-        sorted
-            .iter()
-            .map(|(_, param)| DispatchTokenElement::Slot(Parametric::from(*param))),
-    );
-    let classes = scratch.alloc_slice_fill_copy(sorted.len(), 0u16);
-    let shape = types
-        .shape_scheme(scratch, &[], &[], &[], &elements, classes, ret.into())
-        .expect("a group of no names is never refused");
-    if judge_by_class(types, scratch, shape.handle, &[], &laid).verdict == Verdict::Never {
-        return Some(None);
-    }
-    let retyped = retyped_to(types, scratch, ret.into());
-    Some(Some(Interval {
-        lower: types.concrete(retyped.lower).unwrap_or(KType::NEVER),
+    Some(Interval {
+        lower: types.concrete(returned.lower).unwrap_or(KType::NEVER),
         upper: ret,
-    }))
+    })
 }
 
 /// `(head argument)` over the closed `head` and `payload`, `result` the builtin result family: a
-/// read where the head is a container, a call by name where it is a function, `[Never, Any]`
-/// otherwise. `None` where either refuses.
+/// read where the head is a container, a call by name where it is a function. `None` where the
+/// head does not take the argument ([`takes_argument`]).
 pub fn applied_closed(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -296,16 +224,32 @@ pub fn applied_closed(
     head: Interval<KType>,
     payload: Interval<KType>,
 ) -> Option<Interval<KType>> {
-    match read_closed(types, scratch, result, head, payload) {
-        Some(read) => read,
-        None => match call_closed(types, scratch, head, payload) {
-            Some(called) => called,
-            None => Some(Interval {
-                lower: KType::NEVER,
-                upper: KType::ANY,
-            }),
-        },
+    let over = Interval {
+        lower: Parametric::from(payload.lower),
+        upper: Parametric::from(payload.upper),
+    };
+    if !takes_argument(types, scratch, &NoNames, head.upper.into(), over) {
+        return None;
     }
+    // Over a union, whichever member the head carries reads or takes the argument.
+    if let TypeNode::Union { members } = types.node(head.upper) {
+        let mut uppers = BumpVec::with_capacity_in(members.len(), scratch);
+        for member in members.iter() {
+            let head = Interval {
+                lower: KType::NEVER,
+                upper: member,
+            };
+            uppers.push(applied_closed(types, scratch, result, head, payload)?.upper);
+        }
+        return Some(Interval {
+            lower: KType::NEVER,
+            upper: types.union_of(scratch, &uppers),
+        });
+    }
+    // A head at `Never` never arrives, so neither does what it is applied to.
+    read_closed(types, scratch, result, head, payload)
+        .or_else(|| call_closed(types, scratch, head, payload))
+        .or(Some(Interval::point(KType::NEVER)))
 }
 
 /// What the value member of a closed module type read at an instance site is, solved as a fresh
@@ -389,7 +333,7 @@ pub fn member_applied_closed(
 
 /// The closed call by name of a function of the scheme `scheme` over `payload`, as the walk types a
 /// call of a quantified callee: `None` where `scheme` is no function's; `Some(None)` where the
-/// argument can never name or fit its parameters, a refusal; else its interval: `Never` where an
+/// argument may not name or fit its parameters, a refusal; else its interval: `Never` where an
 /// argument never arrives, and else at most its return at the group's solution, since the
 /// function a module holds may be one admitting more.
 pub fn scheme_call_closed(
@@ -441,7 +385,7 @@ pub fn scheme_call_closed(
         )
         .expect("a scheme's own group is never refused");
     let judged = judge_by_class(types, scratch, shape.handle, &[], &laid_over);
-    if judged.verdict == Verdict::Never {
+    if judged.verdict != Verdict::Always {
         return Some(None);
     }
     let returned = match (shape.handle, judged.solve.intervals()) {

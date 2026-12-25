@@ -1,18 +1,18 @@
 //! The load's side of a read ([lookup.rs](../lookup.rs)): `(head argument)` where the head's
 //! static type is a list, a dict, a string or code, typed at both ends of that type.
 //!
-//! The head is read as a container where either end of its static type is one; a union, `Any` or
-//! `Never` is none. A lexical variable, or a projection of one, whose bound is a list, a dict, a
+//! The head is read as a container where the upper end of its static type is one; a union, `Any`
+//! or `Never` is none. A lexical variable, or a projection of one, whose bound is a list, a dict, a
 //! string or code is read as that container, its element, key and value its projections there
 //! (`(ELEMENT OF Ll)`), which name the variable and judge nothing. Any other run-bound name is
-//! read by what a binding gives it — a read, a call by name or neither — through one closed rule
-//! ([`Rule::Application`]); a head typed by a signature's head
-//! parameter or a path stays unknown: a view's carrier lies under `Any` alone. Where only the lower end is a container, the upper end's element, key and
-//! value are `Any`. The argument's lower end decides the refusals: a list or a string refuses one
-//! lying outside `Number | {}`, a record naming a bound outside `Number`, a record naming
-//! neither bound, and over code a record naming a `path` outside `LIST OF Number`; a dict refuses a key outside `Str | Number | Bool` or outside its key type, a
-//! variable's read at its bound's key, which every binding's lies under. Each refusing check is
-//! laid as a binding's ([`SiteRule::ReadRefusal`](crate::scope::SiteRule::ReadRefusal)). The
+//! read by what a binding gives it — a read or a call by name — through one closed rule
+//! ([`Rule::Application`]); a head typed by a signature's head parameter or a path stays unknown: a
+//! view's carrier lies under `Any` alone. An argument is refused unless every value of its static
+//! type reads the head ([`takes_argument`](crate::scope::takes_argument)): a `Number`, or a record
+//! naming `from` or `to` as `Number`s, over a list, a string or code, whose record may name a
+//! `path` as a `LIST OF Number` too; a key of the dict's key type that is a `Str`, a `Number` or a
+//! `Bool` over a dict. Where a call or an entry gives either a type, the closed rule's refusal is
+//! laid for the binding ([`SiteRule::ReadRefusal`](crate::scope::SiteRule::ReadRefusal)). The
 //! read's upper end is `Result {Ok = O, Error = E}`: an index reads the element (`Str` for a
 //! string), a slice the container's own type, either `E = Number`; an argument that may be either
 //! reads their union. Code reads `Code` either way: a part or a slice is code no load can type, so
@@ -21,7 +21,7 @@
 //! either variant.
 
 use crate::elaborate::applied_union;
-use crate::elaborate::judge::{self, Marks};
+use crate::elaborate::judge;
 use crate::memory::{BumpVec, collect};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{Answer, AskRole, Question, Rule, ShapeError, SiteLayout, Store};
@@ -29,8 +29,6 @@ use crate::symbols::{BinderSymbol, TypeSymbol};
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Step, TypeNode};
 
 use super::super::builtins::result_type;
-use super::super::lookup::bound;
-use super::refusals::Refusals;
 use super::{Bound, ChainLevel};
 
 /// The `Result` parameter `name` names, as a construction's argument.
@@ -105,8 +103,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     }
 
     /// The static type of `node`, `(head argument)`, read where `typed`, the head's static type,
-    /// is a container at either end; `None` where it is none, which leaves the application a call
-    /// by name. Refused where the argument's lower end can never read the head.
+    /// is a container; `None` where it is none, which leaves the application a call by name.
+    /// Refused where the argument may not read the head.
     pub(super) fn read(
         &mut self,
         level: ChainLevel,
@@ -117,100 +115,45 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let Bound::Type(typed) = typed else {
             return Ok(None);
         };
-        let shape = match (self.container(typed.upper), self.container(typed.lower)) {
-            (Some(upper), _) => upper,
-            // A carried type above a list is a list: the upper end's parts are `Any`.
-            (None, Some(Container::List { .. })) => Container::List {
-                element: KType::ANY.into(),
-            },
-            (None, Some(Container::Dict { .. })) => Container::Dict {
-                key: KType::ANY.into(),
-                value: KType::ANY.into(),
-                bound_key: None,
-            },
-            (None, Some(Container::Str)) => Container::Str,
-            (None, Some(Container::Code)) => Container::Code,
-            (None, None) => return Ok(None),
+        let Some(shape) = self.container(typed.upper) else {
+            return Ok(None);
         };
         let payload = self.part(level, argument)?;
+        self.takes(typed, payload, None, node.source)?;
         let (types, scratch) = (self.types, self.scratch);
-        let marks: &dyn Marks = &*self;
-        // Each check that may refuse is asked in the walk's order, so a binding refuses in the
-        // same words.
-        let site = self.node_site(level, node);
-        let mut chain = self.refusals(level, site, SiteLayout::ReadRefusal);
-        let refusal = ShapeError::ReadNeverSatisfied {
-            container: typed.upper,
-            argument: payload.upper,
-            member: None,
-            at: node.source,
-        };
-        let refused = chain.arm(refusal);
-        let outside = |chain: &mut Refusals<'_, 'p, 'o>, value: Interval, bound: Parametric| {
-            let rigid = judge::lower_end_outside_decided(marks, types, scratch, value, bound);
-            let question = Question::LowerEndOutside {
-                value,
-                bound: bound.into(),
+        // What a call, an entry or an opaque view gives a type is the binding's to judge, by the
+        // closed rule.
+        if judge::application_waits(self, types, scratch, typed.upper, payload)
+            || !judge::head_settled(self, types, scratch, typed)
+            || !judge::settled(self, types, scratch, payload.upper)
+        {
+            let result = Parametric::from(super::super::builtins::result_type(self.builtins));
+            let operands = [
+                typed.lower,
+                typed.upper,
+                payload.lower,
+                payload.upper,
+                result,
+            ]
+            .map(DeclaredType::Type);
+            let refusal = ShapeError::ReadNeverSatisfied {
+                container: typed.upper,
+                argument: payload.upper,
+                member: None,
+                at: node.source,
             };
-            let role = AskRole::Outside { refusal: refused };
-            chain.refuses_in(role, question, rigid.map(Answer::Bool))
-        };
-        let number: Parametric = KType::NUMBER.into();
-        let union = |members: &[Parametric]| types.union_of(scratch, members);
-        let bounds = |end: Parametric| match judge::node_unless_variable(types, end)? {
-            TypeNode::Record { fields } => {
-                let named = |name| fields.get(bound(name));
-                Some([named("from"), named("to")])
-            }
-            _ => None,
-        };
-        // A slice record over code may name a `path`, a list of `Number`s.
-        let path = |end: Parametric| match judge::node_unless_variable(types, end)? {
-            TypeNode::Record { fields } => fields.get(bound("path")),
-            _ => None,
-        };
-        let paths = types.list(number);
-        // A variable's binding decides whether its bounds refuse ([`Rule::SliceBounds`]).
-        let variable = judge::node_unless_variable(types, payload.lower).is_none();
-        let operands = [DeclaredType::Type(payload.lower)];
-        let unbounded = (variable)
-            .then(|| judge::defined(marks, types, scratch, Rule::SliceBounds, &operands).0);
-        match shape {
-            Container::Dict { key, bound_key, .. } => {
-                let scalar = [KType::STR, KType::NUMBER, KType::BOOL].map(Parametric::from);
-                outside(&mut chain, payload, union(&scalar))?;
-                outside(&mut chain, payload, bound_key.map_or(key, Parametric::from))?;
-            }
-            _ => {
-                outside(
-                    &mut chain,
-                    payload,
-                    union(&[number, KType::EMPTY_RECORD.into()]),
-                )?;
-                if let Some(rigid) = unbounded {
-                    let question = Question::Defined {
-                        rule: Rule::SliceBounds,
-                        operands: collect(scratch, operands.into_iter()),
-                    };
-                    let role = AskRole::Defined { refusal: refused };
-                    chain.refuses_in(role, question, rigid.map(Answer::Bool))?;
-                }
-                if let Some(named) = bounds(payload.lower) {
-                    if named.iter().all(Option::is_none) {
-                        return Err(refusal);
-                    }
-                    for bound in named.iter().flatten() {
-                        outside(&mut chain, Interval::point(*bound), number)?;
-                    }
-                }
-                if matches!(shape, Container::Code)
-                    && let Some(path) = path(payload.lower)
-                {
-                    outside(&mut chain, Interval::point(path), paths)?;
-                }
-            }
+            let rigid = judge::defined(self, types, scratch, Rule::Application, &operands).0;
+            let question = Question::Defined {
+                rule: Rule::Application,
+                operands: collect(scratch, operands.into_iter()),
+            };
+            let site = self.node_site(level, node);
+            let mut chain = self.refusals(level, site, SiteLayout::ReadRefusal);
+            let role = |refusal| AskRole::Defined { refusal };
+            chain.refuses(role, question, rigid.map(Answer::Bool), refusal)?;
+            self.lay_refusals(chain);
         }
-        self.lay_refusals(chain);
+        let union = |members: &[Parametric]| types.union_of(scratch, members);
         // Each end a binding decides is the decided name on its door's question, so the read's
         // type is the same at load and under every binding.
         let (ok, error) = match shape {
@@ -285,7 +228,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         judge::on_answer(self, types, scratch, by_number, (past, element))
                     }
                 };
-                (ok, number)
+                (ok, KType::NUMBER.into())
             }
         };
         let mut arguments = BumpVec::with_capacity_in(2, scratch);

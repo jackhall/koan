@@ -106,11 +106,17 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     /// member, or a head parameter the type pins, closed. A member the type leaves abstract, or
     /// declares over a name a run binds, is the run's to bind.
     pub(super) fn surfaced_type(&self, level: ChainLevel, slot: Slot) -> Option<KType> {
+        judge::static_of(self.types, self.surfaced_as(level, slot)?)
+    }
+
+    /// The type the module the `USING` of the body at `level` reads declares for the type name its
+    /// block surfaces at `slot`, at its static type: a manifest member, or what the type pins a
+    /// head parameter to. `None` for any other name, and one the type leaves unpinned.
+    pub(super) fn surfaced_as(&self, level: ChainLevel, slot: Slot) -> Option<Parametric> {
         let shape = self.chain[level].shape();
-        let name @ BinderSymbol::Type(_) = shape.slot_name(slot) else {
-            return None;
-        };
-        if shape.position_of(slot) != Position::PARAMETER {
+        if !matches!(shape.slot_name(slot), BinderSymbol::Type(_))
+            || shape.position_of(slot) != Position::PARAMETER
+        {
             return None;
         }
         let super::Entering::Surfaced(surfacing, tag, _) = self.entering_of(level.outer()?, shape)
@@ -118,11 +124,29 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             return None;
         };
         self.gather(tag);
-        match signature_member(self, self.types, self.scratch, surfacing.upper, name)? {
+        self.surfaced_at(surfacing.upper, shape, slot)
+    }
+
+    /// The type a module of static upper end `module` declares for the type name the `USING …
+    /// SCOPE` body `shape` surfaces at `slot`: `None` for any other name, and one `module` leaves
+    /// unpinned.
+    pub(super) fn surfaced_at(
+        &self,
+        module: Parametric,
+        shape: &BodyShape<'_>,
+        slot: Slot,
+    ) -> Option<Parametric> {
+        let name @ BinderSymbol::Type(_) = shape.slot_name(slot) else {
+            return None;
+        };
+        if shape.position_of(slot) != Position::PARAMETER {
+            return None;
+        }
+        match signature_member(self, self.types, self.scratch, module, name)? {
             SignatureMember {
                 declared: DeclaredType::Type(declared),
                 unpinned: None,
-            } => judge::static_of(self.types, declared),
+            } => Some(declared),
             _ => None,
         }
     }
@@ -377,13 +401,13 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             value: typed,
             wanted,
         };
-        let asked = Question::NeverSatisfies {
+        let asked = Question::Satisfies {
             value: typed,
             wanted,
         };
         let refusal = ShapeError::BodyNotCode { refused, at };
         let mut chain = self.refusals(level, site, SiteLayout::NeverCode);
-        let rigid = judge::never_satisfies_decided(self, types, scratch, typed, wanted);
+        let rigid = judge::satisfies_decided(self, types, scratch, typed, wanted);
         let role = |refusal| AskRole::Unsatisfiable { refusal };
         chain.refuses(role, asked, rigid, refusal)?;
         self.lay_refusals(chain);

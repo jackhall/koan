@@ -4,8 +4,9 @@
 //! planned read — an edge for a fellow member, the enclosing word otherwise, an edge to a function
 //! node past the members for a lambda capturing a fellow member, an edge to a code node past the
 //! members, binding as its code captures, for a quote whose `$` name names a fellow member, and
-//! `null` for any other part the caller evaluates — and refuses naming data members otherwise; an
-//! annotated data member is born at its annotation; a copy of every knot is the same knot rebuilt.
+//! `null` for any other part the caller evaluates — and is refused otherwise, by its load or by a
+//! tie naming data members; an annotated data member is born at its annotation; a copy of every
+//! knot is the same knot rebuilt.
 //!
 //! The plans render a data binder of a cyclic component as a lone quote, a code member binding as
 //! its code captures, or as a list literal: its deferred reads as name tokens, a quote as a quote
@@ -28,7 +29,7 @@ use crate::type_lattice::KType;
 use crate::values::{Chain, Circular, Knotted as _, Link, TypeValue, Value};
 
 use super::super::{KActivation, KValue, KValueFamily, Knotted, Supplied, tie};
-use super::{Fixture, TestGraph, copy, with_fixture};
+use super::{Fixture, Parsed, TestGraph, copy, with_fixture};
 use crate::scope::Untieable;
 use crate::scope::tests::plan;
 
@@ -497,72 +498,94 @@ fn annotated(source: &str) -> String {
     out
 }
 
+/// Run `lines`, the program `source` shaped, checking every tie ([`run`]), then cross every knot it
+/// tied under a copy and check each is the same knot rebuilt.
+fn ties_and_copies<'graph>(fixture: &Fixture<'_, 'graph>, lines: &Parsed<'graph>, source: &str) {
+    let mut graph: TestGraph<'_> = CellGraph::new(2, copy);
+    let home = graph.create(None).unwrap();
+    let dest = graph.create(None).unwrap();
+    graph
+        .enter(home, |context| {
+            let types = &fixture.tiers.of(context);
+            let writer = context.writer();
+            let activation = resident(
+                writer,
+                KActivation::of_program(writer, lines.shape, &fixture.facts(), fixture.builtins()),
+            );
+            let mut tied = Vec::new();
+            run(fixture, writer, types, activation, &mut 0.0, &mut tied);
+
+            for original in tied {
+                let carrier = context.lift::<KValueFamily>(Value::Knotted(original));
+                let crossed = fixture.tiers.cross(context, dest, &carrier).unwrap();
+                let Value::Knotted(copied) = context.read(&crossed).value() else {
+                    panic!("a knot member crosses as a knot member");
+                };
+                assert!(!ptr::eq(copied.node(), original.node()), "`{source}`");
+                assert!(rebuilt(Value::Knotted(original), Value::Knotted(copied)));
+                assert_eq!(copied.weight(), original.weight());
+                for node in 0..original.member().knot().len() {
+                    let edge = |callable: Knotted<'_, '_>| {
+                        callable
+                            .member()
+                            .knot()
+                            .members()
+                            .nth(node as usize)
+                            .unwrap()
+                            .index()
+                    };
+                    let (before, after): (Edge, Edge) = (edge(original), edge(copied));
+                    let (before, after) = (original.sibling(before), copied.sibling(after));
+                    assert_eq!(before.ktype(), after.ktype());
+                    let (before, after) = (links(before), links(after));
+                    assert_eq!(before.len(), after.len());
+                    for (before, after) in before.into_iter().zip(after) {
+                        match (before, after) {
+                            (Link::Edge(before), Link::Edge(after)) => assert_eq!(before, after),
+                            (Link::Value(before), Link::Value(after)) => {
+                                assert!(rebuilt(before, after), "`{source}`")
+                            }
+                            _ => panic!("a copy keeps each link's kind"),
+                        }
+                    }
+                }
+            }
+        })
+        .unwrap();
+    graph.release(dest, ReleaseAbsorption::IntoHolder).unwrap();
+    graph.release(home, ReleaseAbsorption::IntoHolder).unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: crate::tests::case_share(1, 1), ..ProptestConfig::default() })]
 
     /// Every component of a planned program — and of every body and arm inside it — that is cyclic
     /// or births only callables ties when its data members read one another acyclically, each
     /// closure following its body's capture layout, each code node's bindings its code's captures
-    /// and each data node its planned reads, and
-    /// refuses with a type cycle of data members otherwise; every tied knot crosses under a copy as
-    /// the same knot rebuilt, each edge verbatim and each held value the original's.
+    /// and each data node its planned reads; every tied knot crosses under a copy as the same knot
+    /// rebuilt, each edge verbatim and each held value the original's.
+    ///
+    /// A plan whose data members read in a cycle is refused by its load, or where the load leaves
+    /// it by the tie, with a type cycle of data members. The same plan holds the law with those
+    /// reads made through lambdas, which leave each component whole.
     #[test]
     fn a_planned_component_ties_to_its_capture_layout_and_copies_whole(choices in plan::choices()) {
-        let source = annotated(&plan::program_source(&choices));
+        let planned = annotated(&plan::program_source(&choices));
+        let finite = annotated(&plan::finite_source(&choices));
         with_fixture(|fixture| {
-            let lines = fixture.parse(&source);
-            let mut graph: TestGraph<'_> = CellGraph::new(2, copy);
-            let home = graph.create(None).unwrap();
-            let dest = graph.create(None).unwrap();
-            graph
-                .enter(home, |context| {
-                    let types = &fixture.tiers.of(context);
-                    let writer = context.writer();
-                    let activation = resident(
-                        writer,
-                        KActivation::of_program(
-                            writer,
-                            lines.shape,
-                            &fixture.facts(),
-                            fixture.builtins(),
-                        ),
-                    );
-                    let mut tied = Vec::new();
-                    run(fixture, writer, types, activation, &mut 0.0, &mut tied);
-
-                    for original in tied {
-                        let carrier = context.lift::<KValueFamily>(Value::Knotted(original));
-                        let crossed = fixture.tiers.cross(context, dest, &carrier).unwrap();
-                        let Value::Knotted(copied) = context.read(&crossed).value() else {
-                            panic!("a knot member crosses as a knot member");
-                        };
-                        assert!(!ptr::eq(copied.node(), original.node()), "`{source}`");
-                        assert!(rebuilt(Value::Knotted(original), Value::Knotted(copied)));
-                        assert_eq!(copied.weight(), original.weight());
-                        for node in 0..original.member().knot().len() {
-                            let edge = |callable: Knotted<'_, '_>| {
-                                callable.member().knot().members().nth(node as usize).unwrap().index()
-                            };
-                            let (before, after): (Edge, Edge) = (edge(original), edge(copied));
-                            let (before, after) = (original.sibling(before), copied.sibling(after));
-                            assert_eq!(before.ktype(), after.ktype());
-                            let (before, after) = (links(before), links(after));
-                            assert_eq!(before.len(), after.len());
-                            for (before, after) in before.into_iter().zip(after) {
-                                match (before, after) {
-                                    (Link::Edge(before), Link::Edge(after)) => assert_eq!(before, after),
-                                    (Link::Value(before), Link::Value(after)) => {
-                                        assert!(rebuilt(before, after), "`{source}`")
-                                    }
-                                    _ => panic!("a copy keeps each link's kind"),
-                                }
-                            }
-                        }
-                    }
-                })
-                .unwrap();
-            graph.release(dest, ReleaseAbsorption::IntoHolder).unwrap();
-            graph.release(home, ReleaseAbsorption::IntoHolder).unwrap();
+            let lines = fixture.parse(&finite);
+            ties_and_copies(fixture, &lines, &finite);
         });
+        if planned != finite {
+            with_fixture(|fixture| match fixture.parsed(&planned) {
+                Ok(lines) => ties_and_copies(fixture, &lines, &planned),
+                Err(refused) => assert!(
+                    refused.ends_with(
+                        "holds itself with no newtype between, so its value has no finite type"
+                    ),
+                    "`{planned}`: {refused}"
+                ),
+            });
+        }
     }
 }

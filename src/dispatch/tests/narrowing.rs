@@ -18,7 +18,10 @@ proptest! {
 
     /// Static narrowing is transparent: a call over a narrowed candidate list runs what selection
     /// over the full list would, and a use the load, or a frame's binding, refuses faults at every
-    /// call within its arguments' static types.
+    /// call within its arguments' static types. Over a union the static type decides, whichever
+    /// member the value carries: a candidate taking some members alone is dropped, so the two may
+    /// run different candidates, and the narrowed call never faults; candidates taking every member
+    /// may tie, which the load refuses, as may those the static type drops, at the call unnarrowed.
     #[test]
     fn static_narrowing_is_transparent(program in dispatched()) {
         let rendered = program.render();
@@ -26,7 +29,16 @@ proptest! {
         let whole = unnarrowed(|| run(&rendered.source));
         let framed = narrowed.starts_with(&format!("error: {}: ", rendered.use_at));
         if !narrowed.starts_with("load: ") && !framed {
-            prop_assert_eq!(narrowed, whole, "in\n{}", rendered.source);
+            let faults = |ran: &str| ran.starts_with("error: ");
+            // The full list may tie among candidates the static type drops.
+            let selects = !faults(&whole) || whole.contains("ambiguous call of");
+            prop_assert!(
+                narrowed == whole || rendered.over_union && !faults(&narrowed) && selects,
+                "narrowed ran {}, whole {}, in\n{}",
+                narrowed,
+                whole,
+                rendered.source
+            );
         } else {
             prop_assert!(
                 framed || narrowed.starts_with(&format!("load: {}: ", rendered.use_at)),
@@ -35,8 +47,12 @@ proptest! {
                 rendered.source
             );
             let message = whole.split("\n  in ").next().unwrap_or_default();
+            let faults = whole.starts_with("error: ") && !message.contains('\n');
+            // The candidates taking the whole union may tie where one taking a member alone, which
+            // the static type drops, ranks first at the value carried.
+            let tied = rendered.over_union && narrowed.contains("ambiguous call of");
             prop_assert!(
-                whole.starts_with("error: ") && !message.contains('\n'),
+                faults || tied,
                 "{} unnarrowed ran {:?}\nin\n{}",
                 narrowed,
                 whole,

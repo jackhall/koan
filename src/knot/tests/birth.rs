@@ -8,7 +8,7 @@ use crate::scope::ParameterBinding;
 use crate::scope::{CaptureSlot, Coordinate, Target};
 use crate::symbols::{BinderSymbol, KeywordSymbol};
 use crate::type_lattice::{DispatchTokenElement, KType, NodeSchema};
-use crate::values::{Chain, Circular, ConstructionRefused, KeyRejected, Link};
+use crate::values::{Chain, Circular, Link};
 use crate::values::{Knotted as _, Value, Weight};
 
 use super::super::function::Typing;
@@ -44,7 +44,7 @@ pub(super) fn tie_with<'f, 'graph, 'cell>(
 }
 
 /// [`tie_with`] under an evaluator that supplies nothing.
-pub(super) fn tie_of<'f, 'graph, 'cell>(
+fn tie_of<'f, 'graph, 'cell>(
     fixture: &'f Fixture<'_, 'graph>,
     writer: Writer<'cell, '_>,
     types: &Chain<'cell, 'cell, '_, '_>,
@@ -571,62 +571,43 @@ fn a_nested_constructor_on_a_sibling_path_is_an_anonymous_node() {
 #[test]
 fn a_cycle_of_containers_refuses_naming_it() {
     with_fixture(|fixture| {
-        // Every program shapes in the load, before the first cell freezes its root.
-        let programs = [
-            ("LET a = [1 a]", &["a"][..]),
-            ("LET a = [b]\nLET b = {x = a}", &["a", "b"]),
-        ]
-        .map(|(source, names)| (source, fixture.parse(source), names));
-        for (source, lines, names) in programs {
-            fixture.in_cell(pin, |context| {
-                let types = &fixture.tiers.of(context);
-                let writer = context.writer();
-                let activation = fixture.run(writer, types, &lines, names);
-                let shape = fixture.shape_of(activation);
-                let (slot, _) = shape.slot(fixture.name("a")).unwrap();
-                let expected: Vec<_> = shape
-                    .component_of(slot)
-                    .members
-                    .iter()
-                    .map(|slot| shape.slot_name(*slot))
-                    .collect();
-                let Err(Untieable::TypeCycle { names: refused }) =
-                    tie_of(fixture, writer, types, activation, "a")
-                else {
-                    panic!("`{source}` has no finite type");
-                };
-                assert_eq!(refused, expected.as_slice());
-            });
+        for (source, refused) in [
+            (
+                "LET a = [1 a]",
+                "<input>:1:9: `a` holds itself with no newtype between, so its value has no \
+                 finite type",
+            ),
+            (
+                "LET a = [b]\nLET b = {x = a}",
+                "<input>:2:9: `b` holds itself with no newtype between, so its value has no \
+                 finite type",
+            ),
+        ] {
+            assert_eq!(fixture.parsed(source).err().as_deref(), Some(refused));
         }
     });
 }
 
 #[test]
-fn a_construction_the_rule_refuses_refuses_the_tie() {
+fn a_construction_the_rule_refuses_refuses_the_load() {
     with_fixture(|fixture| {
-        let lines = fixture.parse(
-            "NEWTYPE Ring = :{next :Ring}\nLET a = (Ring {other = a})\nLET b = (Number {next = b})",
+        assert_eq!(
+            fixture
+                .parsed("NEWTYPE Ring = :{next :Ring}\nLET a = (Ring {other = a})")
+                .err()
+                .as_deref(),
+            Some(
+                "<input>:2:9: Ring cannot wrap :{other :Ring}: its representation is :{next :Ring}"
+            )
         );
-        fixture.in_cell(pin, |context| {
-            let types = &fixture.tiers.of(context);
-            let writer = context.writer();
-            let activation = fixture.run(writer, types, &lines, &["a", "b"]);
-            let ring = declared(fixture, activation, "Ring");
-            assert!(matches!(
-                tie_of(fixture, writer, types, activation, "a"),
-                Err(Untieable::Construction {
-                    refused: ConstructionRefused::Misfit { identity, .. },
-                    ..
-                }) if identity == ring
-            ));
-            assert!(matches!(
-                tie_of(fixture, writer, types, activation, "b"),
-                Err(Untieable::Construction {
-                    refused: ConstructionRefused::NotConstructible(refused),
-                    ..
-                }) if refused == KType::NUMBER
-            ));
-        });
+        // `Number` constructs nothing, whatever it is handed.
+        let refused = fixture.parsed("LET b = (Number {next = b})").err();
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|refused| refused.starts_with("<input>:1:9: Number ")),
+            "{refused:?}"
+        );
     });
 }
 
@@ -635,13 +616,22 @@ fn a_nested_construction_is_built_through_the_checked_door() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
             "NEWTYPE Distance = Number\n\
-             LET a = [(Distance 3) f]\nLET f = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Distance)) = #(a))\n\
-             LET b = [(Distance \"x\") g]\nLET g = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Distance)) = #(b))",
+             LET a = [(Distance 3) f]\nLET f = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Distance)) = #(a))",
+        );
+        assert_eq!(
+            fixture
+                .parsed(
+                    "NEWTYPE Distance = Number\n\
+                     LET b = [(Distance \"x\") g]\nLET g = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Distance)) = #(b))",
+                )
+                .err()
+                .as_deref(),
+            Some("<input>:2:10: Distance cannot wrap Str: its representation is Number")
         );
         fixture.in_cell(pin, |context| {
             let types = &fixture.tiers.of(context);
             let writer = context.writer();
-            let activation = fixture.run(writer, types, &lines, &["b"]);
+            let activation = fixture.run(writer, types, &lines, &[]);
             let distance = declared(fixture, activation, "Distance");
             let (_, Circular::List(list)) = circular(bound(fixture, activation, "a")) else {
                 panic!("`a` is a list node");
@@ -650,13 +640,6 @@ fn a_nested_construction_is_built_through_the_checked_door() {
                 panic!("the construction is an ordinary tagged value");
             };
             assert_eq!(tagged.ktype(), distance);
-            assert!(matches!(
-                tie_of(fixture, writer, types, activation, "b"),
-                Err(Untieable::Construction {
-                    refused: ConstructionRefused::Misfit { .. },
-                    ..
-                })
-            ));
         });
     });
 }
@@ -665,7 +648,7 @@ fn a_nested_construction_is_built_through_the_checked_door() {
 fn an_eager_part_refuses_by_site_and_ties_when_supplied() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
-            "LET g = (FN :{x :Number} -> Number = #(x))\nLET a = [(g 1) f]\n\
+            "LET g = (FN :{x :Number} -> Number = #(x))\nLET a = [(g {x = 1}) f]\n\
              LET f = (FN :{} -> :(LIST OF :((FN :{} -> Any) | Number)) = #(a))",
         );
         fixture.in_cell(pin, |context| {
@@ -709,7 +692,7 @@ fn every_eager_part_is_asked_for_in_one_attempt() {
     with_fixture(|fixture| {
         let lines = fixture.parse(
             "LET g = (FN :{x :Number} -> Number = #(x))\n\
-             LET a = [(g 1) {(g 2): f} (g 4)]\n\
+             LET a = [(g {x = 1}) {(g {x = 2}): f} (g {x = 4})]\n\
              LET f = (FN :{} -> :(LIST OF :((MAP Number -> :(FN :{} -> Any)) | Number)) = #(a))",
         );
         fixture.in_cell(pin, |context| {
@@ -751,23 +734,11 @@ fn every_eager_part_is_asked_for_in_one_attempt() {
 #[test]
 fn a_dict_key_that_is_no_scalar_refuses() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("LET k = [1]\nLET a = {(k): f}\nLET f = (FN :{} -> :(MAP :(LIST OF Number) -> :(FN :{} -> Any)) = #(a))");
-        fixture.in_cell(pin, |context| {
-            let types = &fixture.tiers.of(context);
-            let writer = context.writer();
-            let activation = fixture.run(writer, types, &lines, &["a"]);
-            let list = bound(fixture, activation, "k");
-            let refused = tie_with(fixture, writer, types, activation, "a", &mut |_, _| {
-                Some(Supplied::Value(list))
-            });
-            assert!(matches!(
-                refused,
-                Err(Untieable::Key {
-                    rejected: KeyRejected::NotAScalar(_),
-                    ..
-                })
-            ));
-        });
+        let source = "LET k = [1]\nLET a = {(k): f}\nLET f = (FN :{} -> :(MAP :(LIST OF Number) -> :(FN :{} -> Any)) = #(a))";
+        assert_eq!(
+            fixture.parsed(source).err().as_deref(),
+            Some("<input>:2:9: :(LIST OF Number) cannot be a dict key")
+        );
     });
 }
 

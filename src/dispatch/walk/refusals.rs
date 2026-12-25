@@ -9,6 +9,8 @@
 
 use crate::elaborate::judge;
 use crate::memory::{BumpAllocator, BumpVec, resident};
+#[cfg(test)]
+use crate::scope::free_variables;
 use crate::scope::{
     Answer, AskRole, Payload, Question, Restamp, ScanSite, Segment, ShapeError, Site, SiteAnswer,
     SiteLayout, Store, restamping,
@@ -112,6 +114,38 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
         }
     }
 
+    /// Count each check of `question` that only a binding of `FOR ALL` names decides
+    /// ([`LoadCounts::decided_by_names`](super::LoadCounts)): the load settles every such check.
+    #[cfg(test)]
+    pub(super) fn tally_names(&self, question: &crate::scope::SiteQuestion<'o>) {
+        for ask in question.asks {
+            let checks = matches!(
+                ask.role,
+                AskRole::LaysOut
+                    | AskRole::Check { .. }
+                    | AskRole::Defined { .. }
+                    | AskRole::Declared { .. }
+                    | AskRole::Unsatisfiable { .. }
+                    | AskRole::DeclaredModule { .. }
+                    | AskRole::Verdict
+            );
+            let asked = &ask.posed.question;
+            if !checks || judge::rigid(self, self.types, self.scratch, asked).is_some() {
+                continue;
+            }
+            let (mut names, mut alone) = (0, true);
+            asked.each_type(&mut |ty| {
+                for variable in free_variables(self.types, self.scratch, ty) {
+                    self.each_unknown_of(question.segment, variable, &mut |unknown| {
+                        names += 1;
+                        alone &= self.shapes.quantified(unknown);
+                    });
+                }
+            });
+            super::count(|counts| counts.decided_by_names += usize::from(alone && names > 0));
+        }
+    }
+
     /// Lay `chain`'s question where its decision read an ask with no rigid answer, its arms the
     /// refusals as worded.
     pub(super) fn lay_refusals(&mut self, chain: Refusals<'_, 'p, 'o>) {
@@ -131,6 +165,8 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
             Payload::Refusal(resident(lay, refusals[usize::from(at)]))
         });
         if let Some(question) = laid {
+            #[cfg(test)]
+            self.tally_names(&question);
             self.lay_question(question);
         }
         match decided {

@@ -30,9 +30,9 @@ fn a_construction_is_exactly_what_it_builds_whatever_spells_its_head() {
         assert_eq!(constructed(&format!("{MAYBE}\n{body}")), "Some", "{body}");
     }
     assert_eq!(
-        constructed(&format!("{MAYBE}\nLET v = (Maybe.Some \"s\")")),
-        "[Never, Some]",
-        "a misfit faults, so its upper end is the bare head"
+        run(&format!("{MAYBE}\nLET v = (Maybe.Some \"s\")")),
+        "load: <test>:2:9: Some cannot wrap Str: its representation is Number",
+        "a misfit builds nothing"
     );
     assert_eq!(
         constructed("MODULE m = (UNION Mb = #{Some: Number, None: Null})\nLET v = (m.Mb.Some 3)"),

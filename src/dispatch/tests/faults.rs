@@ -10,9 +10,16 @@ use crate::values::BuildBudget;
 use super::tail::peak_of;
 use super::{Koan, output, run};
 
-/// A value of declared type `Number | Str` that holds the string `"s"`, so the load can't decide
-/// what a run over it does and the run faults.
+/// A value of declared type `Number | Str` that holds the string `"s"`: code an `EVAL` runs over
+/// it faults where that code needs a number.
 const ANY_STR: &str = "LET r = ({v = \"s\"} :! :{v :(Number | Str)})\n";
+
+/// `r`, a record that holds a module at `Any`: `r == r` passes the load, and the run faults on it
+/// with [`UNEQUATABLE`], since a module compares with nothing.
+const HELD_MODULE: &str = "MODULE m = (LET x = 1)\nLET r = ({v = m} :! :{v :Any})\n";
+
+/// The fault `r == r` raises over [`HELD_MODULE`].
+const UNEQUATABLE: &str = "error: :{v :Any} and :{v :Any} cannot be compared";
 
 /// No builtin expression shape catches a fault, and no builtin type names one: `Error` names no
 /// binding, while `Result` keeps its `Error` variant.
@@ -52,34 +59,37 @@ fn the_question_mark_is_no_suffix() {
 
 #[test]
 fn a_fault_anywhere_stops_the_program_with_its_trace() {
-    let grab = "EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)";
+    let grab = format!("{HELD_MODULE}EXPR #(GRAB box :{{v :Any}}) -> Bool = #(box == r)");
     let in_an_arm = format!(
         "\
 {grab}
-EXPR #(OUTER box :{{p :(:{{x :Number}} | :{{z :Number}})}}) -> Number = #(GRAB box)
+EXPR #(OUTER box :{{v :Any}}) -> Bool = #(GRAB box)
 PRINT \"before\"
-PRINT (MATCH 1 WITH #{{Number: (OUTER {{p = {{x = 1}}}})}})
+PRINT (MATCH 1 WITH #{{Number: (OUTER r)}})
 PRINT \"after\""
     );
     assert_eq!(
         run(&in_an_arm),
-        "before\nerror: :{x :Number} has no field z\n  \
-         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (GRAB box) at <test>:2:68\n  \
-         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (OUTER {p = {x = 1}}) at \
-         <test>:4:31"
+        format!(
+            "before\n{UNEQUATABLE}\n  \
+             in :(FN :{{box :{{v :Any}}}} -> Bool) (GRAB box) at <test>:4:40\n  \
+             in :(FN :{{box :{{v :Any}}}} -> Bool) (OUTER r) at <test>:6:31"
+        )
     );
     let in_a_block = format!(
         "\
 {grab}
-MODULE lib = (LET h = {{p = {{x = 1}}}})
+MODULE lib = (LET h = 1)
 PRINT \"before\"
-PRINT (USING lib SCOPE (GRAB h))
+PRINT (USING lib SCOPE (GRAB r))
 PRINT \"after\""
     );
     assert_eq!(
         run(&in_a_block),
-        "before\nerror: :{x :Number} has no field z\n  \
-         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (GRAB h) at <test>:4:24"
+        format!(
+            "before\n{UNEQUATABLE}\n  \
+             in :(FN :{{box :{{v :Any}}}} -> Bool) (GRAB r) at <test>:6:24"
+        )
     );
 }
 
@@ -87,10 +97,10 @@ PRINT \"after\""
 fn a_part_that_faults_stops_the_parts_after_it() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR FOR ALL #[Elt Other Rest] #(THREE a :Elt b :Other c :Rest) -> Elt = #(a)\n\
-             PRINT (THREE (PRINT \"a\") (1 + r.v) (PRINT \"b\"))"
+            "{HELD_MODULE}EXPR FOR ALL #[Elt Other Rest] #(THREE a :Elt b :Other c :Rest) -> Elt = #(a)\n\
+             PRINT (THREE (PRINT \"a\") (r == r) (PRINT \"b\"))"
         )),
-        "a\nerror: no overload of `_ + _` admits (Number, Str)"
+        format!("a\n{UNEQUATABLE}")
     );
 }
 
@@ -98,20 +108,20 @@ fn a_part_that_faults_stops_the_parts_after_it() {
 fn an_eager_part_of_a_tie_that_faults_stops_the_parts_after_it() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}LET d = {{f = (FN :{{}} -> :{{f :(FN :{{}} -> Any) a :Str b :Number c :Str}} = #(d)), \
+            "{HELD_MODULE}LET d = {{f = (FN :{{}} -> :{{f :(FN :{{}} -> Any) a :Str b :Bool c :Str}} = #(d)), \
              a = (PRINT \"a\"), \
-             b = (1 + r.v), c = (PRINT \"b\")}}"
+             b = (r == r), c = (PRINT \"b\")}}"
         )),
-        "a\nerror: no overload of `_ + _` admits (Number, Str)"
+        format!("a\n{UNEQUATABLE}")
     );
 }
 
 #[test]
 fn an_uncaught_fault_keeps_its_frames_until_its_outcome_drops() {
     let source = format!(
-        "{ANY_STR}EXPR #(INNER) -> Number = #((LET n = (1 + r.v)) (n))\n\
-         EXPR #(MIDDLE) -> Number = #((LET m = (INNER)) (m))\n\
-         EXPR #(OUTER) -> Number = #((LET o = (MIDDLE)) (o))\n\
+        "{HELD_MODULE}EXPR #(INNER) -> Bool = #((LET n = (r == r)) (n))\n\
+         EXPR #(MIDDLE) -> Bool = #((LET m = (INNER)) (m))\n\
+         EXPR #(OUTER) -> Bool = #((LET o = (MIDDLE)) (o))\n\
          PRINT (OUTER)"
     );
     let mut substrate =
@@ -155,27 +165,27 @@ fn a_fault_keeps_the_values_it_names() {
     });
 }
 
-/// The fault [`ANY_STR`]'s `r.v` raises added to a number.
+/// The fault an `EVAL` of `1 + x` raises over [`ANY_STR`]'s `r.v`.
 const PLUS: &str = "error: no overload of `_ + _` admits (Number, Str)";
 
 #[test]
 fn a_trace_names_each_frame_innermost_first() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR #(INNER) -> Number = #((LET n = (1 + r.v)) (n))\n\
-             EXPR #(OUTER) -> Number = #((LET o = (INNER)) (o))\n\
+            "{HELD_MODULE}EXPR #(INNER) -> Bool = #((LET n = (r == r)) (n))\n\
+             EXPR #(OUTER) -> Bool = #((LET o = (INNER)) (o))\n\
              PRINT (OUTER)"
         )),
         format!(
-            "{PLUS}\n  in :(FN :{{}} -> Number) (INNER) at <test>:3:38\n  \
-             in :(FN :{{}} -> Number) (OUTER) at <test>:4:7"
+            "{UNEQUATABLE}\n  in :(FN :{{}} -> Bool) (INNER) at <test>:4:36\n  \
+             in :(FN :{{}} -> Bool) (OUTER) at <test>:5:7"
         )
     );
 }
 
 #[test]
 fn a_fault_outside_any_call_prints_no_line() {
-    assert_eq!(run(&format!("{ANY_STR}PRINT (1 + r.v)")), PLUS);
+    assert_eq!(run(&format!("{HELD_MODULE}PRINT (r == r)")), UNEQUATABLE);
 }
 
 #[test]
@@ -183,9 +193,9 @@ fn a_frames_last_statement_owes_its_line() {
     // The frame runs its last statement in its own step, owing it the frame's line.
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR #(LAST) -> Number = #((PRINT \"in\") (1 + r.v))\nPRINT (LAST)"
+            "{HELD_MODULE}EXPR #(LAST) -> Bool = #((PRINT \"in\") (r == r))\nPRINT (LAST)"
         )),
-        format!("in\n{PLUS}\n  in :(FN :{{}} -> Number) (LAST) at <test>:3:7")
+        format!("in\n{UNEQUATABLE}\n  in :(FN :{{}} -> Bool) (LAST) at <test>:4:7")
     );
 }
 
@@ -193,11 +203,13 @@ fn a_frames_last_statement_owes_its_line() {
 fn a_tail_arm_owes_its_frames_line() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR FOR ALL #[Elt] #(ARM x :Elt) -> Number = \
-             #(MATCH x WITH #{{:Number: (1 + r.v), :Str: (0)}})\n\
+            "{HELD_MODULE}EXPR FOR ALL #[Elt] #(ARM x :Elt) -> Bool = \
+             #(MATCH x WITH #{{:Number: (r == r), _: (false)}})\n\
              PRINT (ARM 1)"
         )),
-        format!("{PLUS}\n  in :(FN FOR ALL #[Elt] :{{x :Elt}} -> Number) (ARM 1) at <test>:3:7")
+        format!(
+            "{UNEQUATABLE}\n  in :(FN FOR ALL #[Elt] :{{x :Elt}} -> Bool) (ARM 1) at <test>:4:7"
+        )
     );
 }
 
@@ -213,14 +225,16 @@ fn an_eval_frame_names_eval() {
 
 #[test]
 fn a_return_miss_is_traced_from_the_frame_that_missed() {
+    // The load reads nothing of the code `LIFT` is handed, so `bad`'s return is checked as it runs.
     assert_eq!(
-        run(&format!(
-            "{ANY_STR}EXPR #(BAD) -> Number = #(r.v)\n\
-             EXPR #(CALLS) -> Number = #((LET b = (BAD)) (b))\n\
+        run(
+            "EXPR #(LIFT code :Code) -> :(FN :{} -> Number) = #(FN :{} -> Number = code)\n\
+             LET bad = (LIFT #(\"s\"))\n\
+             EXPR #(CALLS) -> Number = #((LET b = (bad {})) (b))\n\
              PRINT (CALLS)"
-        )),
+        ),
         "error: :(FN :{} -> Number) returned Str, which does not satisfy Number\n  \
-         in :(FN :{} -> Number) (BAD) at <test>:3:38\n  \
+         in :(FN :{} -> Number) (bad {}) at <test>:3:38\n  \
          in :(FN :{} -> Number) (CALLS) at <test>:4:7"
     );
 }
@@ -228,8 +242,8 @@ fn a_return_miss_is_traced_from_the_frame_that_missed() {
 /// A self tail loop of `depth` hops whose last frame faults.
 fn down(depth: u32) -> String {
     format!(
-        "{ANY_STR}EXPR #(DOWN n :Number) -> Number = \
-         #(MATCH (n == 0) WITH #{{true: (1 + r.v), false: (DOWN (n - 1))}})\n\
+        "{HELD_MODULE}EXPR #(DOWN n :Number) -> Bool = \
+         #(MATCH (n == 0) WITH #{{true: (r == r), false: (DOWN (n - 1))}})\n\
          PRINT (DOWN {depth})"
     )
 }
@@ -240,8 +254,8 @@ fn a_tail_loop_counts_its_hops_at_its_tail_site_in_constant_cells() {
     assert_eq!(
         run(&down(1000)),
         format!(
-            "{PLUS}\n  in :(FN :{{n :Number}} -> Number) (DOWN (n - 1)) at <test>:2:84 ×1000\n  \
-             in :(FN :{{n :Number}} -> Number) (DOWN 1000) at <test>:3:7"
+            "{UNEQUATABLE}\n  in :(FN :{{n :Number}} -> Bool) (DOWN (n - 1)) at <test>:3:81 ×1000\n  \
+             in :(FN :{{n :Number}} -> Bool) (DOWN 1000) at <test>:4:7"
         )
     );
     let (deep, shallow) = if cfg!(miri) { (3, 2) } else { (1000, 4) };
@@ -252,16 +266,16 @@ fn a_tail_loop_counts_its_hops_at_its_tail_site_in_constant_cells() {
 fn mutual_tail_recursion_prints_a_line_per_callee_and_call_most_recent_first() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR #(ODD n :Number) -> Number = \
-             #(MATCH (n == 0) WITH #{{true: (1 + r.v), false: (EVEN (n - 1))}})\n\
-             EXPR #(EVEN n :Number) -> Number = \
-             #(MATCH (n == 0) WITH #{{true: (1 + r.v), false: (ODD (n - 1))}})\n\
+            "{HELD_MODULE}EXPR #(ODD n :Number) -> Bool = \
+             #(MATCH (n == 0) WITH #{{true: (r == r), false: (EVEN (n - 1))}})\n\
+             EXPR #(EVEN n :Number) -> Bool = \
+             #(MATCH (n == 0) WITH #{{true: (r == r), false: (ODD (n - 1))}})\n\
              PRINT (EVEN 5)"
         )),
         format!(
-            "{PLUS}\n  in :(FN :{{n :Number}} -> Number) (ODD (n - 1)) at <test>:3:84 ×3\n  \
-             in :(FN :{{n :Number}} -> Number) (EVEN (n - 1)) at <test>:2:83 ×2\n  \
-             in :(FN :{{n :Number}} -> Number) (EVEN 5) at <test>:4:7"
+            "{UNEQUATABLE}\n  in :(FN :{{n :Number}} -> Bool) (ODD (n - 1)) at <test>:4:81 ×3\n  \
+             in :(FN :{{n :Number}} -> Bool) (EVEN (n - 1)) at <test>:3:80 ×2\n  \
+             in :(FN :{{n :Number}} -> Bool) (EVEN 5) at <test>:5:7"
         )
     );
 }
@@ -270,13 +284,13 @@ fn mutual_tail_recursion_prints_a_line_per_callee_and_call_most_recent_first() {
 fn a_recursion_outside_tail_position_merges_into_one_line() {
     assert_eq!(
         run(&format!(
-            "{ANY_STR}EXPR #(DEEP n :Number) -> Number = \
-             #(MATCH (n == 0) WITH #{{true: (1 + r.v), false: (1 + (DEEP (n - 1)))}})\n\
+            "{HELD_MODULE}EXPR #(DEEP n :Number) -> Bool = \
+             #(MATCH (n == 0) WITH #{{true: (r == r), false: (true == (DEEP (n - 1)))}})\n\
              PRINT (DEEP 49)"
         )),
         format!(
-            "{PLUS}\n  in :(FN :{{n :Number}} -> Number) (DEEP (n - 1)) at <test>:2:89 ×49\n  \
-             in :(FN :{{n :Number}} -> Number) (DEEP 49) at <test>:3:7"
+            "{UNEQUATABLE}\n  in :(FN :{{n :Number}} -> Bool) (DEEP (n - 1)) at <test>:3:90 ×49\n  \
+             in :(FN :{{n :Number}} -> Bool) (DEEP 49) at <test>:4:7"
         )
     );
 }

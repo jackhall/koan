@@ -2765,7 +2765,8 @@ fn bound_at_seams<'graph, 'here>(
             at: Address::Slot(slot),
         };
         // The law: the frame binds a slot at its statement where its giver is its statement, a
-        // path through an open tree is rooted at it, or it is a type name the load left open.
+        // path through an open tree is rooted at it, its own carried type is read, or it is a type
+        // name the load left open.
         debug_assert!(
             match seam.kind {
                 SeamKind::Named => matches!(
@@ -2773,6 +2774,10 @@ fn bound_at_seams<'graph, 'here>(
                     Some(crate::scope::Giver::Statement(_))
                 ),
                 SeamKind::Rooted => true,
+                SeamKind::Carried => matches!(
+                    facts.giver(shape, Address::Slot(slot)),
+                    Some(crate::scope::Giver::Through(_))
+                ),
                 SeamKind::Type => facts.declares_open(shape, slot),
             },
             "{seam:?} of {:?} is bound at its statement",
@@ -2786,7 +2791,7 @@ fn bound_at_seams<'graph, 'here>(
         // whose type a path reads one out of, a type seam a type, and the frame binds each.
         debug_assert!(
             value.is_some_and(|value| match seam.kind {
-                SeamKind::Named => value.as_module().is_some(),
+                SeamKind::Named | SeamKind::Carried => value.as_module().is_some(),
                 SeamKind::Rooted => value.as_type().is_none(),
                 SeamKind::Type => value.as_type().is_some(),
             }),

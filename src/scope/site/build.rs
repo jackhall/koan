@@ -112,7 +112,7 @@ impl Scan {
             | AskRole::Declared { refusal }
             | AskRole::Rests { refusal }
             | AskRole::DeclaredModule { refusal } => refused(no, refusal),
-            AskRole::Outside { refusal } | AskRole::Repeats { refusal } => refused(yes, refusal),
+            AskRole::Repeats { refusal } => refused(yes, refusal),
             AskRole::Unsatisfiable { refusal } => {
                 refused(answer == Some(Answer::Never), self.noted.unwrap_or(refusal))
             }
@@ -141,12 +141,15 @@ impl Scan {
                 Some(Answer::Restamps(how)) => SiteAnswer::Arm(restamp_arm(how)),
                 _ => SiteAnswer::Undecided,
             }),
-            AskRole::Verdict => {
-                (answer == Some(Answer::Verdict(Verdict::Never))).then_some(match layout {
-                    SiteLayout::ByName => SiteAnswer::Refused(Contributing::NEVER_CALLED),
-                    _ => SiteAnswer::Undecided,
-                })
-            }
+            // A call by name has its callee take everything its argument may hold.
+            AskRole::Verdict => match (layout, answer) {
+                (SiteLayout::ByName, Some(Answer::Verdict(Verdict::Never | Verdict::Maybe))) => {
+                    Some(SiteAnswer::Refused(Contributing::NEVER_CALLED))
+                }
+                (SiteLayout::ByName, _) => None,
+                _ => (answer == Some(Answer::Verdict(Verdict::Never)))
+                    .then_some(SiteAnswer::Undecided),
+            },
             AskRole::Placed => {
                 unreachable!("{layout:?} reads no ask asked for {role:?}")
             }

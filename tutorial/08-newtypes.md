@@ -47,7 +47,7 @@ Distance "far"
 ```
 
 ```text
-error: Distance cannot wrap Str: its representation is Number
+error: <input>:2:1: Distance cannot wrap Str: its representation is Number
 ```
 
 ## Wrapping other types

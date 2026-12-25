@@ -1170,16 +1170,6 @@ pub enum Held {
     Path(Segment, PathName),
 }
 
-/// What holds a module of a tree in a body: a module binder, by its slot, a view written in
-/// place, by the site of the `:|` building it, or a part held in place, by its site. Binders
-/// order first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum Holder {
-    Slot(Slot),
-    Site(Site),
-    Held(Site),
-}
-
 impl<'graph> LoadFacts<'graph> {
     /// The facts of a load that built no shape: what a graph that runs no program reads.
     pub const EMPTY: Self = FactsOver(LoadRecords {

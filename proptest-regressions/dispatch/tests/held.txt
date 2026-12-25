@@ -8,3 +8,5 @@ cc 9318f0527d806fcedecba758b30f29b27b0a94bc56b09c2791e120183e89d9ed # shrinks to
 cc 295f54c430b00929a23d87b0a91474272a63bb2049e2083be23f39a4c94c49b3 # shrinks to program = Held { holds: Top, units: [Both(Eval(false), Reboxed(false))], calls: [(false, false)] }, written = 100
 cc 3d92e76f1c56d87f0bbcd1acdded852c95b4ddc436ac9bc96407f6b01efe901e # shrinks to program = Held { holds: Top, units: [Both(Boxed(true), Boxed(true))], calls: [(false, false)] }, written = 0
 cc 5edcb3a6d136fdcf975b1bf68719bdc98b767dab5c2b26848377edaaa4f93fa4 # shrinks to program = Held { holds: Nested, units: [Both(Eval(false), Reboxed(false))], calls: [(false, false)] }, written = 0
+cc f32b4e2fd0e48d9fee98299fca9c584a19a317335e44187c2a0d1ff16c8cd312 # shrinks to program = Held { holds: Module, units: [Both(Reboxed(true), Reboxed(false)), Both(Eval(false), Reboxed(true))], calls: [(false, false), (false, false)] }, written = 36
+cc 2926326f8f945cb9cc3679b2ae6dbabc979d24e131a1443a2c4f15775fba2dde # shrinks to program = Held { holds: Frame, units: [Show(Eval(false)), Both(Reboxed(true), Eval(false))], calls: [(false, false), (false, false)] }, written = 108

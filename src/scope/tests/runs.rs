@@ -46,7 +46,8 @@ impl Use {
                 checks: &[],
                 needs: &[],
                 lacks: &[],
-                surfaced: None,
+                // A surfaced candidate is at most *maybe*, however its verdict answers.
+                surfaced: (at == 0).then_some(true),
                 points: None,
                 route: None,
                 retyped: (at == 0).then(|| self.retyped.unwrap_or(arriving + count)),
@@ -74,6 +75,7 @@ impl Use {
                 agrees: end,
                 split: None,
                 left: false,
+                waits: true,
                 opaque: None,
                 no_admitting: count,
                 no_instance_at: count + 1,
@@ -95,7 +97,7 @@ impl Use {
 /// one completion answers, it leaves that candidate to a binding and no other.
 #[test]
 fn an_open_head_leaves_its_own_candidate_open_past_the_asks_a_completion_answers() {
-    let alone = [Some(Verdict::Maybe), Some(Verdict::Never)];
+    let alone = [Some(Verdict::Always), Some(Verdict::Never)];
     let runs = |arriving, retyped| {
         Use {
             arriving,
@@ -112,12 +114,12 @@ fn an_open_head_leaves_its_own_candidate_open_past_the_asks_a_completion_answers
     assert_eq!(runs(8, Some(0)), [Some(Run::May), Some(Run::Never)]);
 }
 
-/// Three open verdicts of three answers each make 27 completions, which agree on the candidate
-/// always kept; a fourth makes 81, past what the pass reads.
+/// Three open verdicts of three answers each make 27 completions, which agree on the two
+/// candidates always kept; a fourth makes 81, past what the pass reads.
 #[test]
 fn more_completions_than_the_pass_reads_leave_every_candidate_open() {
     let runs = |open: u16| {
-        let mut answers = vec![Some(Verdict::Maybe), Some(Verdict::Maybe)];
+        let mut answers = vec![Some(Verdict::Always), Some(Verdict::Always)];
         answers.extend((0..open).map(|_| None));
         Use {
             arriving: 0,

@@ -184,8 +184,6 @@ sources
   — a view read back out of a record or a union.
 - [An `EVAL` types its code before it runs](../one-build/eval-typed-at-entry.md)
   — the one typing left as the program runs.
-- [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
-  — no check left to a value.
 
 **Unblocks:**
 

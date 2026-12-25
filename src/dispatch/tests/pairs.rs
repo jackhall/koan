@@ -88,19 +88,20 @@ fn a_use_of_open_candidates_costs_no_more_than_their_pairs() {
     assert_quadratic(overloads, "5");
 }
 
-/// Each candidate's shape is written over a name the call binds, so a binding ranks every pair.
+/// Each candidate's shape but the one taking anything is written over a name the call binds, so a
+/// binding ranks every pair.
 #[test]
 fn a_use_of_candidates_over_a_name_costs_no_more_than_their_pairs() {
     let source = |n: usize| {
         let types: String = (0..n)
             .map(|at| format!("NEWTYPE Ty{at} = Number\n"))
             .collect();
-        let overloads: String = (0..n)
+        let overloads: String = (1..n)
             .map(|at| format!("  (EXPR #(PICK z :{{a :Other, b :Ty{at}}}) -> Number = #({at}))\n"))
             .collect();
         format!(
             "{types}EXPR FOR ALL #[Elt Other] #(TRY x :Elt AND y :Other) -> Number = \
-             #(\n{overloads}  (PICK x)\n)\nPRINT (TRY {{a = 1, b = (Ty5 3)}} AND 1)"
+             #(\n  (EXPR FOR ALL #[Rest] #(PICK z :Rest) -> Number = #(0))\n{overloads}  (PICK x)\n)\nPRINT (TRY {{a = 1, b = (Ty5 3)}} AND 1)"
         )
     };
     assert_quadratic(source, "5");
@@ -144,10 +145,12 @@ fn modules_each_built_from_the_two_before_are_closed_once_each() {
              MODULE built OVER #[x] = (LET zero = x)\n  built\n)\n\
              EXPR #(MK x :Str) -> (Holds WITH {{Zero = Str}}) = #(\n  \
              MODULE built OVER #[x] = (LET zero = x)\n  built\n)\n\
+             EXPR FOR ALL #[Kind] #(MK x :Kind) -> (Holds WITH {{Zero = Kind}}) = #(\n  \
+             MODULE built OVER #[x] = (LET zero = x)\n  built\n)\n\
              EXPR FOR ALL #[Left Right] #(PICK l :Left r :Right) -> (Left | Right) = #(l)\n\
-             EXPR FOR ALL #[Elt] #(GO x :Elt) -> Elt = #(\n  \
-             LET a0 = (MK x)\n  LET b0 = (MK x)\n{later}  a{last}.zero\n)\n\
-             PRINT (GO 1)"
+             EXPR FOR ALL #[Elt] #(GO x :Elt) -> Str = #(\n  \
+             LET a0 = (MK x)\n  LET b0 = (MK x)\n{later}  PRINT a{last}.zero\n)\n\
+             GO 1"
         )
     };
     let [at4, at8, at16] = [4, 8, 16].map(|steps| halves(&source(steps), "1")[1].closed);

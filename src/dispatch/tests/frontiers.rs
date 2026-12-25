@@ -7,11 +7,12 @@ use crate::scope::{Address, BindSite, BodyShape, ShapeKind, Slot, UnitId, UnitIn
 use crate::symbols::BinderSymbol;
 
 use super::statics::{body, loaded, slot};
+use super::under::subject;
 use super::{assert_linear, load_counts};
 
-/// Two overloads of `PICK`, one at `Number` and one at `Str`.
+/// Two overloads of `PICK`, one at `Number` and one at any type.
 const PICK: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                    EXPR #(PICK x :Str) -> Number = #(1)\n";
+                    EXPR FOR ALL #[Other] #(PICK x :Other) -> Number = #(1)\n";
 
 /// A signature with an unpinned head parameter `Carrier` and a member over it.
 const COUNTER: &str = "SIG Counter FOR ALL #[Carrier] = \
@@ -118,7 +119,7 @@ fn a_call_over_a_for_all_name_against_closed_overloads_waits_on_it() {
         "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(Number | Str) = #(\n  LET p = (PICK x)\n  p\n)"
     );
     loaded(&source, |program| {
-        let f = quantified(program);
+        let f = subject(program.shape());
         assert_eq!(
             waits(program, f, "p"),
             [unknown(program, f, "x"), unknown(program, f, "Elt")]
@@ -139,8 +140,8 @@ fn a_call_over_a_for_all_name_against_closed_overloads_waits_on_it() {
 fn a_path_through_a_module_parameter_waits_on_the_parameter() {
     let source = format!(
         "{COUNTER}EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n\
-         LET step = (FN :{{m :Counter}} -> Number = \
-         #(LET s = (SAME m.zero AND (m.succ {{x = m.zero}}))))\n"
+         LET step = (FN :{{m :Counter}} -> Str = \
+         #((LET s = (SAME m.zero AND (m.succ {{x = m.zero}}))) (\"ok\")))\n"
     );
     loaded(&source, |program| {
         let step = body(program, program.shape(), "step");
@@ -190,11 +191,13 @@ fn an_eval_s_declared_type_is_fixed_however_wide() {
 }
 
 /// A fellow's read records no edge: a knot's unit waits on what its members read outside the
-/// knot, and a knot whose members read only each other waits on nothing.
+/// knot, and a knot whose members read only each other waits on nothing. The knot holds itself
+/// through the newtype `Cell`, which gives its members a finite type.
 #[test]
 fn a_fellow_read_in_a_knot_waits_on_nothing_the_fellow_reads() {
-    let source = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :{next :Any, v :Elt} = #(\n  \
-                  LET a = {next = b, v = x}\n  LET b = {next = a, v = 1}\n  a\n)";
+    let source = "NEWTYPE Cell = :{next :Any, v :Any}\n\
+                  EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Cell = #(\n  \
+                  LET a = (Cell {next = b, v = x})\n  LET b = (Cell {next = a, v = 1})\n  a\n)";
     loaded(source, |program| {
         let f = quantified(program);
         assert_eq!(
@@ -207,8 +210,9 @@ fn a_fellow_read_in_a_knot_waits_on_nothing_the_fellow_reads() {
             [unknown(program, f, "x"), unknown(program, f, "Elt")]
         );
     });
-    let fellows = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :{next :Any, v :Number} = #(\n  \
-                   LET a = {next = b, v = 1}\n  LET b = {next = a, v = 1}\n  a\n)";
+    let fellows = "NEWTYPE Cell = :{next :Any, v :Any}\n\
+                   EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Cell = #(\n  \
+                   LET a = (Cell {next = b, v = 1})\n  LET b = (Cell {next = a, v = 1})\n  a\n)";
     loaded(fellows, |program| {
         let f = quantified(program);
         assert!(
@@ -225,7 +229,7 @@ fn a_fact_in_an_inner_body_over_an_outer_name_waits_on_the_outer_slot() {
          LET g = (FN :{{}} -> :(Number | Str) = #(\n    LET p = (PICK x)\n    p\n  ))\n  g\n)"
     );
     loaded(&source, |program| {
-        let f = quantified(program);
+        let f = subject(program.shape());
         let g = nested_of(f, ShapeKind::Callable);
         assert_eq!(
             waits(program, g, "p"),
@@ -240,7 +244,7 @@ fn a_body_over_its_own_for_all_name_seams_at_its_entry() {
         "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(Number | Str) = #(\n  LET p = (PICK x)\n  p\n)"
     );
     loaded(&source, |program| {
-        let f = quantified(program);
+        let f = subject(program.shape());
         let seamed = seam(program, unit_of(program, f, "p")).expect("`p` waits on `Elt`");
         assert_eq!((seamed.segment, seamed.unit), entry_of(f));
     });
@@ -272,7 +276,7 @@ fn an_inner_body_s_facts_seam_where_their_last_member_binds() {
          LET p = (PICK x)\n    LET q = [k, x]\n    p\n  )\n  x\n)"
     );
     loaded(&source, |program| {
-        let f = quantified(program);
+        let f = subject(program.shape());
         let g = nested_of(f, ShapeKind::Callable);
         let p = seam(program, unit_of(program, g, "p")).expect("`p` waits on `Elt`");
         assert_eq!((p.segment, p.unit), entry_of(f), "`p` waits on `Elt` alone");
@@ -325,7 +329,7 @@ fn a_fact_over_a_local_module_seams_at_the_unit_binding_it() {
 #[test]
 fn a_name_using_surfaces_from_a_parameter_waits_on_the_parameter() {
     let source = format!(
-        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Number = #(\n  \
+        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> :(Number | Str) = #(\n  \
          LET s = (USING (m :! Counter) SCOPE (PICK zero))\n  s\n))"
     );
     loaded(&source, |program| {
@@ -383,7 +387,7 @@ fn a_dollar_name_in_a_quote_waits_on_the_outer_binder_s_type() {
         "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> Expression = #(\n  LET q = #(PICK $x)\n  q\n)"
     );
     loaded(&source, |program| {
-        let f = quantified(program);
+        let f = subject(program.shape());
         let code = nested_of(f, ShapeKind::Code);
         let elt = unknown(program, f, "Elt");
         // The call reads `x` through its outer binder; its `$` capture holds no module, which no
@@ -432,7 +436,7 @@ fn a_callable_in_a_using_block_waits_on_the_name_it_surfaces() {
 #[test]
 fn a_blocks_units_keep_their_own_records() {
     let source = format!(
-        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> Str = #(\n  \
+        "{COUNTER}{PICK}LET step = (FN :{{m :Counter}} -> :(Number | Str) = #(\n  \
          LET s = (USING (m :! Counter) SCOPE (\n    \
          LET a = zero\n    LET b = (PICK a)\n    LET t = Carrier\n    b\n  ))\n  s\n))"
     );
@@ -494,7 +498,9 @@ fn a_chain_of_reads_lays_and_notes_frontiers_linear_in_its_length() {
         for at in 1..=n {
             body += &format!(" (LET v{at} = (v{} :| Counter))", at - 1);
         }
-        format!("{COUNTER}LET f = (FN :{{m :Counter}} -> Number = #({body} (v{n}.zero)))\n")
+        format!(
+            "{COUNTER}LET f = (FN :{{m :Counter}} -> Str = #({body} (LET z = v{n}.zero) (\"ok\")))\n"
+        )
     };
     let chains: [(&str, &dyn Fn(usize) -> String); 2] = [("closed", &closed), ("open", &open)];
     for (what, program) in chains {

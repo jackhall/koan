@@ -151,11 +151,13 @@ fn a_module_ranked_in_written_order_does_not_satisfy_a_member_ranked_otherwise()
     );
 }
 
-/// Two overloads of `AREA` a call over a value typed `(Number | Str)` may meet either of: the load
-/// keeps both and records how they rank.
+/// Two overloads of `AREA` a call over `m.sample` may meet either of, since only the run of the
+/// composed code tells what it is: the load keeps both and records how they rank.
 const AREAS: &str = "EXPR #(AREA x :Number) -> Str = #(\"number\")\n\
-                     EXPR #(AREA x :(Number | Str)) -> Str = #(\"either\")\n\
-                     LET r = ({v = 1} :! :{v :(Number | Str)})\n";
+                     EXPR FOR ALL #[Elt] #(AREA x :Elt) -> Str = #(\"any\")\n\
+                     SIG Sampled FOR ALL #[Sample] = #[(VAL sample :Sample)]\n\
+                     LET parts = [#(MODULE built = (LET sample = 1))]\n\
+                     LET m = (EVAL #($..parts) -> Sampled)\n";
 
 /// Run `source`, counting the pairs of shapes the run ranks, past the load.
 fn ranking(source: &str) -> (String, usize) {
@@ -174,7 +176,7 @@ fn ranking(source: &str) -> (String, usize) {
 
 #[test]
 fn a_call_over_closed_candidates_ranks_nothing_at_the_run() {
-    let (printed, ranked) = ranking(&format!("{AREAS}PRINT (AREA r.v)"));
+    let (printed, ranked) = ranking(&format!("{AREAS}PRINT (AREA m.sample)"));
     assert_eq!(printed, "number");
     assert_eq!(ranked, 0, "the load recorded the pair's table");
 }
@@ -203,19 +205,15 @@ proptest::proptest! {
 #[test]
 fn a_cycle_of_pairs_is_decided_whole() {
     // `a` beats `b`, `b` beats `c` and `c` beats `a` pair by pair, yet over all three the
-    // elimination at the first class leaves `c`: the table keeps every pair's answer, and the
-    // call, which admits `a` and `b`, checks it at every subset of the three.
-    use crate::dispatch::select::SUBSETS;
+    // elimination at the first class leaves `c`: the table keeps every pair's answer, and a
+    // binding of both types to `Number`, which admits `a` and `b`, selects by theirs.
     let source = "EXPR #(PAIR x :Number AND y :(Number | Str | Bool)) -> Str = #(\"a\")\n\
                   EXPR #(PAIR x :(Number | Str) AND y :Number) -> Str = #(\"b\")\n\
                   EXPR #(PAIR x :(Str | Bool) AND y :(Number | Str)) -> Str = #(\"c\")\n\
-                  LET r = ({v = 1, w = 1} :! :{v :(Number | Str), w :(Number | Str)})\n\
-                  PRINT (PAIR r.v AND r.w)";
-    SUBSETS.with(|subsets| subsets.set(Some(0)));
-    let printed = run(source);
-    let checked = SUBSETS.with(|subsets| subsets.replace(None));
-    assert_eq!(printed, "a");
-    assert_eq!(checked, Some(1), "the call read a recorded table");
+                  EXPR #(PICK x :Left WITH y :Right AT Left :Type TO Right :Type) -> Str = \
+                  #(PAIR x AND y)\n\
+                  PRINT (PICK 1 WITH 1 AT Number TO Number)";
+    assert_eq!(run(source), "a");
 }
 
 /// A class solves a variable only where its argument reaches it: `1` takes `x`'s `Number`

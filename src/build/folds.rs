@@ -7,9 +7,10 @@
 //!   seam — the latest bind site among its frontier's unknowns — since no later seam binds a
 //!   parameter; and the slots any body binds at a statement that any frontier holds and the run
 //!   binds are its statement seams, each of one [`SeamKind`]: a binder given at its statement, one
-//!   a path through an open tree is rooted at, or a type name whose declaration the load left
-//!   open. A body's units are read together, each frontier they share where it rests
-//!   ([`each_reached`]), so no frontier's names are laid out.
+//!   a path through an open tree is rooted at, one given through other names whose own carried
+//!   type is read, or a type name whose declaration the load left open. A body's units are read
+//!   together, each frontier they share where it rests ([`each_reached`]), so no frontier's names
+//!   are laid out.
 //! - **Binders.** The module binders a body captures that its frontiers note, and the parts each
 //!   body holds in place.
 //! - **Capture gate.** The captures a frame binds at entry, and the binder of a body around it
@@ -285,8 +286,10 @@ fn read(capture: CaptureSlot) -> Coordinate {
 }
 
 /// Why the frame binds the statement seam `slot` of `shape`, where it does: its giver is its
-/// statement, a path through an open tree is rooted at it (`rooting`, by body and slot, sorted), or
-/// it is a type name whose declaration the load left open.
+/// statement, a path through an open tree is rooted at it (`rooting`, by body and slot, sorted), it
+/// is given through other names, or it is a type name whose declaration the load left open. A read
+/// of a binder given through other names notes those, so a seam at one is a read of the type it
+/// carries, which no other name gives.
 fn seam_kind(
     load: &LoadFacts<'_>,
     shape: &crate::scope::BodyShape<'_>,
@@ -298,6 +301,9 @@ fn seam_kind(
     }
     if rooting.binary_search(&(shape.segment(), slot)).is_ok() {
         return Some(SeamKind::Rooted);
+    }
+    if let Some(Giver::Through(_)) = load.giver(shape, Address::Slot(slot)) {
+        return Some(SeamKind::Carried);
     }
     load.declares_open(shape, slot).then_some(SeamKind::Type)
 }

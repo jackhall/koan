@@ -95,6 +95,18 @@ impl Signed<'_> {
         None
     }
 
+    /// The operands among `operands` its keyworded members read, in order.
+    pub fn keyworded<'o>(
+        &self,
+        operands: &'o [DeclaredType<Parametric>],
+    ) -> impl Iterator<Item = DeclaredType<Parametric>> + use<'_, 'o> {
+        (self.entries.iter())
+            .filter(|entry| !matches!(entry, Entry::Group(..)))
+            .zip(operands.iter().copied())
+            .filter(|(entry, _)| matches!(entry, Entry::Keyworded))
+            .map(|(_, operand)| operand)
+    }
+
     /// Whether the skeleton declares the head parameter `name`.
     pub fn declares_parameter(&self, name: TypeSymbol) -> bool {
         self.entries.contains(&Entry::Parameter(name))

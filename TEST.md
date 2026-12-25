@@ -151,7 +151,10 @@ The [dispatch](src/dispatch/README.md#testing) laws draw types, values and whole
 construction. The narrowing law runs each program as loaded and
 again under the test-only `unnarrowed` switch in [`walk.rs`](src/dispatch/walk.rs), which
 leaves every keyworded use whole and refuses none: a program the load accepts runs as it does
-unnarrowed, and a use the load refuses faults when run unnarrowed.
+unnarrowed, and a use the load refuses faults when run unnarrowed. Over an argument whose static
+type holds a union, the static type decides the candidate and unnarrowed selection reads the carried
+type, so there the law asks that the narrowed run not fault, or that the load refuse a tie among the
+candidates taking the whole union.
 The spelling laws ([`spellings.rs`](src/dispatch/tests/spellings.rs)) call one registration over
 one class by keyword, by name, and by name with its argument record's fields reversed: each
 spelling loads, faults or prints alike.

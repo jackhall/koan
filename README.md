@@ -363,7 +363,8 @@ src/
     ├── walk/lookups.rs   the load's side of a read: typed from both ends of the head's static type, and refused where its argument never reads it
     ├── walk/views.rs     the load's half of a view: what each nested module carries, read off the operand's tree, and the types the run's view would intern laid in the root
     ├── walk/units.rs     Units — the units the walk ran, the gathering of each one running and of each memo's miss, and the drafts their records are laid from
-    ├── walk/holders.rs   Holders — who holds each module's content tree, and which path classes a shape reaches through them
+    ├── walk/knots.rs     what the data members of a cyclic component are typed as while they are typed, and the refusal of one with no finite type
+    ├── walk/wording.rs   how a check's refusal names the types it refuses, and the bound it asks for where a FOR ALL name's says too little
     ├── walk/built.rs     BuiltTrees — the content trees the walk built, and Standing, how long each one kept stands
     ├── walk/seen.rs      ViewReads — what the walk read of the members a view shows
     ├── walk/demand.rs    Demand — which callable bodies the walk has entered, and the components their calls close

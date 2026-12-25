@@ -488,22 +488,27 @@ again once the binder is left behind: the `x` in `PRINT x` above is a hole.
 Spliced and sliced code is **unbuilt**. Its type, such as `:(UNBUILT Block)`,
 says its kind but not which `\` names it needs, since only building it can tell
 which of them its own binders fill. `EVAL` runs it as it is, but a parameter
-that [asks for names](#asking-for-names-a-quote-needs) takes it only once
-`BUILD` has given it its exact type:
+that [asks for names](#asking-for-names-a-quote-needs) takes only code known to
+need no others. `BUILD` gives the code its exact type as the program runs, and
+a `MATCH` then tests for the type the parameter asks for:
 
 ```koan
 LET stmts = [#(LET x = 4), #(PRINT (x + \y))]
 LET s = #($..stmts)
 LET take = (FN :{c :(Block NEEDING #[y])} -> Str = #((LET y = 2) (EVAL c -> Str)))
-take {c = (BUILD s)}
+MATCH (BUILD s) WITH #{
+  :(Block NEEDING #[y]): (take {c = it})
+  _: (PRINT "other")
+}
 ```
 
 ```text
 6
 ```
 
-Passing `s` itself is refused, since `:(UNBUILT Block)` does not promise to
-need only `y`. A written quote is built where the program loads, so `BUILD` of
+Passing `s` or `BUILD s` straight to `take` is refused before the program runs,
+since nothing yet says the code needs only `y`. Without the `BUILD`, `s` takes
+the `_` arm, being unbuilt. A written quote is built where the program loads, so `BUILD` of
 it, or of code already built, returns it unchanged, and code `USING` returns is
 built too. Building code that has an error in it is not an error: the `EVAL`
 that runs it reports the error.

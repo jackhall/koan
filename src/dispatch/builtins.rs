@@ -412,6 +412,26 @@ fn operator_keyword(text: &str, symbols: &SymbolInterner) -> KeywordSymbol {
     KeywordSymbol::declared(text, symbols).expect("an operator keyword")
 }
 
+/// Whether the operands of `native`, an arithmetic or a boolean operator, are the numbers or
+/// booleans it computes over. Any other builtin reads its operands itself.
+pub(super) fn takes(native: Native, operands: &[Operand<'_, '_>]) -> bool {
+    let all = |computed: fn(&KValue<'_, '_>) -> bool| {
+        (operands.iter()).all(|operand| operand.value().is_some_and(|value| computed(&value)))
+    };
+    match native {
+        Native::Add
+        | Native::Subtract
+        | Native::Multiply
+        | Native::Divide
+        | Native::Less
+        | Native::LessEqual
+        | Native::Greater
+        | Native::GreaterEqual => all(|value| matches!(value, Value::Number(_))),
+        Native::And | Native::Not => all(|value| matches!(value, Value::Bool(_))),
+        _ => true,
+    }
+}
+
 /// Run `native` over the operands its overload admitted, for the call `node` evaluated through
 /// `at`, building in `writer`'s region and taking transients from `scratch`: its value, or the
 /// fault it raises.

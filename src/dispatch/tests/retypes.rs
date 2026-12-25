@@ -246,10 +246,8 @@ fn a_type_value_retyped_to_a_kind_dispatches_at_it() {
 /// edge sees the annotation's kind.
 #[test]
 fn an_annotated_cyclic_quote_is_born_at_its_annotation() {
-    let source = format!(
-        "{KIND}LET t :Expression = #($t)\nPRINT (KIND (EVAL t -> Expression))\n\
-         LET u = #($u)\nPRINT (KIND (EVAL u -> Name))"
-    );
+    let source =
+        format!("{KIND}LET t :Expression = #($t)\nPRINT (KIND t)\nLET u = #($u)\nPRINT (KIND u)");
     assert_eq!(run(&source), "expression\nname");
 }
 
@@ -262,7 +260,8 @@ fn retyped_code_evaluates_and_fills_as_its_syntax() {
     assert_eq!(run(eval), "3");
     let filled = format!(
         "{KIND}LET q :Expression = #(x)\nLET r = (q USING {{x = 1}})\n\
-         PRINT (KIND r)\nPRINT (EVAL r -> Number)"
+         PRINT (MATCH r WITH #{{:Name: (KIND it), :Expression: (KIND it), _: \"other\"}})\n\
+         PRINT (EVAL r -> Number)"
     );
     assert_eq!(run(&filled), "name\n1");
 }

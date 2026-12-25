@@ -9,6 +9,7 @@ use bindgraph::Nesting;
 use proptest::prelude::*;
 
 use crate::memory::Bump;
+use crate::scope::Operand;
 use crate::scope::{
     Answer, DerivedName, DerivedTerm, Levels, NameAddress, Question, Rule, Spellings, answer,
     free_variables, rebound, rigid_answer,
@@ -210,15 +211,69 @@ proptest! {
             2 => Question::Under { a, b },
             3 => Question::Kind { ty: a },
             4 => Question::Module { ty: a },
-            5 => Question::LowerEndOutside { value: Interval::point(a), bound: b.into() },
+            5 => Question::Satisfies { value: Interval::point(a), wanted: b },
             _ => Question::NeverSatisfies { value: Interval::point(a), wanted: b },
         };
-        let Some(rigid) = rigid_answer(&types, &scratch, &|_| None, &question) else {
+        let Some(rigid) = rigid_answer(&types, &scratch, &crate::scope::NoNames, &question) else {
             return Ok(());
         };
         let bound = Levels::from_bound(&scratch, &[(0, first), (1, second)]);
         let (written, _) = question.substituted(&types, &scratch, &bound);
         prop_assert_eq!(Some(rigid), answer(&types, &scratch, &written), "{:?}", question);
+    }
+
+    /// What a rule's output lies under, written over names, is so at every binding: with any binding
+    /// written in, the closed rule's output satisfies it.
+    #[test]
+    fn a_rule_s_output_lies_under_its_above_at_every_binding(
+        pairs in proptest::collection::vec((drawn(true), any::<bool>()), 2..4),
+        first in drawn(false),
+        second in drawn(false),
+        kind in 0..3usize,
+    ) {
+        let (registry, scratch) = (Bump::new(), Bump::new());
+        let types = TestTypes::new(&registry).load();
+        let symbols = SymbolInterner::new();
+        let levels = level_names(&types, &symbols);
+        let uppers: Vec<_> = (pairs.iter())
+            .map(|(drawn, _)| built(&types, &scratch, &levels, drawn))
+            .collect();
+        let operands: Vec<DeclaredType<Parametric>> = match kind {
+            0 => vec![uppers[0].into(), uppers[1].into()],
+            1 => vec![uppers[0].into()],
+            _ => (uppers.iter().zip(&pairs))
+                .flat_map(|(upper, (_, exact))| {
+                    let lower = if *exact { *upper } else { KType::NEVER.into() };
+                    [lower.into(), (*upper).into()]
+                })
+                .collect(),
+        };
+        let rule = match kind {
+            0 => Rule::Meet,
+            1 => Rule::Retyped,
+            _ => Rule::Fill { filled: pairs.len() as u32 },
+        };
+        let closed = |drawn| types.concrete(built(&types, &scratch, &levels, drawn)).unwrap();
+        let bound = Levels::from_bound(&scratch, &[(0, closed(&first)), (1, closed(&second))]);
+        let written = |ty: DeclaredType<Parametric>| match rebound(&types, &scratch, ty, &bound) {
+            crate::scope::Closed::Same => types.concrete(ty.as_type().unwrap()).unwrap(),
+            crate::scope::Closed::Type(closed) => closed.as_type().unwrap(),
+            crate::scope::Closed::Partial(_) => unreachable!("both levels are bound"),
+        };
+        let given: Vec<_> = operands.iter().map(|ty| DeclaredType::Type(written(*ty))).collect();
+        let Some(outputs) = rule.closed(&types, &scratch, &given) else {
+            return Ok(());
+        };
+        for reading in [Operand::First, Operand::Second] {
+            let above = rule.above((&types, &scratch), &operands, reading).expect("it has one");
+            let above = Parametric::from(written(above.into()));
+            for output in outputs {
+                let value = Interval::point((*output).into());
+                let asked = Question::Satisfies { value, wanted: above };
+                let answered = answer(&types, &scratch, &asked);
+                prop_assert_eq!(answered, Some(Answer::Satisfiable), "{:?}", rule);
+            }
+        }
     }
 
     /// A term applied to closed contents is the term rebound under them, and one whose names are

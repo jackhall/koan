@@ -140,10 +140,13 @@ fn assert_flat(what: &str, [few, middle, many]: [usize; 3]) {
     );
 }
 
-/// A `Number`-returning loop over `ints`, passed on bare: its view's site is invariant.
+/// A `Number`-returning loop over `ints`, passed on bare: its view's site is invariant. A body that
+/// hands on a `MATCH` arm's `it` does not cache, so the caching loops here hop through a callable that
+/// mints nothing, `ONWARD`, which matches the rest of the chain and ends at the `null`.
 const INVARIANT: &str = "EXPR #(COUNTDOWN m :Counter link :Link) -> Number = \
-                         #((LET v = (m :| Counter)) (COUNTDOWN m (ATTR link next)))\n\
-                         EXPR #(COUNTDOWN m :Counter end :Null) -> Number = #(7)\n";
+                         #((LET v = (m :| Counter)) (ONWARD m (ATTR link next)))\n\
+                         EXPR #(ONWARD m :Counter rest :(Link | Null)) -> Number = \
+                         #(MATCH rest WITH #{Link: (COUNTDOWN m it), Null: (7)})\n";
 
 /// `PEEK`: a `Str`-returning caching helper viewing the module it is handed.
 const PEEK: &str = "EXPR #(PEEK m :Holder) -> Str = #((LET v = (m :| Holder)) (\"x\"))\n";
@@ -154,8 +157,9 @@ fn hosted_peeks() -> String {
     format!(
         "{PEEK}EXPR #(DRIVE link :Link) -> Str = \
          #((MODULE m OVER #[link] = (LET held = link)) (LET seen = (PEEK m)) \
-         (DRIVE (ATTR link next)))\n\
-         EXPR #(DRIVE end :Null) -> Str = #(\"done\")\n\
+         (ONWARD (ATTR link next)))\n\
+         EXPR #(ONWARD rest :(Link | Null)) -> Str = \
+         #(MATCH rest WITH #{{Link: (DRIVE it), Null: (\"done\")}})\n\
          PRINT (DRIVE chain)"
     )
 }
@@ -166,8 +170,10 @@ fn wrapped_peeks() -> String {
     format!(
         "{PEEK}EXPR #(WRAP m :Counter link :Link) -> Str = \
          #((LET v = (m :| Counter)) (MODULE h OVER #[link] = (LET held = link)) \
-         (LET seen = (PEEK h)) (WRAP m (ATTR link next)))\n\
-         EXPR #(WRAP m :Counter end :Null) -> Str = #(\"done\")\n\
+         (LET seen = (PEEK h)) \
+         (ONWARD m (ATTR link next)))\n\
+         EXPR #(ONWARD m :Counter rest :(Link | Null)) -> Str = \
+         #(MATCH rest WITH #{{Link: (WRAP m it), Null: (\"done\")}})\n\
          PRINT (WRAP ints chain)"
     )
 }
@@ -197,18 +203,21 @@ fn invariant_loop() -> String {
 const PARKING_LOOP: &str = "EXPR #(TOUCH m :Counter) -> Number = #(1)\n\
                             EXPR #(PASS m :Counter link :Link) -> Str = \
                             #((LET v = (m :| Counter)) (LET t = (TOUCH m)) \
-                            (PASS m (ATTR link next)))\n\
-                            EXPR #(PASS m :Counter end :Null) -> Str = #(\"done\")\n\
+                            (ONWARD m (ATTR link next)))\n\
+                            EXPR #(ONWARD m :Counter rest :(Link | Null)) -> Str = \
+                            #(MATCH rest WITH #{Link: (PASS m it), Null: (\"done\")})\n\
                             PRINT (PASS ints chain)";
 
 /// `name`, a `Number`-returning loop viewing a new module over each link, holding `held`, written
-/// over `link`.
+/// over `link`, and hopping through `ON_name`, so one program can hold two of them.
 fn varying(name: &str, held: &str) -> String {
     format!(
         "EXPR #({name} link :Link) -> Number = \
          #((MODULE m OVER #[link] = (LET held = {held})) \
-         (LET seen = (m :| Holder)) ({name} (ATTR link next)))\n\
-         EXPR #({name} end :Null) -> Number = #(7)\n"
+         (LET seen = (m :| Holder)) \
+         (ON_{name} (ATTR link next)))\n\
+         EXPR #(ON_{name} rest :(Link | Null)) -> Number = \
+         #(MATCH rest WITH #{{Link: ({name} it), Null: (7)}})\n"
     )
 }
 
@@ -225,8 +234,9 @@ const HELPER_LOOP: &str = "EXPR #(PEEK link :Link) -> Str = \
                            EXPR #(COUNTDOWN link :Link) -> Number = \
                            #((MODULE m OVER #[link] = (LET held = link)) \
                            (LET viewed = (m :| Holder)) (LET seen = (PEEK link)) \
-                           (COUNTDOWN (ATTR link next)))\n\
-                           EXPR #(COUNTDOWN end :Null) -> Number = #(7)\n\
+                           (ONWARD (ATTR link next)))\n\
+                           EXPR #(ONWARD rest :(Link | Null)) -> Number = \
+                           #(MATCH rest WITH #{Link: (COUNTDOWN it), Null: (7)})\n\
                            PRINT (COUNTDOWN chain)";
 
 /// `START`, returning `Number | Str` and entering the [`INVARIANT`] loop. A union re-stamps, so
@@ -243,8 +253,10 @@ fn mixed_chain() -> String {
 const FRESH_WRAPPED: &str = "EXPR #(PEEK m :Holder) -> Number = #((LET v = (m :| Holder)) (1))\n\
                              EXPR #(WRAP m :Counter link :Link) -> Number = \
                              #((LET v = (m :| Counter)) (MODULE h OVER #[link] = (LET held = link)) \
-                             (LET seen = (PEEK h)) (WRAP m (ATTR link next)))\n\
-                             EXPR #(WRAP m :Counter end :Null) -> Number = #(7)\n\
+                             (LET seen = (PEEK h)) \
+                             (ONWARD m (ATTR link next)))\n\
+                             EXPR #(ONWARD m :Counter rest :(Link | Null)) -> Number = \
+                             #(MATCH rest WITH #{Link: (WRAP m it), Null: (7)})\n\
                              PRINT (WRAP ints chain)";
 
 /// `PASS`, a loop handing `peek` a member of a record of `length` numbers it received, the member
@@ -256,8 +268,9 @@ fn member_via_call(length: usize) -> String {
          EXPR #(GETA p :{{a :(LIST OF Number)}}) -> :(LIST OF Number) = #(ATTR p a)\n\
          EXPR #(PASS m :Counter p :{{a :(LIST OF Number)}} link :Link) -> Number = \
          #((LET v = (m :| Counter)) (LET l = (GETA p)) (LET t = (peek {{xs = l}})) \
-         (PASS m p (ATTR link next)))\n\
-         EXPR #(PASS m :Counter p :{{a :(LIST OF Number)}} end :Null) -> Number = #(7)\n\
+         (ONWARD m p (ATTR link next)))\n\
+         EXPR #(ONWARD m :Counter p :{{a :(LIST OF Number)}} rest :(Link | Null)) -> Number = \
+         #(MATCH rest WITH #{{Link: (PASS m p it), Null: (7)}})\n\
          PRINT (PASS ints {{a = [{items}]}} chain)"
     )
 }
@@ -267,8 +280,9 @@ fn member_via_call(length: usize) -> String {
 const BY_NAME_WALK: &str = "LET peek = (FN FOR ALL #[Elt] :{link :Elt} -> Number = #(1))\n\
                             EXPR #(WALK m :Counter link :Link) -> Number = \
                             #((LET v = (m :| Counter)) (LET t = (peek {link = (ATTR link next)})) \
-                            (WALK m (ATTR link next)))\n\
-                            EXPR #(WALK m :Counter end :Null) -> Number = #(7)\n\
+                            (ONWARD m (ATTR link next)))\n\
+                            EXPR #(ONWARD m :Counter rest :(Link | Null)) -> Number = \
+                            #(MATCH rest WITH #{Link: (WALK m it), Null: (7)})\n\
                             PRINT (WALK ints chain)";
 
 /// `PASS`, a loop passing on a list of `length` numbers it received.
@@ -276,8 +290,10 @@ fn received_list(length: usize) -> String {
     let items = vec!["1"; length].join(", ");
     format!(
         "EXPR FOR ALL #[Elt] #(PASS m :Counter xs :Elt link :Link) -> Str = \
-         #((LET v = (m :| Counter)) (PASS m xs (ATTR link next)))\n\
-         EXPR FOR ALL #[Elt] #(PASS m :Counter xs :Elt end :Null) -> Str = #(\"done\")\n\
+         #((LET v = (m :| Counter)) \
+         (ONWARD m xs (ATTR link next)))\n\
+         EXPR FOR ALL #[Elt] #(ONWARD m :Counter xs :Elt rest :(Link | Null)) -> Str = \
+         #(MATCH rest WITH #{{Link: (PASS m xs it), Null: (\"done\")}})\n\
          PRINT (PASS ints [{items}] chain)"
     )
 }
@@ -469,13 +485,13 @@ const PAIR: &str = "EXPR #(PAIR xs :(LIST OF Number)) -> Number = \
                     #((MODULE a OVER #[xs] = (LET held = xs)) (LET u = (a :| Holder)) (1))\n";
 
 /// `RUN`, a loop viewing a module over the record it passes on bare, over a record of `length`
-/// numbers.
+/// numbers. It calls itself from its own `MATCH` arm, so its tail call hands `cfg`'s memo straight
+/// to the slot that keeps one, which a callable between two hops would drop.
 fn record_loop(length: usize) -> String {
     format!(
-        "EXPR #(RUN cfg :{{items :(LIST OF Number)}} link :Link) -> Number = \
+        "EXPR #(RUN cfg :{{items :(LIST OF Number)}} link :(Link | Null)) -> Number = \
          #((MODULE ops OVER #[cfg] = (LET held = cfg)) (LET v = (ops :| Holder)) \
-         (RUN cfg (ATTR link next)))\n\
-         EXPR #(RUN cfg :{{items :(LIST OF Number)}} end :Null) -> Number = #(7)\n\
+         (MATCH link WITH #{{Link: (RUN cfg (ATTR it next)), Null: (7)}}))\n\
          PRINT (RUN {{items = {}}} chain)",
         numbers(length)
     )
@@ -515,9 +531,10 @@ fn a_loop_passing_a_record_on_bare_digests_it_once_per_loop() {
 fn only_a_use_that_may_call_a_function_hands_a_memo_on() {
     // `RUN`'s `cfg` keeps a memo; `ATTR` can select only a builtin, which runs no frame to keep it,
     // while the tail call may select `RUN`.
-    let source = "EXPR #(RUN cfg :{items :(LIST OF Number)} link :Link) -> Number = \
+    let source = "EXPR #(RUN cfg :{items :(LIST OF Number)} link :(Link | Null)) -> Number = \
                   #((MODULE ops OVER #[cfg] = (LET held = cfg)) (LET v = (ops :| Holder)) \
-                  (LET n = (ATTR cfg items)) (RUN cfg (ATTR link next)))\n";
+                  (LET n = (ATTR cfg items)) \
+                  (MATCH link WITH #{Link: (RUN cfg (ATTR it next)), Null: (7)}))\n";
     let handed = loaded(&format!("{PRELUDE}{source}"), handoffs);
     assert_eq!(handed, 1, "the tail call alone hands `cfg`'s memo on");
 }
@@ -525,8 +542,8 @@ fn only_a_use_that_may_call_a_function_hands_a_memo_on() {
 #[test]
 fn a_call_before_its_view_hands_its_memo_on() {
     // The call to `RUN` is written before the `:|` that reads `cfg`'s memo: a hand-off is text.
-    let source = "EXPR #(RUN cfg :{items :(LIST OF Number)} link :Link) -> Number = \
-                  #((LET r = (RUN cfg (ATTR link next))) \
+    let source = "EXPR #(RUN cfg :{items :(LIST OF Number)} link :(Link | Null)) -> Number = \
+                  #((LET r = (MATCH link WITH #{Link: (RUN cfg (ATTR it next)), Null: (7)})) \
                   (MODULE ops OVER #[cfg] = (LET held = cfg)) (LET v = (ops :| Holder)) (r))\n";
     let handed = loaded(&format!("{PRELUDE}{source}"), handoffs);
     assert_eq!(handed, 1, "the call hands `cfg`'s memo on");
@@ -651,8 +668,9 @@ fn a_module_surfaced_read_or_passed_on_digests_nothing() {
                   EXPR #(SURFACE link :Link) -> Number = \
                   #((MODULE m OVER #[link] = (LET held = link)) (LET h = m.held) \
                   (USING m SCOPE (LET x = held)) (LET t = (pass {m = m})) \
-                  (SURFACE (ATTR link next)))\n\
-                  EXPR #(SURFACE end :Null) -> Number = #(7)\n\
+                  (ONWARD (ATTR link next)))\n\
+                  EXPR #(ONWARD rest :(Link | Null)) -> Number = \
+                  #(MATCH rest WITH #{Link: (SURFACE it), Null: (7)})\n\
                   PRINT (SURFACE chain)";
     for depth in ENDS {
         let (ran, digested) = digesting(depth, source);
@@ -794,8 +812,9 @@ fn a_loops_scratch_resets_once_its_value_is_delivered() {
         format!(
             "{PEEK}EXPR #(DRIVE k :Number link :Link) -> Str = \
              #((MODULE m OVER #[link, k] = (LET held = [link, k])) (LET seen = (PEEK m)) \
-             (DRIVE k (ATTR link next)))\n\
-             EXPR #(DRIVE k :Number end :Null) -> Str = #(\"done\")\n\
+             (ONWARD k (ATTR link next)))\n\
+             EXPR #(ONWARD k :Number rest :(Link | Null)) -> Str = \
+             #(MATCH rest WITH #{{Link: (DRIVE k it), Null: (\"done\")}})\n\
              LET twice = (FN :{{n :Number}} -> Number = #({calls} (n)))\n\
              PRINT (twice {{n = 0}})"
         )
@@ -1043,10 +1062,11 @@ fn laid_through_caching_chains() {
     }
 }
 
-/// Two overloads of `PICK`, one at `Number` and one at `Str`, and `BOTH`, whose `PICK a` waits on
+/// Overloads of `PICK` at `Number`, at `Str` and at any type, and `BOTH`, whose `PICK a` waits on
 /// `Elt`.
 const BOTH: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
                     EXPR #(PICK x :Str) -> Number = #(1)\n\
+                    EXPR FOR ALL #[Item] #(PICK x :Item) -> Str = #(\"any\")\n\
                     EXPR FOR ALL #[Elt] #(BOTH a :Elt AND b :Elt) -> (Str | Number) = #((LET p = (PICK a)) (p))\n";
 
 /// `CARRIER`, which views the module it is handed, and `one`, a module a `Holder` reads.
@@ -1226,7 +1246,7 @@ pub(super) fn every_shape<'graph>(
 
 /// Bodies viewing a parameter, a capture alone, a block's operand, and nothing.
 const KEYED: &str = "EXPR #(OUTER m :Counter) -> Number = \
-                     #((LET g = (FN :{x :Number} -> Number = #((LET v = (m :| Counter)) (x)))) (g 1))\n\
+                     #((LET g = (FN :{x :Number} -> Number = #((LET v = (m :| Counter)) (x)))) (g {x = 1}))\n\
                      EXPR #(BLOCKED m :Counter k :Number) -> Number = \
                      #(USING empty SCOPE ((LET v = (m :| Counter)) (k)))\n\
                      LET plain = (FN :{x :Number} -> Number = #(x))\n";
@@ -1396,8 +1416,9 @@ fn a_frame_viewing_a_module_built_each_hop_holds_its_region_flat() {
                   (g {x = 1}))\n\
                   EXPR #(DRIVE link :Link) -> Number = \
                   #((MODULE m OVER #[link] = (LET held = link)) (LET seen = (OUTER m)) \
-                  (DRIVE (ATTR link next)))\n\
-                  EXPR #(DRIVE end :Null) -> Number = #(7)\n\
+                  (ONWARD (ATTR link next)))\n\
+                  EXPR #(ONWARD rest :(Link | Null)) -> Number = \
+                  #(MATCH rest WITH #{Link: (DRIVE it), Null: (7)})\n\
                   PRINT (DRIVE chain)";
     // `OUTER` views a module built over each hop's link, content the run produced, and so does
     // the `g` each hop births: the region holds flat in depth.
@@ -1413,9 +1434,9 @@ fn a_callable_runs_after_the_calls_its_frame_waits_on_under_the_smallest_budget(
     // Each hop of `SWEEP` calls `TOUCH` on `ints`, then on `words`, under the smallest budget and
     // the default one, before `g`, born in `OUTER`'s frame, runs.
     let source = "EXPR #(TOUCH m :Counter) -> Str = #((LET v = (m :| Counter)) (\"x\"))\n\
-                  EXPR #(SWEEP link :Link) -> Str = \
-                  #((LET a = (TOUCH ints)) (LET b = (TOUCH words)) (SWEEP (ATTR link next)))\n\
-                  EXPR #(SWEEP end :Null) -> Str = #(\"done\")\n\
+                  EXPR #(SWEEP link :(Link | Null)) -> Str = \
+                  #((LET a = (TOUCH ints)) (LET b = (TOUCH words)) \
+                  (MATCH link WITH #{Link: (SWEEP (ATTR it next)), Null: (\"done\")}))\n\
                   EXPR #(OUTER m :Counter) -> Number = #((LET w = (m :| Counter)) \
                   (LET g = (FN :{x :Number} -> Number = #((LET v = (m :| Counter)) (x)))) \
                   (LET swept = (SWEEP chain)) (g {x = 1}))\n\
@@ -1481,8 +1502,10 @@ fn a_callees_callable_views_the_module_its_caller_passes() {
 
 /// [`INVARIANT`] returning `Str`: the same loop, ending in a string.
 const STR_INVARIANT: &str = "EXPR #(COUNTDOWN m :Counter link :Link) -> Str = \
-                                #((LET v = (m :| Counter)) (COUNTDOWN m (ATTR link next)))\n\
-                                EXPR #(COUNTDOWN m :Counter end :Null) -> Str = #(\"seven\")\n";
+                                #((LET v = (m :| Counter)) \
+                                (ONWARD m (ATTR link next)))\n\
+                                EXPR #(ONWARD m :Counter rest :(Link | Null)) -> Str = \
+                                #(MATCH rest WITH #{Link: (COUNTDOWN m it), Null: (\"seven\")})\n";
 
 #[test]
 fn a_str_loop_called_twice_finds_every_warm_type_laid() {
@@ -1532,9 +1555,11 @@ fn a_callable_born_in_a_viewing_frame_runs() {
 
 #[test]
 fn a_callee_admitting_any_births_a_callable_viewing_its_module() {
-    // `OUTER` views `m`; `SHARE`, whose `m :Elt` admits anything, births `g`, which views it.
+    // `OUTER` views `m`; `SHARE`, whose `m :Elt` admits anything, births `g`, which views it where
+    // it is a `Counter`.
     let source = "EXPR FOR ALL #[Elt] #(SHARE m :Elt) -> Number = \
-                  #((LET g = (FN :{x :Number} -> Number = #((LET v = (m :| Counter)) (x)))) \
+                  #((LET g = (FN :{x :Number} -> Number = \
+                  #(MATCH m WITH #{Counter: ((LET v = (it :| Counter)) (x)), _: (0)}))) \
                   (g {x = 1}))\n\
                   EXPR #(OUTER m :Counter) -> Number = #((LET w = (m :| Counter)) (SHARE m) (2))\n\
                   PRINT (OUTER ints)";
@@ -1550,8 +1575,10 @@ fn a_caching_call_runs_beside_a_scratch_laid_before_it() {
     // the same park runs on a caching chain of its own next.
     let vary = "EXPR #(VARY link :Link) -> Str = \
                 #((MODULE m OVER #[link] = (LET held = link)) \
-                (LET seen = (m :| Holder)) (VARY (ATTR link next)))\n\
-                EXPR #(VARY end :Null) -> Str = #(\"done\")\n";
+                (LET seen = (m :| Holder)) \
+                (FURTHER (ATTR link next)))\n\
+                EXPR #(FURTHER rest :(Link | Null)) -> Str = \
+                #(MATCH rest WITH #{Link: (VARY it), Null: (\"done\")})\n";
     let printed = |calls: &str| {
         let [(_, ref printed)] =
             runs(&format!("{STR_INVARIANT}{vary}PRINT {calls}"), 1, |_| {})[..]
@@ -1609,8 +1636,10 @@ fn a_loop_excepting_an_entry_refusal_each_hop_holds_flat() {
     let source = "EXPR #(LOOP link :Link) -> Number = \
                   #((MODULE m OVER #[link] = (LET held = link)) (LET seen = (m :| Holder)) \
                   (LET parts = [#(missing)]) \
-                  (LET c = (EVAL #($..parts) -> Number EXCEPT #(0))) (LOOP (ATTR link next)))\n\
-                  EXPR #(LOOP end :Null) -> Number = #(7)\n\
+                  (LET c = (EVAL #($..parts) -> Number EXCEPT #(0))) \
+                  (ONWARD (ATTR link next)))\n\
+                  EXPR #(ONWARD rest :(Link | Null)) -> Number = \
+                  #(MATCH rest WITH #{Link: (LOOP it), Null: (7)})\n\
                   PRINT (LOOP chain)";
     assert_eq!(caching(source), 0);
     let [few, many] = at_ends(source);
@@ -1625,8 +1654,10 @@ fn a_shares_loop_excepting_an_entry_refusal_each_hop_holds_its_hosts_region_flat
     let source = "EXPR #(LOOP link :Link) -> Str = \
                   #((MODULE m OVER #[link] = (LET held = link)) (LET seen = (m :| Holder)) \
                   (LET parts = [#(missing)]) \
-                  (LET c = (EVAL #($..parts) -> Number EXCEPT #(0))) (LOOP (ATTR link next)))\n\
-                  EXPR #(LOOP end :Null) -> Str = #(\"done\")\n\
+                  (LET c = (EVAL #($..parts) -> Number EXCEPT #(0))) \
+                  (ONWARD (ATTR link next)))\n\
+                  EXPR #(ONWARD rest :(Link | Null)) -> Str = \
+                  #(MATCH rest WITH #{Link: (LOOP it), Null: (\"done\")})\n\
                   PRINT (LOOP chain)";
     let [few, many] = at_ends(source);
     assert_eq!((few.printed.as_str(), few.root), ("done", 0));
@@ -1657,6 +1688,7 @@ fn a_callable_offered_to_code_describes_what_the_code_passes_it() {
                   MODULE strs = (LET v = \"s\")\n\
                   EXPR #(DESCRIBE xs :(LIST OF Number)) -> Str = #(\"numbers\")\n\
                   EXPR #(DESCRIBE xs :(LIST OF Str)) -> Str = #(\"strings\")\n\
+                  EXPR FOR ALL #[Elem] #(DESCRIBE xs :(LIST OF Elem)) -> Str = #(\"a list\")\n\
                   EXPR #(RUN code :(Expression NEEDING #[(LOOP _ AT _)])) -> Str = \
                   #(EVAL code -> Str)\n\
                   EXPR #(LOOP elem :Has AT n :Number) -> Str = #(\n  \

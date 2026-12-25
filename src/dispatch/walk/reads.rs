@@ -24,7 +24,6 @@
 //! The walk binds nothing: every unit it reaches runs, and a name it reads open stays open, for
 //! the binding graph to answer the questions laid over it.
 
-use std::cell::Cell;
 use std::convert::Infallible;
 use std::hash::Hash;
 
@@ -75,7 +74,6 @@ pub(super) enum Part {
 /// ([`Pass::memoized`]) writes it.
 pub(super) struct WalkMemo<'p, 'o, K, V> {
     memo: Memo<'p, K, V, MemoKept<'p, 'o>>,
-    filed: Cell<u32>,
 }
 
 impl<'p, 'o, K: Eq + Hash, V: Copy> WalkMemo<'p, 'o, K, V> {
@@ -83,7 +81,6 @@ impl<'p, 'o, K: Eq + Hash, V: Copy> WalkMemo<'p, 'o, K, V> {
     pub(super) fn named(scratch: BumpAllocator<'p>, name: MemoName) -> Self {
         WalkMemo {
             memo: Memo::named(scratch, name),
-            filed: Cell::new(0),
         }
     }
 
@@ -97,12 +94,6 @@ impl<'p, 'o, K: Eq + Hash, V: Copy> WalkMemo<'p, 'o, K, V> {
         self.memo.held(key)
     }
 
-    /// How many values were ever filed: what a reader of the table as state versions its own
-    /// answer by.
-    pub(super) fn filed(&self) -> u32 {
-        self.filed.get()
-    }
-
     fn file(&self, key: K, value: V, kept: MemoKept<'p, 'o>) {
         #[cfg(test)]
         if self.memo.name().is_some_and(MemoName::pure) {
@@ -112,14 +103,7 @@ impl<'p, 'o, K: Eq + Hash, V: Copy> WalkMemo<'p, 'o, K, V> {
                 self.memo.name()
             );
         }
-        self.filed.set(self.filed.get() + 1);
         self.memo.file(key, value, kept);
-    }
-
-    /// File as a miss does, for a test of an owner alone.
-    #[cfg(test)]
-    pub(super) fn file_alone(&self, key: K, value: V, kept: MemoKept<'p, 'o>) {
-        self.file(key, value, kept);
     }
 }
 
@@ -176,6 +160,53 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             unknown,
             mark: Mark::Open(mark),
         }));
+    }
+
+    /// The bound the `FOR ALL` name at `declared` is written with over an encloser's names, as its
+    /// callable's group holds it: `None` for any other name, and a bound that names none.
+    fn written_over_names(&self, declared: Unknown) -> Option<Parametric> {
+        let Address::Slot(slot) = declared.at else {
+            return None;
+        };
+        let BinderSymbol::Type(name) = self.shapes.shape_at(declared.segment).slot_name(slot)
+        else {
+            return None;
+        };
+        let Static::Rigid { value, .. } = self.born(declared.segment)?.callable else {
+            return None;
+        };
+        let at = value.quantifier_map.get(name)?;
+        (value.rebounds.0.iter())
+            .find(|(held, _)| usize::from(*held) == at)
+            .map(|(_, bound)| *bound)
+    }
+
+    /// Whether `variable` is, or its term reads, a name only a code's entry types
+    /// ([`DerivedTerm::Open`]), past the terms `visited` holds.
+    fn reads_entry_name(
+        &self,
+        variable: Variable,
+        visited: &mut crate::memory::BumpBackedSet<'_, DerivedId>,
+    ) -> bool {
+        let Variable::Derived { term, .. } = variable else {
+            return false;
+        };
+        if !visited.insert(term) {
+            return false;
+        }
+        let Some(name) = self.store.derived_name(term) else {
+            return true;
+        };
+        if matches!(name.term, DerivedTerm::Open { .. }) {
+            return true;
+        }
+        let mut reads = false;
+        name.term.each_type(&mut |ty| {
+            for variable in free_variables(self.types, self.scratch, ty) {
+                reads = reads || self.reads_entry_name(variable, visited);
+            }
+        });
+        reads
     }
 
     /// Hand `each` the unknowns `variable` is, read from `segment`: for a lexical variable the
@@ -480,12 +511,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Some(facts)
     }
 
-    /// The record of `unit` the store holds, gathering nothing: for a search whose answer no read of
-    /// the record is ([`reachable`](Self::reachable)).
-    pub(super) fn record_ungathered(&self, unit: UnitId) -> Option<&'o UnitFacts<'o>> {
-        self.store.fact(unit).map(|(facts, _)| facts)
-    }
-
     /// The birth facts of `body`, a callable or a quote's code, its unit's frontier gathered.
     pub(super) fn born(&self, body: Segment) -> Option<Born<'o>> {
         let unit = self.shapes.birth_unit(body)?;
@@ -627,12 +652,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 _ => return false,
             }
         }
-        let Some((_, unit)) = (self.holders.at_slot(name.segment, slot, identity))
+        let Some((_, unit)) = (self.slot_trees.get(&(name.segment, slot)))
             .filter(|(tree, _)| tree.identity() == identity)
         else {
             return false;
         };
-        self.gather(unit);
+        self.gather(*unit);
         true
     }
 
@@ -942,7 +967,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         self.write(level, |tables, unit| {
             tables.record_view_tree(site, tree, unit)
         });
-        self.hold_view(self.chain[level].shape().segment(), site, tree);
     }
 
     /// Record the picks of the view the `:|` at `site` builds.
@@ -1359,6 +1383,92 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> Marks
     fn declares_type(&self, level: usize) -> bool {
         let level = LexicalLevel::of_node(level);
         (self.chain.last()).is_some_and(|at| self.shapes.declares_type(at.shape().segment(), level))
+    }
+
+    fn bound(&self, variable: Variable) -> Option<Parametric> {
+        match variable {
+            Variable::Lexical { level, .. } => {
+                let segment = self.chain.last()?.shape().segment();
+                let level = LexicalLevel::of_node(level);
+                let declared = self.shapes.unknown_of_level(segment, level)?;
+                self.written_over_names(declared)
+            }
+            Variable::Path { class, name, .. } => self.path_bound(class, name),
+            _ => None,
+        }
+    }
+
+    fn sealed_bound(&self, variable: Variable) -> Option<Parametric> {
+        let Variable::Path { class, name, .. } = variable else {
+            return None;
+        };
+        self.sealed_bound(class, name)
+    }
+
+    fn path(&self, class: PathClass) -> Option<(Identity, Parametric)> {
+        // A tree no binder names is equal to no other.
+        let identity = (self.class_identity(class))
+            .filter(|identity| !matches!(identity, Identity::Unnamed(_)))?;
+        Some((identity, self.path_through(class)?))
+    }
+
+    fn reads(&self, class: PathClass, binder: Unknown) -> Option<Option<Parametric>> {
+        // A class off a member the binder's module holds reads that member's module, not its own.
+        let whole = self.class_read(class).is_some_and(|of| {
+            matches!(
+                of.resolution.tree,
+                Tree::Leaf(crate::scope::Leaf::Bound { chain: [], .. })
+            )
+        });
+        let held = whole && self.class_binder(class) == Some(binder)
+            || (self.class_identity(class))
+                .is_some_and(|identity| self.holds_tree(binder.segment, binder, identity));
+        held.then(|| self.path_through(class))
+    }
+
+    fn surfaced(&self, variable: Variable) -> Option<Parametric> {
+        let Variable::Lexical { level, .. } = variable else {
+            return None;
+        };
+        let segment = self.chain.last()?.shape().segment();
+        let unknown = self
+            .shapes
+            .unknown_of_level(segment, LexicalLevel::of_node(level))?;
+        let Address::Slot(slot) = unknown.at else {
+            return None;
+        };
+        self.surfaced_as(self.level_of(unknown.segment)?, slot)
+    }
+
+    fn waits(&self, variable: Variable) -> bool {
+        let Some(innermost) = self.chain.last() else {
+            return true;
+        };
+        if self.reads_entry_name(variable, &mut bump_set(self.scratch)) {
+            return true;
+        }
+        let mut waits = false;
+        // A path off a module's body reads what the body captures.
+        if let Variable::Path { class, .. } = variable
+            && let Some(of) = self.paths.class_read(class)
+        {
+            waits = (self.leaf_binders(of.resolution.tree).iter())
+                .any(|binder| self.shapes.waits(binder.unknown()));
+        }
+        let segment = innermost.shape().segment();
+        self.each_unknown_of(segment, variable, &mut |unknown| {
+            waits |=
+                self.shapes.waits(unknown) || self.shapes.enters_code(segment, unknown.segment);
+        });
+        waits
+    }
+
+    fn given(&self, binder: crate::scope::Unknown) -> bool {
+        self.shapes.given(binder)
+    }
+
+    fn entered(&self, binder: crate::scope::Unknown) -> bool {
+        self.shapes.entered(binder)
     }
 }
 

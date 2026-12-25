@@ -171,7 +171,8 @@ fn alike_in_every_order(around: (&str, &str, &str), statements: &[Statement]) {
 const COUNTER: &str = "SIG Counter FOR ALL #[Carrier] = #[\n  \
     (VAL zero :Carrier)\n  (VAL succ :(FN :{x :Carrier} -> Carrier))\n]\n\
     EXPR FOR ALL #[Elt Other] #(FIRST a :Elt AND b :Other) -> Elt = #(a)\n\
-    EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n";
+    EXPR FOR ALL #[Elt] #(SAME a :Elt AND b :Elt) -> Elt = #(a)\n\
+    EXPR FOR ALL #[Elt Other] #(SAME a :Elt AND b :Other) -> Elt = #(a)\n";
 
 /// A callable over a parameter returning a record of one module, and a module beside it.
 const STEP: &str = "LET step = (FN :{mk :(FN :{} -> :{a :Counter}), k :Counter} -> Str";
@@ -187,7 +188,9 @@ fn two_holders_of_one_call_name_each_its_own() {
         EXPR #(MKU x :Number) -> (Zeroed WITH {Zero = Number}) = \
         #((MODULE made = (LET zero = 0)) (made))\n\
         EXPR #(MKU x :Str) -> (Zeroed WITH {Zero = Str}) = \
-        #((MODULE made = (LET zero = \"s\")) (made))\n";
+        #((MODULE made = (LET zero = \"s\")) (made))\n\
+        EXPR FOR ALL #[Else] #(MKU x :Else) -> (Zeroed WITH {Zero = Else}) = \
+        #((MODULE made OVER #[x] = (LET zero = x)) (made))\n";
     let around = (prelude, "EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Str", "");
     for (p, q) in [
         ("LET p :(a.Zero) = a.zero", "LET q :(b.Zero) = b.zero"),
@@ -266,6 +269,9 @@ const POOL: &str = "EXPR #(MKU x :Number) -> (Counter WITH {Carrier = Number}) =
     EXPR #(MKU x :Str) -> (Counter WITH {Carrier = Str}) = #(\n  \
     (MODULE made = (\n    (LET zero = \"s\")\n    \
     (LET succ = (FN :{x :Str} -> Str = #(x)))\n  ))\n  (made)\n)\n\
+    EXPR FOR ALL #[Else] #(MKU x :Else) -> (Counter WITH {Carrier = Else}) = #(\n  \
+    (MODULE made OVER #[x Else] = (\n    (LET zero = x)\n    \
+    (LET succ = (FN :{x :Else} -> Else = #(x)))\n  ))\n  (made)\n)\n\
     EXPR #(WRAP p :Counter) -> Counter = #(\n  \
     (MODULE built OVER #[p] = (\n    (LET zero = p.zero)\n    (LET succ = p.succ)\n  ))\n  \
     (built :| Counter)\n)\n";

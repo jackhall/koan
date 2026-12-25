@@ -65,17 +65,18 @@ PRINT (code {{path = [5], from = 0, to = 1}})"
 
 #[test]
 fn a_fault_raised_while_the_code_runs_is_not_caught() {
-    // Only the value decides that `WHOLE "one"` faults, so the entry refuses nothing.
+    // `x` is filled only once `WHOLE`'s own `EVAL` runs, so the entry refuses nothing.
     let program = "\
 LET code = #(
-  EXPR #(WHOLE n :(Number | Str)) -> Number = #(n :! Number)
+  EXPR #(WHOLE n :Str) -> Number = #(EVAL (#(x) USING {x = n}) -> Number)
   PRINT \"inside\"
   WHOLE \"one\")
 PRINT (EVAL code -> Number EXCEPT #(0))";
     assert_eq!(
         run(program),
-        "inside\nerror: Str does not satisfy its ascription Number\n  \
-         in :(FN :{n :(Number | Str)} -> Number) (WHOLE \"one\") at <test>:4:3\n  \
+        "inside\nerror: `EVAL`'s code returned Str, which does not satisfy Number\n  \
+         in `EVAL` (EVAL (#(x) USING {x = n}) -> Number) at <test>:2:37\n  \
+         in :(FN :{n :Str} -> Number) (WHOLE \"one\") at <test>:4:3\n  \
          in `EVAL` (EVAL code -> Number EXCEPT #(0)) at <test>:5:7"
     );
     // Code its typing refuses never starts, so the block takes it.
@@ -137,7 +138,7 @@ fn each_kind_is_taken_and_located() {
             "{from = 1, path = [1], to = 2}",
         ),
         (
-            "LET code = #((PRINT \"inside\") (EXPR #(a :Number + b :Number) -> Number = #(a)))",
+            "LET code = #((PRINT \"inside\") (EXPR #(a :Number + b :Number) -> Number = #(a)) (\"done\"))",
             "Overlap",
             "{from = 1, path = [], to = 2}",
         ),
@@ -217,16 +218,16 @@ PRINT note";
 #[test]
 fn a_fault_in_an_except_block_is_not_caught() {
     let program = "\
-EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)
+EXPR #(GRAB q :Code) -> Number = #(EVAL (q USING {x = \"a\"}) -> Number)
 LET code = #(missing)
 PRINT \"before\"
-PRINT (EVAL code -> Number EXCEPT #(GRAB {p = {x = 1}}))
+PRINT (EVAL code -> Number EXCEPT #(GRAB #(x)))
 PRINT \"after\"";
     assert_eq!(
         run(program),
-        "before\nerror: :{x :Number} has no field z\n  \
-         in :(FN :{box :{p :(:{x :Number} | :{z :Number})}} -> Number) (GRAB {p = {x = 1}}) at \
-         <test>:4:36"
+        "before\nerror: `EVAL`'s code returned Str, which does not satisfy Number\n  \
+         in `EVAL` (EVAL (q USING {x = \"a\"}) -> Number) at <test>:1:35\n  \
+         in :(FN :{q :Code} -> Number) (GRAB #(x)) at <test>:4:36"
     );
 }
 
@@ -268,9 +269,9 @@ fn an_except_on_a_lets_right_side_is_typed_as_a_match_is() {
     let program = format!(
         "{SAMPLED}\
 LET m = (EVAL good -> Sampled EXCEPT #(made))
-PRINT (SHOW m.sample)
+PRINT (MATCH m.sample WITH #{{Number: (SHOW it), Str: (SHOW it), _: \"other\"}})
 LET n = (EVAL bad -> Sampled EXCEPT #(made))
-PRINT (SHOW n.sample)"
+PRINT (MATCH n.sample WITH #{{Number: (SHOW it), Str: (SHOW it), _: \"other\"}})"
     );
     assert_eq!(run(&program), "string\nnumber");
 }
@@ -279,16 +280,17 @@ PRINT (SHOW n.sample)"
 fn an_except_read_by_a_member_is_typed_in_place() {
     let program = format!(
         "{SAMPLED}\
-PRINT (SHOW (EVAL good -> Sampled EXCEPT #(made)).sample)
-PRINT (SHOW (EVAL bad -> Sampled EXCEPT #(made)).sample)"
+PRINT (MATCH (EVAL good -> Sampled EXCEPT #(made)).sample WITH #{{Number: (SHOW it), Str: (SHOW it), _: \"other\"}})
+PRINT (MATCH (EVAL bad -> Sampled EXCEPT #(made)).sample WITH #{{Number: (SHOW it), Str: (SHOW it), _: \"other\"}})"
     );
     assert_eq!(run(&program), "string\nnumber");
 }
 
 #[test]
-fn an_except_as_a_slots_argument_selects_at_the_run() {
+fn an_except_as_a_slots_argument_is_taken_at_its_union() {
     let program = format!(
         "{SAMPLED}\
+EXPR #(SHOW v :(Number | Str)) -> Str = #(MATCH v WITH #{{Number: (SHOW it), Str: (SHOW it)}})
 PRINT (SHOW (EVAL #(3) -> Number EXCEPT #(\"none\")))
 PRINT (SHOW (EVAL #(missing) -> Number EXCEPT #(\"none\")))"
     );
@@ -304,8 +306,12 @@ PRINT (RUNS #(missing))";
     // The block's value is held to the declared return as any last statement's is.
     assert_eq!(
         run(program),
-        "3\nerror: :(FN :{c :Code} -> Number) returned Str, which does not satisfy Number\n  \
-         in :(FN :{c :Code} -> Number) (RUNS #(missing)) at <test>:3:7"
+        "load: <test>:1:35: this body returns :(Number | Str), which may not satisfy its declared \
+         return Number"
+    );
+    assert_eq!(
+        run(&program.replace("c :Code) -> Number", "c :Code) -> :(Number | Str)")),
+        "3\nnone"
     );
 }
 
@@ -340,7 +346,7 @@ fn a_handled_evals_code_tails_in_constant_cells() {
         peak_of(&format!(
             "\
 EXPR #(LOOP n :Number) -> Number = #(MATCH n WITH #{{0: (0), Number: (LOOP (n - 1))}})
-PRINT (EVAL #(LOOP {depth}) -> Number{except})"
+PRINT (EVAL #($(LOOP {depth})) -> Number{except})"
         ))
     };
     assert_eq!(peak(true, deep), peak(true, shallow));
@@ -363,8 +369,8 @@ fn a_rebuilt_run_is_located_at_the_part_holding_it() {
             "(PRINT %\"{\\(1 != 2)}\")",
             "{from = 1, path = [1], to = 2}",
         ),
-        // The `Str` the first part prints read by the run's `Bool`: the load refuses the read whole.
-        ("\\(1 != 2)", "{from = 0, path = [], to = 2}"),
+        // The operator run is itself the part that reads the `Str` the first part prints.
+        ("\\(1 != 2)", "{from = 1, path = [], to = 2}"),
         (
             "(LET f = (FN :{} -> Str = #((PRINT \"b\") (PRINT (1 GLUE 2 GLUE 3)))))",
             "{from = 5, path = [1, 3], to = 6}",

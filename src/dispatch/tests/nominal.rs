@@ -83,7 +83,9 @@ fn an_arm_the_value_misses_passes_nothing() {
     let source = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE strs = ((LET zero = \"a\"))
 MODULE plain = ((LET one = 1))
-EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(NEEDS n :(Str | Bool)) -> Number = #(1)
+EXPR #(NEEDS n :(Str | Null)) -> Number = #(2)
+EXPR FOR ALL #[Elt] #(NEEDS n :Elt) -> Number = #(0)
 EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 UNION Link = #{More: Counter, End: Null}
 SIG Node = #[(VAL next :Link)]

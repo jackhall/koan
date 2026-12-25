@@ -15,11 +15,11 @@ PRINT (FRESH {size = 5, width = 2})
 ```
 
 The body returns a `:{size :Number}`, which lies under `Elt` only where `Elt`
-is exactly that type. Under
-[a check over a `FOR ALL` name](checks-at-every-binding.md) `FRESH` is refused
-at load, and is written without the `FOR ALL`, returning `:{size :Number}`.
-A body that hands a value it builds to a function typed at the name needs
-the same:
+is exactly that type. By
+[what a body may ask of a `FOR ALL` name](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name),
+`FRESH` is refused at load, and is written without the `FOR ALL`, returning
+`:{size :Number}`. A body that hands a value it builds to a function typed at
+the name needs the same:
 
 ```koan
 EXPR FOR ALL #[Elt] #(CALLS f :(FN :{x :Elt} -> Elt)) -> Elt = #(f {x = 1})
@@ -28,8 +28,7 @@ PRINT (CALLS (FN :{x :Str} -> Str = #(x)))
 ```
 
 The body's argument is a `:{x :Number}`, which `f` takes only where `Elt`
-lies above `Number`, so the second call is refused inside `CALLS`, a body its
-caller did not write. In a body the name already reads as a lexical variable
+lies above `Number`, so `CALLS` is refused at load, called or not. In a body the name already reads as a lexical variable
 between two ends
 ([the node vocabulary](../../lattice/src/types/vocabulary.md#the-node-vocabulary));
 a `FOR ALL` name's lower end is always `Never`, and a quantified variable
@@ -57,7 +56,5 @@ carries a bound alone.
 
 - [What a `FOR ALL` group states of its names](group-constraints.md) — how a
   lower bound is written, and what carries it to a call.
-- [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
-  — the refusal a lower bound lifts.
 
 **Unblocks:** none — a leaf.

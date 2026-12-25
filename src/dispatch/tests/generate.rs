@@ -279,6 +279,19 @@ fn erasing(desc: &Desc) -> bool {
     }
 }
 
+/// Whether `desc` holds a union, or `Any`, at any depth: a type a value under it may carry a
+/// narrower one than.
+fn holds_union(desc: &Desc) -> bool {
+    match desc {
+        Desc::Any | Desc::Union(..) => true,
+        Desc::List(inner) | Desc::Dict(inner) | Desc::Wrapped(inner) | Desc::Optional(inner) => {
+            holds_union(inner)
+        }
+        Desc::Record(fields) => fields.iter().any(|(_, field)| holds_union(field)),
+        _ => false,
+    }
+}
+
 /// Make `desc` erase nothing: each `Any` it reaches through unions alone becomes `with`.
 fn unerase(desc: &mut Desc, with: &Desc) {
     match desc {
@@ -379,7 +392,9 @@ pub(super) fn value_under(desc: &Desc) -> BoxedStrategy<String> {
 /// The narrowing law's program: one keyworded use of `KAA _` (or `KAA _ AND _`) inside a function,
 /// over one to four registrations each returning its own index, called once with values under its
 /// parameters' types. A parameter whose drawn type erases is declared at a `FOR ALL` name of `g`'s
-/// own instead ([`declared_parameters`]), which the call binds to what its value carries.
+/// own instead ([`declared_parameters`]), which the call binds to what its value carries; the use
+/// then has a registration taking anything ([`any_registration`]), as one passing a value at such a
+/// name or at a union needs.
 ///
 /// ```koan
 /// EXPR #(KAA 2 AND 1)
@@ -412,6 +427,9 @@ pub(super) struct Rendered {
     pub(super) source: String,
     /// The use's `<test>:line:column`, as a diagnostic names it.
     pub(super) use_at: String,
+    /// Whether the use passes a parameter whose static type holds a union, so may run another
+    /// candidate than the one its carried value selects.
+    pub(super) over_union: bool,
 }
 
 pub(super) fn dispatched() -> impl Strategy<Value = Dispatched> {
@@ -422,15 +440,41 @@ pub(super) fn dispatched() -> impl Strategy<Value = Dispatched> {
             parameters(arity),
             arguments(arity),
         )
-            .prop_map(
-                move |(ranked, registrations, parameters, arguments)| Dispatched {
+            .prop_map(move |(ranked, mut registrations, parameters, arguments)| {
+                let open = (parameters.iter().zip(&arguments)).any(|((desc, _), argument)| {
+                    // Whether a candidate takes a union, held at any depth, the static type says.
+                    argument.is_none() && holds_union(desc)
+                });
+                if open && !registrations.iter().any(Registration::takes_any) {
+                    registrations.push(any_registration(arity));
+                }
+                Dispatched {
                     ranked: ranked && arity == 2,
                     registrations,
                     parameters,
                     arguments,
-                },
-            )
+                }
+            })
     })
+}
+
+/// The registration of `arity` slots taking anything: each slot a variable of its own.
+fn any_registration(arity: usize) -> Registration {
+    Registration {
+        quantified: arity as u8,
+        slots: (0..arity as u8).map(Desc::Variable).collect(),
+    }
+}
+
+impl Registration {
+    /// Whether each slot is a variable of its own, so the registration takes anything.
+    fn takes_any(&self) -> bool {
+        (self.slots.iter().enumerate()).all(|(at, slot)| match slot {
+            Desc::Variable(index) => !(self.slots[..at].iter())
+                .any(|before| matches!(before, Desc::Variable(held) if held == index)),
+            _ => false,
+        })
+    }
 }
 
 /// `arity` parameters, each a closed, inhabited type beside a value under it.
@@ -601,6 +645,8 @@ impl Dispatched {
         Rendered {
             source: lines.join("\n"),
             use_at,
+            over_union: (self.parameters.iter().zip(&self.arguments))
+                .any(|((desc, _), argument)| argument.is_none() && holds_union(desc)),
         }
     }
 }
@@ -652,10 +698,13 @@ fn a_dispatched_program_renders_as_source_that_loads() {
     // A parameter drawn at an erasing type is declared at a variable of `g`'s own.
     let generic = Dispatched {
         ranked: false,
-        registrations: vec![Registration {
-            quantified: 0,
-            slots: vec![Desc::Str],
-        }],
+        registrations: vec![
+            Registration {
+                quantified: 0,
+                slots: vec![Desc::Str],
+            },
+            any_registration(1),
+        ],
         parameters: vec![(Desc::Any, "\"s\"".to_string())],
         arguments: vec![None],
     }
@@ -663,6 +712,7 @@ fn a_dispatched_program_renders_as_source_that_loads() {
     assert_eq!(
         generic.source,
         "EXPR #(KAA x :Str) -> Str = #(\"0\")\n\
+         EXPR FOR ALL #[Elt] #(KAA x :Elt) -> Str = #(\"1\")\n\
          LET g = (FN FOR ALL #[Ptype] :{p :Ptype} -> Str = #(KAA p))\n\
          PRINT (g {p = \"s\"})"
     );
@@ -1186,10 +1236,10 @@ pub(super) enum Statement {
     /// `LET rg = (MATCH x WITH #{:Elt: (1), :Number: (2), _: (0)})`: two guards a binding may make
     /// one type, refused where it does.
     RepeatedGuard,
-    /// `LET w :(FN :{y :Elt} -> Number) = (FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y))`: an instance
+    /// `LET w :(FN :{y :Elt} -> (Elt | Number)) = (FN FOR ALL #[Tee] :{y :Tee} -> Tee = #(y))`: an instance
     /// wanted at a type over `Elt`, whose solve a binding may make otherwise.
     InstanceOverName,
-    /// A local registration whose first class solves `Tee` from `y :(LIST OF Tee)`, called on `x`
+    /// A local registration whose first class solves `Tee` from `y :(LIST OF Tee)`, called on `[x]`
     /// beside an instance argument: a solve read through `Elt`'s bound, stored whole.
     StoredSolve,
     /// A local registration whose `f` ranks before `y :(LIST OF Tee)`, called on `[x, 1]` beside
@@ -1200,9 +1250,10 @@ pub(super) enum Statement {
     Literals,
     /// `LET s = m.zero`.
     Member,
-    /// `LET s :(Elt & Number) = x`.
+    /// `LET s = (FN :{y :(Elt & Number)} -> Elt = #((LET n :Number = y) (y)))`: a parameter at a meet
+    /// over `Elt`, read at each of its members.
     Meet,
-    /// `LET s :(Key & Number) = k`.
+    /// [`Statement::Meet`] over `Key`.
     MeetKey,
     /// `LET s :<type> = x`, the type over the body's type names.
     Annotated(Typed),
@@ -1220,20 +1271,22 @@ pub(super) enum Statement {
     /// over a variable a binding decides, the way a body reads a member its bound does not
     /// declare.
     VariableMember,
-    /// `OP #(+) OVER Elt = #(0)`: a registration a binding may make overlap a builtin overload.
+    /// `OP #(+) OVER Elt = #(x)`: a registration a binding may make overlap a builtin overload.
     Overlapping,
-    /// `LET sq = #($..x)`: a splice of `x`, refused where a binding puts it outside a list of code.
+    /// `LET sq = (MATCH x WITH #{:(LIST OF Expression): (#($..it)), _: (#(0))})`: a splice of `x`
+    /// where a binding makes it a list of code.
     Splice,
-    /// `LET ev = (EVAL x -> Number)`: an `EVAL` of `x`, refused where a binding makes it no code.
+    /// `LET ev = (MATCH x WITH #{:Expression: (EVAL it -> Number), _: (0)})`: an `EVAL` of `x` where
+    /// a binding makes it code.
     Evaluated,
-    /// `LET df = (FN :{} -> Number = x)`: a body written as a name, refused where a binding makes
-    /// it no code.
+    /// `LET df = (MATCH x WITH #{:Expression: ((LET run = (FN :{} -> Number = it)) (run {})), _:
+    /// (0)})`: a body written as a name, where a binding makes it code.
     Deferred,
-    /// `LET rd = ([1 2] x)`: a read whose argument a binding decides, refused where it puts `x`
-    /// outside an index and a slice.
+    /// `LET rd = (MATCH x WITH #{:Number: ([1 2] it), _: (0)})`: a read by `x` where a binding makes
+    /// it an index.
     Read,
-    /// `LET ap = (x 0)` and `LET aq = (x "k")`: applications of a head a binding decides, each a
-    /// read, a call, or refused.
+    /// `LET ap = (MATCH x WITH #{:(LIST OF Any): (it 0), _: (0)})` and the same of a dict at `"k"`:
+    /// reads of `x` where a binding makes it a container.
     Applied,
     /// `LET s = (m :! Counter).zero`: a member read through a hold written in place.
     HeldMember,
@@ -1269,13 +1322,15 @@ pub(super) enum Statement {
     /// `(m :! Counter)` and `LET s = [(m :! Counter)]`: holds written in place, as a statement and
     /// as a list's element.
     HeldInPlace,
-    /// `LET s = (m :! (Counter WITH {Carrier = Elt}))`: a hold a binding may refuse.
+    /// `LET s = (MATCH m WITH …)`, whose arm at `Counter WITH {Carrier = Elt}` retypes `it` there: a
+    /// hold pinned at a type over `Elt`, in an arm a binding decides.
     HeldPinned,
-    /// `LET s = (USING (p :! (Picks WITH {Carrier = Elt})) SCOPE (PICK zero))`: a surfaced head,
-    /// its ascription rigid over `Elt`.
+    /// `USING (it :! (Picks WITH {Carrier = Elt})) SCOPE (PICK zero)` in an arm of a `MATCH` over `p`
+    /// at that type: a surfaced head, its ascription rigid over `Elt`.
     UsingHead,
-    /// `LET s :{a :(Elt & Number) b :(m.Carrier)} = {a = x, b = m.zero}`: a path after a spelling
-    /// the load leaves unknown over `Elt`.
+    /// `LET s = (FN :{a :(Elt & Number) b :(m.Carrier)} -> Number = #(a))` and `LET pr :{a :Elt b
+    /// :(m.Carrier)} = {a = x, b = m.zero}`: a path after a spelling the load leaves unknown over
+    /// `Elt`, and one after `Elt`.
     PathAfterMeet,
     /// `LET Mine = :(m.Carrier)`: a type binder over a path.
     PathBinder,
@@ -1300,17 +1355,18 @@ pub(super) enum Statement {
     /// `e :Tee` as drawn, called on `x`, and an annotation through the built module's member: a
     /// call the text selects, unfolded over `x`'s name.
     UnfoldModule(bool),
-    /// Two local registrations building a `MODULE` over a `Number` or a `Str`, called twice on
-    /// `x`, an annotation through one call's module of the other's member, and a view of the first
-    /// at `Counter`, which every module they build refuses, where it `refuses`, else at `Zeroed`:
-    /// a call only a binding of `Elt` selects among, two writes of which are one tree.
+    /// Local registrations building a `MODULE` over a `Number`, a `Str` or anything, and two over a
+    /// `LIST OF Number` neither of which ranks first, called twice on `x`, an annotation through one
+    /// call's module of the other's member, and a view of the first at `Made`, which hides its
+    /// type, where it `hides`, else at `Zeroed`: a call only a binding of `Elt` selects among, two
+    /// writes of which are one tree.
     UndecidedModule(bool),
     /// A local registration building a `MODULE` over a record, called on a record literal whose
     /// field the load does not compute, and an annotation through the module of its member:
     /// content whose tree holds a leaf no binder names.
     BuiltModule,
     /// A local callable over `Elt`, a call of it by name over a record literal of `x`, and one in
-    /// the tail of a callable whose contract is `Number`; or, where it `solves`, a callable
+    /// the tail of a callable whose contract is `(Number | Elt)`; or, where it `solves`, a callable
     /// quantified over `Tee` called so at its head, and one whose other field is an instance of a
     /// quantified callable wanted at a type over `Tee`.
     ByName(bool),
@@ -1391,13 +1447,14 @@ pub(super) enum Argument {
     Number,
 }
 
-/// A type a statement writes: one of the body's type names, or `Number`.
+/// A type a statement writes: one of the body's type names, or a union over `Elt`, each of which a
+/// value of it fits.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Typed {
     Elt,
     Item,
     Pair,
-    Number,
+    OrNumber,
 }
 
 /// A closed type a binding gives an unknown: any [`desc`] but `Declared`, kept small, erasing
@@ -1533,24 +1590,26 @@ pub(super) fn resumable() -> impl Strategy<Value = Resumable> {
             let outer = case.outer;
             let counter = module && case.module_at != ModuleAt::Module;
             case.statements.retain(|statement| match statement {
-                // A path reads a type member `Module` declares none of.
-                Statement::PathAfterMeet | Statement::PathBinder => counter,
-                Statement::Call(Argument::Xs) => list,
-                Statement::Call(Argument::K) | Statement::MeetKey => key,
-                Statement::Call(Argument::MZero)
-                | Statement::Member
+                // A path reads a type member `Module` declares none of, and a module handed on or
+                // retyped at `Counter` must fit it.
+                Statement::PathAfterMeet
+                | Statement::PathBinder
                 | Statement::Using
                 | Statement::HeldMember
                 | Statement::HeldTwice
                 | Statement::HeldInPlace
-                | Statement::HeldPinned
-                | Statement::ViewParameter
-                | Statement::ViewInPlace
                 | Statement::PassAlias
                 | Statement::PassCaptured
                 | Statement::PassRetyped
                 | Statement::PassRecord
-                | Statement::PassShared
+                | Statement::PassShared => counter,
+                Statement::Call(Argument::Xs) => list,
+                Statement::Call(Argument::K) | Statement::MeetKey => key,
+                Statement::Call(Argument::MZero)
+                | Statement::Member
+                | Statement::HeldPinned
+                | Statement::ViewParameter
+                | Statement::ViewInPlace
                 | Statement::PassGuarded
                 | Statement::Quote(Quoted::DollarModule) => module,
                 // The construction, and the narrower record types, need a payload at `Counter`.
@@ -1636,7 +1695,8 @@ fn enclosed_body() -> impl Strategy<Value = EnclosedBody> {
 /// is drawn, beside an `INNER` over an unbounded `Other` where `fallback`. Where `held`, the
 /// callable is a `FN` a `LET` holds, called by name: its value carries the scheme born with `Elt`'s
 /// content in its bound, which the call solves. Each callable declares what its body returns
-/// ([`EnclosedBody::returned`]), and `OUTER` the union over the candidates its call may run.
+/// ([`EnclosedBody::returned`]), and `OUTER` a type over what each candidate its call may run
+/// returns.
 #[derive(Clone, Debug)]
 pub(super) struct EnclosedBound {
     pub(super) elt: Desc,
@@ -1674,9 +1734,16 @@ impl EnclosedBound {
         };
         // A call solves `Tee` to its argument's type, or runs the fallback.
         let inner_returned = self.body.returned("Tee");
+        // `OUTER` knows what `Tee` solves to only within `INNER`'s bound, so what it hands back is typed over
+        // that bound.
+        let returned = match self.body {
+            EnclosedBody::Listed => "(LIST OF Any)".to_string(),
+            EnclosedBody::Itself => format!("({typed} | (LIST OF Any))"),
+            EnclosedBody::Op => self.body.returned(&typed),
+        };
         let outer_returned = match self.fallback {
-            true => format!("({} | Str)", self.body.returned(&typed)),
-            false => self.body.returned(&typed),
+            true => format!("({returned} | Str)"),
+            false => returned,
         };
         let inner = match self.held {
             true => format!(
@@ -1691,6 +1758,7 @@ impl EnclosedBound {
         format!(
             "EXPR #(OP n :Number) -> Str = #(\"n\")\n\
              EXPR #(OP s :Str) -> Number = #(1)\n\
+             EXPR FOR ALL #[Other] #(OP o :Other) -> Str = #(\"a\")\n\
              {fallback}{declared}{head}#(OUTER x :Elt) -> {outer_returned} = #(\n  \
              {inner}\n\
              )\n\
@@ -1815,7 +1883,7 @@ fn statement() -> impl Strategy<Value = Statement> {
         Just(Typed::Elt),
         Just(Typed::Item),
         Just(Typed::Pair),
-        Just(Typed::Number),
+        Just(Typed::OrNumber),
     ];
     let quoted = prop_oneof![
         Just(Quoted::Hole),
@@ -1897,11 +1965,12 @@ fn statement() -> impl Strategy<Value = Statement> {
 
 /// What `OP` returns over a value at `Elt` under every binding of it: a callable or an `EVAL`
 /// returning such a call declares it.
-const OP_OVER_ELT: &str = "(Str | Number | Elt)";
+const OP_OVER_ELT: &str = "(Str | Number | Elt | (LIST OF Any))";
 
 /// The registrations and signatures every [`Resumable`] program declares ahead of `SUBJECT`: a
 /// callable building a module declares the signature the module fits, `Made`, or `Shaped` where
-/// it holds a type alone.
+/// it holds a type alone. `OP` and `FIRST` take anything, so a call over a name loads; two overloads
+/// of `OP` neither ranks first take `Null`, so a binding there refuses the call.
 const RESUMABLE_PRELUDE: &str = "SIG Counter FOR ALL #[Carrier] = \
      #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]\n\
      SIG Picks FOR ALL #[Carrier] = #[(VAL zero :Carrier) (EXPR #(PICK x :Carrier) -> Str)]\n\
@@ -1911,8 +1980,12 @@ const RESUMABLE_PRELUDE: &str = "SIG Counter FOR ALL #[Carrier] = \
      EXPR #(OP x :Number) -> Str = #(\"n\")\n\
      EXPR #(OP x :Str) -> Number = #(1)\n\
      EXPR FOR ALL #[Elt] #(OP x :(LIST OF Elt)) -> :(LIST OF Elt) = #(x)\n\
+     EXPR #(OP x :(Null | Bool)) -> Str = #(\"b\")\n\
+     EXPR #(OP x :(Null | Expression)) -> Str = #(\"e\")\n\
+     EXPR FOR ALL #[Other] #(OP x :Other) -> Other = #(x)\n\
      EXPR FOR ALL #[Elt] #(FIRST r :{x :Elt}) -> Elt = #(r.x)\n\
      EXPR #(FIRST n :Number) -> Number = #(n)\n\
+     EXPR FOR ALL #[Other] #(FIRST o :Other) -> Other = #(o)\n\
      EXPR #(NZ) -> (Made WITH {Zero = Number}) = #(MODULE made = (LET zero = 1))\n\
      EXPR #(SZ) -> (Made WITH {Zero = Str}) = #(MODULE made = (LET zero = \"s\"))\n\
      EXPR FOR ALL #[Tee] #(CHOOSE y :Tee) -> Made = #(MATCH y WITH #{:Number: (NZ), _: (SZ)})\n\
@@ -2075,7 +2148,10 @@ impl Resumable {
         let built = first(|statement| matches!(statement, Statement::BuiltModule));
         for (index, statement) in self.statements.iter().enumerate() {
             let named = Some(index) == held || Some(index) == built;
-            out += &format!("  {}\n", statement.render(index, named, restart));
+            out += &format!(
+                "  {}\n",
+                statement.render(index, named, self.pair.as_ref(), restart)
+            );
         }
         out += "  x\n)\n";
         out
@@ -2084,13 +2160,18 @@ impl Resumable {
 
 impl Statement {
     /// The statement as `SUBJECT`'s body writes it, its binders named by `index`, in the restart
-    /// under `restart`.
-    fn render(&self, index: usize, named: bool, restart: &Bound) -> String {
+    /// under `restart`, `Pair` bound to `pair`.
+    fn render(&self, index: usize, named: bool, pair: Option<&Desc>, restart: &Bound) -> String {
         let typed = |typed: &Typed| match typed {
             Typed::Elt => "Elt",
             Typed::Item => "Item",
             Typed::Pair => "Pair",
-            Typed::Number => "Number",
+            Typed::OrNumber => "(Elt | Number)",
+        };
+        // `x`, or a list of it where `Pair` is a list of `Elt`: what `typed` admits.
+        let fitting = |typed: &Typed| match (typed, pair) {
+            (Typed::Pair, Some(Desc::List(_))) => "[x]",
+            _ => "x",
         };
         // A keyword or type name the statement declares, unique among the body's statements.
         let letter = ["A", "B", "C", "D", "E", "F"][index];
@@ -2123,13 +2204,13 @@ impl Statement {
                 format!("LET am{index} = (MATCH x WITH #{{:(LIST OF Elt): (it), _: (0)}})")
             }
             Statement::InstanceOverName => format!(
-                "LET w{index} :(FN :{{y :Elt}} -> Number) = \
+                "LET w{index} :(FN :{{y :Elt}} -> (Elt | Number)) = \
                  (FN FOR ALL #[Tee] :{{y :Tee}} -> Tee = #(y))"
             ),
             Statement::StoredSolve => format!(
                 "EXPR FOR ALL #[Tee] #(APPLY{letter} y :(LIST OF Tee) WITH f :(FN :{{x :Tee}} -> Tee)) \
                  -> :(LIST OF Tee) = #(y)\n  \
-                 LET s{index} = (APPLY{letter} x WITH (FN FOR ALL #[Pick] :{{x :Pick}} -> Pick = #(x)))"
+                 LET s{index} = (APPLY{letter} [x] WITH (FN FOR ALL #[Pick] :{{x :Pick}} -> Pick = #(x)))"
             ),
             Statement::InstanceBesideLiteral => format!(
                 "EXPR FOR ALL #[Tee] #(TAKE{letter} f :(FN :{{x :Tee}} -> Tee) TO y :(LIST OF Tee)) \
@@ -2140,10 +2221,22 @@ impl Statement {
                 format!("LET s{index} = [x, 1]\n  LET t{index} = {{\"k\": x}}")
             }
             Statement::Member => format!("LET s{index} = m.zero"),
-            Statement::Meet => format!("LET s{index} :(Elt & Number) = x"),
-            Statement::MeetKey => format!("LET s{index} :(Key & Number) = k"),
-            Statement::Annotated(written) => format!("LET s{index} :{} = x", typed(written)),
-            Statement::Ascribed(written) => format!("LET s{index} = (x :! {})", typed(written)),
+            Statement::Meet => format!(
+                "LET s{index} = (FN :{{y :(Elt & Number)}} -> Elt = #((LET n :Number = y) (y)))"
+            ),
+            Statement::MeetKey => format!(
+                "LET s{index} = (FN :{{y :(Key & Number)}} -> Key = #((LET n :Number = y) (y)))"
+            ),
+            Statement::Annotated(written) => {
+                format!("LET s{index} :{} = {}", typed(written), fitting(written))
+            }
+            Statement::Ascribed(written) => {
+                format!(
+                    "LET s{index} = ({} :! {})",
+                    fitting(written),
+                    typed(written)
+                )
+            }
             Statement::Inner => {
                 format!(
                     "LET g{index} = (FN :{{y :Elt}} -> {OP_OVER_ELT} = #(\n    \
@@ -2157,14 +2250,27 @@ impl Statement {
                 )
             }
             Statement::Using => format!("LET s{index} = (USING (m :! Counter) SCOPE (OP zero))"),
-            Statement::Overlapping => "OP #(+) OVER Elt = #(0)".to_string(),
-            Statement::Splice => format!("LET sq{index} = #($..x)"),
+            Statement::Overlapping => "OP #(+) OVER Elt = #(x)".to_string(),
+            Statement::Splice => format!(
+                "LET sq{index} = (MATCH x WITH #{{:(LIST OF Expression): (#($..it)), _: (#(0))}})"
+            ),
             Statement::Evaluated => {
-                format!("LET ev{index} = (EVAL x -> Number)")
+                format!(
+                    "LET ev{index} = (MATCH x WITH #{{:Expression: (EVAL it -> Number), _: (0)}})"
+                )
             }
-            Statement::Read => format!("LET rd{index} = ([1 2] x)"),
-            Statement::Deferred => format!("LET df{index} = (FN :{{}} -> Number = x)"),
-            Statement::Applied => format!("LET ap{index} = (x 0)\n  LET aq{index} = (x \"k\")"),
+            Statement::Read => {
+                format!("LET rd{index} = (MATCH x WITH #{{:Number: ([1 2] it), _: (0)}})")
+            }
+            Statement::Deferred => format!(
+                "LET df{index} = (MATCH x WITH #{{\n    \
+                 :Expression: ((LET run{index} = (FN :{{}} -> Number = it)) (run{index} {{}})),\n    \
+                 _: (0)\n  }})"
+            ),
+            Statement::Applied => format!(
+                "LET ap{index} = (MATCH x WITH #{{:(LIST OF Any): (it 0), _: (0)}})\n  \
+                 LET aq{index} = (MATCH x WITH #{{:(MAP Str -> Any): (it \"k\"), _: (0)}})"
+            ),
             Statement::VariableMember => {
                 format!("LET s{index} = (MATCH x WITH #{{:Counter: (it.zero), _: (0)}})")
             }
@@ -2205,14 +2311,20 @@ impl Statement {
             }
             Statement::HeldTwice => format!("LET s{index} = ((m :! Counter) :! Counter).zero"),
             Statement::HeldInPlace => format!("(m :! Counter)\n  LET s{index} = [(m :! Counter)]"),
-            Statement::HeldPinned => {
-                format!("LET s{index} = (m :! (Counter WITH {{Carrier = Elt}}))")
-            }
+            Statement::HeldPinned => format!(
+                "LET s{index} = (MATCH m WITH #{{\n    \
+                 :(Counter WITH {{Carrier = Elt}}): (\n      \
+                 (LET hp{index} = (it :! (Counter WITH {{Carrier = Elt}})))\n      \
+                 (OP hp{index}.zero)\n    ),\n    _: (0)\n  }})"
+            ),
             Statement::UsingHead => format!(
-                "LET s{index} = (USING (p :! (Picks WITH {{Carrier = Elt}})) SCOPE (PICK zero))"
+                "LET s{index} = (MATCH p WITH #{{\n    :(Picks WITH {{Carrier = Elt}}): \
+                 (USING (it :! (Picks WITH {{Carrier = Elt}})) SCOPE (PICK zero)),\n    \
+                 _: (\"n\")\n  }})"
             ),
             Statement::PathAfterMeet => format!(
-                "LET s{index} :{{a :(Elt & Number) b :(m.Carrier)}} = {{a = x, b = m.zero}}"
+                "LET s{index} = (FN :{{a :(Elt & Number) b :(m.Carrier)}} -> Number = #(a))\n  \
+                 LET pr{index} :{{a :Elt b :(m.Carrier)}} = {{a = x, b = m.zero}}"
             ),
             Statement::PathBinder => format!("LET Mine{letter} = :(m.Carrier)"),
             Statement::Quote(Quoted::Hole) => format!("LET q{index} = #(OP y)"),
@@ -2274,14 +2386,22 @@ impl Statement {
                      LET a{index} = (MKM{letter} x)\n  LET z{index} :(a{index}.Zero) = 5"
                 )
             }
-            Statement::UndecidedModule(refuses) => {
-                let built = |name: &str, typed: &str| {
+            Statement::UndecidedModule(hides) => {
+                let built = |group: &str, reads: &str, typed: &str| {
                     format!(
-                        "EXPR #(MKU{letter} {name} :{typed}) -> (Made WITH {{Zero = {typed}}}) = #(\n    \
-                         (MODULE built OVER #[{name}] = ((LET Zero = {typed}) \
-                         (LET zero = {name})))\n    built\n  )\n  "
+                        "EXPR {group}#(MKU{letter} e :{typed}) -> (Made WITH {{Zero = {typed}}}) = #(\n    \
+                         (MODULE built OVER #[{reads}] = ((LET Zero = :{typed}) \
+                         (LET zero = e)))\n    built\n  )\n  "
                     )
                 };
+                let registrations = [
+                    built("", "e", "Number"),
+                    built("", "e", "Str"),
+                    built("", "e", "(Null | (LIST OF Number))"),
+                    built("", "e", "(Bool | (LIST OF Number))"),
+                    built("FOR ALL #[Tee] ", "e Tee", "Tee"),
+                ]
+                .concat();
                 let (a, b) = match named {
                     true => ("ha".to_string(), "hb".to_string()),
                     false => (format!("a{index}"), format!("b{index}")),
@@ -2297,15 +2417,13 @@ impl Statement {
                     }
                     _ => format!("LET {a} = (MKU{letter} x)\n  LET {b} = (MKU{letter} x)"),
                 };
-                let viewed = match refuses {
-                    true => "Counter",
+                let viewed = match hides {
+                    true => "Made",
                     false => "Zeroed",
                 };
                 format!(
-                    "{}{}{holders}\n  LET z{index} :({a}.Zero) = {b}.zero\n  \
-                     LET v{index} = ({a} :| {viewed})",
-                    built("n", "Number"),
-                    built("s", "Str")
+                    "{registrations}{holders}\n  LET z{index} :({a}.Zero) = {b}.zero\n  \
+                     LET v{index} = ({a} :| {viewed})"
                 )
             }
             Statement::BuiltModule => {
@@ -2315,7 +2433,8 @@ impl Statement {
                 };
                 let holder = match (named, &restart.built) {
                     (true, Some(_)) => format!("LET {q} = {}", Resumable::stamped("hq")),
-                    _ => format!("LET {q} = (MKB{letter} {{x = (1 + 0)}})"),
+                    // A program may overload `+` over `Elt`, never `*`.
+                    _ => format!("LET {q} = (MKB{letter} {{x = (1 * 1)}})"),
                 };
                 format!(
                     "EXPR #(MKB{letter} r :{{x :Number}}) -> \
@@ -2333,7 +2452,7 @@ impl Statement {
             ),
             Statement::ByName(false) => format!(
                 "LET h{index} = (FN :{{y :Elt}} -> Elt = #(y))\n  \
-                 LET t{index} = (FN :{{z :Elt}} -> Number = #(h{index} {{y = z}}))\n  \
+                 LET t{index} = (FN :{{z :Elt}} -> (Number | Elt) = #(h{index} {{y = z}}))\n  \
                  LET c{index} = (h{index} {{y = x}})"
             ),
             Statement::LocalRegistration => format!(
@@ -2532,16 +2651,21 @@ impl Independent {
 
 /// The overloads an [`UnseenMember`] program's argument sites call: overloads wanting a function
 /// beside one wanting a number, two at one function type beside a label at `Number` or `Str`, two
-/// that rank, and two at function types neither ranks over.
+/// that rank, and two at function types neither ranks over, each beside one taking anything, which
+/// a member of a module the body cannot see needs.
 const UNSEEN_PRELUDE: &str = "\
 EXPR #(APPLY f :(FN :{x :Number} -> Number)) -> Number = #(f {x = 4})
 EXPR #(APPLY n :Number) -> Number = #(n)
+EXPR FOR ALL #[Other] #(APPLY o :Other) -> Str = #(\"other\")
 EXPR #(PAIR k :Number f :(FN :{x :Number} -> Number)) -> Number = #(f {x = k})
 EXPR #(PAIR k :Str f :(FN :{x :Str} -> Str)) -> Str = #(f {x = k})
+EXPR FOR ALL #[Left Right] #(PAIR k :Left f :Right) -> Str = #(\"other\")
 EXPR #(RANK f :(FN :{x :Number} -> Number)) -> Number = #(f {x = 4})
 EXPR #(RANK f :(FN :{x :Number} -> Any)) -> Str = #(PRINT (f {x = 5}))
+EXPR FOR ALL #[Other] #(RANK o :Other) -> Str = #(\"other\")
 EXPR #(BOTH f :(FN :{x :Number} -> Number)) -> Number = #(f {x = 4})
 EXPR #(BOTH f :(FN :{x :Str} -> Str)) -> Str = #(f {x = \"s\"})
+EXPR FOR ALL #[Other] #(BOTH o :Other) -> Str = #(\"other\")
 ";
 
 /// A program reading the value member `identity` off a module, and the same program with the
@@ -2578,10 +2702,10 @@ impl UnseenMember {
 }
 
 /// An [`UnseenMember`]: a quantified member, one bounded or returning over its variable, a plain
-/// function or a number, read at an annotated `LET`, in a list, held then called, called, or
-/// passed to each overload set of [`UNSEEN_PRELUDE`], at a label or an argument of either scalar,
-/// the label written or held at both; or a member the module does not declare, read at any of
-/// those.
+/// function or a number, held by a `LET`, in a list, written there or held, or passed to each
+/// overload set of [`UNSEEN_PRELUDE`], at a label or an argument of either scalar, the label written
+/// or held at both; or a member the module does not declare, read at any of those. An annotation or a
+/// call of the member must hold of every module, so the load refuses one.
 pub(super) fn unseen_member() -> impl Strategy<Value = UnseenMember> {
     let member = prop_oneof![
         3 => Just("(FN FOR ALL #[Item] :{x :Item} -> Item = #(x))"),
@@ -2592,32 +2716,19 @@ pub(super) fn unseen_member() -> impl Strategy<Value = UnseenMember> {
         1 => Just("5"),
     ];
     let scalar = prop_oneof![Just("1"), Just("\"s\"")];
-    let annotation = prop_oneof![
-        Just(":(FN :{x :Number} -> Number)"),
-        Just(":(FN :{x :Str} -> Str)"),
-        Just(":(FN :{x :Number} -> Any)"),
-        Just(":(FN :{x :Str} -> Number)"),
-        Just(":(FN :{x :Number} -> (LIST OF Number))"),
-    ];
-    let body =
-        (annotation, scalar.clone(), scalar, 0..9usize).prop_map(|(annotation, a, b, site)| {
-            match site {
-                0 => format!("(LET go {annotation} = MOD.identity)\n  (PRINT (go {{x = {a}}}))"),
-                1 => "(PRINT [MOD.identity])".to_string(),
-                2 => format!(
-                    "(LET f = MOD.identity)\n  (PRINT (f {{x = {a}}}))\n  (PRINT (f {{x = {b}}}))"
-                ),
-                3 => format!("(PRINT (MOD.identity {{x = {a}}}))"),
-                4 => "(PRINT (APPLY MOD.identity))".to_string(),
-                5 => "(LET f = MOD.identity)\n  (PRINT (APPLY f))".to_string(),
-                6 => format!("(PRINT (PAIR {a} MOD.identity))"),
-                7 => format!("(LET v :(Number | Str) = {a})\n  (PRINT (PAIR v MOD.identity))"),
-                _ => match a {
-                    "1" => "(PRINT (RANK MOD.identity))".to_string(),
-                    _ => "(PRINT (BOTH MOD.identity))".to_string(),
-                },
-            }
-        });
+    let body = (scalar, 0..8usize).prop_map(|(a, site)| match site {
+        0 => "(LET f = MOD.identity)\n  (PRINT \"held\")".to_string(),
+        1 => "(PRINT [MOD.identity])".to_string(),
+        2 => "(LET f = MOD.identity)\n  (PRINT [f])".to_string(),
+        3 => "(PRINT (APPLY MOD.identity))".to_string(),
+        4 => "(LET f = MOD.identity)\n  (PRINT (APPLY f))".to_string(),
+        5 => format!("(PRINT (PAIR {a} MOD.identity))"),
+        6 => format!("(LET v :(Number | Str) = {a})\n  (PRINT (PAIR v MOD.identity))"),
+        _ => match a {
+            "1" => "(PRINT (RANK MOD.identity))".to_string(),
+            _ => "(PRINT (BOTH MOD.identity))".to_string(),
+        },
+    });
     // A read of a member the module does not declare is refused as the fresh load refuses it.
     let read = prop_oneof![5 => Just("identity"), 1 => Just("missing")];
     (member, body, read).prop_map(|(member, body, read)| UnseenMember {
@@ -2667,8 +2778,8 @@ pub(super) enum Holds {
 }
 
 /// What a holder holds: an `EVAL` of the module argument it names, one of `left` and `right`,
-/// declared at a `sample` that is a number or a string, which the run decides; `BOX` over a number
-/// or a string, declared at the same `sample` the run decides; or `BOX` over the `sample` of a second holder's `EVAL`, which
+/// declared at a `sample` whose type the module names, which the run decides; `BOX` over a number
+/// or a string, declared at the same signature; or `BOX` over the `sample` of a second holder's `EVAL`, which
 /// holds that holder. None prints or refuses, so a holder's place among the others its statement
 /// holds is not seen.
 #[derive(Clone, Copy, Debug)]
@@ -2679,7 +2790,8 @@ pub(super) enum Holding {
 }
 
 /// A statement of a [`Held`] body: a print, or a print of `SHOW` or `BOTH` over the `sample` of
-/// the modules it holds. `BOTH` over two strings has no overload, so it is refused at the run.
+/// the modules it holds. Two overloads of `BOTH` that neither ranks first take two strings, so it is
+/// refused there, at the load where the text says so.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum HeldUnit {
     Print,
@@ -2796,11 +2908,16 @@ impl Held {
             "SIG Sampled FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
+EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #(\"other\")
 EXPR #(BOTH a :Number b :Number) -> Str = #(\"two numbers\")
 EXPR #(BOTH a :Number b :Str) -> Str = #(\"number, string\")
 EXPR #(BOTH a :Str b :Number) -> Str = #(\"string, number\")
-EXPR #(BOX n :Number) -> (Sampled WITH {Sample = (Number | Str)}) = #(MODULE made = (LET sample = 1))
-EXPR #(BOX s :Str) -> (Sampled WITH {Sample = (Number | Str)}) = #(MODULE made = (LET sample = \"hi\"))
+EXPR #(BOTH a :(Str | Bool) b :(Str | Bool)) -> Str = #(\"strings or bools\")
+EXPR #(BOTH a :(Str | Null) b :(Str | Null)) -> Str = #(\"strings or nulls\")
+EXPR FOR ALL #[Left Right] #(BOTH a :Left b :Right) -> Str = #(\"two others\")
+EXPR #(BOX n :Number) -> Sampled = #(MODULE made = (LET sample = 1))
+EXPR #(BOX s :Str) -> Sampled = #(MODULE made = (LET sample = \"hi\"))
+EXPR FOR ALL #[Other] #(BOX v :Other) -> Sampled = #(MODULE made OVER #[v] = (LET sample = v))
 ",
         );
         let params = match self.holds {
@@ -2858,8 +2975,8 @@ EXPR #(BOX s :Str) -> (Sampled WITH {Sample = (Number | Str)}) = #(MODULE made =
         after: &mut Vec<String>,
     ) -> String {
         let eval = |right: bool| match right {
-            false => "(EVAL left -> (Sampled WITH {Sample = (Number | Str)}))",
-            true => "(EVAL right -> (Sampled WITH {Sample = (Number | Str)}))",
+            false => "(EVAL left -> Sampled)",
+            true => "(EVAL right -> Sampled)",
         };
         let source = match part {
             Holding::Eval(right) => eval(right).to_string(),

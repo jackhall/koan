@@ -65,8 +65,8 @@ fn captured_sibling<'graph, 'cell>(
 const KNOT: &str = "\
 LET greeting = \"hi\"
 LET words = [\"alpha\" \"beta\"]
-LET f = FN EXPR #(GREET n :Number) -> Str = #(greeting words (g {x = n}))
-LET g = FN EXPR FOR ALL #[Elt] #(PICKED x :Elt) -> Elt = #(words f x)";
+LET f = FN EXPR #(GREET n :Number) -> :(LIST OF Any) = #([greeting words (g {x = n})])
+LET g = FN EXPR FOR ALL #[Elt] #(PICKED x :Elt) -> :(LIST OF Any) = #([words f x])";
 
 #[test]
 fn a_copied_knot_is_the_same_knot_rebuilt() {

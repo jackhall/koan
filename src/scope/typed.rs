@@ -1031,6 +1031,15 @@ impl Resolved {
         Some(PathClass(words(hasher.finished().bits())))
     }
 
+    /// The class of the type a module passed at argument `position` holds at the head parameter
+    /// `label` of `signature`: a name a verdict judges over and no table holds.
+    pub fn argument_class(position: usize, signature: KType, label: TypeSymbol) -> PathClass {
+        let mut hasher = DigestHasher::new(Tag::PathClass);
+        hasher.count(position);
+        hasher.feed((label, signature.digest()));
+        PathClass(words(hasher.finished().bits()))
+    }
+
     /// The class of the one path `entry` of the chain the body `root` roots, alone in its class.
     pub fn own_class(root: Segment, entry: PathName) -> PathClass {
         let mut hasher = DigestHasher::new(Tag::PathClass);

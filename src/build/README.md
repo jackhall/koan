@@ -273,6 +273,10 @@ It is one name to the crate, answered once under a view however many sites read
 it, and in the lattice a rigid variable of its own, named by its term's content.
 Its two bounds are its term read at each end, so `[x]` over `x :Elt` is at most
 `LIST OF Elt`, and a decided name lies above the meet of its arms' lower ends.
+A check reads a derived name from above as a type still written over names
+([`above`](../scope/derived.rs)): a value retyped to `Elt` is at most `Elt`, and
+a decided name at most the union of the types on its answers. So a check that
+holds at every binding is settled at load, and `[x]` satisfies `LIST OF Elt`.
 A name whose two ends are one type is that type, and one whose closed ends cross
 holds no type and is `Never`, as a call is under a binding where none of its
 candidates runs. A variable's bound holds no opaque carrier, so a closed end

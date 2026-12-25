@@ -10,6 +10,7 @@ mod boundary;
 mod bounds;
 mod caching;
 mod catching;
+mod checks;
 mod classes;
 mod compositions;
 mod constructions;

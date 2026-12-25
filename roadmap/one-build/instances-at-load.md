@@ -23,25 +23,6 @@ LET fs = [(FN :{v :Number} -> Str = #(DESCRIBE v))]
 PRINT (MATCH (fs 0) UNDER Result WITH #{Ok: (it {v = 1}), _: ("none")})
 ```
 
-A member of a `:Module` parameter is typed at the run too, once a call binds the
-parameter. Where the slot it is passed at is open and the module's member is
-quantified, the call faults after the program has started. This prints `start`
-and then finds no overload of `MAP _ OVER _`:
-
-```koan
-MODULE nums = (
-  (LET zero = 0)
-  (LET step = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))
-)
-EXPR FOR ALL #[Elt Oth] #(MAP f :(FN :{x :Elt} -> Oth) OVER y :Elt) -> Oth = #(f {x = y})
-EXPR #(GO x :Module) -> Str = #(
-  (MAP x.step OVER x.zero)
-  ("ok")
-)
-PRINT "start"
-PRINT (GO nums)
-```
-
 A frame that closes its types as the program runs pays for it at each call. One
 call of a body holding 16 modules, each built over the last, takes about 3.6 s in
 a release build, where loading the program takes under 0.1 s.
@@ -56,35 +37,22 @@ a release build, where loading the program takes under 0.1 s.
 - A refusal in such an instance refuses the load, whether or not the program
   ever calls the callable.
 - Outside an `EVAL`, no program faults for a type once it has started.
-- A module built over a parameter is judged where it is passed. Under
+- A `:Module` parameter is judged where its body is written, whatever module a
+  call passes. A body narrows one with a `MATCH … WITH`
+  ([modules](../../design/modules.md)), so this refuses the load, called or not:
 
   ```koan
-  SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
   SIG HasNumber = #[(VAL s :Number)]
   EXPR #(DOUBLE n :Number) -> Number = #(n)
   EXPR #(OPEN n :Module) -> Number = #(DOUBLE (n :! HasNumber).s)
-  PRINT "start"
   ```
 
-  each of these refuses the load and prints nothing. Today the third prints
-  `start` and `1`, and each of the others prints `start` and then faults at
-  the run: the first two at `(n :! HasNumber)`, the fourth at `(TAKE vb.s)`,
-  where `(MK box.p)` states `s` at `Any`
-  ([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)):
-
-  ```koan
-  EXPR #(LAUNDER y :Str) -> Number = #(
-    MODULE m OVER #[y] = ((LET s = y))
-    OPEN m)
-  PRINT (LAUNDER "a")
-  ```
-
-  ```koan
-  EXPR #(LAUNDER box :{p :Any}) -> Number = #(
-    MODULE m OVER #[box] = ((LET s = box.p))
-    OPEN m)
-  PRINT (LAUNDER {p = 1})
-  ```
+  With `MATCH n WITH #{:HasNumber: (DOUBLE it.s), _: 0}` as `OPEN`'s body, the
+  program loads, and a call given a module whose `s` is a `Str` returns `0`.
+- A module a functor builds over a value held at `Any` states that member at
+  `Any` ([erasing types](../../design/gradual-typing.md#erasing-types-and-opaque-values)).
+  After `SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]` and the `DOUBLE`
+  above, each of these refuses the load and prints nothing:
 
   ```koan
   EXPR FOR ALL #[Elem] #(MK x :Elem) -> Shaped = #(
@@ -116,8 +84,7 @@ a release build, where loading the program takes under 0.1 s.
   USING (m :! Twicer) SCOPE (PRINT (TWICE #(1 + 2) AS Str))
   ```
 - A generic call over a union solves its name at the declared union, whichever
-  member the value carries. This prints `list`, where today it prints
-  `nums`, since `ID`'s `Elt` is solved from the type `[x]` carries:
+  member the value carries. This prints `list`:
 
   ```koan
   EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)
@@ -128,7 +95,7 @@ a release build, where loading the program takes under 0.1 s.
   ```
 - So does a generic call over a member read off a meet pinned in part, at the
   type the module declares the member at. This prints `list`, `list`, `nums` and
-  `nums`, where today it prints `nums` four times:
+  `nums`, where today the last prints `list`:
 
   ```koan
   SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]

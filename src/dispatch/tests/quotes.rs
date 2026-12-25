@@ -52,8 +52,9 @@ fn eval_runs_code_whose_dollar_names_bind_where_the_quote_is_written() {
         run(&format!(
             "{TWICE}EXPR #(LOUD x :Str) -> (Str | Expression) = #(PRINT x)\nTWICE (LOUD \"hi\")"
         )),
-        "hi\nerror: no overload of `TWICE _` admits (Str)",
-        "the argument evaluated before the call is selected"
+        "load: <test>:6:1: no overload of `TWICE _` admits this argument:\n  \
+         :(Expression | Str), which may not satisfy Expression",
+        "an argument that may be no code"
     );
 }
 
@@ -345,10 +346,11 @@ fn an_eval_words_its_code_s_refusal_under_the_call_s_binding() {
     }
 }
 
-/// `PICK`, whose overloads tell a number from a string: what a quote's `$(PICK $x)` selects tells
-/// which type name a code's `x` was born under.
+/// `PICK`, whose first two overloads tell a number from a string, and whose third takes a name that
+/// may be either: what a quote's `$(PICK $x)` selects tells which type a code's `x` was born under.
 const PICK: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                    EXPR #(PICK x :Str) -> Number = #(1)\n";
+                    EXPR #(PICK x :Str) -> Number = #(1)\n\
+                    EXPR #(PICK x :(Number | Str)) -> Str = #(\"either\")\n";
 
 /// A quote's code lies on its encloser's chain and carries the type names around it, so it keeps
 /// the binding it was born under wherever it runs: in another callable, in another call of its
@@ -588,7 +590,7 @@ fn a_result_over_a_name_the_code_binds_is_checked_through_its_ends_at_the_code_s
             "{wide}LET q = #((PRINT \"side\") (MODULE built = (LET sample = $(WIDE 1))))\n\
              EVAL q -> Number"
         )),
-        never_fits("3:1", "Module", "Number")
+        never_fits("3:1", "SIG (sample: :(Number | Str))", "Number")
     );
     let made = "LET q = #(\n  \
          SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]\n  \

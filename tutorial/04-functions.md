@@ -96,6 +96,10 @@ hold either, so a body that returns it as a `Str` is refused:
 EXPR #(LOOSE box :{x :(Number | Str)}) -> Str = #(box.x)
 ```
 
+```text
+error: <input>:1:50: this body returns :(Number | Str), which may not satisfy its declared return Str
+```
+
 A [`MATCH`](06-pattern-matching.md) tells the two apart, and gives each an
 answer:
 
@@ -119,9 +123,14 @@ not assume what it was given. This is refused even if every call passes a `Str`:
 EXPR FOR ALL #[Elt] #(LOOSE x :Elt) -> Str = #(x)
 ```
 
+```text
+error: <input>:1:47: this body returns Elt, which may not satisfy its declared return Str
+  `Elt`'s bound does not say so; `FOR ALL #{Elt: Str}` would
+```
+
 Returned as `-> Elt`, it loads, and each call gives back the type it was passed.
-A bound says more of the name: under `FOR ALL #{Elt: Str}` every `Elt` is a
-`Str`, and the body above loads.
+A bound says more of the name, and the message gives the one to write: under
+`FOR ALL #{Elt: Str}` every `Elt` is a `Str`, and the body above loads.
 
 This has one consequence worth internalizing early: **`PRINT` evaluates to the
 string it printed**, not to null. So a function whose body is a `PRINT` returns

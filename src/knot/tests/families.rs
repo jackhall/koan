@@ -3,11 +3,9 @@
 //! refusals the construction rule gives, and the `hides` bit of a restamp across applications.
 
 use crate::type_lattice::{KType, TypeNode};
-use crate::values::{Chain, Circular, ConstructionRefused, Knotted as _, Link, Tagged, Value};
+use crate::values::{Chain, Circular, Knotted as _, Link, Tagged, Value};
 
-use super::birth::tie_of;
 use super::{Fixture, bound, callable, circular, declared, pin, with_fixture};
-use crate::scope::Untieable;
 
 /// `family` applied at `Type = argument`.
 fn boxed_at(
@@ -69,50 +67,45 @@ fn a_family_node_derives_its_type_from_its_payload() {
 #[test]
 fn a_cycle_through_a_family_construction_alone_refuses() {
     with_fixture(|fixture| {
-        let lines = fixture.parse("NEWTYPE (Type -> Boxed)\nLET a = (Boxed [a])");
-        fixture.in_cell(pin, |context| {
-            let types = &fixture.tiers.of(context);
-            let writer = context.writer();
-            let activation = fixture.run(writer, types, &lines, &["a"]);
-            let Err(Untieable::TypeCycle { names }) =
-                tie_of(fixture, writer, types, activation, "a")
-            else {
-                panic!("a family node holding itself has no finite type");
-            };
-            assert_eq!(names, [fixture.name("a")]);
-        });
+        assert_eq!(
+            fixture
+                .parsed("NEWTYPE (Type -> Boxed)\nLET a = (Boxed [a])")
+                .err()
+                .as_deref(),
+            Some(
+                "<input>:2:9: `a` holds itself with no newtype between, so its value has no \
+                 finite type"
+            )
+        );
     });
 }
 
 #[test]
-fn a_family_construction_the_rule_refuses_refuses_the_tie() {
+fn a_family_construction_the_rule_refuses_refuses_the_load() {
     with_fixture(|fixture| {
-        let lines = fixture.parse(
-            "UNION (Elem -> Opt) = #{Some: :{value :Elem}, None: Null}\nLET SomeOf = :(Opt.Some)\n\
-             LET a = (SomeOf {other = f})\nLET f = (FN :{} -> SomeOf = #(a))\n\
-             NEWTYPE (Key Val -> Pair)\nLET c = (Pair [g])\nLET g = (FN :{} -> Pair = #(c))",
+        assert_eq!(
+            fixture
+                .parsed(
+                    "UNION (Elem -> Opt) = #{Some: :{value :Elem}, None: Null}\n\
+                     LET SomeOf = :(Opt.Some)\n\
+                     LET a = (SomeOf {other = f})\nLET f = (FN :{} -> SomeOf = #(a))",
+                )
+                .err()
+                .as_deref(),
+            Some("<input>:3:9: Some cannot be solved against :{other :(FN :{} -> Some)}")
         );
-        fixture.in_cell(pin, |context| {
-            let types = &fixture.tiers.of(context);
-            let writer = context.writer();
-            let activation = fixture.run(writer, types, &lines, &["a", "f", "c", "g"]);
-            let some = declared(fixture, activation, "SomeOf");
-            assert!(matches!(
-                tie_of(fixture, writer, types, activation, "a"),
-                Err(Untieable::Construction {
-                    refused: ConstructionRefused::Unsolved { family, .. },
-                    ..
-                }) if family == some
-            ));
-            let pair = declared(fixture, activation, "Pair");
-            assert!(matches!(
-                tie_of(fixture, writer, types, activation, "c"),
-                Err(Untieable::Construction {
-                    refused: ConstructionRefused::NotConstructible(head),
-                    ..
-                }) if head == pair
-            ));
-        });
+        // `Pair` has two parameters and no representation, so it constructs nothing.
+        let refused = fixture
+            .parsed(
+                "NEWTYPE (Key Val -> Pair)\nLET c = (Pair [g])\nLET g = (FN :{} -> Pair = #(c))",
+            )
+            .err();
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|refused| refused.starts_with("<input>:2:9: Pair ")),
+            "{refused:?}"
+        );
     });
 }
 

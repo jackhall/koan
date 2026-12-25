@@ -25,10 +25,10 @@ use crate::values::{
 };
 
 use super::application::{
-    MemberInstance, applied_closed, bounds_refuse, laid_out_closed, member_applied_closed,
-    member_instance_closed, wanted_closed,
+    MemberInstance, applied_closed, laid_out_closed, member_applied_closed, member_instance_closed,
+    wanted_closed,
 };
-use super::derived::{Spelled, below_every};
+use super::derived::{Operand, Spelled, below_every};
 use super::heads::{
     applied, closed_variant, constructed_upper, declared_member, head_params, path_through,
     pin_outside_bound, pinned, shown_view, signature_lacks, signature_value, signature_value_below,
@@ -158,9 +158,9 @@ pub enum Rule {
     /// `(head argument)` over a head written over names, operands its ends `[lower, upper]`, the
     /// argument's, then the `Result` family: a read where a binding gives a container
     /// ([`read_closed`](super::application::read_closed)), a call by name where it gives a
-    /// function ([`call_closed`](super::application::call_closed)), else
-    /// `[Never, Any]`. Two outputs, the lower end and the upper; no answer where the closed read
-    /// or call refuses.
+    /// function ([`call_closed`](super::application::call_closed)). Two outputs, the lower end and
+    /// the upper; no answer where the head does not take the argument
+    /// ([`takes_argument`](super::rigid::takes_argument)).
     Application,
     /// `(member argument)` where `member` is the value member `name` of a module the load cannot
     /// see: operands the member's lower end, the type its module carries, the argument's ends, then
@@ -186,9 +186,6 @@ pub enum Rule {
     /// each end, in the record's order. Two outputs per parameter, `slots`, its lower end and
     /// upper; no answer where the call can never name the parameters exactly.
     LaidOut { slots: u8 },
-    /// A slice's argument's lower end, operand 0, as a list or a string reads it
-    /// ([`bounds_refuse`]): operand 0 itself. One output; no answer where its bounds refuse.
-    SliceBounds,
 }
 
 impl Rule {
@@ -214,8 +211,7 @@ impl Rule {
             | Rule::PathThrough(_)
             | Rule::MemberInstance { .. }
             | Rule::Wanted
-            | Rule::View
-            | Rule::SliceBounds => 1,
+            | Rule::View => 1,
             Rule::Fill { .. }
             | Rule::Uncovered
             | Rule::Application
@@ -500,9 +496,6 @@ impl Rule {
                 wanted_closed(types, scratch, *head).unwrap_or(KType::ANY)
             }
             (Rule::View, [DeclaredType::Type(shown), _]) => shown_view(types, scratch, *shown)?,
-            (Rule::SliceBounds, [DeclaredType::Type(lower)]) => {
-                (!bounds_refuse(types, scratch, *lower)).then_some(*lower)?
-            }
             _ => return None,
         };
         Some(scratch.alloc_slice_copy(&[output]))
@@ -638,6 +631,46 @@ impl Rule {
             }
             // A binding may make the operand a rule reads `Never`, whose output is `Never`.
             _ => (KType::NEVER, KType::ANY),
+        }
+    }
+
+    /// A type written over the operands' names that output `output` lies under at every binding, a
+    /// meet's its operand `operand`: `None` where [`ends`](Self::ends) says all that is known.
+    pub fn above(
+        &self,
+        (types, scratch): (&Chain<'_, '_, '_, '_>, BumpAllocator<'_>),
+        operands: &[DeclaredType<Parametric>],
+        operand: Operand,
+    ) -> Option<Parametric> {
+        match (*self, operands) {
+            (Rule::Meet, [DeclaredType::Type(a), DeclaredType::Type(b)]) => Some(match operand {
+                Operand::First => *a,
+                Operand::Second => *b,
+            }),
+            // A retype re-stamps at the declared type or under it.
+            (Rule::Retyped, [DeclaredType::Type(declared)]) => Some(*declared),
+            // The fill only narrows a record, at either end.
+            (Rule::Fill { filled }, _) => {
+                let mut uppers = BumpVec::new_in(scratch);
+                uppers.extend((pairs(operands).take(filled as usize)).map(|(_, upper)| upper));
+                Some(types.union_of(scratch, &uppers))
+            }
+            // A view fits its shown application, which pins what it is ascribed to.
+            (Rule::View, [DeclaredType::Type(shown), _]) => Some(*shown),
+            _ => None,
+        }
+    }
+
+    /// Whether output `output` over wider operands is no narrower: an upper end read off a type, or
+    /// an application's upper end.
+    pub fn widens(&self, output: u8) -> bool {
+        match self {
+            Rule::Piece(_)
+            | Rule::FieldAbove(_)
+            | Rule::SignatureValue(_)
+            | Rule::Construction { upper: true } => true,
+            Rule::Application | Rule::MemberApplication(_) => output == 1,
+            _ => false,
         }
     }
 
@@ -806,11 +839,6 @@ impl Rule {
                 };
                 write!(f, "({end} SLOT #{} OF ", output / 2)?;
                 shown(f, *upper)?;
-                f.write_str(")")
-            }
-            (Rule::SliceBounds, [lower]) => {
-                f.write_str("(BOUNDS OF ")?;
-                shown(f, *lower)?;
                 f.write_str(")")
             }
             (Rule::Wanted, [head]) => {

@@ -112,17 +112,17 @@ fn a_literal_element_keeps_its_fields_and_reads_a_missing_one_as_null() {
 #[test]
 fn a_field_read_sees_only_the_fields_the_type_names() {
     assert_eq!(
-        run("LET r = ({x = 1, y = \"a\"} :! :{x :Number})\n\
-             LET h = ({v = r} :! :{v :(:{x :Number} | Number)})\n\
-             PRINT (ATTR h.v y)"),
-        "error: :{x :Number} has no field y"
+        run("LET r = ({x = 1, y = \"a\"} :! :{x :Number})\nPRINT (ATTR r y)"),
+        "load: <test>:2:7: :{x :Number} has no field y"
     );
+    // Under a union a guard tells what the value shows, and the hidden `y` is no part of it.
     assert_eq!(
         run("LET n = ({p = {x = 1, y = 2}} :! :{p :{x :Number}})\n\
              PRINT n.p\n\
+             LET Both = :{x :Number, y :Number}\n\
              LET h = ({v = n.p} :! :{v :(:{x :Number} | Number)})\n\
-             PRINT (ATTR h.v y)"),
-        "{x = 1}\nerror: :{x :Number} has no field y"
+             PRINT (MATCH h.v WITH #{:Both: \"shown\", _: \"hidden\"})"),
+        "{x = 1}\nhidden"
     );
 }
 
@@ -147,10 +147,8 @@ fn a_field_read_through_a_tagged_value_sees_its_representation() {
 #[test]
 fn a_projection_reads_only_the_fields_the_type_names() {
     assert_eq!(
-        run("LET r = ({x = 1, y = \"a\"} :! :{x :Number})\n\
-             LET h = ({v = r} :! :{v :(:{x :Number} | Number)})\n\
-             PRINT (#[y] FROM h.v)"),
-        "error: :{x :Number} has no field y"
+        run("LET r = ({x = 1, y = \"a\"} :! :{x :Number})\nPRINT (#[y] FROM r)"),
+        "load: <test>:2:7: :{x :Number} has no field y"
     );
     assert_eq!(
         run("LET r = {x = 1, y = 2}\nPRINT (#[x y x] FROM r)"),
@@ -260,9 +258,9 @@ fn a_hidden_field_never_shows_again() {
         run("LET r = ({p = {g = 2, h = 1}} :! :{p :{h :Number}})\n\
              LET w = (r :! :{p :(:{h :Number} | Number)})\n\
              PRINT w.p\n\
-             LET inner = w.p\n\
-             PRINT (ATTR inner g)"),
-        "{h = 1}\nerror: :{h :Number} has no field g"
+             LET Both = :{g :Number, h :Number}\n\
+             PRINT (MATCH w.p WITH #{:Both: \"shown\", _: \"hidden\"})"),
+        "{h = 1}\nhidden"
     );
     // A holder rebuilt over a copy, and a copied record, still hide what their types hide.
     assert_eq!(
@@ -287,10 +285,10 @@ fn a_hidden_field_never_shows_again() {
         run(
             "LET h = ({l = [{x = 1, y = 2}]} :! :{l :(LIST OF :{x :Number})})\n\
              LET inner = (h :! :{l :((LIST OF :{x :Number}) | Number)}).l\n\
-             PRINT (inner :! :(LIST OF :{x :Number, y :Number}))"
+             LET Wide = :(LIST OF :{x :Number, y :Number})\n\
+             PRINT (MATCH inner WITH #{:Wide: \"shown\", _: \"hidden\"})"
         ),
-        "error: :(LIST OF :{x :Number}) does not satisfy its ascription \
-         :(LIST OF :{x :Number y :Number})"
+        "hidden"
     );
     assert_eq!(
         run(

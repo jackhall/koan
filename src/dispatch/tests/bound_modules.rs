@@ -20,9 +20,9 @@ use super::under::{
 };
 use super::{Koan, output};
 
-/// Two overloads of `PICK`, one at `Number` and one at `Str`.
+/// Two overloads of `PICK`, one at `Number` and one at any type.
 const PICK: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                    EXPR #(PICK x :Str) -> Number = #(1)\n";
+                    EXPR FOR ALL #[Other] #(PICK x :Other) -> Number = #(1)\n";
 
 /// `ints`, a module carrying `Number`, and `stamped`, it at `Counter`.
 const STAMPED_COUNTER: &str = "MODULE ints = ((LET Carrier = Number) (LET zero = 0) \
@@ -57,7 +57,8 @@ const PAIRED: &str = "SIG Paired FOR ALL #[Left Right] = #[(VAL left :Left) (VAL
                       LET stamped :(Paired WITH {Left = Number}) = pair\n";
 
 /// `Counter`, `Zeroed` over a `Zero` type, and `MKU`, whose overloads build a module over a number
-/// or a string at `Zeroed`, neither of which `Counter` admits; `made` is a module of the shape `MKU 1` builds, closed at load.
+/// or over any value at `Zeroed`, neither of which `Counter` admits; `made` is a module of the shape
+/// `MKU 1` builds, closed at load.
 const MKU: &str = r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL succ :(FN :{x :Carrier} -> Carrier))]
 SIG Zeroed FOR ALL #[Zero] = #[(VAL zero :Zero)]
 EXPR #(MKU n :Number) -> (Zeroed WITH {Zero = Number}) = #(
@@ -67,9 +68,9 @@ EXPR #(MKU n :Number) -> (Zeroed WITH {Zero = Number}) = #(
   )
   built
 )
-EXPR #(MKU s :Str) -> (Zeroed WITH {Zero = Str}) = #(
-  MODULE built OVER #[s] = (
-    LET Zero = Str
+EXPR FOR ALL #[Item] #(MKU s :Item) -> (Zeroed WITH {Zero = Item}) = #(
+  MODULE built OVER #[Item s] = (
+    LET Zero = Item
     LET zero = s
   )
   built
@@ -267,7 +268,8 @@ fn binding_a_module_parameter_closes_its_paths() {
             .expect("the binding refuses nothing");
         (before, narrowing(door, &under, step, "p"))
     });
-    assert_eq!(before, "kept maybe maybe");
+    // Candidates are listed last declared first.
+    assert_eq!(before, "kept always maybe");
     assert_eq!(after, "selected");
 }
 
@@ -347,8 +349,8 @@ fn a_path_through_a_retyped_binder_closes_as_the_module_it_shows() {
 
 /// A module parameter held in place is pinned at the paths through its operand, so a read of it
 /// is over `m`'s own class at the load, and under a binding of `m` is what a fresh load reads. A
-/// hold of a hold, a hold of a member chain, and a hold of a `:Module` parameter are pinned at the
-/// same paths, and a member read off the hold reads the type it arrives at.
+/// hold of a hold and a hold of a member chain are pinned at the same paths, and a member read off
+/// the hold reads the type it arrives at. A hold of a `:Module` parameter is refused at load.
 #[test]
 fn a_module_held_in_place_is_pinned_at_its_operand_s_paths() {
     let prelude = format!(
@@ -356,8 +358,8 @@ fn a_module_held_in_place_is_pinned_at_its_operand_s_paths() {
          SIG Outer = #[(VAL inner :Counter)]\n\
          MODULE outer = ((LET inner = stamped))\n"
     );
-    let using = "LET s0 = (USING (m :! Counter) SCOPE (succ zero))";
-    let inner_using = "LET s0 = (USING (m.inner :! Counter) SCOPE (succ zero))";
+    let using = "LET s0 = (USING (m :! Counter) SCOPE (succ {x = zero}))";
+    let inner_using = "LET s0 = (USING (m.inner :! Counter) SCOPE (succ {x = zero}))";
     for (param, module, body) in [
         ("m :Counter", "stamped", using),
         ("m :Counter", "stamped", "LET s0 = (m :! Counter).zero"),
@@ -368,7 +370,6 @@ fn a_module_held_in_place_is_pinned_at_its_operand_s_paths() {
         ),
         ("m :Outer", "outer", "LET s0 = (m.inner :! Counter).zero"),
         ("m :Outer", "outer", inner_using),
-        ("m :Module", "stamped", "LET s0 = (m :! Counter).zero"),
     ] {
         let program = |param: &str, prefix: &str| {
             format!(
@@ -408,6 +409,15 @@ fn a_module_held_in_place_is_pinned_at_its_operand_s_paths() {
         assert_eq!(under, restarted, "{body}");
         assert_eq!(under, "Number", "{body}");
     }
+    let unseen = super::run(&format!(
+        "{prelude}EXPR #(SUBJECT m :Module) -> Str = #(\n  \
+         LET s0 = (m :! Counter).zero\n  (PRINT s0)\n)\n"
+    ));
+    assert!(
+        unseen.starts_with("load: ")
+            && unseen.contains("this value is Module, which may not satisfy its ascription"),
+        "{unseen}"
+    );
 }
 
 /// A value member read through a union over a type a run binds, whose bound declares it, is the
@@ -495,7 +505,7 @@ fn a_path_pinned_over_a_run_bound_name_is_its_pin() {
 /// declared selects.
 #[test]
 fn a_head_surfaced_through_an_ascription_over_a_name_registers_over_it() {
-    let body = "#(SUBJECT x :Elt AND p :Picks) -> Str = #(\n  \
+    let body = "#(SUBJECT x :Elt AND p :(Picks WITH {Carrier = Elt})) -> Str = #(\n  \
                 LET s0 = (USING (p :! (Picks WITH {Carrier = Elt})) SCOPE (PICK zero))\n  s0\n)\n";
     let source = format!("{PICKS}EXPR FOR ALL #[Elt] {body}");
     let (load, under) = opened(&source, |door| {
@@ -592,8 +602,8 @@ fn a_module_held_in_place_at_its_own_type_is_the_parameter_s_type() {
     assert_eq!(held, read);
 }
 
-/// A module parameter held in place at a type its binding may not fit is refused by the binding
-/// exactly where a fresh load, with the parameter declared at the bound module, refuses it.
+/// A module parameter held in place at a type pinned at `Want`, a `:Type` parameter, is refused by
+/// a binding of the two exactly where a fresh load, with both declared, refuses it.
 #[test]
 fn a_module_held_in_place_is_refused_by_a_binding_as_a_fresh_load_refuses_it() {
     let prelude = format!(
@@ -601,38 +611,37 @@ fn a_module_held_in_place_is_refused_by_a_binding_as_a_fresh_load_refuses_it() {
          MODULE strs = ((LET Carrier = Str) (LET zero = \"z\") \
          (LET succ = (FN :{{x :Str}} -> Str = #(x))))\n\
          LET sstamped :Counter = strs\n\
-         SIG Zeroed = #[(VAL zero :Number)]\n"
+         SIG Zeroed FOR ALL #[Zero] = #[(VAL zero :Zero)]\n"
     );
-    // Whether a binding of `m` to `stamped`, then to `sstamped`, admits the hold.
-    for (held, fits) in [
-        ("(Counter WITH {Carrier = Str})", [false, true]),
-        ("Zeroed", [true, false]),
-        ("(Counter & Zeroed)", [true, false]),
+    // Whether a binding of `m` to `stamped`, then to `sstamped`, admits the hold at `want`.
+    for (held, want, fits) in [
+        ("(Counter WITH {Carrier = Want})", KType::STR, [false, true]),
+        ("(Zeroed WITH {Zero = Want})", KType::NUMBER, [true, false]),
+        (
+            "(Counter & (Zeroed WITH {Zero = Want}))",
+            KType::NUMBER,
+            [true, false],
+        ),
     ] {
+        let wanted = if want == KType::STR { "Str" } else { "Number" };
         let body = format!("LET s0 = (m :! {held}).zero");
         let source = format!(
-            "{prelude}LET step = (FN :{{m :Counter}} -> Str = #(\n  {body}\n  (PRINT s0)\n))\n"
+            "{prelude}LET step = (FN :{{m :Counter, Want :Type}} -> Str = #(\n  {body}\n  (PRINT s0)\n))\n"
         );
         for (module, fits) in ["stamped", "sstamped"].into_iter().zip(fits) {
             let admitted = opened(&source, |door| {
                 let step = born(door.symbols(), door.root(), "step");
                 let m = unknown(door.symbols(), step, "m");
-                door.under(
-                    step,
-                    &[(
-                        m,
-                        framed(
-                            door,
-                            module,
-                            if module == "stamped" { "ints" } else { "strs" },
-                        ),
-                    )],
-                )
-                .is_ok()
+                let source = if module == "stamped" { "ints" } else { "strs" };
+                let staged = [
+                    (m, framed(door, module, source)),
+                    (unknown(door.symbols(), step, "Want"), Bound::Type(want)),
+                ];
+                door.under(step, &staged).is_ok()
             });
             let restart = format!(
                 "{prelude}LET step = (FN :{{n :Number}} -> Str = #(\n  LET m = {module}\n  \
-                 {body}\n  (PRINT s0)\n))\n"
+                 LET Want = {wanted}\n  {body}\n  (PRINT s0)\n))\n"
             );
             let loaded = CellSubstrate::load::<Koan>(
                 &restart,
@@ -710,7 +719,7 @@ fn binding_a_name_a_type_binder_reads_before_an_unbound_path_leaves_it_unknown()
 fn binding_a_name_a_type_reads_before_a_path_finds_its_entry() {
     let source = format!(
         "{COUNTER}EXPR FOR ALL #[Elt] #(WRAP x :Elt AND m :Counter) -> Elt = #(\n  \
-         LET s :{{a :(Elt & Number) b :(m.Carrier)}} = {{a = x, b = m.zero}}\n  x\n)"
+         LET Both = :{{a :(Elt & Number) b :(m.Carrier)}}\n  x\n)"
     );
     let under = opened(&source, |door| {
         let f = quantified(door);
@@ -1106,8 +1115,8 @@ fn a_type_literal_over_a_name_is_the_type_value_a_binding_closes() {
 
 /// `LET a = (MKU x)` and `LET b = (MKU x)` call two overloads only a binding of `Elt` selects
 /// among: each is the leaf keyed on the call, one tree at load and under `Elt := (Number | Str)`,
-/// which selects neither; under `Elt := Number` both unfold to the `Number` overload's module, as
-/// a fresh load with `x :Number` reads them.
+/// which the overload at any type takes; under `Elt := Number` both unfold to the `Number`
+/// overload's module, as a fresh load with `x :Number` reads them.
 #[test]
 fn two_writes_of_a_call_an_answer_selects_are_one_tree() {
     let body = |declared: &str| {
@@ -1117,8 +1126,8 @@ fn two_writes_of_a_call_an_answer_selects_are_one_tree() {
              EXPR {declared} -> Str = #(\n  \
              EXPR #(MKU n :Number) -> (Zeroed WITH {{Zero = Number}}) = #(\n    \
              (MODULE built OVER #[n] = ((LET Zero = Number) (LET zero = n)))\n    built\n  )\n  \
-             EXPR #(MKU s :Str) -> (Zeroed WITH {{Zero = Str}}) = #(\n    \
-             (MODULE built OVER #[s] = ((LET Zero = Str) (LET zero = s)))\n    built\n  )\n  \
+             EXPR FOR ALL #[Item] #(MKU s :Item) -> (Zeroed WITH {{Zero = Item}}) = #(\n    \
+             (MODULE built OVER #[Item s] = ((LET Zero = Item) (LET zero = s)))\n    built\n  )\n  \
              LET a = (MKU x)\n  LET b = (MKU x)\n  LET z :(a.Zero) = b.zero\n  (PRINT z)\n)\n"
         )
     };
@@ -1163,7 +1172,7 @@ fn two_writes_of_a_call_an_answer_selects_are_one_tree() {
         load.0, load.1,
         "two writes of one call are one tree at load"
     );
-    assert_eq!(either.0, either.1, "and under a binding selecting neither");
+    assert_eq!(either.0, either.1, "and under a binding at the union");
     assert_eq!(number, fresh, "a binding selecting one unfolds it");
     assert_eq!(z, fresh_z);
 }
@@ -1202,15 +1211,15 @@ fn binding_a_path_s_application_alone_moves_it_to_the_class_a_fresh_load_names()
     assert_eq!(closed, restarted);
 }
 
-/// A `USING` header over a closed module body, retyped to an application over a run-bound name,
+/// A `USING` header over a closed module body, retyped to an application over a `:Type` parameter,
 /// picks the body's registrations by questions: whether each covers the header's keyworded member.
 /// Under a binding it is what a fresh load with the name declared reads.
 #[test]
 fn header_picks_over_a_run_bound_name_are_asked() {
-    let body = "#(SUBJECT x :Elt) -> Str = #(\n  \
+    let body = "-> Str = #(\n  \
                 LET s0 = (USING (pk :! (Picks WITH {Carrier = Elt})) SCOPE (PICK zero))\n  s0\n)\n";
     let module = "MODULE pk = ((LET zero = 1) (EXPR #(PICK x :Number) -> Str = #(\"n\")))\n";
-    let source = format!("{PICKS}{module}EXPR FOR ALL #[Elt] {body}");
+    let source = format!("{PICKS}{module}EXPR #(SUBJECT x :Number AT Elt :Type) {body}");
     let under = opened(&source, |door| {
         let f = subject(door.root());
         let elt = unknown(door.symbols(), f, "Elt");
@@ -1218,7 +1227,7 @@ fn header_picks_over_a_run_bound_name_are_asked() {
         ends(door, &under, f, "s0")
     });
     let restarted = opened(
-        &format!("{PICKS}{module}LET Elt = Number\nEXPR {body}"),
+        &format!("{PICKS}{module}LET Elt = Number\nEXPR #(SUBJECT x :Number) {body}"),
         |door| ends(door, door.load(), subject(door.root()), "s0"),
     );
     assert_eq!(under, restarted);
@@ -1268,7 +1277,7 @@ fn two_holders_of_one_call_type_a_read_across_them_by_their_binding() {
              LET {first} = (MKU x)\n  LET {second} = (MKU x)\n  LET z :(a.Zero) = b.zero\n  (PRINT z)\n)\n"
         );
         let typed = opened(&source, |door| {
-            let f = quantified(door);
+            let f = subject(door.root());
             let x = (
                 unknown(door.symbols(), f, "x"),
                 Bound::Carried(KType::NUMBER),
@@ -1341,16 +1350,14 @@ fn a_meet_with_a_paths_variable_is_a_derived_name_a_binding_closes() {
 }
 
 /// A type member a `MODULE` body binds closed is the module's own, though a value member stays
-/// open: under `c := held`, with `Elt` left open, `t :(inner.Tag)` is what a fresh load with `c`
-/// declared reads it, the carrier `c` binds, where the load leaves it over the path. `activation`'s
-/// `a_type_member_of_a_body_s_module_is_checked_at_the_call_as_a_fresh_load_checks_it` loads a
-/// call of it.
+/// open: under `c := held`, with `Elt` left open, `:(inner.Tag)` is what a fresh load with `c`
+/// declared reads it, the carrier `c` binds, where the load leaves it over the path.
 #[test]
 fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
     let source = format!(
-        "{WRAPS}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Str = #(\n  \
+        "{WRAPS}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Type = #(\n  \
          MODULE inner OVER #[c extra] = ((LET Tag = c.Carrier) (LET base = c.zero) (LET more = extra))\n  \
-         LET t :(inner.Tag) = 1\n  (PRINT t)\n)"
+         LET Typed = :(inner.Tag)\n  Typed\n)"
     );
     let (load, under) = opened(&source, |door| {
         let f = subject(door.root());
@@ -1361,20 +1368,25 @@ fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
             (extra, Bound::Type(KType::NUMBER)),
         ];
         let under = (door.under(f, &staged)).expect("the binding refuses nothing");
-        (ends(door, door.load(), f, "t"), ends(door, &under, f, "t"))
+        (
+            declared_as(door, door.load(), f, "Typed"),
+            declared_as(door, &under, f, "Typed"),
+        )
     });
     let restart = format!(
-        "{WRAPS}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Str = #(\n  \
+        "{WRAPS}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Type = #(\n  \
          MODULE inner OVER #[extra] = ((LET Tag = c.Carrier) (LET base = c.zero) (LET more = extra))\n  \
-         LET t :(inner.Tag) = 1\n  (PRINT t)\n)"
+         LET Typed = :(inner.Tag)\n  Typed\n)"
     );
     let restarted = opened(&restart, |door| {
-        ends(door, door.load(), subject(door.root()), "t")
+        declared_as(door, door.load(), subject(door.root()), "Typed")
     });
     assert_eq!(
-        load, "[(RETYPED TO Tag), Tag]",
-        "the load leaves `t` over `inner.Tag`"
+        load.as_deref(),
+        Some("Tag"),
+        "the load leaves `Typed` over `inner.Tag`"
     );
+    assert_eq!(under.as_deref(), Some("Number"));
     assert_eq!(under, restarted);
 }
 
@@ -1408,7 +1420,9 @@ fn two_binders_holding_one_call_are_read_as_a_fresh_load_reads_them() {
             "#(SUBJECT x :Elt) -> Elt = #(\n  {}{}{holders}\n  \
              LET z0 :(ha.Zero) = hb.zero\n  LET v0 = (ha :| Zeroed)\n  x\n)\n",
             built("n", "Number"),
-            built("s", "Str"),
+            "EXPR FOR ALL #[Item] #(MKUA s :Item) -> (Holds WITH {Zero = Item}) = #(\n    \
+             (MODULE built OVER #[Item s] = ((LET Zero = Item) (LET zero = s)))\n    \
+             built\n  )\n  ",
         )
     };
     let source = format!(
@@ -1452,14 +1466,15 @@ fn two_binders_holding_one_call_are_read_as_a_fresh_load_reads_them() {
 }
 
 /// A module a frame binds by a digest the load never indexed is retyped under a header as a body
-/// is: an annotated `LET` over a `:Module` parameter bound to one closes at the header's retype of
+/// is: a `LET` annotated `Counter` over a `:Zeroed` parameter bound to one closes at the header's retype of
 /// the digest, not at the digest alone.
 #[test]
 fn a_run_module_s_digest_is_retyped_under_a_header() {
     let source = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                  SIG Zeroed FOR ALL #[Zero] = #[(VAL zero :Zero)]\n\
                   MODULE strs = ((LET zero = \"a\"))\n\
                   LET held :Counter = strs\n\
-                  EXPR #(SUBJECT g :Module) -> Str = #(\n  (LET h :Counter = g)\n  (PRINT h)\n)\n";
+                  EXPR #(SUBJECT g :Zeroed) -> Str = #(\n  (LET h :Counter = g)\n  (PRINT h)\n)\n";
     let (under, expected) = opened(source, |door| {
         let Bound::Module { carried: own, .. } = door.module("strs") else {
             unreachable!("a module binds a module")
@@ -1512,8 +1527,8 @@ fn a_run_module_s_digest_is_retyped_under_a_header() {
 fn a_retyped_module_its_body_cannot_sign_is_born_alike_under_a_binding() {
     let prelude = "SIG Shaped FOR ALL #[Shape] = #[(VAL s :Shape)]
 EXPR #(WIDE x :Number) -> :(Number | Str) = #(x)
-EXPR #(SHAPE p :Module AND y :Number) -> Shaped = #(p :! Shaped)
-EXPR #(SHAPE p :Module AND y :Str) -> Shaped = #(p :! Shaped)
+EXPR #(SHAPE p :Shaped AND y :Number) -> Shaped = #(p :! Shaped)
+EXPR FOR ALL #[Item] #(SHAPE p :Shaped AND y :Item) -> Shaped = #(p :! Shaped)
 ";
     let body = "#(GO x :Elt) -> Number = #(
   MODULE ma = (LET s = (WIDE 1))

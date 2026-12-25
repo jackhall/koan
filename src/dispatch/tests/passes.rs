@@ -11,14 +11,17 @@ use crate::values::BuildBudget;
 use super::graphs::{answered, refused};
 use super::{Koan, output};
 
-/// `Counter`, two modules carrying a number and a string, and `USE`, whose body refuses a module
-/// carrying anything but a number.
+/// `Counter`, two modules carrying a number and a string, and `USE`, whose body loads and refuses
+/// a binding to a module carrying a string: two overloads of `NEEDS` admit a string and neither
+/// ranks first, a tie no bound rules out.
 pub(super) const REFUSING: &str = r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Outer = #[(VAL inner :Counter)]
 MODULE ints = ((LET zero = 0))
 MODULE strs = ((LET zero = "a"))
 MODULE outer = ((LET inner = strs))
-EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR #(NEEDS n :(Str | Bool)) -> Number = #(1)
+EXPR #(NEEDS n :(Str | Null)) -> Number = #(2)
+EXPR FOR ALL #[Elt] #(NEEDS n :Elt) -> Number = #(0)
 EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 EXPR #(ID m :Counter) -> Counter = #(m)
 SIG Boxed FOR ALL #[Sample] = #[(VAL zero :Sample)]
@@ -33,7 +36,7 @@ PRINT "start"
 pub(super) fn refuses_at(program: &str, call: &str) {
     let refusal = refused(&format!("{REFUSING}{program}"));
     assert!(
-        refusal.contains("no overload of `NEEDS _` admits this argument")
+        refusal.contains("ambiguous call of `NEEDS _`: 2 overloads admit (Str)")
             && refusal.contains(&format!("in {call} at")),
         "{refusal}\nfor\n{program}"
     );
@@ -73,8 +76,9 @@ fn a_module_passed_through_a_retype_refuses_the_load() {
         "(USE (g :! Counter))",
     );
     refuses_at(
-        "EXPR #(VIA g :Module) -> Number = #(USE g)\nPRINT (VIA strs)\n",
-        "(USE g)",
+        "EXPR #(VIA g :Module) -> Number = #(MATCH g WITH #{Counter: (USE it), _: (0)})\n\
+         PRINT (VIA strs)\n",
+        "(USE it)",
     );
 }
 
@@ -122,30 +126,31 @@ fn a_module_whose_binding_gives_its_carried_type_alone_refuses_the_load() {
 #[test]
 fn a_module_passed_through_a_for_all_name_refuses_the_load() {
     refuses_at(
-        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE g)\nPRINT (VIA strs)\n",
+        "EXPR FOR ALL #{Elt: Counter} #(VIA g :Elt) -> Number = #(USE g)\nPRINT (VIA strs)\n",
         "(USE g)",
     );
     refuses_at(
-        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE (g :! Counter))\n\
+        "EXPR FOR ALL #{Elt: Counter} #(VIA g :Elt) -> Number = #(USE (g :! Counter))\n\
          PRINT (VIA strs)\n",
         "(USE (g :! Counter))",
     );
     refuses_at(
-        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE g)\n\
+        "EXPR FOR ALL #{Elt: Counter} #(VIA g :Elt) -> Number = #(USE g)\n\
          EXPR #(GO c :Counter) -> Number = #(VIA c)\nPRINT (GO strs)\n",
         "(USE g)",
     );
     refuses_at(
-        "EXPR FOR ALL #[Other] #(MID p :Other) -> Number = #(USE p)\n\
+        "EXPR FOR ALL #{Other: Counter} #(MID p :Other) -> Number = #(USE p)\n\
          EXPR #(VIA g :Counter) -> Number = #(MID g)\nPRINT (VIA strs)\n",
         "(USE p)",
     );
-    let two = "EXPR FOR ALL #[Other] #(MID p :Other) -> Number = #(USE p)\n\
-               EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(MID g)\n";
+    let two = "EXPR FOR ALL #{Other: Counter} #(MID p :Other) -> Number = #(USE p)\n\
+               EXPR FOR ALL #{Elt: Counter} #(VIA g :Elt) -> Number = #(MID g)\n";
     refuses_at(&format!("{two}PRINT (VIA strs)\n"), "(USE p)");
     refuses_at(
         &format!(
-            "{two}EXPR FOR ALL #[Third] #(FAR q :Third) -> Number = #(VIA q)\nPRINT (FAR strs)\n"
+            "{two}EXPR FOR ALL #{{Third: Counter}} #(FAR q :Third) -> Number = #(VIA q)\n\
+             PRINT (FAR strs)\n"
         ),
         "(USE p)",
     );
@@ -154,12 +159,13 @@ fn a_module_passed_through_a_for_all_name_refuses_the_load() {
         "(USE p)",
     );
     refuses_at(
-        "EXPR FOR ALL #[Other] #(MID p :Other n :Number) -> Number = #(\n  \
+        "EXPR FOR ALL #{Other: Counter} #(MID p :Other n :Number) -> Number = #(\n  \
          MATCH n WITH #{0: (USE p), Number: (MID p (n - 1))}\n)\nPRINT (MID strs 2)\n",
         "(USE p)",
     );
     refuses_at(
-        "LET via = (FN FOR ALL #[Elt] :{o :Elt} -> Number = #(USE o))\nPRINT (via {o = strs})\n",
+        "LET via = (FN FOR ALL #{Elt: Counter} :{o :Elt} -> Number = #(USE o))\n\
+         PRINT (via {o = strs})\n",
         "(USE o)",
     );
 }
@@ -169,7 +175,7 @@ fn a_module_passed_through_a_for_all_name_refuses_the_load() {
 #[test]
 fn a_value_through_for_all_names_in_turn_is_selected_at_the_load() {
     let ran = answered(&format!(
-        "{REFUSING}EXPR #(USE n :Number) -> Number = #(n)\n\
+        "{REFUSING}EXPR FOR ALL #[Kind] #(USE n :Kind) -> Number = #(5)\n\
          EXPR FOR ALL #[Other] #(MID p :Other) -> Number = #(USE p)\n\
          EXPR FOR ALL #[Elt] #(VIA o :Elt) -> Number = #(MID o)\nPRINT (VIA 5)\n"
     ));
@@ -194,15 +200,17 @@ fn a_value_or_an_admitted_module_through_a_for_all_name_runs() {
     );
     assert_eq!(
         super::run(&format!(
-            "{REFUSING}EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Number = #(USE g)\nPRINT (VIA ints)\n"
+            "{REFUSING}EXPR FOR ALL #{{Elt: Counter}} #(VIA g :Elt) -> Number = #(USE g)\n\
+             PRINT (VIA ints)\n"
         )),
         "start\n0"
     );
 }
 
-/// `CHECK`, whose selection reads its parameter's content through a view, and two modules carrying
-/// a number, one sealed at `Counter`: the run finds the instance of `CHECK` the load made only
-/// where both of its parameter's names are the run's.
+/// `CHECK`, whose selection reads its parameter's content through a view: one overload of `SAME`
+/// takes two values of one carrier, the other any two. Of two modules carrying a number, one is
+/// sealed at `Counter`: the run finds the instance of `CHECK` the load made only where both of its
+/// parameter's names are the run's.
 const CHECKING: &str = r#"SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Outer = #[(VAL inner :Counter)]
 MODULE ints = ((LET zero = 0))
@@ -210,6 +218,7 @@ LET fixed = (ints :| Counter)
 MODULE outer = ((LET inner = ints))
 MODULE sealed = ((LET inner = fixed))
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #("same")
+EXPR FOR ALL #[Left Right] #(SAME a :Left b :Right) -> Str = #("apart")
 EXPR #(CHECK m :Counter) -> Str = #(
   (LET v = (m :| Counter))
   (SAME (v.zero) (fixed.zero))
@@ -240,19 +249,20 @@ fn a_nested_body_passing_its_encloser_s_module_parameter_is_instanced_at_the_loa
 #[test]
 fn a_parameter_passed_bare_at_another_closed_declared_type_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR #(VIA g :Module) -> Str = #(CHECK g)\nPRINT (VIA ints)\nPRINT (VIA fixed)\n",
+        "EXPR #(VIA g :Module) -> Str = #(MATCH g WITH #{Counter: (CHECK it), _: (\"none\")})\n\
+         PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
 }
 
 #[test]
 fn a_parameter_passed_through_for_all_names_is_instanced_at_the_load() {
     instanced_at_the_load(
-        "EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Str = #(CHECK g)\n\
+        "EXPR FOR ALL #{Elt: Counter} #(VIA g :Elt) -> Str = #(CHECK g)\n\
          PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
     instanced_at_the_load(
-        "EXPR FOR ALL #[Other] #(MID p :Other) -> Str = #(CHECK p)\n\
-         EXPR FOR ALL #[Elt] #(VIA g :Elt) -> Str = #(MID g)\n\
+        "EXPR FOR ALL #{Other: Counter} #(MID p :Other) -> Str = #(CHECK p)\n\
+         EXPR FOR ALL #{Elt: Counter} #(VIA g :Elt) -> Str = #(MID g)\n\
          PRINT (VIA ints)\nPRINT (VIA fixed)\n",
     );
 }
@@ -304,12 +314,12 @@ fn a_recursion_passing_a_member_of_its_parameter_to_itself_builds() {
 MODULE bottom = ((LET inner = 0))
 MODULE mid = ((LET inner = bottom))
 MODULE top = ((LET inner = mid))
-EXPR #(DIVE o :Nest n :Number) -> Number = #(
-  MATCH n WITH #{0: (o.inner), Number: (DIVE o.inner (n - 1))}
+EXPR #(DIVE o :Nest) -> Number = #(
+  MATCH o.inner WITH #{Nest: (1 + (DIVE it)), Number: (it), _: (100)}
 )
-PRINT (DIVE top 2)
+PRINT (DIVE top)
 "#;
-    assert_eq!(answered(source).printed, "0");
+    assert_eq!(answered(source).printed, "2");
 }
 
 /// A member read out of a parameter declared at a signature whose member is declared at a closed
@@ -321,7 +331,7 @@ fn a_member_read_out_of_a_parameter_is_passed_by_its_tree() {
 SIG Nest = #[(VAL inner :Leaf)]
 MODULE bottom = ((LET inner = 0))
 MODULE mid = ((LET inner = bottom))
-EXPR #(PEEK o :Leaf) -> Number = #(o.inner)
+EXPR #(PEEK o :Leaf) -> Number = #(MATCH o.inner WITH #{Number: (it), _: (1)})
 EXPR #(DIVE o :Nest) -> Number = #(PEEK o.inner)
 PRINT (DIVE mid)
 "#;

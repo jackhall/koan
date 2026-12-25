@@ -25,6 +25,10 @@ refused, called or not:
 EXPR #(GRAB box :{p :(:{x :Number} | :{z :Number})}) -> Number = #(box.p.z)
 ```
 
+```text
+error: <input>:1:67: :(:{x :Number} | :{z :Number}) may have no field z; read it through a `MATCH`
+```
+
 A [`MATCH`](06-pattern-matching.md) tells the two apart:
 
 ```koan
@@ -50,6 +54,11 @@ only do with it what works for anything. `SHOW` below takes a `Number`, and
 ```koan
 EXPR #(SHOW n :Number) -> Str = #("number")
 EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Str = #(SHOW x)
+```
+
+```text
+error: <input>:2:46: no overload of `SHOW _` admits this argument:
+  Elt, which may not satisfy Number
 ```
 
 A bound on the name says what the body needs. `TELL` then loads, and a call

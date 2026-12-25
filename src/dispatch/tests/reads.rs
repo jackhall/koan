@@ -97,7 +97,7 @@ fn a_slice_record_slices_forward_or_backward_and_answers_the_first_bound_out_of_
 }
 
 #[test]
-fn a_record_naming_neither_bound_is_refused_where_the_load_can_tell_and_faults_otherwise() {
+fn a_record_naming_neither_bound_is_refused_alone_or_as_a_member() {
     assert_eq!(
         run("PRINT ([1 2] {x = 1})"),
         "load: <test>:1:7: :(LIST OF Number) can never be read by :{x :Number}"
@@ -109,11 +109,7 @@ fn a_record_naming_neither_bound_is_refused_where_the_load_can_tell_and_faults_o
     assert_eq!(
         run("LET f = (FN :{b :{v :(:{x :Number} | Number)}} -> \
              (Result {Ok = :((LIST OF Number) | Number), Error = Number}) = #([1 2] b.v))\nPRINT (f {b = {v = {x = 1}}})"),
-        "error: :(LIST OF Number) is read by a `Number` or by a slice record naming `from` or \
-         `to` as `Number`s, not by :{x :Number}\n  in :(FN :{b :{v :(:{x :Number} | Number)}} -> \
-         :((Error {Ok = :((LIST OF Number) | Number), Error = Number}) | \
-         (Ok {Ok = :((LIST OF Number) | Number), Error = Number}))) \
-         (f {b = {v = {x = 1}}}) at <test>:2:7"
+        "load: <test>:1:115: :(LIST OF Number) may not be read by :(:{x :Number} | Number)"
     );
 }
 
@@ -121,22 +117,26 @@ fn a_record_naming_neither_bound_is_refused_where_the_load_can_tell_and_faults_o
 fn a_dict_applied_to_a_key_looks_it_up() {
     let source = "LET d = {\"a\": 1, \"b\": 2}\n\
                   PRINT (d \"b\")\nPRINT (d \"z\")\n\
-                  LET f = (FN :{b :{k :(Number | Str | (LIST OF Number))}} -> \
-                  (Result {Ok = Number, Error = :(Number | Str | (LIST OF Number))}) = \
-                  #(d b.k))\n\
-                  PRINT (f {b = {k = 7}})\nPRINT (f {b = {k = \"a\"}})\nPRINT (f {b = {k = [1]}})";
+                  LET mixed = {\"a\": 1, 7: 3}\n\
+                  LET f = (FN :{b :{k :(Number | Str)}} -> \
+                  (Result {Ok = Number, Error = :(Number | Str)}) = \
+                  #(mixed b.k))\n\
+                  PRINT (f {b = {k = 8}})\nPRINT (f {b = {k = \"a\"}})";
     let expected = [
         ok("Number", "2"),
         error("Str", "z"),
-        ":(Error {Ok = Number, Error = :((LIST OF Number) | Number | Str)})(7)".to_string(),
-        ":(Ok {Ok = Number, Error = :((LIST OF Number) | Number | Str)})(1)".to_string(),
-        "error: :(LIST OF Number) cannot be a dict key\n  in :(FN :{b :{k :((LIST OF Number) | \
-         Number | Str)}} -> :((Error {Ok = Number, Error = :((LIST OF Number) | Number | Str)}) | \
-         (Ok {Ok = Number, Error = :((LIST OF Number) | Number | Str)}))) \
-         (f {b = {k = [1]}}) at <test>:7:7"
-            .to_string(),
+        ":(Error {Ok = Number, Error = :(Number | Str)})(8)".to_string(),
+        ":(Ok {Ok = Number, Error = :(Number | Str)})(1)".to_string(),
     ];
     assert_eq!(run(source), expected.join("\n"));
+    assert_eq!(
+        run(
+            "LET d = {\"a\": 1}\nLET f = (FN :{b :{k :(Str | (LIST OF Number))}} -> \
+             (Result {Ok = Number, Error = :(Str | (LIST OF Number))}) = #(d b.k))"
+        ),
+        "load: <test>:2:113: :(MAP Str -> Number) may not be read by :((LIST OF Number) | Str)",
+        "every member of the argument's type is a key of the dict"
+    );
     // A slot declared `Any` is refused at load: it erases what it holds.
     assert_eq!(
         run("LET d = {\"a\": 1}\nLET f = (FN :{k :Any} -> Number = #(1))\nPRINT (f {k = 7})"),
@@ -410,42 +410,38 @@ fn a_head_typed_by_a_projection_reads_its_element() {
     );
 }
 
-/// A head no bound makes a container still routes by name at run: a variable bounded by a record
-/// or a signature is no container, so the application is the derived name of what a binding reads
-/// or calls, and a signature's head parameter is read through no bound, since a view's carrier
-/// lies under `Any` alone.
+/// A head no bound makes a container is refused where it is applied: a variable bounded by a record
+/// or a signature is read by nothing. A signature's head parameter bounded by a list is read as one,
+/// so an argument that reads no list is refused.
 #[test]
-fn a_head_no_bound_makes_a_container_routes_by_name_at_run() {
-    over_variable("Rec: :{x :Number}", "LET y = (xs 0)", |binder| {
-        assert_eq!(binder("y"), "(UPPER Rec APPLIED TO Number)");
-    });
-    assert!(
-        run(
-            "EXPR FOR ALL #{Rec: :{x :Number}} #(RR r :Rec) -> Number = #((r 0))\n\
-             PRINT (RR {x = 1})"
+fn a_head_no_bound_makes_a_container_is_refused_where_it_is_applied() {
+    let refuses = |source: &str, at: &str, argument: &str| {
+        let printed = run(source);
+        assert!(
+            printed.starts_with(&format!("load: <test>:{at}: "))
+                && printed.ends_with(&format!(" be read by {argument}")),
+            "{printed}"
+        );
+    };
+    refuses(
+        "EXPR FOR ALL #{Rec: :{x :Number}} #(RR r :Rec) -> Number = #((r 0))",
+        "1:62",
+        "Number",
+    );
+    refuses(
+        "SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]\n\
+         EXPR FOR ALL #{Mod: Counter} #(MM m :Mod) -> Number = #((m 0))",
+        "2:57",
+        "Number",
+    );
+    let lists = |argument: &str| {
+        format!(
+            "SIG Lists FOR ALL #{{Xs: :(LIST OF Number)}} = #[(VAL xs :Xs)]\n\
+             EXPR #(LL l :Lists) -> Number = #(\n  LET y = ((l.xs) {argument})\n  1\n)"
         )
-        .starts_with("error: :{x :Number} is not callable")
-    );
-    let counter = "SIG Counter FOR ALL #{Carrier: Number} = #[(VAL zero :Carrier)]\n\
-                   MODULE ints = ((LET zero = 0))\n";
-    assert!(
-        run(&format!(
-            "{counter}EXPR FOR ALL #{{Mod: Counter}} #(MM m :Mod) -> Number = #((m 0))\n\
-             PRINT (MM (ints :| Counter))"
-        ))
-        .starts_with("error: SIG (Carrier: Carrier, zero: Carrier) is not callable")
-    );
-    let lists = "SIG Lists FOR ALL #{Xs: :(LIST OF Number)} = #[(VAL xs :Xs)]\n";
-    loaded(
-        &format!(
-            "{lists}EXPR #(LL l :Lists) -> Number = #(\n  LET y = ((l.xs) \"a\")\n  1\n)
-"
-        ),
-        |program| {
-            let ll = super::generic::expressed(program, program.shape(), "LL");
-            assert_eq!(binder(program, ll, "y"), "Any");
-        },
-    );
+    };
+    refuses(&lists("\"a\""), "3:11", "Str");
+    loaded(&lists("0"), |_| ());
 }
 
 #[test]

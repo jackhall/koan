@@ -127,6 +127,7 @@ fn report_s_questions_are_owned_where_their_reads_bind() {
     let source = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
+EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #(\"other\")
 SIG Holds = #[(VAL sample :Str)]
 EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Expression) -> Str = #(
   LET first = (SHOW x)
@@ -143,10 +144,14 @@ fn a_holder_s_questions_are_owned_at_the_holder() {
     let source = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
+EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #(\"other\")
 SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(BOX n :Number) -> (Boxed WITH {Sample = Number}) = #(MODULE made = (LET sample = 1))
 EXPR #(BOX s :Str) -> (Boxed WITH {Sample = Str}) = #(MODULE made = (LET sample = \"hi\"))
-EXPR FOR ALL #[Pick] #(PICK x :Pick) -> (Boxed WITH {Sample = Pick}) = #(
+EXPR FOR ALL #[Other] #(BOX v :Other) -> (Boxed WITH {Sample = Other}) = #(
+  MODULE made OVER #[v] = (LET sample = v)
+)
+EXPR FOR ALL #[Pick] #(PICK x :Pick) -> Boxed = #(
   BOX x
 )
 EXPR #(USE) -> Str = #(

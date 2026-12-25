@@ -84,9 +84,7 @@ fn a_frame_s_value_carries_its_declared_return() {
     assert_eq!(run(source), "any\nnumbers", "a container is retyped");
     let source = "UNION Maybe = #{Some: Number, None: Null}\n\
                   EXPR #(WRAP x :Number) -> Maybe = #(Maybe.Some x)\n\
-                  EXPR #(KIND x :Maybe) -> Str = #(\"maybe\")\n\
-                  EXPR #(KIND x :(Maybe.Some)) -> Str = #(\"some\")\n\
-                  PRINT (KIND (WRAP 1))";
+                  PRINT (MATCH (WRAP 1) WITH #{:(Maybe.Some): \"some\", :Maybe: \"maybe\"})";
     assert_eq!(
         run(source),
         "some",
@@ -95,12 +93,13 @@ fn a_frame_s_value_carries_its_declared_return() {
 }
 
 #[test]
-fn a_return_that_misses_its_declared_type_faults() {
+fn a_return_that_may_miss_its_declared_type_refuses_the_load() {
     assert_eq!(
         run(
             "LET r = ({v = \"s\"} :! :{v :(Number | Str)})\nEXPR #(BAD) -> Number = #(r.v)\nPRINT (BAD)\nPRINT \"after\""
         ),
-        "error: :(FN :{} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{} -> Number) (BAD) at <test>:3:7"
+        "load: <test>:2:26: this body returns :(Number | Str), which may not satisfy its declared \
+         return Number"
     );
     assert_eq!(
         run("EXPR #(BAD) -> Number = #(\"s\")\nPRINT (BAD)"),
@@ -137,8 +136,9 @@ fn attr_reads_a_field_by_a_label_written_bare_or_quoted() {
             "LET r = ({v = {x = 1, y = \"a\"}} :! :{v :(:{x :Number, y :Str} | Number)})\n\
              PRINT (ATTR r.v z)"
         ),
-        "error: :{x :Number y :Str} has no field z",
-        "a record the load cannot read faults at run"
+        "load: <test>:2:7: :(:{x :Number y :Str} | Number) may have no field z; read it through a \
+         `MATCH`",
+        "a member of `r.v`'s type is no record"
     );
     assert_eq!(
         run("LET p = {y = 1}\nPRINT (ATTR p \"y\")"),
@@ -178,8 +178,9 @@ fn a_call_by_name_admits_its_arguments_and_solves_its_own_group() {
             "LET call = (FN :{f :(FN :{x :Number} -> Str), b :{y :(Number | Str)}} -> Str = #(f {x = b.y}))\n\
              PRINT (call {f = (FN :{x :Number} -> Str = #(\"ran\")), b = {y = \"s\"}})"
         ),
-        "error: :(FN :{x :Number} -> Str) cannot be called with :{x :Str}\n  in :(FN :{x :Number} -> Str) (f {x = b.y}) at <test>:1:81\n  in :(FN :{f :(FN :{x :Number} -> Str) b :{y :(Number | Str)}} -> Str) (call {f = (FN :{x :Number} -> Str = #(\"ran\")), b = {y = \"s\"}}) at <test>:2:7",
-        "a callee the load knows at most is the call's to admit"
+        "load: <test>:1:81: this argument is :{x :(Number | Str)}, which may not satisfy the \
+         parameters :{x :Number} of :(FN :{x :Number} -> Str)",
+        "a callee the load knows at most takes what its type says"
     );
     let pair = |call: &str| {
         run(&format!(
@@ -231,8 +232,10 @@ fn from_projects_a_record_to_the_fields_it_names() {
             "LET r = ({v = {x = 1, y = \"a\", z = \"b\"}} :! :{v :(:{x :Number, y :Str, z :Str} | Number)})\n\
              PRINT (#[x q] FROM r.v)"
         ),
-        "error: :{x :Number y :Str z :Str} has no field q",
-        "a record the load cannot read faults at run"
+        "load: <test>:2:7: no overload of `_ FROM _` admits these arguments:\n  (:(LIST OF \
+         Identifier), :(:{x :Number y :Str z :Str} | Number)), which may not satisfy (:(LIST OF \
+         Name), :{})",
+        "a member of `r.v`'s type is no record"
     );
 }
 
@@ -241,11 +244,11 @@ fn a_type_headed_application_is_a_construction() {
     let source = "UNION Maybe = #{Some: Number, None: Null}\n\
                   NEWTYPE Meters = Number\n\
                   PRINT (Maybe.Some 42)\n\
-                  PRINT (Meters 3)\n\
-                  PRINT (Maybe.Some \"s\")";
+                  PRINT (Meters 3)";
+    assert_eq!(run(source), "Some(42)\nMeters(3)");
     assert_eq!(
-        run(source),
-        "Some(42)\nMeters(3)\nerror: Some cannot wrap Str: its representation is Number"
+        run(&format!("{source}\nPRINT (Maybe.Some \"s\")")),
+        "load: <test>:5:7: Some cannot wrap Str: its representation is Number"
     );
 }
 
@@ -260,35 +263,36 @@ fn eval_over_a_number_refuses_the_load() {
 #[test]
 fn an_uncaught_error_ends_the_program_with_its_message() {
     assert_eq!(
-        run(
-            "LET r = ({v = \"a\"} :! :{v :(Number | Str)})\nPRINT \"before\"\nPRINT (1 + r.v)\nPRINT \"after\""
-        ),
-        "before\nerror: no overload of `_ + _` admits (Number, Str)"
+        run("PRINT \"before\"\nPRINT (EVAL (#(x) USING {x = \"a\"}) -> Number)\nPRINT \"after\""),
+        "before\nerror: `EVAL`'s code returned Str, which does not satisfy Number\n  \
+         in `EVAL` (EVAL (#(x) USING {x = \"a\"}) -> Number) at <test>:2:7"
     );
 }
 
 #[test]
 fn every_evaluation_passes_a_fault_it_receives_through_unchanged() {
     assert_eq!(
-        run("LET r = ({v = \"s\"} :! :{v :(Number | Str)})\n\
-             EXPR #(ONE x :Number) -> Number = #(x)\n\
-             PRINT [1, (ONE (ONE r.v))]"),
-        "error: no overload of `ONE _` admits (Str)"
+        run("EXPR #(ONE x :Number) -> Number = #(x)\n\
+             PRINT [1, (ONE (ONE (EVAL (#(x) USING {x = \"s\"}) -> Number)))]"),
+        "error: `EVAL`'s code returned Str, which does not satisfy Number\n  \
+         in `EVAL` (EVAL (#(x) USING {x = \"s\"}) -> Number) at <test>:2:21"
     );
     assert_eq!(
         run(
-            "LET r = ({v = \"a\"} :! :{v :(Number | Str)})\nEXPR #(DEEP) -> Number = #(1 + r.v)\nPRINT {n = (DEEP)}"
+            "EXPR #(DEEP) -> Number = #(1 + (EVAL (#(x) USING {x = \"s\"}) -> Number))\nPRINT {n = (DEEP)}"
         ),
-        "error: no overload of `_ + _` admits (Number, Str)\n  in :(FN :{} -> Number) (DEEP) at <test>:3:12",
+        "error: `EVAL`'s code returned Str, which does not satisfy Number\n  \
+         in `EVAL` (EVAL (#(x) USING {x = \"s\"}) -> Number) at <test>:1:32\n  \
+         in :(FN :{} -> Number) (DEEP) at <test>:2:12",
         "through a frame's contract"
     );
 }
 
 #[test]
-fn a_dict_key_that_is_no_scalar_faults() {
+fn a_dict_key_that_is_no_scalar_refuses_the_load() {
     assert_eq!(
         run("LET k = [1]\nPRINT {k: 1}"),
-        "error: :(LIST OF Number) cannot be a dict key"
+        "load: <test>:2:7: :(LIST OF Number) cannot be a dict key"
     );
 }
 
@@ -472,10 +476,10 @@ fn a_captured_type_parameter_reads_the_enclosing_call_s_solution() {
 #[test]
 fn a_nominal_over_a_run_bound_type_is_declared_per_call() {
     let source = "MODULE lib = (\
-                  (LET mk = (FN FOR ALL #[Elt] :{x :Elt, y :Elt} -> Type = \
-                  #((NEWTYPE Boxed = :{v :Elt}) (Boxed)))) \
-                  (PRINT ((mk {x = 1, y = 2}) {v = 1})) \
-                  (PRINT ((mk {x = \"a\", y = \"b\"}) {v = \"a\"})))";
+                  (LET mk = (FN FOR ALL #[Elt] :{x :Elt, y :Elt} -> Str = \
+                  #((NEWTYPE Boxed = :{v :Elt}) (PRINT (Boxed {v = x}))))) \
+                  (mk {x = 1, y = 2}) \
+                  (mk {x = \"a\", y = \"b\"}))";
     assert_eq!(run(source), "Boxed({v = 1})\nBoxed({v = a})");
 }
 
@@ -685,7 +689,7 @@ fn the_records_index_is_no_larger_than_the_facts_it_keys() {
     }
     for at in 0..16 {
         source.push_str(&format!(
-            "LET step{at} = (FN :{{m :Counter}} -> Number = \
+            "LET step{at} = (FN :{{m :Counter}} -> :(m.Carrier) = \
              #(LET s = (SAME m.zero AND (m.succ {{x = m.zero}}))))\n"
         ));
     }

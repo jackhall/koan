@@ -8,8 +8,8 @@ use super::{bound, callable, pin, with_fixture};
 
 const KNOT: &str = "\
 LET greeting = \"hi\"
-LET f = FN EXPR #(GREET n :Number) -> :(LIST OF Any) = #([greeting (g n)])
-LET g = FN EXPR #(TWICE x :Number) -> :(LIST OF Any) = #(f x)";
+LET f = FN EXPR #(GREET n :Number) -> :(LIST OF Any) = #([greeting (g {x = n})])
+LET g = FN EXPR #(TWICE x :Number) -> :(LIST OF Any) = #(f {n = x})";
 
 #[test]
 fn a_capture_step_reads_a_word_as_itself_and_an_edge_as_its_fellow() {

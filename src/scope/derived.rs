@@ -1,6 +1,6 @@
 //! **Derived names**: a type a typing rule needs written over run-bound names that no other lattice
 //! node spells — a piece the bound does not guarantee, a meet, the result of a rule whose case a
-//! binding decides — named by a [`TypeNode::Derived`](crate::type_lattice::TypeNode::Derived)
+//! binding decides — named by a [`TypeNode::Derived`]
 //! beside the **term** that types it
 //! ([build/README.md § Derived names](../build/README.md#derived-names)).
 //!
@@ -25,21 +25,24 @@
 use std::fmt::Write as _;
 
 use crate::dispatch::Minting;
-use crate::memory::{BumpAllocator, BumpBackedSet, BumpVec, Lays, collect};
+use crate::memory::{
+    BumpAllocator, BumpBackedMap, BumpBackedSet, BumpVec, Lays, bump_table, collect,
+};
 use crate::source::SourceRef;
-use crate::symbols::{SymbolInterner, ValueSymbol};
+use crate::symbols::{BinderSymbol, Symbol, SymbolInterner, ValueSymbol};
 use crate::type_lattice::{
-    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Side, SpellingPiece, Variable,
-    bound_above, is_subtype_of, join, meet, read_through,
+    DeclaredType, DerivedId, Interval, KType, Parametric, PathClass, Side, SpellingPiece, TypeNode,
+    Variable, bound_above, is_subtype_of, join, meet, read_through,
 };
 use crate::values::Chain;
 use crate::values::digest::{DigestHasher, Tag};
 
 use super::facts::Unknown;
-use super::nominal::{Handed, Nominals, sealed_nominals};
+use super::heads::{may_be_quantified, value_bound, value_under_pins};
+use super::nominal::{Handed, Nominals, Schema, sealed_nominals};
 use super::question::{Answer, Question, free_variables, rebound};
 use super::record_types::Closed;
-use super::rigid::{rigid_answer, spelled_point};
+use super::rigid::{NameFacts, NoNames, is_variable, rigid_answer, spelled_point};
 use super::rule::Rule;
 use super::shape::Segment;
 use super::signed::{Signed, sealed_signature};
@@ -217,7 +220,395 @@ pub fn below_every(
         .unwrap_or(KType::NEVER)
 }
 
+/// Which operand of a meet [`above`] reads it by: the meet lies under either.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Operand {
+    First,
+    Second,
+}
+
+/// Which names [`above`] reads by the bound each is declared with ([`NameFacts::bound`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bounded {
+    /// None.
+    Neither,
+    /// A `FOR ALL` name, whose every binding lies under its bound.
+    Names,
+    /// A module's type member too. A module held as an opaque view has a carrier that lies outside
+    /// the bound, so what this reading shows is asked again at each binding.
+    Carriers,
+}
+
+/// How [`above`] reads a type: a meet by its operand `meet`, and each name `bounded` holds by its
+/// bound.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Reading {
+    pub meet: Operand,
+    pub bounded: Bounded,
+}
+
+impl Reading {
+    /// Each way to read a type from above that holds at every binding, the narrowest first.
+    pub const RIGID: [Reading; 4] = [
+        Reading::of(Operand::First, Bounded::Neither),
+        Reading::of(Operand::Second, Bounded::Neither),
+        Reading::of(Operand::First, Bounded::Names),
+        Reading::of(Operand::Second, Bounded::Names),
+    ];
+
+    /// Each way that holds at every binding but an opaque view's.
+    pub const CARRIERS: [Reading; 2] = [
+        Reading::of(Operand::First, Bounded::Carriers),
+        Reading::of(Operand::Second, Bounded::Carriers),
+    ];
+
+    const fn of(meet: Operand, bounded: Bounded) -> Self {
+        Reading { meet, bounded }
+    }
+
+    /// Whether it reads `variable`, no derived name, by its bound.
+    fn bounds(self, variable: Variable) -> bool {
+        match self.bounded {
+            Bounded::Neither => false,
+            Bounded::Names => !matches!(variable, Variable::Path { .. }),
+            Bounded::Carriers => true,
+        }
+    }
+}
+
+/// A type written over names that `ty` lies under at every binding, each derived name `names` holds
+/// the term of read by what its term lies under ([`DerivedTerm::above`]), as `reading` reads. One
+/// with no such type is kept, and is read by its closed ends.
+pub fn above(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    names: &dyn NameFacts,
+    ty: Parametric,
+    reading: Reading,
+) -> Parametric {
+    match types.concrete(ty) {
+        Some(_) => ty,
+        None => ReadAbove {
+            types,
+            scratch,
+            names,
+            reading,
+            read: bump_table(scratch),
+            fitted: false,
+        }
+        .ty(ty),
+    }
+}
+
+/// [`above`] by the narrowest reading, as a refusal spells the type of the value it refuses.
+pub fn spelled_above(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    names: &dyn NameFacts,
+    ty: Parametric,
+) -> Parametric {
+    above(types, scratch, names, ty, Reading::RIGID[0])
+}
+
+/// One [`above`]: what it read each derived name as, so a term many terms share is read once.
+///
+/// A module read at a name's bound fits the bound, and its members fit what the bound declares them
+/// at. `fitted` holds that of the type last read, and each derived name's beside it: a member off
+/// such a module lies under its declared type unless the module may declare it quantified ([`may_be_quantified`]).
+struct ReadAbove<'c, 'run, 'p, 'reg, 'lay, 'x> {
+    types: &'c Chain<'run, 'p, 'reg, 'lay>,
+    scratch: BumpAllocator<'x>,
+    names: &'c dyn NameFacts,
+    reading: Reading,
+    read: BumpBackedMap<'x, DerivedId, (Option<Parametric>, bool)>,
+    fitted: bool,
+}
+
+impl ReadAbove<'_, '_, '_, '_, '_, '_> {
+    fn ty(&mut self, ty: Parametric) -> Parametric {
+        let (types, scratch) = (self.types, self.scratch);
+        if types.concrete(ty).is_some() {
+            return ty;
+        }
+        read_through(types, scratch, ty, Side::Above, &mut |variable| {
+            let Variable::Derived { term, lower, .. } = variable else {
+                let bound =
+                    (self.names.bound(variable)).filter(|_| self.reading.bounds(variable))?;
+                // A carrier's reading is asked again at each call, of the module it is given.
+                self.fitted |= !matches!(variable, Variable::Path { .. });
+                return Some(Interval {
+                    lower: KType::NEVER.into(),
+                    upper: self.ty(bound),
+                });
+            };
+            let (upper, fitted) = match self.read.get(&term) {
+                Some(read) => *read,
+                None => {
+                    // A name met again inside its own term is kept.
+                    self.read.insert(term, (None, false));
+                    let around = std::mem::replace(&mut self.fitted, false);
+                    let read = self.names.term(term).and_then(|term| self.term(term));
+                    let read = (read, std::mem::replace(&mut self.fitted, around));
+                    self.read.insert(term, read);
+                    read
+                }
+            };
+            self.fitted |= fitted;
+            Some(Interval {
+                lower: lower.into(),
+                upper: upper?,
+            })
+        })
+    }
+
+    fn term(&mut self, term: DerivedTerm<'_>) -> Option<Parametric> {
+        match term.above(self.types, self.scratch, self.reading.meet) {
+            Some(upper) => Some(self.ty(upper)),
+            None => self.respelled(term),
+        }
+    }
+
+    /// What an output of a rule that reads a wider operand no narrower lies under: the rule's
+    /// output over what each operand lies under, where that is closed or the rule spells it.
+    fn respelled(&mut self, term: DerivedTerm<'_>) -> Option<Parametric> {
+        let DerivedTerm::Output {
+            rule,
+            operands,
+            output,
+        } = term
+        else {
+            return None;
+        };
+        if let Some(declared) = declared_output(self.types, self.names, term) {
+            return Some(self.ty(declared));
+        }
+        // A member read off a module or a record is what each type its operand lies under declares.
+        // An instance of a member declared at a type is that type.
+        if let (
+            Rule::SignatureValue(name)
+            | Rule::FieldAbove(BinderSymbol::Value(name))
+            | Rule::MemberInstance { name, .. },
+            [DeclaredType::Type(holder), ..],
+        ) = (rule, operands)
+        {
+            let holder = self.ty(*holder);
+            if let Some(read) = self.member(holder, name) {
+                let (types, scratch) = (self.types, self.scratch);
+                if self.fitted && may_be_quantified(types, scratch, self.names, read, false) {
+                    return None;
+                }
+                return Some(self.ty(read));
+            }
+        }
+        // What a newtype declared over names builds is of that newtype, whatever its payload.
+        if let (Rule::Construction { upper: true }, [DeclaredType::Type(head), _]) =
+            (rule, operands)
+            && (representation(self.types, self.names, *head, None).is_some()
+                || variant_read(self.types, self.names, *head).is_some())
+        {
+            return Some(*head);
+        }
+        if !rule.widens(output) {
+            return None;
+        }
+        let mut wider = BumpVec::with_capacity_in(operands.len(), self.scratch);
+        for operand in operands {
+            wider.push(match *operand {
+                DeclaredType::Type(ty) => self.ty(ty).into(),
+                scheme => scheme,
+            });
+        }
+        if *wider == *operands {
+            return None;
+        }
+        let term = DerivedTerm::Output {
+            rule,
+            operands: &wider,
+            output,
+        };
+        handed(self.types, self.scratch, term, &mut |_| Err(()))
+            .ok()
+            .flatten()
+    }
+
+    /// The type `holder` declares its value member or field `name` at: a signature or an
+    /// application under its pins, a module's own signature written over names, a record type, or
+    /// a union of those, each member read. `None` where one declares it at no type.
+    fn member(&mut self, holder: Parametric, name: ValueSymbol) -> Option<Parametric> {
+        let (types, scratch) = (self.types, self.scratch);
+        match types.node(holder) {
+            TypeNode::Union { members } => {
+                let mut read = BumpVec::with_capacity_in(members.len(), scratch);
+                for each in members.iter() {
+                    read.push(self.member(each, name)?);
+                }
+                Some(types.union_of(scratch, &read))
+            }
+            TypeNode::Record { fields, .. } => fields.get(BinderSymbol::Value(name).symbol()),
+            // Every binding of a `FOR ALL` name lies under its bound.
+            TypeNode::Lexical { bound, .. } | TypeNode::Quantified { bound, .. }
+                if self.reading.bounded != Bounded::Neither =>
+            {
+                self.fitted = true;
+                self.member(bound.into(), name)
+            }
+            TypeNode::Derived { term, .. } => match self.names.term(term)? {
+                DerivedTerm::Signature { signed, operands } => {
+                    (signed.member(operands, BinderSymbol::Value(name))?).as_type()
+                }
+                _ => self.member(representation(types, self.names, holder, None)?, name),
+            },
+            _ => value_under_pins(types, scratch, holder, name).or_else(|| {
+                // An opaque view's carrier lies outside the bound its parameter has.
+                (self.reading.bounded == Bounded::Carriers)
+                    .then(|| value_bound(types, holder, name).map(Parametric::from))?
+            }),
+        }
+    }
+}
+
+/// The union `ty` names a variant of, where `ty` is a read of one that is no family, by a clause's
+/// label or as `Union.Label` ([`Rule::Variant`], [`Rule::Member`]).
+pub(super) fn variant_read(
+    types: &Chain<'_, '_, '_, '_>,
+    names: &dyn NameFacts,
+    ty: Parametric,
+) -> Option<Parametric> {
+    let TypeNode::Derived { term, .. } = types.node(ty) else {
+        return None;
+    };
+    match names.term(term)? {
+        DerivedTerm::Output {
+            rule: Rule::Variant(label) | Rule::Member(label),
+            operands: [DeclaredType::Type(union)],
+            ..
+        } => representation(types, names, *union, Some(label)).map(|_| *union),
+        _ => None,
+    }
+}
+
+/// The representation the newtype `ty`, or variant `variant` of the union `ty`, is declared at over
+/// names: `None` for any other type, a family, and a representation that reads a fellow of its own
+/// component.
+fn representation(
+    types: &Chain<'_, '_, '_, '_>,
+    names: &dyn NameFacts,
+    ty: Parametric,
+    variant: Option<Symbol>,
+) -> Option<Parametric> {
+    let TypeNode::Derived { term, .. } = types.node(ty) else {
+        return None;
+    };
+    let DerivedTerm::Nominal {
+        group,
+        operands,
+        output,
+    } = names.term(term)?
+    else {
+        return None;
+    };
+    let schema = match (group.handles.get(usize::from(output))?, variant) {
+        (Handed::Member(index), None) => group.schemas[*index],
+        (Handed::Binder(binder), Some(variant)) => {
+            let (_, owned) = group.binders.iter().find(|(name, _)| name == binder)?;
+            let index = (owned.iter()).find(|index| group.name(**index).symbol() == variant)?;
+            group.schemas[*index]
+        }
+        _ => return None,
+    };
+    let Schema::NewType(at) = schema else {
+        return None;
+    };
+    let representation = *operands.get(usize::from(at))?;
+    reads_no_fellow(types, representation).then_some(representation)
+}
+
+/// Whether `ty`, a representation of a nominal component, is seen to read no fellow of it.
+fn reads_no_fellow(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    let none = |each: Parametric| reads_no_fellow(types, each);
+    match types.node(ty) {
+        TypeNode::List { element } => none(element),
+        TypeNode::Dict { key, value } => none(key) && none(value),
+        TypeNode::Record { fields } => fields.iter().all(|(_, field)| none(field)),
+        TypeNode::Union { members } => members.iter().all(none),
+        TypeNode::Number
+        | TypeNode::Str
+        | TypeNode::Bool
+        | TypeNode::Null
+        | TypeNode::Any
+        | TypeNode::SetMember { .. } => true,
+        node => is_variable(&node),
+    }
+}
+
+/// The type `ty` is at every binding, where it is a derived name read off a declaration written
+/// over names: a newtype's field, or the payload of a union's variant.
+pub(super) fn as_declared(
+    types: &Chain<'_, '_, '_, '_>,
+    names: &dyn NameFacts,
+    ty: Parametric,
+) -> Option<Parametric> {
+    let TypeNode::Derived { term, .. } = types.node(ty) else {
+        return None;
+    };
+    declared_output(types, names, names.term(term)?)
+}
+
+/// [`as_declared`] of the name `term` names.
+fn declared_output(
+    types: &Chain<'_, '_, '_, '_>,
+    names: &dyn NameFacts,
+    term: DerivedTerm<'_>,
+) -> Option<Parametric> {
+    let DerivedTerm::Output {
+        rule,
+        operands: [DeclaredType::Type(owner)],
+        ..
+    } = term
+    else {
+        return None;
+    };
+    match rule {
+        Rule::Member(name) => match types.node(representation(types, names, *owner, None)?) {
+            TypeNode::Record { fields } => fields.get(name),
+            _ => None,
+        },
+        Rule::Payload(label) => representation(types, names, *owner, Some(label)),
+        _ => None,
+    }
+}
+
 impl DerivedTerm<'_> {
+    /// A type written over the names the term reads that every binding's type lies under, a meet's
+    /// its operand `operand`. `None` where [`ends`](Self::ends) says all that is known.
+    pub fn above(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        operand: Operand,
+    ) -> Option<Parametric> {
+        match *self {
+            DerivedTerm::Output { rule, operands, .. } => {
+                rule.above((types, scratch), operands, operand)
+            }
+            // A binding whose signature lacks the member is refused at the read, so a value reads it.
+            DerivedTerm::Decided {
+                decision:
+                    Decider::Answer(Question::Defined {
+                        rule: Rule::SignatureValue(_) | Rule::PathThrough(_),
+                        ..
+                    }),
+                arms: [_, read],
+            } => Some(*read),
+            DerivedTerm::Decided { arms, .. } => Some(types.union_of(scratch, arms)),
+            DerivedTerm::Carried(carried) => Some(carried.bound),
+            DerivedTerm::Nominal { .. }
+            | DerivedTerm::Signature { .. }
+            | DerivedTerm::Rigid { .. }
+            | DerivedTerm::Open { .. } => None,
+        }
+    }
+
     /// Whether this is the type a module binder carries: a [`Carried`](DerivedTerm::Carried) name
     /// under a signature, so a signature at every binding. One under `Any` declares no bound.
     pub fn carries_a_module(&self) -> bool {
@@ -801,7 +1192,7 @@ fn decided_rigidly(
     scratch: BumpAllocator<'_>,
     question: &Question<'_>,
 ) -> Option<Answer> {
-    rigid_answer(types, scratch, &|_| None, question)
+    rigid_answer(types, scratch, &NoNames, question)
 }
 
 /// The type of the decided term of `question` over `arms`, where it is no name: the one arm where

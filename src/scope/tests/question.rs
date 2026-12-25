@@ -40,11 +40,11 @@ fn the_closed_door_answers_each_kind_holding_no_type() {
         Some(Answer::Bool(false))
     );
     assert_eq!(
-        asked(Question::LowerEndOutside {
+        asked(Question::Satisfies {
             value: Interval::point(number.into()),
-            bound: ty(str),
+            wanted: str.into(),
         }),
-        Some(Answer::Bool(true))
+        Some(Answer::Never)
     );
     assert_eq!(
         asked(Question::Kind { ty: number.into() }),
@@ -225,7 +225,7 @@ proptest::proptest! {
             0 => Question::Verdict { shape: ty(b).into(), arguments: &arguments, solved: 0 },
             1 => Question::NeverSatisfies { value: interval, wanted: b.into() },
             2 => Question::Fits { a: ty(a).into(), b: ty(b) },
-            3 => Question::LowerEndOutside { value: interval, bound: ty(b) },
+            3 => Question::Satisfies { value: interval, wanted: b.into() },
             4 => Question::Under { a: a.into(), b: b.into() },
             5 => Question::Same { a: ty(a), b: ty(b) },
             6 => Question::Kind { ty: a.into() },
@@ -264,9 +264,9 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
             a: number.into(),
             b: number,
         },
-        Question::LowerEndOutside {
+        Question::Satisfies {
             value: point,
-            bound: number,
+            wanted: one,
         },
         Question::Same {
             a: number,
@@ -297,6 +297,7 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
                     agrees: 0,
                     split: None,
                     left: false,
+                    waits: true,
                     opaque: None,
                     no_admitting: 0,
                     no_instance_at: 1,
@@ -315,6 +316,7 @@ fn every_kind_but_those_that_hold_is_a_question_s() {
                     count: 0,
                     arriving: 0,
                     opaque: None,
+                    covered: None,
                     ranks: 0,
                     ranked: 0,
                 },

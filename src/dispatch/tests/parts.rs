@@ -6,7 +6,7 @@ use super::graphs::{answered, refused};
 use super::run;
 
 /// `Counter`, two modules at it that carry different types, `Hop`, which holds one, and `PICK`,
-/// one overload to each type.
+/// one overload to each type and one to any.
 const HOP: &str = "\
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE ints = (LET zero = 0)
@@ -14,7 +14,15 @@ MODULE strs = (LET zero = \"s\")
 NEWTYPE Hop = :{c :Counter}
 EXPR #(PICK x :Number) -> Str = #(\"number\")
 EXPR #(PICK x :Str) -> Str = #(\"string\")
+EXPR FOR ALL #[Elem] #(PICK x :Elem) -> Str = #(\"other\")
 EXPR #(GO h :Hop) -> Str = #(PICK h.c.zero)
+";
+
+/// Two overloads of `PICK` that both admit a string and neither ranks first, which refuse a
+/// binding to one: replacing [`HOP`]'s overload at `Str`.
+const TIED: &str = "\
+EXPR #(PICK x :(Str | Bool)) -> Str = #(\"string or bool\")
+EXPR #(PICK x :(Str | Null)) -> Str = #(\"string or null\")
 ";
 
 /// `COUNT` down a `Chain` of modules, which reads each link's carrier.
@@ -22,10 +30,14 @@ const COUNT: &str = "\
 SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 MODULE ints = (LET zero = 0)
 NEWTYPE Chain = :{head :Counter, tail :(Chain | Null)}
-EXPR #(COUNT xs :Null) -> Number = #(0)
-EXPR #(COUNT xs :Chain) -> Number = #(
-  (LET z :(xs.head.Carrier) = xs.head.zero)
-  (1 + (COUNT xs.tail))
+EXPR #(COUNT xs :(Chain | Null)) -> Number = #(
+  MATCH xs WITH #{
+    Chain: (
+      (LET z :(it.head.Carrier) = it.head.zero)
+      (1 + (COUNT it.tail))
+    ),
+    Null: (0)
+  }
 )
 ";
 
@@ -77,15 +89,15 @@ fn a_call_passes_each_part_its_callee_reads_at_the_load() {
 
 #[test]
 fn a_part_a_binding_refuses_is_refused_at_the_load_s_call() {
-    let numbers = HOP.replace("EXPR #(PICK x :Str) -> Str = #(\"string\")\n", "");
-    let refusal = refused(&format!("{numbers}PRINT (GO (Hop {{c = strs}}))"));
+    let tied = HOP.replace("EXPR #(PICK x :Str) -> Str = #(\"string\")\n", TIED);
+    let refusal = refused(&format!("{tied}PRINT (GO (Hop {{c = strs}}))"));
     assert!(
-        refusal.contains("no overload of `PICK _` admits this argument"),
+        refusal.contains("ambiguous call of `PICK _`: 2 overloads admit (Str)"),
         "{refusal}"
     );
     assert!(refusal.contains("in (GO (Hop {c = strs}))"), "{refusal}");
     assert_eq!(
-        refused(&format!("{numbers}PRINT (GO (Hop {{c = ints}}))")),
+        refused(&format!("{tied}PRINT (GO (Hop {{c = ints}}))")),
         "loaded"
     );
 }

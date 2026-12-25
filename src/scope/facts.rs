@@ -65,8 +65,9 @@ pub enum OpenKind {
     /// A verdict *maybe*.
     Verdict,
     NeverSatisfies,
+    /// Whether every value of a static type satisfies a check.
+    Satisfies,
     Fits,
-    LowerEndOutside,
     /// A selection's question: what a candidate or an arm does at its call, or one bit of a use's
     /// ranking.
     Settles,
@@ -98,8 +99,8 @@ impl OpenKind {
     pub const ALL: [OpenKind; OpenKind::COUNT] = [
         OpenKind::Verdict,
         OpenKind::NeverSatisfies,
+        OpenKind::Satisfies,
         OpenKind::Fits,
-        OpenKind::LowerEndOutside,
         OpenKind::Settles,
         OpenKind::Solve,
         OpenKind::Instance,

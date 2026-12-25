@@ -17,7 +17,7 @@ use super::records::{
     AtRun, BodySignature, Born, Closing, Restamp, Retypes, Summary, Typed, UnitFacts,
 };
 use super::rigid::spelled_point;
-use super::shape::{NeverSatisfied, Repeated, Segment, ShapeError};
+use super::shape::{NeverSatisfied, Repeated, Segment, ShapeError, Unstated};
 use super::site::{Passing, Selection};
 use super::tree::{
     ArmGuard, ArmNode, Built, Identity, KnotNode, Leaf, Part, Reach, Tree, Unfolded, ViewRecord,
@@ -457,6 +457,7 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
             builtin,
             at: _,
         } => ktype(builtin),
+        ShapeError::ConstructsNothing { head, at: _ } => ktype(head),
         ShapeError::NoAdmittingCandidate {
             key: _,
             arguments,
@@ -513,7 +514,16 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
             each(payload.upper.into());
             each(parameters.into());
         }
+        ShapeError::PayloadNeverFits {
+            refused,
+            head,
+            at: _,
+        } => {
+            each(head.into());
+            refused.each_type(each);
+        }
         ShapeError::SpreadNeverAList { value, at: _ }
+        | ShapeError::KeyNeverScalar { value, at: _ }
         | ShapeError::SpliceNeverCode { value, at: _ } => each(value.into()),
         ShapeError::ReadNeverSatisfied {
             container,
@@ -534,6 +544,7 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
         ShapeError::NoAdmittingArm {
             scrutinee,
             union,
+            written: _,
             at: _,
         } => {
             each(scrutinee.into());
@@ -573,6 +584,11 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
         }
         ShapeError::Type { error, at: _ } => elaboration_types(&error, each),
         ShapeError::UnderCall { call: _, refusal } | ShapeError::Opaque { read: _, refusal } => {
+            error_types(refusal, each)
+        }
+        ShapeError::Unstated { unstated, refusal } => {
+            let (Unstated::Bound { name, .. } | Unstated::Never { name }) = unstated;
+            each(name.into());
             error_types(refusal, each)
         }
         ShapeError::OpaqueUse { use_: _, at: _ } => {}
@@ -629,6 +645,7 @@ fn error_types(error: &ShapeError<'_>, each: &mut Each<'_>) {
             definitions: _,
             at: _,
         }
+        | ShapeError::NoFiniteType { name: _, at: _ }
         | ShapeError::MarkOutsideQuote { at: _ }
         | ShapeError::Unsupported { form: _, at: _ }
         | ShapeError::Malformed { form: _, at: _ }
@@ -1626,7 +1643,12 @@ fn closed_error<'l, C: Laying<'l>>(
                 *payload = payload.closed(closer);
                 *parameters = parameters.closed(closer);
             }
+            ShapeError::PayloadNeverFits { refused, head, .. } => {
+                *refused = refused.closed(closer);
+                *head = head.closed(closer);
+            }
             ShapeError::SpreadNeverAList { value, .. }
+            | ShapeError::KeyNeverScalar { value, .. }
             | ShapeError::SpliceNeverCode { value, .. } => *value = value.closed(closer),
             ShapeError::ReadNeverSatisfied {
                 container,
@@ -1657,7 +1679,9 @@ fn closed_error<'l, C: Laying<'l>>(
                 guard: Repeated::Type(guard),
                 ..
             } => *guard = guard.closed(closer),
-            ShapeError::UnderCall { refusal, .. } | ShapeError::Opaque { refusal, .. } => {
+            ShapeError::UnderCall { refusal, .. }
+            | ShapeError::Unstated { refusal, .. }
+            | ShapeError::Opaque { refusal, .. } => {
                 let before = std::mem::replace(&mut closer.changed, false);
                 let inner = closed_error(**refusal, closer);
                 if closer.changed {

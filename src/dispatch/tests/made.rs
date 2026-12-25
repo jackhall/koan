@@ -198,12 +198,14 @@ fn the_load_s_instances_answer_as_the_stored_law_does() {
     let keep = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW l :(LIST OF Any)) -> Str = #(\"list\")
+EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #(\"other\")
 EXPR FOR ALL #[Elem] #(KEEP x :Elem) -> Elem = #((PRINT (SHOW x)) (x))
 EXPR FOR ALL #[Item] #(WRAP y :Item) -> :(LIST OF Item) = #(KEEP [y])
 PRINT (WRAP 5)";
     let report = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
+EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #(\"other\")
 SIG Holds = #[(VAL sample :Str)]
 EXPR FOR ALL #[Elem] #(REPORT x :Elem code :Expression) -> Str = #(
   LET first = (SHOW x)
@@ -214,13 +216,17 @@ PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))";
     let holders = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
+EXPR FOR ALL #[Other] #(SHOW v :Other) -> Str = #(\"other\")
 SIG Boxed FOR ALL #[Sample] = #[(VAL sample :Sample)]
 EXPR #(BOX n :Number) -> (Boxed WITH {Sample = Number}) = #(MODULE made = (LET sample = 1))
 EXPR #(BOX s :Str) -> (Boxed WITH {Sample = Str}) = #(MODULE made = (LET sample = \"hi\"))
-EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> (Boxed WITH {Sample = Elem}) = #(
+EXPR FOR ALL #[Other] #(BOX v :Other) -> (Boxed WITH {Sample = Other}) = #(
+  MODULE made OVER #[v] = (LET sample = v)
+)
+EXPR FOR ALL #[Elem] #(SPIN x :Elem n :Number) -> Boxed = #(
   MATCH n WITH #{0: (BOX x), Number: (SPIN x (n - 1))}
 )
-EXPR FOR ALL #[Mid] #(MID z :Mid) -> (Boxed WITH {Sample = Mid}) = #(
+EXPR FOR ALL #[Mid] #(MID z :Mid) -> Boxed = #(
   LET first = (BOX z)
   BOX (first.sample)
 )

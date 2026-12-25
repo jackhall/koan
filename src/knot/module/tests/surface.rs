@@ -103,7 +103,7 @@ fn a_module_that_is_not_the_blocks_own_is_refused_and_binds_nothing() {
 MODULE m = ((LET zero = 0) (LET name = \"m\"))
 MODULE n = ((LET zero = 0) (LET name = \"n\") (NEWTYPE Dist = Number))
 MODULE o = ((LET other = 0) (LET third = 1))
-USING m SCOPE (zero name)";
+USING m SCOPE ([zero name])";
     with_fixture(|fixture| {
         let lines = fixture.parse(source);
         let scratch = fixture.scratch();

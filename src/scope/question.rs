@@ -44,17 +44,16 @@ pub enum Question<'a> {
         arguments: &'a [Interval],
         solved: u64,
     },
-    /// Whether no value of `value` can satisfy `wanted` ([`unsatisfiable`]).
+    /// Whether no value of `value` can satisfy `wanted` ([`unsatisfiable`]): what drops a guard.
     NeverSatisfies { value: Interval, wanted: Parametric },
+    /// Whether every value of `value` satisfies `wanted`, a check's question: its upper end fits
+    /// `wanted`. It answers as [`NeverSatisfies`](Self::NeverSatisfies) does,
+    /// [`Answer::Never`] refusing the check.
+    Satisfies { value: Interval, wanted: Parametric },
     /// Whether `a` fits `b`.
     Fits {
         a: Shaped<'a>,
         b: DeclaredType<Parametric>,
-    },
-    /// Whether `value`'s lower end lies outside `bound`.
-    LowerEndOutside {
-        value: Interval,
-        bound: DeclaredType<Parametric>,
     },
     /// Whether `a` and `b` are one type: the `same`, `is` and `exact` doors.
     Same {
@@ -174,11 +173,14 @@ impl Answer {
     pub fn index_in(&self, question: &Question<'_>) -> u32 {
         let index = match (question, *self) {
             (Question::Verdict { .. }, Answer::Verdict(verdict)) => position(&VERDICTS, verdict),
-            (Question::NeverSatisfies { .. }, Answer::Satisfiable) => Some(0),
-            (Question::NeverSatisfies { .. }, Answer::Never) => Some(1),
+            (Question::NeverSatisfies { .. } | Question::Satisfies { .. }, Answer::Satisfiable) => {
+                Some(0)
+            }
+            (Question::NeverSatisfies { .. } | Question::Satisfies { .. }, Answer::Never) => {
+                Some(1)
+            }
             (
                 Question::Fits { .. }
-                | Question::LowerEndOutside { .. }
                 | Question::Same { .. }
                 | Question::Module { .. }
                 | Question::Under { .. }
@@ -248,8 +250,8 @@ impl<'a> Question<'a> {
         match self {
             Question::Verdict { .. } => OpenKind::Verdict,
             Question::NeverSatisfies { .. } => OpenKind::NeverSatisfies,
+            Question::Satisfies { .. } => OpenKind::Satisfies,
             Question::Fits { .. } => OpenKind::Fits,
-            Question::LowerEndOutside { .. } => OpenKind::LowerEndOutside,
             Question::Same { .. } => OpenKind::Unequal,
             Question::Kind { .. } => OpenKind::Kind,
             Question::Module { .. } => OpenKind::ModuleBinder,
@@ -278,8 +280,7 @@ impl<'a> Question<'a> {
                     | Rule::MemberApplication(_)
                     | Rule::Wanted
                     | Rule::View
-                    | Rule::LaidOut { .. }
-                    | Rule::SliceBounds,
+                    | Rule::LaidOut { .. },
                 ..
             } => OpenKind::Spells,
             // A solve's rules, and the rules a door hands back a derived name of without asking.
@@ -308,8 +309,8 @@ impl<'a> Question<'a> {
         match self {
             Question::Verdict { .. } => 3,
             Question::NeverSatisfies { .. }
+            | Question::Satisfies { .. }
             | Question::Fits { .. }
-            | Question::LowerEndOutside { .. }
             | Question::Same { .. }
             | Question::Module { .. }
             | Question::Under { .. }
@@ -335,12 +336,11 @@ impl<'a> Question<'a> {
         let bool = || Answer::Bool(index == 1);
         match self {
             Question::Verdict { .. } => Answer::Verdict(VERDICTS[index as usize]),
-            Question::NeverSatisfies { .. } => match index {
+            Question::NeverSatisfies { .. } | Question::Satisfies { .. } => match index {
                 0 => Answer::Satisfiable,
                 _ => Answer::Never,
             },
             Question::Fits { .. }
-            | Question::LowerEndOutside { .. }
             | Question::Same { .. }
             | Question::Module { .. }
             | Question::Under { .. }
@@ -373,7 +373,7 @@ impl<'a> Question<'a> {
                     ends(argument, each);
                 }
             }
-            Question::NeverSatisfies { value, wanted } => {
+            Question::NeverSatisfies { value, wanted } | Question::Satisfies { value, wanted } => {
                 ends(value, each);
                 each((*wanted).into());
             }
@@ -384,10 +384,6 @@ impl<'a> Question<'a> {
             Question::Same { a, b } => {
                 each(*a);
                 each(*b);
-            }
-            Question::LowerEndOutside { value, bound } => {
-                ends(value, each);
-                each(*bound);
             }
             Question::Restamp { declared: ty }
             | Question::Kind { ty }
@@ -436,10 +432,8 @@ impl<'a> Question<'a> {
             Question::NeverSatisfies { value, wanted } => {
                 Question::NeverSatisfies { value, wanted }
             }
+            Question::Satisfies { value, wanted } => Question::Satisfies { value, wanted },
             Question::Fits { a, b } => Question::Fits { a: a.laid(lay), b },
-            Question::LowerEndOutside { value, bound } => {
-                Question::LowerEndOutside { value, bound }
-            }
             Question::Same { a, b } => Question::Same { a, b },
             Question::Kind { ty } => Question::Kind { ty },
             Question::Module { ty } => Question::Module { ty },
@@ -556,13 +550,13 @@ impl<'a> Question<'a> {
                 value: interval(&mut declared, value),
                 wanted: parametric(&mut declared, wanted),
             },
+            Question::Satisfies { value, wanted } => Question::Satisfies {
+                value: interval(&mut declared, value),
+                wanted: parametric(&mut declared, wanted),
+            },
             Question::Fits { a, b } => Question::Fits {
                 a: a.mapped(lay, declared),
                 b: declared(b),
-            },
-            Question::LowerEndOutside { value, bound } => Question::LowerEndOutside {
-                value: interval(&mut declared, value),
-                bound: declared(bound),
             },
             Question::Same { a, b } => Question::Same {
                 a: declared(a),
@@ -666,8 +660,8 @@ impl Question<'_> {
                 None
             }
             Question::NeverSatisfies { .. } => Some(1),
+            Question::Satisfies { .. } => Some(4),
             Question::Fits { .. } => Some(2),
-            Question::LowerEndOutside { .. } => Some(3),
             Question::Same { .. } => Some(5),
             Question::Kind { .. } => Some(6),
             Question::Module { .. } => Some(7),
@@ -941,11 +935,14 @@ pub fn answer(
                 None => Answer::Satisfiable,
             })
         }
+        Question::Satisfies { value, wanted } => Some(
+            match crate::type_lattice::fits(types, scratch, value.upper, wanted) {
+                true => Answer::Satisfiable,
+                false => Answer::Never,
+            },
+        ),
         Question::Fits { a, b } => Some(Answer::Bool(crate::type_lattice::fits(
             types, scratch, a.ty, b,
-        ))),
-        Question::LowerEndOutside { value, bound } => Some(Answer::Bool(lower_end_outside_signed(
-            types, scratch, value, bound,
         ))),
         Question::Same { a, b } => Some(Answer::Bool(a == b)),
         Question::Kind { ty } => Some(Answer::Kind(

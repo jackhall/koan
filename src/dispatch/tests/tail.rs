@@ -13,13 +13,13 @@ use super::{output, run};
 use crate::values::BuildBudget;
 
 /// A program whose `WALK` follows a chain of `depth` links, each a newtype over a record naming the
-/// next, to the `null` at its end — selecting its overload by the link's type, and calling itself
-/// by keyword as its last statement.
+/// next, to the `null` at its end — matching the link by its type, and calling itself by keyword as
+/// its `Link` arm's last statement.
 fn chain(depth: u32) -> String {
     let mut source = String::from(
         "NEWTYPE Link = :{next :(Link | Null)}\n\
-         EXPR #(WALK link :Link) -> Str = #(WALK (ATTR link next))\n\
-         EXPR #(WALK end :Null) -> Str = #(\"done\")\n\
+         EXPR #(WALK link :(Link | Null)) -> Str = \
+         #(MATCH link WITH #{Link: (WALK (ATTR it next)), Null: (\"done\")})\n\
          LET link0 = null\n",
     );
     for at in 1..=depth {
@@ -60,15 +60,16 @@ pub(super) fn peak_of(source: &str) -> usize {
 
 #[test]
 fn a_keyworded_self_call_in_tail_position_holds_its_cells_constant_however_deep() {
-    // The frame tails its last statement into the evaluator under its contract; the evaluator
-    // selects `WALK` again, whose declared `Str` the contract asks, and hops to its frame.
+    // The frame runs its `MATCH` in tail position under its contract, and the `Link` arm its call;
+    // the evaluator selects `WALK` again, whose declared `Str` the contract asks, and hops to its
+    // frame.
     // Under Miri one hop past the shallow walk is enough to exercise the hop's crossing.
     let (deep, shallow) = if cfg!(miri) { (3, 2) } else { (10_000, 4) };
     assert_eq!(peak_walking(deep), peak_walking(shallow));
 }
 
-/// What each hop of a [`countdown`] runs before it hops: a module over the link it is handed, viewed opaquely,
-/// so each hop holds different content and mints its view's carrier.
+/// What each frame of a [`countdown`] runs before its `MATCH`: a module over the link it is handed,
+/// viewed opaquely, so each hop holds different content and mints its view's carrier.
 const VIEW: &str = "(MODULE m OVER #[link] = (LET held = link)) (LET seen = (m :| Holder))";
 
 /// [`VIEW`]'s module, viewed at a signature with no head parameter: the same work, its content's
@@ -76,14 +77,15 @@ const VIEW: &str = "(MODULE m OVER #[link] = (LET held = link)) (LET seen = (m :
 const PLAIN: &str = "(MODULE m OVER #[link] = (LET held = link)) (LET seen = (m :| Plain))";
 
 /// A program whose `COUNTDOWN` follows a chain of `depth` links as `WALK` does, running `body`
-/// before each hop. `call` false leaves the chain unwalked, so the difference prices the walk.
+/// in each frame, the one at the `null` included. `call` false leaves the chain unwalked, so the
+/// difference prices the walk.
 fn countdown(depth: u32, body: &str, call: bool) -> String {
     let mut source = format!(
         "SIG Holder FOR ALL #[Elt] = #[(VAL held :Elt)]\n\
          SIG Plain = #[(VAL held :Any)]\n\
          NEWTYPE Link = :{{next :(Link | Null)}}\n\
-         EXPR #(COUNTDOWN link :Link) -> Str = #({body} (COUNTDOWN (ATTR link next)))\n\
-         EXPR #(COUNTDOWN end :Null) -> Str = #(\"done\")\n\
+         EXPR #(COUNTDOWN link :(Link | Null)) -> Str = \
+         #({body} (MATCH link WITH #{{Link: (COUNTDOWN (ATTR it next)), Null: (\"done\")}}))\n\
          LET link0 = null\n"
     );
     for at in 1..=depth {
@@ -208,13 +210,17 @@ fn a_fresh_loop_viewing_a_new_module_each_hop_holds_its_types_flat() {
     );
 }
 
-/// `RUNS`, keyed on `k` — its `PICK` reads `k`'s carrier — which hops into itself down the chain,
-/// and `GO`, which tails into `RUNS` by name.
-const RUNS: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
+/// `PICK` at `Number`, at `Str` and at anything: which one runs for a value typed by a carrier is
+/// its binding's, and the widest takes whatever the carrier is.
+const PICK: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
                     EXPR #(PICK x :Str) -> Number = #(1)\n\
-                    EXPR #(RUNS k :Counter link :Link) -> Number = \
-                    #((PRINT (PICK k.zero)) (RUNS k (ATTR link next)))\n\
-                    EXPR #(RUNS k :Counter end :Null) -> Number = #(7)\n\
+                    EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Str = #(\"any\")\n";
+
+/// `RUNS`, keyed on `k` — its [`PICK`] reads `k`'s carrier — which hops into itself down the chain,
+/// and `GO`, which tails into `RUNS` by name.
+const RUNS: &str = "EXPR #(RUNS k :Counter link :Link) -> Number = \
+                    #((PRINT (PICK k.zero)) (MATCH (ATTR link next) WITH \
+                    #{Link: (RUNS k it), Null: (7)}))\n\
                     LET go = (FN :{k :Counter} -> Number = #(RUNS k chain))\n";
 
 /// Run `source` over a chain of `depth` links: what it printed, and how many tail calls decided at
@@ -229,21 +235,22 @@ fn routed(depth: u32, source: &str) -> (String, usize) {
 #[test]
 fn a_tail_call_reads_its_route_and_derives_none() {
     // `GO`'s call by name and each `RUNS` hop read whether they keep the contract off their route.
-    let (printed, derived) = routed(4, &format!("{RUNS}PRINT (go {{k = ints}})\n"));
+    let (printed, derived) = routed(4, &format!("{PICK}{RUNS}PRINT (go {{k = ints}})\n"));
     assert_eq!(printed, format!("{}7", "n\n".repeat(4)));
     assert_eq!(derived, 0);
     // A parameter declared at a function type is the name of what its value carries: the frame's
     // binding decides the call.
     let named =
         "EXPR #(VIA f :(FN :{k :Counter} -> Number)) -> Number = #(f {k = ints})\nPRINT (VIA go)\n";
-    let (printed, derived) = routed(4, &format!("{RUNS}{named}"));
+    let (printed, derived) = routed(4, &format!("{PICK}{RUNS}{named}"));
     assert_eq!(printed, format!("{}7", "n\n".repeat(4)));
     assert_eq!(derived, 0);
-    // A call of a function no name stands for, a field typed at a union of a function type and
-    // `Number`, decides at the call.
-    let unknown = "EXPR #(VIA r :{f :((FN :{k :Counter} -> Number) | Number)}) -> Number = \
-                   #(r.f {k = ints})\nPRINT (VIA {f = go})\n";
-    let (printed, derived) = routed(4, &format!("{RUNS}{unknown}"));
+    // A call of a function no name stands for, a field typed at a union of two function types that
+    // each take `ints`, decides at the call.
+    let unknown = "SIG Zeroed = #[(VAL zero :Number)]\n\
+                   EXPR #(VIA r :{f :((FN :{k :Counter} -> Number) | (FN :{k :Zeroed} -> Number))}) \
+                   -> Number = #(r.f {k = ints})\nPRINT (VIA {f = go})\n";
+    let (printed, derived) = routed(4, &format!("{PICK}{RUNS}{unknown}"));
     assert_eq!(printed, format!("{}7", "n\n".repeat(4)));
     assert_eq!(derived, 1);
 }
@@ -305,18 +312,21 @@ fn a_recursion_through_tail_arms_holds_its_cells_constant_however_deep() {
 #[test]
 fn an_arm_owes_its_frames_contract_whether_or_not_it_tails() {
     // An arm whose last statement binds runs as a child, and the `MATCH` holds its value to the
-    // contract; a tail arm owes the contract itself. A field typed at a union is no name a
-    // binding closes, so the run checks the value it returns.
+    // contract; a tail arm owes the contract itself. The load reads nothing of the code `PIN` is
+    // handed, so the run checks the value `pin` returns.
     for arms in [
         "#{Number: (LET r = it), _: (LET r = \"s\")}",
         "#{Number: (it), _: (\"s\")}",
     ] {
-        let f =
-            format!("EXPR #(PIN b :{{x :(Number | Str)}}) -> Number = #(MATCH b.x WITH {arms})\n");
-        assert_eq!(super::run(&format!("{f}PRINT (PIN {{x = 1}})")), "1");
+        let f = format!(
+            "EXPR #(PIN code :Code) -> :(FN :{{x :(Number | Str)}} -> Number) = \
+             #(FN :{{x :(Number | Str)}} -> Number = code)\n\
+             LET pin = (PIN #(MATCH x WITH {arms}))\n"
+        );
+        assert_eq!(super::run(&format!("{f}PRINT (pin {{x = 1}})")), "1");
         assert_eq!(
-            super::run(&format!("{f}PRINT (PIN {{x = \"t\"}})")),
-            "error: :(FN :{b :{x :(Number | Str)}} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{b :{x :(Number | Str)}} -> Number) (PIN {x = \"t\"}) at <test>:2:7"
+            super::run(&format!("{f}PRINT (pin {{x = \"t\"}})")),
+            "error: :(FN :{x :(Number | Str)} -> Number) returned Str, which does not satisfy Number\n  in :(FN :{x :(Number | Str)} -> Number) (pin {x = \"t\"}) at <test>:3:7"
         );
     }
 }
@@ -324,11 +334,10 @@ fn an_arm_owes_its_frames_contract_whether_or_not_it_tails() {
 #[test]
 fn a_tail_arms_call_reads_its_route_and_derives_none() {
     // Each hop of `RUNS` into itself is a tail arm's call, which reads its route.
-    let runs = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                EXPR #(RUNS k :Counter link :(Link | Null)) -> Number = #(MATCH link WITH \
+    let runs = "EXPR #(RUNS k :Counter link :(Link | Null)) -> Number = #(MATCH link WITH \
                 #{Link: ((PRINT (PICK k.zero)) (RUNS k (ATTR it next))), Null: (7)})\n\
                 LET go = (FN :{k :Counter} -> Number = #(RUNS k chain))\n";
-    let (printed, derived) = routed(4, &format!("{runs}PRINT (go {{k = ints}})\n"));
+    let (printed, derived) = routed(4, &format!("{PICK}{runs}PRINT (go {{k = ints}})\n"));
     assert_eq!(printed, format!("{}7", "n\n".repeat(4)));
     assert_eq!(derived, 0);
 }

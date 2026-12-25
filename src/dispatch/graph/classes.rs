@@ -111,7 +111,12 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         let (types, scratch) = (self.types, self.scratch);
         let closed = through.and_then(|through| {
             let read = |held: KType, chain: &[ValueSymbol]| {
-                path_binding(types, scratch, held, chain, entry.label, through)
+                // A meet leaving a part open bounds the module, whose own type a run reads.
+                let inner = member_module(types, scratch, held, chain);
+                let bounds = inner.is_some_and(|inner| self.leaves_open(inner));
+                (!bounds)
+                    .then(|| path_binding(types, scratch, held, chain, entry.label, through))
+                    .flatten()
             };
             held.and_then(|held| read(held, entry.chain))
                 .or_else(|| view.and_then(|view| read(view, &[])))

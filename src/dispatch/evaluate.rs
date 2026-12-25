@@ -1315,6 +1315,15 @@ fn call<'step, 'graph, 'here, 'scratch>(
         );
     }
     let raised = match selection {
+        // The load selects by an argument's static type, and a view's hidden member is a value of
+        // its carrier alone, whatever its signature bounds the carrier by.
+        Selection::Builtin(builtin) if !builtins::takes(Native::of(builtin.id()), &operands) => {
+            Fault::NoOverload {
+                key: list.elements,
+                arguments: argument_values(writer, program, &operands, &scratch),
+                types: &arguments,
+            }
+        }
         Selection::Builtin(builtin) => {
             let native = Native::of(builtin.id());
             // A `USING` over code composed at run time fills its holes under its composition,

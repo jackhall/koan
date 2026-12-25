@@ -135,6 +135,10 @@ EXPR #(KIND x :(Number | Str | Bool)) -> Str = #(
 )
 ```
 
+```text
+error: <input>:1:49: no arm of `MATCH` admits Bool
+```
+
 Two guards that admit one value, neither more specific than the other, are
 refused too:
 

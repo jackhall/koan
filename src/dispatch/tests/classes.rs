@@ -130,7 +130,7 @@ fn a_call_by_name_is_an_exit_where_a_porous_value_meets_a_porous_slot() {
         class(
             &format!(
                 "LET f = (FN :{{m :Counter, c :Number, h :(FN :{{x :Any}} -> Number)}} -> Number = \
-                 #({view} (h v) (c)))"
+                 #({view} (h {{x = v}}) (c)))"
             ),
             "f"
         ),
@@ -361,7 +361,7 @@ fn a_return_holds_nothing_minted_by_the_same_rule() {
     };
     assert_eq!(returning("Counter", "(m)"), "sealed 1 caches", "received");
     assert_eq!(
-        returning("Counter", "(m.zero)"),
+        returning(":(m.Carrier)", "(m.zero)"),
         "sealed 1 caches",
         "a builtin member read of a received value"
     );
@@ -563,8 +563,9 @@ fn a_keyworded_tail_loop_passing_its_module_on_caches() {
         let source = format!(
             "NEWTYPE Link = :{{next :(Link | Null)}}\n\
              EXPR #(COUNTDOWN m :Counter link :Link) -> Number = \
-             #((LET v = (m :| Counter)) (COUNTDOWN {passed} (ATTR link next)))\n\
-             EXPR #(COUNTDOWN m :Counter end :Null) -> Number = #(0)"
+             #((LET v = (m :| Counter)) (NEXT {passed} (ATTR link next)))\n\
+             EXPR #(NEXT m :Counter link :(Link | Null)) -> Number = \
+             #(MATCH link WITH #{{Link: (COUNTDOWN m it), null: (0)}})"
         );
         loaded(&format!("{COUNTER}{source}"), |program| {
             let (_, looping) = (program.shape().nested_shapes().iter())

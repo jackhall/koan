@@ -13,16 +13,17 @@
 //! does. A run pins a piece variable to its base's piece as the lattice's solve does
 //! ([`pin_pieces`]).
 
-use crate::memory::{BumpAllocator, BumpVec};
+use crate::memory::{BumpAllocator, BumpBackedSet, BumpVec, bump_set};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     DeclaredType, Group, Interval, Judged, KType, MeetMember, Members, NodeSchema, Parametric,
-    PieceStep, SchemaDraft, SigOrigin, SigSchema, SolveRecord, TypeNode, Verdict, bound_above,
-    constructor_param_names, fits, judge_by_class, meet_member, member, piece, pin_within_bound,
-    scheme_slots, shape_slots, substitute_parameters, under_pins,
+    PieceStep, SchemaDraft, Side, SigOrigin, SigSchema, SolveRecord, TypeNode, Variable, Verdict,
+    bound_above, constructor_param_names, fits, judge_by_class, meet_member, member, piece,
+    pin_within_bound, read_through, scheme_slots, shape_slots, substitute_parameters, under_pins,
 };
 use crate::values::{Chain, ConstructionRefused};
 
+use super::rigid::NameFacts;
 use super::{Elaboration, Site};
 
 /// The type the record under `owner` declares `name` with, read through every newtype layer above
@@ -271,7 +272,7 @@ pub fn pinned(
 
 /// The bound of `signature`'s head parameter `label`: what every module fitting it solves the
 /// parameter under. `None` where `signature` is no signature naming `label` a head parameter.
-fn parameter_bound(
+pub fn parameter_bound(
     types: &Chain<'_, '_, '_, '_>,
     signature: KType,
     label: TypeSymbol,
@@ -283,6 +284,180 @@ fn parameter_bound(
         TypeNode::Parameter { bound, .. } => Some(bound),
         _ => unreachable!("a head parameter is a parameter node"),
     }
+}
+
+/// The type `signature` — a signature, an application of one written over names, or a meet of
+/// those — declares its value member `name` at, under its pins. `None` at a scheme, and at a type
+/// over a head parameter it leaves unpinned.
+pub fn value_under_pins(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    signature: Parametric,
+    name: ValueSymbol,
+) -> Option<Parametric> {
+    let (declared, pins) = match types.node(signature) {
+        TypeNode::SignatureMeet { members } => {
+            return (members.iter())
+                .find_map(|member| value_under_pins(types, scratch, member, name));
+        }
+        TypeNode::SignatureApply { signature, pins } => (signature, Some(pins)),
+        _ => (types.concrete(signature)?, None),
+    };
+    let TypeNode::Signature { schema, .. } = types.node(declared) else {
+        return None;
+    };
+    let (_, read) = schema.value_slots.iter().find(|(held, _)| *held == name)?;
+    let mut held = BumpVec::new_in(scratch);
+    held.extend(pins.iter().flat_map(|pins| pins.iter()));
+    read_at_pins(types, scratch, read.as_type()?, &held)
+}
+
+/// `ty`, a type a signature declares a member at, with each head parameter read as `pins` pins it.
+/// `None` where they leave one it reads unpinned.
+pub fn read_at_pins(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    pins: &[(BinderSymbol, Parametric)],
+) -> Option<Parametric> {
+    let mut unpinned = false;
+    let read = read_through(types, scratch, ty, Side::Above, &mut |variable| {
+        let Variable::Parameter { name, .. } = variable else {
+            return None;
+        };
+        let pin = (pins.iter()).find(|(held, _)| *held == BinderSymbol::Type(name));
+        unpinned |= pin.is_none();
+        pin.map(|(_, pin)| Interval::point(*pin))
+    });
+    (!unpinned).then_some(read)
+}
+
+/// The closed bound a signature under `through` — one, an application or a meet of those — puts on
+/// its head parameter `label`: what a path's reader may take the member to lie under.
+pub fn head_bound(
+    types: &Chain<'_, '_, '_, '_>,
+    through: Parametric,
+    label: TypeSymbol,
+) -> Option<KType> {
+    match types.node(through) {
+        TypeNode::Signature { .. } => parameter_bound(types, types.concrete(through)?, label),
+        TypeNode::SignatureApply { signature, .. } => parameter_bound(types, signature, label),
+        TypeNode::SignatureMeet { members } => {
+            (members.iter()).find_map(|member| head_bound(types, member, label))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a module fitting a signature that declares a member at `ty` may declare it quantified,
+/// whose type lies under no function's: `ty`, each name read at its bound, is a function's or a
+/// union with one. Where `within`, also whether a module `ty` holds may so declare one of its own.
+/// A list, a dict or a record holds no quantified function, and a nominal type's values are built
+/// at its own declaration.
+pub fn may_be_quantified(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    names: &dyn NameFacts,
+    ty: Parametric,
+    within: bool,
+) -> bool {
+    let mut met: BumpBackedSet<(Parametric, bool)> = bump_set(scratch);
+    // Each type beside whether a module's member is declared at it.
+    let mut open = BumpVec::new_in(scratch);
+    open.push((ty, true));
+    while let Some((ty, member)) = open.pop() {
+        if !met.insert((ty, member)) {
+            continue;
+        }
+        match types.node(ty) {
+            TypeNode::KFunction { .. } if member => return true,
+            TypeNode::Union { members } => open.extend(members.iter().map(|each| (each, member))),
+            TypeNode::Lexical { bound, .. }
+            | TypeNode::Quantified { bound, .. }
+            | TypeNode::Parameter { bound, .. } => open.push((bound.into(), member)),
+            TypeNode::Path { class, name, bound } => {
+                let bound = names.bound(Variable::Path { class, name, bound });
+                open.extend(bound.map(|bound| (bound, member)));
+            }
+            _ if !within => {}
+            TypeNode::List { element } => open.push((element, false)),
+            TypeNode::Dict { key, value } => open.extend([(key, false), (value, false)]),
+            TypeNode::Record { fields } => {
+                open.extend(fields.iter().map(|(_, field)| (field, false)));
+            }
+            TypeNode::ConstructorApply { arguments, .. } => {
+                open.extend(arguments.iter().map(|(_, argument)| (argument, false)));
+            }
+            TypeNode::SignatureMeet { members } => {
+                open.extend(members.iter().map(|each| (each, false)));
+            }
+            TypeNode::SignatureApply { signature, pins } => {
+                open.push((signature.into(), false));
+                open.extend(pins.iter().map(|(_, pin)| (pin, true)));
+            }
+            TypeNode::Signature { schema, .. } => {
+                for (_, declared) in schema.value_slots.iter() {
+                    open.extend(declared.as_type().map(|declared| (declared, true)));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The closed bound of the head parameter a signature under `through` declares its value member
+/// `name` at. `None` where it declares the member at any other type.
+pub fn value_bound(
+    types: &Chain<'_, '_, '_, '_>,
+    through: Parametric,
+    name: ValueSymbol,
+) -> Option<KType> {
+    let signature = match types.node(through) {
+        TypeNode::Signature { .. } => types.concrete(through)?,
+        TypeNode::SignatureApply { signature, .. } => signature,
+        TypeNode::SignatureMeet { members } => {
+            return (members.iter()).find_map(|member| value_bound(types, member, name));
+        }
+        _ => return None,
+    };
+    let TypeNode::Signature { schema, .. } = types.node(signature) else {
+        return None;
+    };
+    let (_, declared) = schema.value_slots.iter().find(|(held, _)| *held == name)?;
+    match types.node(declared.as_type()?) {
+        TypeNode::Parameter { name, .. } => parameter_bound(types, signature, name),
+        _ => None,
+    }
+}
+
+/// Whether a signature under `through` declares its value member `name` at its head parameter
+/// `label`.
+pub fn declares_at(
+    types: &Chain<'_, '_, '_, '_>,
+    through: Parametric,
+    name: ValueSymbol,
+    label: TypeSymbol,
+) -> bool {
+    let signature = match types.node(through) {
+        TypeNode::SignatureApply { signature, .. } => signature,
+        TypeNode::SignatureMeet { members } => {
+            return (members.iter()).any(|member| declares_at(types, member, name, label));
+        }
+        _ => match types.concrete(through) {
+            Some(signature) => signature,
+            None => return false,
+        },
+    };
+    let TypeNode::Signature { schema, .. } = types.node(signature) else {
+        return false;
+    };
+    (schema.value_slots.iter()).any(|(held, read)| {
+        *held == name
+            && (read.as_type()).is_some_and(|read| {
+                matches!(types.node(read), TypeNode::Parameter { name, .. } if name == label)
+            })
+    })
 }
 
 /// The first of `pins` that is closed and lies outside the bound of the head parameter of

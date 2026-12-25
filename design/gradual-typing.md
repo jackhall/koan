@@ -434,8 +434,6 @@ changes what a reader sees and which overload runs.
   items.
 - [A nested projection](../roadmap/types/nested-projection.md)
 - [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
-- [A check over a `FOR ALL` name holds at every binding](../roadmap/types/checks-at-every-binding.md)
-  — a check a binding or a union's member decides, refused at load.
 - [An `EVAL` types its code before it runs](../roadmap/one-build/eval-typed-at-entry.md)
   — an entry judged as the load judges the program.
 - [Every instance is made at load](../roadmap/one-build/instances-at-load.md)

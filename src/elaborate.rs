@@ -70,7 +70,9 @@ pub use members::{
 pub use module::{
     born_at_annotation, born_opaque, module_signature, module_signing, self_signature,
 };
-pub use paths::{declared_through, lacks_through, member_module, path_binding, unsure_through};
+pub use paths::{
+    declared_through, lacks_through, member_module, path_binding, unsure_through, walked,
+};
 pub use reads::{Reads, TypeAt, ValueAt};
 pub use unit::{
     Reader, Repeats, Signatures, Stop, Tools, TypeContext, callable, declarations, expression,

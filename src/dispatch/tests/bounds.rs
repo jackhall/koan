@@ -66,8 +66,9 @@ fn looping(composes: bool) -> String {
     };
     format!(
         "EXPR #(LOOP h :Hop) -> Number = \
-         #((LET x = (KEEP (ATTR h m))) {compose}(LOOP (ATTR h next)))\n\
-         EXPR #(LOOP end :Null) -> Number = #(7)\n\
+         #((LET x = (KEEP (ATTR h m))) {compose}(NEXT (ATTR h next)))\n\
+         EXPR #(NEXT h :(Hop | Null)) -> Number = \
+         #(MATCH h WITH #{{Hop: (LOOP it), null: (7)}})\n\
          PRINT (LOOP h)"
     )
 }

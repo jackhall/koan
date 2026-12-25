@@ -3,9 +3,9 @@
 A check over a `FOR ALL` name that holds on every arm of the selection it
 reads, settled where the program loads.
 
-**Problem.** Under
-[a check over a `FOR ALL` name](checks-at-every-binding.md), a check loads
-only where the load settles it with the name read through its bound. A check
+**Problem.** By
+[what a body may ask of a `FOR ALL` name](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name),
+a check loads only where the load settles it with the name read through its bound. A check
 on what a selection returns can hold at every binding and still not be
 settled so:
 
@@ -56,7 +56,5 @@ be the union itself, which neither `DOUBLE` takes.
 
 - [A small union split where it is bound](../one-build/small-unions-split.md) —
   a use over a name bounded by a union judged member by member.
-- [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
-  — the refusal this item lifts.
 
 **Unblocks:** none — a leaf.

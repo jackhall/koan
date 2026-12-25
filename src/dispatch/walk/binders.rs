@@ -17,14 +17,16 @@ use std::cell::Cell;
 
 use crate::elaborate::judge::{self, Derives, Marks, free_variables};
 use crate::elaborate::schema_of;
-use crate::memory::BumpAllocator;
+use crate::memory::{BumpAllocator, BumpVec};
 use crate::scope::{
     Address, Binds, CaptureSlot, CarriedName, CarriedTerm, Carrier, Coordinate, DerivedId,
-    DerivedTerm, Giver, Holds, NamedBinder, Question, Site, Slot, Store, Target, TextContent, Tree,
+    DerivedTerm, Giver, Holds, NamedBinder, Question, Slot, Store, Target, TextContent, Tree,
     Unknown,
 };
 use crate::symbols::BinderSymbol;
-use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, TypeNode, Variable};
+use crate::type_lattice::{
+    DeclaredType, Interval, KType, NodeSchema, Parametric, Record, TypeNode, Variable,
+};
 use crate::values::Chain;
 
 use super::super::memo::Memo;
@@ -161,40 +163,29 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 
     /// Settle the value binder at `address` of the shape at `level`: decide who gives it its
     /// content and write its giver: the one writer of a slot's or a part's [`Giver`]. `typed` is
-    /// its static type, `content` its content tree beside the site it is read at, where it has one.
+    /// its static type, `content` its content tree, where it has one.
     pub(super) fn settle_binder(
         &mut self,
         level: ChainLevel,
         address: Address,
         typed: Interval,
-        content: Option<(Tree<'o>, Site)>,
+        content: Option<Tree<'o>>,
         bound_by: BoundBy,
     ) {
         let unknown = Unknown {
             segment: self.chain[level].shape().segment(),
             at: address,
         };
-        let tree = content.map(|(tree, _)| tree);
-        let Some(giver) = self.decided(unknown, typed, tree, bound_by) else {
+        let Some(giver) = self.decided(unknown, typed, content, bound_by) else {
             return;
         };
-        // A holder of each module its tree holds, as a read through the header at its site reads
-        // it.
-        if let (
-            Some((tree, site)),
-            Giver::Through(_) | Giver::Statement(_) | Giver::Text(TextContent::Module(_)),
-        ) = (content, giver)
+        // What tree the binder holds, for a read deciding what a binding of it gives.
+        if let (Address::Slot(slot), Some(tree)) = (address, content)
+            && let Giver::Through(_) | Giver::Statement(_) | Giver::Text(TextContent::Module(_)) =
+                giver
         {
-            let identities = self.held_identities(tree, site);
-            let holder = match address {
-                Address::Slot(slot) => crate::scope::Holder::Slot(slot),
-                Address::Held(site) => crate::scope::Holder::Held(site),
-                Address::Capture(_) | Address::Part(_) => {
-                    unreachable!("a capture is settled at its code's entry, a part at no site")
-                }
-            };
             let unit = self.units.innermost();
-            (self.holders).hold((unknown.segment, holder), tree, identities, unit);
+            (self.slot_trees).insert((unknown.segment, slot), (tree, unit));
         }
         self.write_giver(level, address, giver);
         // The settling unit reads the binder as a read of it would, so every unit gathering it
@@ -375,6 +366,39 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     pub(super) fn holds_module(&self, typed: Interval) -> bool {
         judge::module_node(self, self.types, self.scratch, typed.upper).is_some()
             && self.declares_schema(typed.upper)
+    }
+
+    /// The fields of `held`, a record type or a newtype of one: what a path steps through to reach
+    /// a module it holds.
+    pub(super) fn fields_of(&self, held: Parametric) -> Option<Record<'_, Parametric>> {
+        let representation = match self.types.member_schema(held) {
+            Some(NodeSchema::NewType(representation)) => representation.into(),
+            _ => held,
+        };
+        match judge::node_unless_variable(self.types, representation) {
+            Some(TypeNode::Record { fields }) => Some(fields),
+            _ => None,
+        }
+    }
+
+    /// Whether `held` is a record, or a newtype of one, with a module at some field or at a field
+    /// of one.
+    pub(super) fn holds_module_in(&self, held: Parametric) -> bool {
+        self.holds_module_within(held, &mut BumpVec::new_in(self.scratch))
+    }
+
+    /// [`holds_module_in`](Self::holds_module_in), past the types `seen` holds: a newtype may hold
+    /// itself.
+    fn holds_module_within(&self, held: Parametric, seen: &mut BumpVec<'_, Parametric>) -> bool {
+        if seen.contains(&held) {
+            return false;
+        }
+        seen.push(held);
+        self.fields_of(held).is_some_and(|fields| {
+            fields.iter().any(|(_, field)| {
+                self.holds_module(Interval::point(field)) || self.holds_module_within(field, seen)
+            })
+        })
     }
 
     /// [`holds_module`](Self::holds_module) by the bound alone, asking and marking nothing: for a

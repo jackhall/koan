@@ -1737,6 +1737,20 @@ pub enum ShapeError<'graph> {
         member: Option<(ValueSymbol, Parametric)>,
         at: SourceRef,
     },
+    /// A construction whose payload does not satisfy the head's representation, `refused`'s wanted
+    /// type; the head itself where it is a family the payload does not solve.
+    PayloadNeverFits {
+        refused: NeverSatisfied,
+        head: Parametric,
+        at: SourceRef,
+    },
+    /// A type applied to a payload that is no newtype and no family.
+    ConstructsNothing { head: KType, at: SourceRef },
+    /// A data member of a cyclic component whose value reaches itself through lists, dicts, records
+    /// and constructions through families alone.
+    NoFiniteType { name: BinderSymbol, at: SourceRef },
+    /// A dict literal's key whose static type is no string, number or bool.
+    KeyNeverScalar { value: Parametric, at: SourceRef },
     /// An `EVAL` whose operand's static type can never be code.
     NotCode {
         refused: NeverSatisfied,
@@ -1770,15 +1784,15 @@ pub enum ShapeError<'graph> {
     /// A `UNION` declaring one variant, which is the same type as that variant.
     LoneVariant { name: TypeSymbol, at: SourceRef },
     /// A `MATCH` none of whose arms can ever admit its scrutinee, of static type at most
-    /// `scrutinee`, named through its bound; `union` is the union clause of a `MATCH … UNDER`,
-    /// named so too.
+    /// `scrutinee`; `union` is the union clause of a `MATCH … UNDER`, named as `written`.
     NoAdmittingArm {
         scrutinee: Parametric,
         union: Option<Parametric>,
+        written: Option<AsWritten>,
         at: SourceRef,
     },
     /// A `MATCH` `count` of whose arms always admit its scrutinee, none ranking first: of static
-    /// type at most `scrutinee`, named through its bound.
+    /// type at most `scrutinee`.
     AmbiguousArms {
         count: usize,
         scrutinee: Parametric,
@@ -1813,6 +1827,12 @@ pub enum ShapeError<'graph> {
     /// the call that entered the refusing instance.
     UnderCall {
         call: SourceRef,
+        refusal: &'graph ShapeError<'graph>,
+    },
+    /// `refusal` of a check a `FOR ALL` name's bound does not settle, beside what the bound leaves
+    /// unstated.
+    Unstated {
+        unstated: Unstated,
         refusal: &'graph ShapeError<'graph>,
     },
     /// `refusal` of a use of an opaque value, beside `read`, the read that made it opaque: a part
@@ -1960,6 +1980,10 @@ impl ShapeError<'_> {
             | ShapeError::AnnotationNeverSatisfied { at, .. }
             | ShapeError::CallNeverSatisfied { at, .. }
             | ShapeError::ReadNeverSatisfied { at, .. }
+            | ShapeError::PayloadNeverFits { at, .. }
+            | ShapeError::ConstructsNothing { at, .. }
+            | ShapeError::KeyNeverScalar { at, .. }
+            | ShapeError::NoFiniteType { at, .. }
             | ShapeError::SpreadNeverAList { at, .. }
             | ShapeError::SpliceNeverCode { at, .. }
             | ShapeError::SpliceInKnot { at }
@@ -1974,9 +1998,9 @@ impl ShapeError<'_> {
             | ShapeError::Erasing { at, .. }
             | ShapeError::ModuleReturn { at, .. }
             | ShapeError::Grows { at, .. } => *at,
-            ShapeError::UnderCall { refusal, .. } | ShapeError::Opaque { refusal, .. } => {
-                refusal.at()
-            }
+            ShapeError::UnderCall { refusal, .. }
+            | ShapeError::Unstated { refusal, .. }
+            | ShapeError::Opaque { refusal, .. } => refusal.at(),
             ShapeError::OpaqueUse { at, .. } => *at,
         }
     }
@@ -2087,12 +2111,44 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 _ => Ok(()),
             }
         };
+        // Whether some value of the type `value` satisfies `wanted`, as a refusal of it says: one
+        // `value` admits, where all of `wanted` lies within it.
+        let may = |value: Parametric, wanted: KType| {
+            let could = |value: Parametric| {
+                let within = crate::type_lattice::meet(self.types, scratch, above(value), wanted);
+                let value = Interval::point(value);
+                within == wanted
+                    || super::question::unsatisfiable(self.types, scratch, value, wanted.into())
+                        .is_none()
+            };
+            may_satisfy(match self.types.node(value) {
+                TypeNode::Union { members } => members.iter().any(could),
+                _ => could(value),
+            })
+        };
         let operator = |symbol: &KeywordSymbol| self.symbols.display(symbol.symbol());
         match self.error {
             ShapeError::UnderCall { call, refusal } => {
                 refusal.display(self.symbols, self.types).message(f)?;
                 let text = call.text();
                 write!(f, "\n  in ({}) at {call}", super::fault::ungrouped(&text))
+            }
+            ShapeError::Unstated { unstated, refusal } => {
+                refusal.display(self.symbols, self.types).message(f)?;
+                match unstated {
+                    Unstated::Bound { name, bound } => write!(
+                        f,
+                        "\n  `{0}`'s bound does not say so; `FOR ALL #{{{0}: {1}}}` would",
+                        in_message(*name),
+                        in_message(*bound)
+                    ),
+                    Unstated::Never { name } => write!(
+                        f,
+                        "\n  no bound on `{0}` can say so: a bound says only what every `{0}` is \
+                         at most",
+                        in_message(*name)
+                    ),
+                }
             }
             ShapeError::Opaque { read, refusal } => {
                 refusal.display(self.symbols, self.types).message(f)?;
@@ -2335,11 +2391,19 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                  under `MATCH … UNDER`",
             ),
             ShapeError::NoAdmittingArm {
-                scrutinee, union, ..
-            } => arm_refused(f, above(*scrutinee), union.map(above), None),
+                scrutinee,
+                union,
+                written,
+                ..
+            } => {
+                let union = union.map(|union| {
+                    fmt::from_fn(move |f| written_or(f, *written, union, self.symbols))
+                });
+                arm_refused(f, *scrutinee, union, None)
+            }
             ShapeError::AmbiguousArms {
                 count, scrutinee, ..
-            } => arm_refused(f, above(*scrutinee), None, Some(*count)),
+            } => arm_refused(f, *scrutinee, None::<&str>, Some(*count)),
             ShapeError::NotUnion {
                 clause, written, ..
             } => {
@@ -2493,13 +2557,13 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     Ok(())
                 };
                 for shape in shapes.iter() {
-                    let (shown, against) =
+                    let (shown, against, may) =
                         refused_lines(self.types, scratch, arguments, listing, *shape);
                     f.write_str("\n  ")?;
                     listed(f, shown.len(), &|f, index| {
                         write!(f, "{}", shown[index].display())
                     })?;
-                    f.write_str(", which can never satisfy ")?;
+                    write!(f, ", which {} satisfy ", may_satisfy(may))?;
                     listed(f, against.len(), &|f, index| {
                         write!(f, "{}", in_message(against[index]))
                     })?;
@@ -2508,6 +2572,19 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     }
                 }
                 Ok(())
+            }
+            // `Module` declares no member, whatever name the module is carried at.
+            ShapeError::NoField { of, field, .. }
+                if above(*of) == KType::EMPTY_SIGNATURE
+                    && !matches!(self.types.node(*of), TypeNode::Lexical { .. }) =>
+            {
+                write!(
+                    f,
+                    "{} declares no member {}; read it through a `MATCH … WITH` guard naming a \
+                     signature that does",
+                    in_message(above(*of)),
+                    name(field)
+                )
             }
             // A run-bound name's read is refused by its bound.
             // A read through a run-bound name, or a union holding one, its bound licenses.
@@ -2530,6 +2607,17 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     f,
                     " declares none; a body reads a field only some bindings have through \
                      `MATCH … WITH`"
+                )
+            }
+            ShapeError::NoField { of, field, .. }
+                if *of != above(*of).into()
+                    || matches!(self.types.node(*of), TypeNode::Union { .. }) =>
+            {
+                write!(
+                    f,
+                    "{} may have no field {}; read it through a `MATCH`",
+                    in_message(above(*of)),
+                    name(field)
                 )
             }
             ShapeError::NoField { of, field, .. } => {
@@ -2579,26 +2667,34 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 selection_refused(f, key, arguments, Some(*count), self.symbols)
             }
             ShapeError::ReturnNeverSatisfied { refused, .. } => {
-                let (body, returns) = refused.worded(self.types, scratch);
+                let Worded {
+                    shown: body,
+                    wanted: returns,
+                    may,
+                } = refused.worded(self.types, scratch);
                 write!(
                     f,
-                    "this body returns {}, which can never satisfy its declared return {}",
+                    "this body returns {}, which {may} satisfy its declared return {}",
                     body.display(),
                     in_message(returns)
                 )?;
                 lacked(f, refused)?;
-                alike(f, body, DeclaredType::Type(returns.into()))
+                alike(f, body, DeclaredType::Type(returns))
             }
             ShapeError::AscriptionNeverSatisfied { refused, .. } => {
-                let (value, ascribed) = refused.worded(self.types, scratch);
+                let Worded {
+                    shown: value,
+                    wanted: ascribed,
+                    may,
+                } = refused.worded(self.types, scratch);
                 write!(
                     f,
-                    "this value is {}, which can never satisfy its ascription {}",
+                    "this value is {}, which {may} satisfy its ascription {}",
                     value.display(),
                     in_message(ascribed)
                 )?;
                 lacked(f, refused)?;
-                alike(f, value, DeclaredType::Type(ascribed.into()))
+                alike(f, value, DeclaredType::Type(ascribed))
             }
             ShapeError::ViewReveals { member, .. } => write!(
                 f,
@@ -2607,36 +2703,46 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 self.symbols.display(*member)
             ),
             ShapeError::AnnotationNeverSatisfied { refused, .. } => {
-                let (value, annotated) = refused.worded(self.types, scratch);
+                let Worded {
+                    shown: value,
+                    wanted: annotated,
+                    may,
+                } = refused.worded(self.types, scratch);
                 write!(
                     f,
-                    "this value is {}, which can never satisfy its annotation {}",
+                    "this value is {}, which {may} satisfy its annotation {}",
                     value.display(),
                     in_message(annotated)
                 )?;
                 lacked(f, refused)?;
-                alike(f, value, DeclaredType::Type(annotated.into()))
+                alike(f, value, DeclaredType::Type(annotated))
             }
             ShapeError::CallNeverSatisfied {
                 callee,
                 payload,
                 parameters,
+                rebounds,
                 ..
             } => {
-                let payload = Interval {
-                    upper: above(payload.upper).into(),
-                    ..*payload
-                };
-                let arguments = shown_against(self.types, scratch, payload, *parameters);
+                let never =
+                    super::question::unsatisfiable(self.types, scratch, *payload, *parameters);
                 write!(
                     f,
-                    "this argument is {}, which can never satisfy the parameters ",
-                    arguments.display()
+                    "this argument is {}, which {} satisfy the parameters ",
+                    shown_against(self.types, scratch, *payload, *parameters).display(),
+                    may_satisfy(
+                        never.is_none()
+                            && !never_given(self.types, scratch, payload.upper, *parameters)
+                            && !(settled(self.types, payload.upper)
+                                && (matches!(callee, DeclaredType::Scheme(_))
+                                    && rebounds.is_empty()
+                                    || self.types.concrete(*parameters).is_some())),
+                    )
                 )?;
                 let callee = match *callee {
                     DeclaredType::Type(function) => {
-                        write!(f, "{} ", in_message(above(*parameters)))?;
-                        DeclaredType::Type(above(function))
+                        write!(f, "{} ", in_message(*parameters))?;
+                        DeclaredType::Type(function)
                     }
                     DeclaredType::Scheme(scheme) => DeclaredType::Scheme(
                         crate::type_lattice::scheme_bound_above(self.types, scratch, scheme),
@@ -2644,15 +2750,43 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                 };
                 write!(f, "of {}", in_message(callee))
             }
+            ShapeError::PayloadNeverFits { refused, head, .. } if refused.wanted == *head => {
+                write!(
+                    f,
+                    "{} cannot be solved against {}",
+                    in_message(*head),
+                    in_message(refused.value.upper)
+                )
+            }
+            ShapeError::PayloadNeverFits { refused, head, .. } => write!(
+                f,
+                "{} cannot wrap {}: its representation is {}",
+                in_message(*head),
+                in_message(refused.value.upper),
+                in_message(refused.wanted)
+            ),
+            ShapeError::ConstructsNothing { head, .. } => {
+                write!(f, "{} is not callable", in_message(*head))
+            }
+            ShapeError::NoFiniteType { name: member, .. } => write!(
+                f,
+                "`{}` holds itself with no newtype between, so its value has no finite type",
+                name(member)
+            ),
+            ShapeError::KeyNeverScalar { value, .. } => {
+                write!(f, "{} cannot be a dict key", in_message(*value))
+            }
             ShapeError::SpreadNeverAList { value, .. } => write!(
                 f,
-                "`..` spreads a list, and this value is {}, which can never be one",
-                in_message(above(*value))
+                "`..` spreads a list, and this value is {}, which {} be one",
+                in_message(*value),
+                may(*value, KType::LIST_OF_ANY)
             ),
             ShapeError::SpliceNeverCode { value, .. } => write!(
                 f,
-                "`$..` splices a list of code, and this value is {}, which can never be one",
-                in_message(above(*value))
+                "`$..` splices a list of code, and this value is {}, which {} be one",
+                in_message(*value),
+                may(*value, self.types.list(KType::ANY_CODE))
             ),
             ShapeError::SpliceInKnot { .. } => f.write_str(
                 "a quote holding a splice is composed when it is born, so it cannot name a fellow \
@@ -2686,46 +2820,69 @@ impl ShapeErrorDisplay<'_, '_, '_, '_> {
                     };
                     return called.display(self.symbols, self.types).message(f);
                 }
+                // A name is read as what its bound says, where it says anything.
+                let container = match self.types.node(*container) {
+                    TypeNode::Lexical { bound, .. } if bound != KType::ANY => &bound.into(),
+                    _ => container,
+                };
+                // A name, a union or an unknown type may be one that reads.
+                let open = |ty: Parametric| {
+                    self.types.concrete(ty).is_none_or(|ty| ty == KType::ANY)
+                        || matches!(self.types.node(ty), TypeNode::Union { .. })
+                };
                 write!(
                     f,
-                    "{} can never be read by {}",
-                    in_message(above(*container)),
-                    in_message(above(*argument))
+                    "{} {} be read by {}",
+                    in_message(*container),
+                    may_satisfy(open(*container) || open(*argument)),
+                    in_message(*argument)
                 )
             }
             ShapeError::NotAModule { refused, .. } => view_refused(
                 f,
-                ViewRefused::NotAModule(refused.worded(self.types, scratch).0),
+                ViewRefused::NotAModule(refused.worded(self.types, scratch).shown),
             ),
             ShapeError::NotASignature { ascribed, .. } => {
                 view_refused(f, ViewRefused::NotASignature(*ascribed))
             }
-            ShapeError::NotCode { refused, .. } => write!(
-                f,
-                "this value is {}, which can never be code for `EVAL` to run",
-                (refused.worded(self.types, scratch).0).display()
-            ),
-            ShapeError::BodyNotCode { refused, .. } => write!(
-                f,
-                "this body is {}, which can never be code: write the body as a quote, #(…), or \
-                 name code",
-                (refused.worded(self.types, scratch).0).display()
-            ),
+            ShapeError::NotCode { refused, .. } => {
+                let worded = refused.worded(self.types, scratch);
+                write!(
+                    f,
+                    "this value is {}, which {} be code for `EVAL` to run",
+                    worded.shown.display(),
+                    worded.may
+                )
+            }
+            ShapeError::BodyNotCode { refused, .. } => {
+                let worded = refused.worded(self.types, scratch);
+                write!(
+                    f,
+                    "this body is {}, which {} be code: write the body as a quote, #(…), or name \
+                     code",
+                    worded.shown.display(),
+                    worded.may
+                )
+            }
             ShapeError::ParameterOutsideBody { name: read, .. } => write!(
                 f,
                 "`{}` is a parameter, which only the body reads: write the body as a quote, #(…)",
                 name(read)
             ),
             ShapeError::EvalNeverSatisfied { refused, .. } => {
-                let (code, returns) = refused.worded(self.types, scratch);
+                let Worded {
+                    shown: code,
+                    wanted: returns,
+                    may,
+                } = refused.worded(self.types, scratch);
                 write!(
                     f,
-                    "this `EVAL`'s code returns {}, which can never satisfy its declared return {}",
+                    "this `EVAL`'s code returns {}, which {may} satisfy its declared return {}",
                     code.display(),
                     in_message(returns)
                 )?;
                 lacked(f, refused)?;
-                alike(f, code, DeclaredType::Type(returns.into()))
+                alike(f, code, DeclaredType::Type(returns))
             }
             ShapeError::Type { error, .. } => {
                 write!(f, "{}", error.display(self.symbols, self.types).raw())
@@ -2809,8 +2966,8 @@ pub fn selection_refused<A: Copy + Into<Shown>>(
 /// run's fault alike.
 pub fn arm_refused(
     f: &mut fmt::Formatter<'_>,
-    scrutinee: KType,
-    union: Option<KType>,
+    scrutinee: impl Into<DeclaredType<Parametric>>,
+    union: Option<impl fmt::Display>,
     ambiguous: Option<usize>,
 ) -> fmt::Result {
     let scrutinee = in_message(scrutinee);
@@ -2819,11 +2976,7 @@ pub fn arm_refused(
             f,
             "ambiguous `MATCH`: {count} arms admit {scrutinee} and none ranks first"
         ),
-        (None, Some(union)) => write!(
-            f,
-            "no arm of `MATCH … UNDER {}` admits {scrutinee}",
-            in_message(union)
-        ),
+        (None, Some(union)) => write!(f, "no arm of `MATCH … UNDER {union}` admits {scrutinee}"),
         (None, None) => write!(f, "no arm of `MATCH` admits {scrutinee}"),
     }
 }
@@ -2837,21 +2990,93 @@ pub struct NeverSatisfied {
     pub wanted: Parametric,
 }
 
+/// A [`NeverSatisfied`] as its refusal words it: the value shown, the type wanted of it, and
+/// whether it `may not` or `can never` satisfy it.
+#[derive(Clone, Copy)]
+pub struct Worded {
+    pub shown: Shown,
+    pub wanted: Parametric,
+    pub may: &'static str,
+}
+
+/// How a refusal says a value fails a check: some value of its type `may` satisfy it, or none can.
+fn may_satisfy(may: bool) -> &'static str {
+    match may {
+        true => "may not",
+        false => "can never",
+    }
+}
+
+/// Whether a value of type `ty` is known through and through, so a check it fails it always fails:
+/// a closed type holding none a value's own type may lie below: a union, `Any`, code whatever it
+/// needs, a signature.
+fn settled(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    match types.node(ty) {
+        _ if types.concrete(ty).is_none() || ty == KType::ANY.into() => false,
+        TypeNode::Union { .. }
+        | TypeNode::AnyCode
+        | TypeNode::CodeUnbuilt { .. }
+        | TypeNode::Signature { .. }
+        | TypeNode::SignatureApply { .. } => false,
+        TypeNode::List { element } => settled(types, element),
+        TypeNode::Dict { key, value } => settled(types, key) && settled(types, value),
+        TypeNode::Record { fields } => fields.iter().all(|(_, field)| settled(types, field)),
+        _ => true,
+    }
+}
+
+/// Whether no value of type `value` satisfies `wanted`, each read through its bounds.
+fn apart_from(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    value: Parametric,
+    wanted: Parametric,
+) -> bool {
+    use crate::type_lattice::{bound_above, meet};
+    let (value, wanted) = (
+        bound_above(types, scratch, value),
+        bound_above(types, scratch, wanted),
+    );
+    value != KType::NEVER && meet(types, scratch, value, wanted) == KType::NEVER
+}
+
+/// Whether no argument of type `payload` gives the parameters `parameters`, both record types: it
+/// names one they lack, or gives one a value no such parameter takes.
+fn never_given(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    payload: Parametric,
+    parameters: Parametric,
+) -> bool {
+    let (TypeNode::Record { fields }, TypeNode::Record { fields: wanted }) =
+        (types.node(payload), types.node(parameters))
+    else {
+        return false;
+    };
+    (fields.iter()).any(|(name, field)| {
+        (wanted.get(name.symbol())).is_none_or(|wanted| apart_from(types, scratch, field, wanted))
+    })
+}
+
+/// What the bound of a `FOR ALL` name leaves unstated, for which a check over it is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unstated {
+    /// The check holds under the bound `bound` of `name`.
+    Bound { name: Parametric, bound: KType },
+    /// The check is at `name` itself, which a bound describes from above alone.
+    Never { name: Parametric },
+}
+
 impl NeverSatisfied {
-    /// The value shown by the end that decides, beside `wanted` read through its bound
-    /// ([`unsatisfiable`](super::question::unsatisfiable)): what the refusal words. A refusal a
-    /// *fits* decided where no end alone decides shows the upper end.
-    pub fn worded(
-        self,
-        types: &Chain<'_, '_, '_, '_>,
-        scratch: BumpAllocator<'_>,
-    ) -> (Shown, KType) {
-        super::question::unsatisfiable(types, scratch, self.value, self.wanted).unwrap_or_else(
-            || {
-                let wanted = crate::type_lattice::bound_above(types, scratch, self.wanted);
-                (Shown::Is(self.value.upper.into()), wanted)
-            },
-        )
+    /// The value shown by the end that decides, beside `wanted` as it is written: what the refusal
+    /// words. Where neither end decides, some value may satisfy it, and the upper end is shown.
+    pub fn worded(self, types: &Chain<'_, '_, '_, '_>, scratch: BumpAllocator<'_>) -> Worded {
+        let decided = super::question::unsatisfiable(types, scratch, self.value, self.wanted);
+        Worded {
+            shown: decided.map_or(Shown::Is(self.value.upper.into()), |(shown, _)| shown),
+            wanted: self.wanted,
+            may: may_satisfy(decided.is_none()),
+        }
     }
 
     /// The member the closed signature `wanted` declares that the value's lower end, a signature,
@@ -2870,9 +3095,10 @@ impl NeverSatisfied {
     }
 }
 
-/// `typed` as a refusal names it against `slot`: its upper end where that meets `slot` at `Never`,
-/// at least its lower end where that alone lies outside `slot`, each read through their bounds,
-/// and its upper end otherwise.
+/// `typed` as a refusal names it against `slot`: its upper end where that meets `slot` at `Never`
+/// or is a record that names no field `slot` needs, or erases what one holds, at least its lower
+/// end where that alone lies outside `slot`, each read through their bounds, and its upper end
+/// otherwise.
 pub fn shown_against(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -2884,7 +3110,20 @@ pub fn shown_against(
         bound_above(types, scratch, typed.upper),
         bound_above(types, scratch, slot),
     );
-    match meet(types, scratch, upper, bound) != KType::NEVER
+    let lacks = match (types.node(upper), types.node(bound)) {
+        (TypeNode::Record { fields }, TypeNode::Record { fields: needed }) => {
+            (needed.iter()).any(|(name, wanted)| match fields.get(name.symbol()) {
+                Some(field) => {
+                    crate::values::erasing(types, scratch, field)
+                        && !crate::values::erasing(types, scratch, wanted)
+                }
+                None => true,
+            })
+        }
+        _ => false,
+    };
+    match !lacks
+        && meet(types, scratch, upper, bound) != KType::NEVER
         && lower_end_outside(types, scratch, typed, bound)
     {
         true => Shown::at_least(types, scratch, typed),
@@ -2896,7 +3135,8 @@ pub fn shown_against(
 /// never satisfy. Where some argument is an instance argument, `listed` lists each against the
 /// whole shape. Else a quantified shape's slots read its group, so every argument, shown against
 /// its slot, stands beside the whole shape; and an unquantified one names a lone argument it judges
-/// *never* however the others lie beside its slot, else every argument beside every slot.
+/// *never* however the others lie beside its slot, else every argument beside every slot. Beside them, whether arguments of those
+/// types may satisfy the shape all the same.
 pub fn refused_lines<'x>(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
@@ -2906,6 +3146,7 @@ pub fn refused_lines<'x>(
 ) -> (
     crate::memory::BumpVec<'x, Shown>,
     crate::memory::BumpVec<'x, DeclaredType<Parametric>>,
+    bool,
 ) {
     use crate::memory::BumpVec;
     use crate::type_lattice::{Verdict, judge_by_class, scheme_slots, shape_slots};
@@ -2913,8 +3154,23 @@ pub fn refused_lines<'x>(
     if !listed.is_empty() {
         shown.extend(listed.iter().map(|each| Shown::Is(*each)));
         against.push(shape);
-        return (shown, against);
+        let mut slots = BumpVec::new_in(scratch);
+        match shape {
+            DeclaredType::Type(shape) => slots.extend(shape_slots(shape, types)),
+            DeclaredType::Scheme(scheme) => slots.extend(scheme_slots(scheme, types)),
+        }
+        // Each argument but a quantified one is judged at its slot.
+        let mut given = (slots.iter().zip(listed))
+            .filter_map(|(slot, each)| each.as_type().map(|each| (*slot, each)));
+        let may = given.clone().any(|(_, each)| !settled(types, each))
+            && given.all(|(slot, each)| !apart_from(types, scratch, each, slot));
+        return (shown, against, may);
     }
+    let judged =
+        |arguments: &[Interval]| judge_by_class(types, scratch, shape, &[], arguments).verdict;
+    // An opaque argument is taken by none, whatever it holds.
+    let opaque = |typed: &Interval| crate::values::held_opaque(types, scratch, *typed);
+    let may = judged(arguments) != Verdict::Never && !arguments.iter().any(opaque);
     let mut slots = BumpVec::new_in(scratch);
     match shape {
         DeclaredType::Type(shape) => slots.extend(shape_slots(shape, types)),
@@ -2924,7 +3180,7 @@ pub fn refused_lines<'x>(
     if slots.iter().any(|slot| types.concrete(*slot).is_none()) {
         shown.extend((0..arguments.len()).map(shown_of));
         against.push(shape);
-        return (shown, against);
+        return (shown, against, may);
     }
     // `arguments` with every other than the one at `position` unknown.
     let alone = |position: usize| {
@@ -2937,9 +3193,7 @@ pub fn refused_lines<'x>(
         );
         read
     };
-    let lone = (0..arguments.len()).find(|position| {
-        judge_by_class(types, scratch, shape, &[], &alone(*position)).verdict == Verdict::Never
-    });
+    let lone = (0..arguments.len()).find(|position| judged(&alone(*position)) == Verdict::Never);
     match lone {
         Some(position) => {
             shown.push(shown_of(position));
@@ -2950,7 +3204,7 @@ pub fn refused_lines<'x>(
             against.extend(slots.iter().map(|slot| DeclaredType::Type(*slot)));
         }
     }
-    (shown, against)
+    (shown, against, may)
 }
 
 /// A refused value's static type as its refusal names it: its upper end, or — where the lower end

@@ -10,9 +10,11 @@
 use crate::memory::{
     BumpAllocator, BumpBackedMap, BumpVec, ProgramBrand, Writer, bump_table, collect,
 };
-use crate::parse::{ExpressionPart, KEYWORDS, KExpression, Role, quantifier_entries};
+use crate::parse::{
+    ExpressionPart, KEYWORDS, KExpression, QuantifierEntry, Role, quantifier_entries,
+};
 use crate::source::SourceRef;
-use crate::symbols::{BinderSymbol, SymbolInterner};
+use crate::symbols::{BinderSymbol, SymbolInterner, TypeSymbol};
 use crate::values::{Chain, Knotted};
 
 use super::builtins::Builtins;
@@ -497,6 +499,84 @@ impl Shapes<'_> {
         }
     }
 
+    /// Whether a check over the name `unknown` waits for what gives it its type: a type parameter,
+    /// which declares no bound; a declaration the load left unknown; and a name a quote's code
+    /// reads from its entry. A callable's `FOR ALL` name, or the one a path in its header stands
+    /// for, is known by its bound alone, as a type name a `USING` block surfaces is by what the
+    /// module declares it at. A value binder, a value held in place, or a part read off one, is
+    /// known by its static type.
+    pub fn waits(&self, unknown: Unknown) -> bool {
+        let shape = self.shape_at(unknown.segment);
+        let slot = match unknown.at {
+            Address::Slot(slot) => slot,
+            Address::Capture(_) => return true,
+            Address::Held(_) | Address::Part(_) => return shape.kind() == ShapeKind::Code,
+        };
+        match shape.slot_name(slot) {
+            BinderSymbol::Type(name) => {
+                let surfaced = shape.kind() == ShapeKind::Block
+                    && shape.position_of(slot) == Position::PARAMETER;
+                !surfaced && shape.head_read(slot).is_none() && group_entry(shape, name).is_none()
+            }
+            _ => shape.kind() == ShapeKind::Code,
+        }
+    }
+
+    /// Whether a call or an `EVAL`'s entry gives the value binder `binder` what it holds: a
+    /// callable's parameter, or a name of a quote's code. An arm's `it` and a `LET` hold what
+    /// the body around them reads. A capture is minted a binder only in a quote's code, whose
+    /// entry fills it.
+    pub fn given(&self, binder: Unknown) -> bool {
+        let shape = self.shape_at(binder.segment);
+        match (shape.kind(), binder.at) {
+            _ if self.entered(binder) => true,
+            (ShapeKind::Callable, Address::Slot(slot)) => {
+                shape.position_of(slot) == Position::PARAMETER
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an `EVAL`'s entry gives the value binder `binder` what it holds: a name of a quote's
+    /// code, or a capture of one.
+    pub fn entered(&self, binder: Unknown) -> bool {
+        self.shape_at(binder.segment).kind() == ShapeKind::Code
+            || matches!(binder.at, Address::Capture(_))
+    }
+
+    /// Whether a quote's code lies between `segment` and the body `home` around it: the code's
+    /// entry gives it what that body holds.
+    pub fn enters_code(&self, mut segment: Segment, home: Segment) -> bool {
+        while segment != home {
+            if self.shape_at(segment).kind() == ShapeKind::Code {
+                return true;
+            }
+            match self.parent(segment) {
+                Some((parent, _)) => segment = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether the run-bound type name at `level`, read from `segment`, is one a callable's `FOR
+    /// ALL` group declares, whose bound the program may write.
+    pub fn declares_quantified(&self, segment: Segment, level: LexicalLevel) -> bool {
+        (self.unknown_of_level(segment, level)).is_some_and(|unknown| self.quantified(unknown))
+    }
+
+    /// Whether `unknown` is a name a callable's `FOR ALL` group declares.
+    pub fn quantified(&self, unknown: Unknown) -> bool {
+        let Address::Slot(slot) = unknown.at else {
+            return false;
+        };
+        let shape = self.shape_at(unknown.segment);
+        match shape.slot_name(slot) {
+            BinderSymbol::Type(name) => group_entry(shape, name).is_some(),
+            _ => false,
+        }
+    }
+
     /// The bound the run-bound type name at `level`, read from `segment`, was written with: the
     /// first body outward that declares it in a slot of its own, its callable's `FOR ALL` group
     /// entry. `None` for a name written with no bound, and for one no callable's group declares.
@@ -511,14 +591,7 @@ impl Shapes<'_> {
         let BinderSymbol::Type(name) = shape.slot_name(slot) else {
             return None;
         };
-        let form = shape.form()?;
-        let group = form.parts.windows(2).find_map(|pair| match pair[0].value {
-            ExpressionPart::Keyword(keyword) if keyword == KEYWORDS.all.symbol() => {
-                Some(&pair[1].value)
-            }
-            _ => None,
-        })?;
-        let entry = quantifier_entries(group).find(|entry| entry.name == Some(name))?;
+        let entry = group_entry(shape, name)?;
         match entry.bound? {
             ExpressionPart::Type(name) => Some(AsWritten::Name(*name)),
             ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node) => {
@@ -999,4 +1072,20 @@ impl<'graph> Shapes<'graph> {
             .get(site)
             .map_or(&[], |(_, handed)| *handed)
     }
+}
+
+/// The entry of the `FOR ALL` group of the callable `shape` is the body of that declares `name`:
+/// `None` where no group of it does, as for a type parameter.
+fn group_entry<'graph>(
+    shape: &BodyShape<'graph>,
+    name: TypeSymbol,
+) -> Option<QuantifierEntry<'graph>> {
+    let form = shape.form()?;
+    let group = form.parts.windows(2).find_map(|pair| match pair[0].value {
+        ExpressionPart::Keyword(keyword) if keyword == KEYWORDS.all.symbol() => {
+            Some(&pair[1].value)
+        }
+        _ => None,
+    })?;
+    quantifier_entries(group).find(|entry| entry.name == Some(name))
 }

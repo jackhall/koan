@@ -139,7 +139,7 @@ Point {x = 3}
 ```
 
 ```text
-error: Point cannot wrap :{x :Number}: its representation is :{x :Number y :Number}
+error: <input>:2:1: Point cannot wrap :{x :Number}: its representation is :{x :Number y :Number}
 ```
 
 ```koan
@@ -148,7 +148,7 @@ Point {x = "oops", y = 4}
 ```
 
 ```text
-error: Point cannot wrap :{x :Str y :Number}: its representation is :{x :Number y :Number}
+error: <input>:2:1: Point cannot wrap :{x :Str y :Number}: its representation is :{x :Number y :Number}
 ```
 
 The required fields are a *minimum*, though — a record value with **more**

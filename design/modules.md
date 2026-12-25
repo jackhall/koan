@@ -245,7 +245,10 @@ read through the call is one type wherever it is written.
 A slot takes a module at a signature, at `Module` or at a `FOR ALL` name. A
 slot declared at a signature or at `Module` is a module binder, and a
 `:Module` slot takes any module, which the body narrows with a `MATCH … WITH`
-guard naming a signature. A slot declared at a `FOR ALL` name is a module binder
+guard naming a signature. `Module` declares no members, so a member read off a
+value held there is refused where it is written, unless the value is a
+parameter, whose reads each call judges, or a module the text shows
+([selection](../src/dispatch/README.md#selection)). A slot declared at a `FOR ALL` name is a module binder
 where the call's binding binds the name to a module type, so a module passed
 through it is followed as one passed through a signature slot is. This refuses
 the load and prints nothing, since `VIA strs` gives back `strs`, whose `zero` is

@@ -107,11 +107,13 @@ fn typing_a_quote_s_code_a_second_time_interns_only_its_own_parameter_s_name() {
                  x\n\
                  ))))";
     let count = |source: &str| loaded(source, |program| program.tiers().frozen.len());
+    let twice = |quote: &str| {
+        count(&format!("LET q = {quote}\nLET r = {quote}")) - count(&format!("LET q = {quote}"))
+    };
     // Each code's `x` is a binder of its own, so carries a name of its own.
-    assert_eq!(
-        count(&format!("LET q = {quote}")) + 1,
-        count(&format!("LET q = {quote}\nLET r = {quote}"))
-    );
+    assert_eq!(twice(&quote.replace("PRINT y\n  ", "")), 1);
+    // So is its hole `y`, over which `PRINT y` is typed: `y`'s name and the types written over it.
+    assert_eq!(twice(quote), 4);
 }
 
 #[test]
@@ -165,8 +167,7 @@ fn a_nested_quantified_callable_reads_its_own_names_and_checks_its_return() {
              x\n\
              )))"
         ),
-        "load: <test>:2:78: this body returns Str, which can never satisfy its declared return \
-         Number"
+        "load: <test>:2:78: this body returns Str, which can never satisfy its declared return Elt"
     );
 }
 
@@ -375,12 +376,12 @@ fn a_call_admits_only_its_maybe_candidates() {
                  EXPR FOR ALL #[First Second] #(PAIR x :First WITH y :Second) -> Str = \
                  #(\"apart\")\n";
     let used = format!(
-        "{pairs}EXPR #(USE a :(Number | Str) AND e :(Number | Str | Bool)) -> Str = #(PAIR a WITH e)"
+        "{pairs}EXPR FOR ALL #[Aye Bee] #(USE a :Aye AND e :Bee) -> Str = #(PAIR a WITH e)"
     );
     // In list order: `apart`'s two variables are each alone in their class, `joint`'s second slot
-    // names the variable its first solved, to `Number | Str`.
+    // names the variable its first solved, to `Aye`, which `Bee` lies under at some bindings.
     assert_eq!(last_in(&used, "USE"), "kept always maybe");
-    assert_eq!(run(&format!("{used}\nPRINT (USE 1 AND \"a\")")), "joint");
+    assert_eq!(run(&format!("{used}\nPRINT (USE 1 AND 2)")), "joint");
     assert_eq!(run(&format!("{used}\nPRINT (USE 1 AND true)")), "apart");
     let exact = format!("{pairs}LET p = (PAIR 1 WITH 2)");
     loaded(&exact, |program| {
@@ -397,7 +398,7 @@ fn a_kept_list_s_points_are_types_its_records_name() {
     let source = "EXPR FOR ALL #[First Second] #(PAIR x :(LIST OF First) WITH y :Second) -> Str = \
                   #(\"apart\")\n\
                   EXPR #(PAIR x :(LIST OF Any) WITH y :Bool) -> Str = #(\"exact\")\n\
-                  EXPR #(USE e :(Str | Bool)) -> Str = #(PAIR [1, \"a\"] WITH e)";
+                  EXPR FOR ALL #[Elt] #(USE e :Elt) -> Str = #(PAIR [1, \"a\"] WITH e)";
     loaded(source, |program| {
         let (facts, types) = (program.facts(), program.tiers().resting());
         let body = expressed(program, program.shape(), "USE");
@@ -423,17 +424,19 @@ fn a_kept_list_s_points_are_types_its_records_name() {
     });
 }
 
+/// `Elt` may be bound below `Number`, so no literal fits it at every binding.
 #[test]
-fn an_overload_over_a_bounded_enclosing_name_is_not_selected_for_a_literal() {
+fn an_overload_over_a_bounded_enclosing_name_takes_no_literal() {
     let source = "EXPR FOR ALL #{Elt: Number} #(OUTER x :Elt) -> Elt = #(\n  \
                   EXPR #(INNER y :Elt) -> Elt = #(y)\n  \
                   LET z = (INNER 1)\n  \
                   INNER x\n\
                   )";
-    loaded(source, |program| {
-        let outer = expressed(program, program.shape(), "OUTER");
-        assert_eq!(let_narrowing(program, outer, "z"), "full");
-    });
+    assert_eq!(
+        run(source),
+        "load: <test>:3:11: no overload of `INNER _` admits this argument:\n  Number, which may \
+         not satisfy :(EXPR #(INNER _ :Elt) -> Elt)"
+    );
 }
 
 #[test]
@@ -482,7 +485,7 @@ fn a_generic_return_is_read_through_its_group_s_intervals() {
 
 #[test]
 fn an_exact_argument_over_a_lexical_variable_is_no_solve_of_the_call_s_own() {
-    let source = "EXPR FOR ALL #[Elt] #(TWO f :(FN :{} -> :(LIST OF Elt)) THEN y :Elt) -> Str = \
+    let source = "EXPR FOR ALL #[Elt] #(TWO f :(FN :{} -> :(LIST OF Elt)) THEN y :Number) -> Str = \
                   #(\"generic\")\n\
                   EXPR #(TWO f :(FN :{} -> :(LIST OF Never)) THEN y :Number) -> Str = #(\"any\")\n\
                   EXPR FOR ALL #{Ll: :(LIST OF Number)} #(OUTER xs :Ll AND ys :Ll) -> Str = #(\n  \
@@ -788,14 +791,14 @@ fn a_bare_slot_after_the_class_fixing_its_variable_points_nothing() {
     // carries.
     let kaa = "EXPR #(KAA 2 AND 1)\n\
                EXPR FOR ALL #[Elt] #(KAA x :Elt AND y :(Elt | Number)) -> Type = #(Elt)\n\
-               LET g = (FN FOR ALL #[Qtype] :{p :(:{x :Str, y :Number}), q :Qtype} -> Type = #(KAA p AND q))\n\
+               LET g = (FN :{p :(:{x :Str, y :Number}), q :(:{x :Str})} -> Type = #(KAA p AND q))\n\
                PRINT (g {p = {x = \"t\", y = 1}, q = {x = \"s\"}})";
     assert_eq!(solving(kaa), (":{x :Str}".to_string(), 0, 1));
     // Where `{x = "s"}` lies under the union's `:{}` instead, `y` leaves `Elt` unreached, and
     // `x`'s class solves it.
     let unreached = "EXPR #(KAA 2 AND 1)\n\
                      EXPR FOR ALL #[Elt] #(KAA x :Elt AND y :(Elt | :{})) -> Type = #(Elt)\n\
-                     LET g = (FN FOR ALL #[Qtype] :{p :(:{}), q :Qtype} -> Type = #(KAA p AND q))\n\
+                     LET g = (FN :{p :(:{}), q :(:{x :Str})} -> Type = #(KAA p AND q))\n\
                      PRINT (g {p = {}, q = {x = \"s\"}})";
     assert_eq!(solving(unreached), (":{}".to_string(), 0, 1));
 }
@@ -836,7 +839,8 @@ fn an_instance_type_is_read_and_never_instantiated_at_the_run() {
 #[test]
 fn a_solve_over_a_list_bounded_variable_reads_its_element() {
     let source = "EXPR #(NEED n :Number) -> Number = #(n)\n\
-                  EXPR FOR ALL #[Elem] #(FIRST xs :(LIST OF Elem)) -> Elem = #(1)\n\
+                  EXPR FOR ALL #[Elem] #(FIRST xs :(LIST OF Elem)) -> Elem = \
+                  #(MATCH (xs 0) UNDER Result WITH #{Ok: (it), Error: (FIRST xs)})\n\
                   EXPR FOR ALL #{Ll: :(LIST OF Number)} #(HEAD xs :Ll) -> Number = #(\n  \
                   LET y = (FIRST xs)\n  LET n = (NEED (FIRST xs))\n  y\n)";
     loaded(source, |program| {
@@ -844,5 +848,5 @@ fn a_solve_over_a_list_bounded_variable_reads_its_element() {
         assert_eq!(binder(program, head, "y"), "(ELEMENT OF Ll)");
         assert_eq!(let_narrowing(program, head, "n"), "selected");
     });
-    assert_eq!(run(&format!("{source}\nPRINT (HEAD [4])")), "1");
+    assert_eq!(run(&format!("{source}\nPRINT (HEAD [4])")), "4");
 }

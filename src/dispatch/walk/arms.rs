@@ -48,18 +48,18 @@ use crate::elaborate::{
     applied_variant, arm_shapes, bare_family, variant_label, variant_named, variants,
 };
 use crate::memory::{BumpVec, Lays, resident};
-use crate::parse::KExpression;
+use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::{
-    Answer, ArmChoice, ArmClause, ArmGuard, Arms, ArmsLayout, ArmsRefusal, AskRole, AskedBy,
-    BodyShape, Elimination, Guard, GuardAsks, GuardKind, MOST_KEPT, MatchArm, OpaqueUse, Payload,
-    Posed, Question, Restamp, Rule, Run, Scalar, ScanSite, ShapeError, SiteAnswer, SiteAsk,
-    SiteLayout, SiteQuestion, Store, Table, guard_outranks,
+    Answer, ArmChoice, ArmClause, ArmGuard, Arms, ArmsLayout, ArmsRefusal, AsWritten, AskRole,
+    AskedBy, BodyShape, Elimination, Guard, GuardAsks, GuardKind, MOST_KEPT, MatchArm, OpaqueUse,
+    Payload, Posed, Question, Restamp, Rule, Run, Scalar, ScanSite, ShapeError, SiteAnswer,
+    SiteAsk, SiteLayout, SiteQuestion, Store, Table, guard_outranks,
 };
 use crate::symbols::Symbol;
 // The rules this file's docs name.
 #[cfg(doc)]
 use crate::scope::SiteRule;
-use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, Verdict};
+use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, TypeNode, Verdict};
 use crate::values::{Restamping, payload_of, under, unknown};
 
 use super::super::evaluate::{Form, of_node};
@@ -217,7 +217,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let last = |pass: &mut Self, at: ChainLevel| Ok(pass.last_statement(at));
             let (last, popped) = self.inline(level, arm, Entering::Arm(read.it, tag), last)?;
             self.fold(level, &popped);
-            typed.push(last.map_or_else(unknown, |last| self.leaving(arm, last)));
+            typed.push(last.map_or_else(unknown, |last| self.leaving(arm, Entering::Plain, last)));
         }
         // A scrutinee that never arrives takes no arm.
         if self.never_arrives(&[scrutinee.upper]) {
@@ -256,7 +256,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             open |= answer.is_none();
             answer
         }));
-        let refusals = self.arms_refusals(level, node, choice, (scrutinee.upper, clause_read));
+        let refusals = {
+            let left = self.left_over(under_union, clause, scrutinee.upper, &reads);
+            self.arms_refusals(level, node, choice, (scrutinee.upper, left), clause_read)
+        };
         let kept = match (taken, kept) {
             (_, Ok(kept)) => kept,
             (SiteAnswer::Refused(at), Err(())) => {
@@ -317,6 +320,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             });
             arriving
         });
+        let covered = self.arms_admit(under_union, clause, reads).map(|admitted| {
+            asks.push(Question::Satisfies {
+                value: scrutinee,
+                wanted: admitted,
+            });
+            asks.len() as u16 - 1
+        });
         let mut guards = BumpVec::with_capacity_in(count, scratch);
         let mut typed = BumpVec::with_capacity_in(count, scratch);
         for read in reads {
@@ -360,6 +370,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             count: count as u16,
             arriving,
             opaque,
+            covered,
             ranks: asks.len() as u16,
             ranked: typed.len() as u16,
         };
@@ -375,23 +386,100 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         }
     }
 
+    /// The union of what the arms read as `reads` admit whole, which a `MATCH`'s scrutinee lies
+    /// under: under a union clause the union `clause`, whose labels the arms cover; else each type
+    /// guard's type, `Bool` where both its values are guards, and `Null` where `null` is. `None`
+    /// where a `_` arm of a `MATCH … WITH` admits the rest, and for a clause or a guard the load
+    /// cannot read.
+    fn arms_admit(
+        &self,
+        under_union: bool,
+        clause: Option<Parametric>,
+        reads: &[Read<'graph>],
+    ) -> Option<Parametric> {
+        if under_union {
+            return clause;
+        }
+        let mut admitted = BumpVec::with_capacity_in(reads.len() + 2, self.scratch);
+        let guards = |scalar| {
+            (reads.iter()).any(|read| matches!(read.guard, Guard::Value(at) if at == scalar))
+        };
+        for read in reads {
+            match read.guard {
+                Guard::Default => return None,
+                Guard::Type(_) => admitted.push(read.admits?),
+                Guard::Value(_) | Guard::Label(_) => {}
+            }
+        }
+        if guards(Scalar::Bool(true)) && guards(Scalar::Bool(false)) {
+            admitted.push(KType::BOOL.into());
+        }
+        if guards(Scalar::Null) {
+            admitted.push(KType::NULL.into());
+        }
+        Some(self.types.union_of(self.scratch, &admitted))
+    }
+
+    /// The members of the scrutinee's upper end `scrutinee` that no arm read as `reads` admits
+    /// whole: all of it where each is admitted.
+    fn left_over(
+        &self,
+        under_union: bool,
+        clause: Option<Parametric>,
+        scrutinee: Parametric,
+        reads: &[Read<'graph>],
+    ) -> Parametric {
+        let (types, scratch) = (self.types, self.scratch);
+        let (Some(admitted), TypeNode::Union { members }) = (
+            self.arms_admit(under_union, clause, reads),
+            judge::own_variable(types, scrutinee),
+        ) else {
+            return scrutinee;
+        };
+        let mut left = BumpVec::new_in(scratch);
+        left.extend(members.iter().filter(|member| {
+            let question = Question::Satisfies {
+                value: Interval::point(*member),
+                wanted: admitted,
+            };
+            judge::rigid(self, types, scratch, &question) != Some(Answer::Satisfiable)
+        }));
+        match left.is_empty() {
+            true => scrutinee,
+            false => types.union_of(scratch, &left),
+        }
+    }
+
+    /// The union clause of the `MATCH … UNDER` `node` as its text spells it.
+    fn clause_written(node: &KExpression<'_>) -> Option<AsWritten> {
+        match node.parts.get(3)?.value {
+            ExpressionPart::Type(name) => Some(AsWritten::Name(name)),
+            ExpressionPart::Expression(node) | ExpressionPart::SigiledTypeExpr(node) => {
+                Some(AsWritten::Source(node.source))
+            }
+            _ => None,
+        }
+    }
+
     /// The refusals of a binding that refuses the `MATCH` `node` laid out by `choice`, over a
-    /// scrutinee whose upper end is `scrutinee`, by arm as [`ArmsLayout::refusal`] names them, `None`
-    /// at a `MATCH` arm's: no arm left, several ranked alike at each count, and guards over an
-    /// opaque scrutinee.
+    /// scrutinee whose upper end is `scrutinee`, `left` of it admitted by no arm, by arm as
+    /// [`ArmsLayout::refusal`] names them, `None` at a `MATCH` arm's: no arm left, several ranked
+    /// alike at each count, and guards over an opaque scrutinee.
     fn arms_refusals(
         &self,
         level: ChainLevel,
         node: &'graph KExpression<'graph>,
         choice: ArmChoice<'p>,
-        (scrutinee, clause): (Parametric, Clause),
+        (scrutinee, left): (Parametric, Parametric),
+        clause: Clause,
     ) -> &'p [Option<ShapeError<'o>>] {
         let layout = choice.layout;
         self.scratch.fill(usize::from(layout.arms()), |arm| {
             Some(match layout.refusal(arm as u16)? {
                 ArmsRefusal::NoAdmitting => ShapeError::NoAdmittingArm {
-                    scrutinee,
+                    scrutinee: left,
                     union: clause.union(),
+                    written: clause.union().and_then(|_| Self::clause_written(node)),
                     at: node.source,
                 },
                 ArmsRefusal::Ambiguous(count) => ShapeError::AmbiguousArms {
@@ -415,6 +503,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         match choice.ask(at as u16) {
             Question::NeverSatisfies { value, wanted } => {
                 judge::never_satisfies_decided(self, types, scratch, value, wanted)
+            }
+            Question::Satisfies { value, wanted } => {
+                judge::satisfies_decided(self, types, scratch, value, wanted)
             }
             Question::Fits { a, b } => {
                 judge::fit_decided(self, types, scratch, a.ty, b).map(Answer::Bool)

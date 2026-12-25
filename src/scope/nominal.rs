@@ -100,6 +100,11 @@ impl<'a> Nominals<'a> {
         }
     }
 
+    /// How the member at `output` is read off the sealed group.
+    pub fn handed(&self, output: u8) -> Option<Handed> {
+        self.handles.get(usize::from(output)).copied()
+    }
+
     /// The name of the window member at `index`.
     pub fn name(&self, index: usize) -> TypeSymbol {
         self.members[index].0

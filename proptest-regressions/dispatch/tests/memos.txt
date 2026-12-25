@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 65f18a542a39dc3354bec47c24575871b8550eb234782ca51ee1d7cbbdc51af8 # shrinks to case = Resumable { key: false, list: false, item: false, module: false, maker: false, picks: false, outer: false, module_at: Counter, local: false, pair: None, both: false, statements: [PrefixClass], bound: Bound { elt: None, key: None, item: None, module: None, local: None, outer: None, held: None, built: None } }
+cc f6531c832354260e9c116bdbbffc7b4068016f21e0b7e142d18136e25aed0d57 # shrinks to case = Resumable { key: false, list: false, item: false, module: false, maker: false, picks: false, outer: false, module_at: Counter, local: false, pair: None, both: false, statements: [ArmOverName], bound: Bound { elt: None, key: None, item: None, module: None, local: None, outer: None, held: None, built: None } }

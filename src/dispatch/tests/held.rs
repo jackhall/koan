@@ -9,22 +9,46 @@
 use proptest::prelude::*;
 
 use super::generate::{Holds, held};
-use super::graphs::{BOTHS, SHOW_BOX, laid_alike, spelled_alike};
+use super::graphs::{laid_alike, load_refusal, printed_alike, refused_alike, spelled_alike};
 
-/// `BOTH` over a `Number` and a `Str`, and `SHOW`, which names its argument's type.
+/// `BOTH` over a `Number` and a `Str`, and `SHOW`, which names its argument's type: a binding
+/// selects among their overloads. An overload of each takes anything and prints it, so a body
+/// calling one over a type it does not know loads. Two that neither ranks first admit two strings,
+/// or a list, so a binding there refuses the call.
 const BOTH_SHOW: &str = r##"EXPR #(BOTH a :Number b :Number) -> Str = #("two numbers")
 EXPR #(BOTH a :Number b :Str) -> Str = #("number, string")
 EXPR #(BOTH a :Str b :Number) -> Str = #("string, number")
+EXPR #(BOTH a :(Str | Bool) b :(Str | Bool)) -> Str = #("strings or bools")
+EXPR #(BOTH a :(Str | Null) b :(Str | Null)) -> Str = #("strings or nulls")
+EXPR FOR ALL #[Left Right] #(BOTH a :Left b :Right) -> Str = #(
+  PRINT a
+  PRINT b
+  "two others"
+)
 EXPR #(SHOW n :Number) -> Str = #("number")
 EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR #(SHOW xs :(:(LIST OF Number) | Bool)) -> Str = #("list or bool")
+EXPR #(SHOW xs :(:(LIST OF Number) | Null)) -> Str = #("list or null")
+EXPR FOR ALL #[Kind] #(SHOW x :Kind) -> Str = #(
+  PRINT x
+  "other"
+)
 "##;
 
 /// `Sampled`, the signature each program declares for the module its `EVAL` runs: a `sample`
-/// member read at a union the load cannot decide between.
-const SAMPLED: &str = "SIG Sampled = #[(VAL sample :(Number | Str))]\n";
+/// member read at a type the module names, which the load does not know.
+const SAMPLED: &str = "SIG Sampled FOR ALL #[Held] = #[(VAL sample :Held)]\n";
 
-/// [`SAMPLED`] admitting a list of numbers, which the run's `SHOW` has no overload of.
-const SAMPLED_LISTED: &str = "SIG Sampled = #[(VAL sample :(Number | Str | :(LIST OF Number)))]\n";
+/// `BOX`, whose overloads build a module whose `sample` is a number, a string or its argument, and
+/// the generic `TRIM`, which prints.
+const BOX_TRIM: &str = r##"EXPR #(BOX n :Number) -> Sampled = #(MODULE made = (LET sample = 1))
+EXPR #(BOX s :Str) -> Sampled = #(MODULE made = (LET sample = "hi"))
+EXPR FOR ALL #[Kind] #(BOX x :Kind) -> Sampled = #(MODULE made OVER #[x] = (LET sample = x))
+EXPR FOR ALL #[Elem] #(TRIM x :Elem) -> Elem = #(
+  PRINT "trimming"
+  x
+)
+"##;
 
 /// `PICK`, a `BOX` behind a call.
 const PICK: &str = "EXPR FOR ALL #[Elt] #(PICK x :Elt) -> Sampled = #(\n  BOX x\n)\n";
@@ -55,15 +79,10 @@ fn ran_alike(prelude: &str, pairs: &[(&str, &str)]) {
 /// Each `(let, inline)` pair, each after `prelude`, spelled alike and laying alike graphs
 /// ([`laid_alike`]).
 fn alike(prelude: &str, pairs: &[(&str, &str)]) {
-    alike_over(SAMPLED, prelude, pairs);
-}
-
-/// [`alike`] over `sampled`, the signature each program declares in place of [`SAMPLED`].
-fn alike_over(sampled: &str, prelude: &str, pairs: &[(&str, &str)]) {
     for (held, inline) in pairs {
         let (held, inline) = (
-            [sampled, prelude, held].concat(),
-            [sampled, prelude, inline].concat(),
+            [SAMPLED, prelude, held].concat(),
+            [SAMPLED, prelude, inline].concat(),
         );
         spelled_alike(&held, &inline);
         laid_alike(&held, &inline);
@@ -105,7 +124,7 @@ PRINT (USE #(MODULE made = (LET sample = 2)) #(MODULE made = (LET sample = 3)))
     );
     // A refusal the later statement meets, after a print between.
     alike(
-        BOTHS,
+        BOTH_SHOW,
         &[(
             r##"EXPR #(USE left :Expression right :Expression) -> Str = #(
   PRINT "start"
@@ -285,7 +304,8 @@ PRINT (USE 0 #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = 
       (LET second = (EVAL right -> Sampled))
       (PRINT "between")
       (BOTH it (second.sample))
-    )
+    ),
+    _: ("neither")
   }
 )
 PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
@@ -302,7 +322,8 @@ PRINT (USE #(MODULE made = (LET sample = "yo")) #(MODULE made = (LET sample = "h
       (LET second = (EVAL right -> Sampled))
       (PRINT "between")
       (BOTH it (second.sample))
-    )
+    ),
+    _: ("neither")
   }
 )
 PRINT (USE #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "hi")))
@@ -341,10 +362,8 @@ PRINT (TURN 3 #(MODULE made = (LET sample = 1)) #(MODULE made = (LET sample = "h
 
 #[test]
 fn a_call_held_under_a_generic_call_or_a_recursion_reads_as_its_let_spelling() {
-    let boxes = [SHOW_BOX, PICK, BOTHS].concat();
-    let listed = SHOW_BOX
-        .replace("(LET sample = 1)", "(LET sample = [1])")
-        .replace("Sample = Number", "Sample = :(LIST OF Number)");
+    let boxes = [BOTH_SHOW, BOX_TRIM, PICK].concat();
+    let listed = BOX_TRIM.replace("(LET sample = 1)", "(LET sample = [1])");
     alike(
         &boxes,
         &[
@@ -395,10 +414,9 @@ PRINT (USE 0)
             ),
         ],
     );
-    // A list the run's `SHOW` admits no overload of, refused alike.
-    alike_over(
-        SAMPLED_LISTED,
-        &[&listed, PICK, BOTHS].concat(),
+    // A list the run's `SHOW` ranks no overload first for, refused alike.
+    alike(
+        &[BOTH_SHOW, &listed, PICK].concat(),
         &[(
             r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
   LET built = (PICK (EVAL code -> Ty))
@@ -415,10 +433,7 @@ PRINT (USE #(5) AS Number)
 "##,
         )],
     );
-    let ping = r##"EXPR #(BOTH a :Number b :Number) -> Str = #("two numbers")
-EXPR #(BOTH a :Number b :Str) -> Str = #("number, string")
-EXPR #(BOTH a :Str b :Number) -> Str = #("string, number")
-EXPR FOR ALL #[Elem] #(PING x :Elem n :Number) -> Sampled = #(
+    let ping = r##"EXPR FOR ALL #[Elem] #(PING x :Elem n :Number) -> Sampled = #(
   MATCH n WITH #{0: (BOX x), Number: (PONG x (n - 1))}
 )
 EXPR FOR ALL #[Elem] #(PONG x :Elem n :Number) -> Sampled = #(
@@ -426,7 +441,7 @@ EXPR FOR ALL #[Elem] #(PONG x :Elem n :Number) -> Sampled = #(
 )
 "##;
     alike(
-        &[SHOW_BOX, ping].concat(),
+        &[BOTH_SHOW, BOX_TRIM, ping].concat(),
         &[(
             r##"EXPR #(USE code :Expression AS Ty :Type) -> Str = #(
   LET result = (PING (EVAL code -> Ty) 3)
@@ -448,7 +463,7 @@ PRINT (USE #("a") AS Str)
 #[test]
 fn a_part_held_after_a_call_that_prints_or_in_an_operator_run_reads_as_its_let_spelling() {
     alike(
-        &[SHOW_BOX, BOTHS].concat(),
+        &[BOTH_SHOW, BOX_TRIM].concat(),
         &[(
             r##"EXPR #(USE code :Expression) -> Str = #(
   LET built = (EVAL code -> Sampled)
@@ -468,7 +483,7 @@ PRINT (USE #(MODULE made = (LET sample = (PRINT "module"))))
         &[(
             r##"EXPR #(USE code :Expression) -> Bool = #(
   PRINT "start"
-  LET built = (EVAL code -> Sampled)
+  LET built = (EVAL code -> (Sampled WITH {Held = Number}))
   0 < (built.sample) < 5
 )
 PRINT (USE #(MODULE made = (LET sample = 1)))
@@ -476,7 +491,7 @@ PRINT (USE #(MODULE made = (LET sample = 7)))
 "##,
             r##"EXPR #(USE code :Expression) -> Bool = #(
   PRINT "start"
-  0 < ((EVAL code -> Sampled).sample) < 5
+  0 < ((EVAL code -> (Sampled WITH {Held = Number})).sample) < 5
 )
 PRINT (USE #(MODULE made = (LET sample = 1)))
 PRINT (USE #(MODULE made = (LET sample = 7)))
@@ -527,21 +542,20 @@ PRINT (BOTH ((EVAL left -> Sampled).sample) ((EVAL right -> Sampled).sample))
         )],
     );
     // A refusal at the top level, met where the holder binds: before `TRIM` prints.
-    let listed = SHOW_BOX
-        .replace("(LET sample = 1)", "(LET sample = [1])")
-        .replace("Sample = Number", "Sample = :(LIST OF Number)");
-    alike_over(
-        SAMPLED_LISTED,
-        &[&listed, PICK, BOTHS, "LET code = #(5)\n"].concat(),
-        &[(
-            "LET built = (PICK (EVAL code -> Number))
+    let listed = BOX_TRIM.replace("(LET sample = 1)", "(LET sample = [1])");
+    let prelude = [SAMPLED, BOTH_SHOW, &listed, PICK, "LET code = #(5)\n"].concat();
+    refused_alike(
+        &format!(
+            "{prelude}LET built = (PICK (EVAL code -> Number))
 LET shown = (TRIM (built.sample))
 PRINT (SHOW shown)
-",
-            "LET shown = (TRIM ((PICK (EVAL code -> Number)).sample))
+"
+        ),
+        &format!(
+            "{prelude}LET shown = (TRIM ((PICK (EVAL code -> Number)).sample))
 PRINT (SHOW shown)
-",
-        )],
+"
+        ),
     );
 }
 
@@ -756,7 +770,7 @@ PRINT (LOOP 3 (EVAL #(MODULE made = (LET sample = 1)) -> Sampled) #(MODULE made 
 /// either spelling.
 #[test]
 fn a_holder_beside_a_block_its_call_runs_reads_as_its_let_spelling() {
-    let prelude = [SHOW_BOX, PICK, BOTHS].concat();
+    let prelude = [BOTH_SHOW, BOX_TRIM, PICK].concat();
     let calls = r##"PRINT (USE 0 #(MODULE made = (LET sample = 1)))
 PRINT (USE 1 #(MODULE made = (LET sample = 1)))
 "##;
@@ -1247,13 +1261,14 @@ PRINT "done"
     );
 }
 
-/// `Ord`, a signature over its `Carrier`, a module fitting it, and `SAME`, which asks its two
-/// arguments to be of one type.
+/// `Ord`, a signature over its `Carrier`, a module fitting it, and `SAME`, which says whether its
+/// two arguments are of one type.
 pub(super) const ORD_SAME: &str = r##"SIG Ord FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Zeroed = #[(VAL zero :Any)]
 MODULE ints = (LET zero = 0)
 LET fixed = (ints :| Ord)
 EXPR FOR ALL #[Elem] #(SAME a :Elem b :Elem) -> Str = #("same")
+EXPR FOR ALL #[Left Right] #(SAME a :Left b :Right) -> Str = #("apart")
 "##;
 
 /// Programs writing a view over a part held in place, each beside its `LET` spelling: over one part,
@@ -1313,7 +1328,7 @@ PRINT (CHECK #(MODULE made = (LET zero = 0)) #(MODULE made = (LET zero = 1)))
 
 /// A view written over a part held in place reads as a view over its `LET` binder: its carrier is
 /// named through the holder, so `SAME` is selected where the load can name both carriers, and
-/// refused at the run where they differ.
+/// the run selects its other overload where they differ.
 #[test]
 fn a_view_over_a_part_held_in_place_reads_as_its_let_spelling() {
     for (held, inline) in views_in_place() {
@@ -1344,14 +1359,14 @@ fn a_part_held_in_a_module_body_reads_through_its_record_as_its_let_spelling() {
 /// binder: where its module's head parameter is pinned at a path through the holder.
 #[test]
 fn a_quantified_member_read_off_a_part_held_in_place_reads_as_its_let_spelling() {
-    let prelude = r##"SIG Mapper FOR ALL #[Carrier] = #[(VAL seed :Carrier) (VAL apply :(FN FOR ALL #[Elt] :{x :Carrier, y :Elt} -> Elt))]
-MODULE nums = ((LET seed = 1) (LET apply = (FN FOR ALL #[Elt] :{x :Number, y :Elt} -> Elt = #(y))))
+    let prelude = r##"SIG Mapper FOR ALL #[Carrier] = #[(VAL seed :Carrier) (VAL apply :(FN FOR ALL #[Elt] :{y :Elt} -> :{seed :Carrier, out :Elt}))]
+MODULE nums = ((LET seed = 1) (LET apply = (FN FOR ALL #[Elt] :{y :Elt} -> :{seed :Number, out :Elt} = #({seed = 1, out = y}))))
 EXPR #(LOOSE m :Mapper) -> Mapper = #(m)
 "##;
     let held = r##"EXPR #(VIA m :Mapper) -> Number = #(
   LET held = (LOOSE m)
-  LET go :(FN :{x :Number, y :Number} -> Number) = held.apply
-  go {x = 1, y = 2}
+  LET go :(FN :{y :Number} -> :{seed :Any, out :Number}) = held.apply
+  (go {y = 2}).out
 )
 PRINT (VIA nums)
 "##;
@@ -1364,12 +1379,7 @@ PRINT (VIA nums)
 
 #[test]
 fn a_call_whose_overload_a_holder_decides_reads_as_its_let_spelling() {
-    let boxes = [
-        BOTH_SHOW,
-        "EXPR #(BOX n :Number) -> Sampled = #(MODULE made = (LET sample = 1))\n",
-        "EXPR #(BOX s :Str) -> Sampled = #(MODULE made = (LET sample = \"hi\"))\n",
-    ]
-    .concat();
+    let boxes = [BOTH_SHOW, BOX_TRIM].concat();
     let calls = r##"PRINT (USE #(MODULE made = (LET sample = 1)))
 PRINT (USE #(MODULE made = (LET sample = "hi")))
 "##;
@@ -1410,7 +1420,8 @@ PRINT (SHOW (boxed.sample))
 /// binder over one.
 #[test]
 fn a_part_held_in_place_is_read_from_its_slot_wherever_its_frame_hands_it() {
-    let source = r##"EXPR #(GO n :Number code :Expression) -> (Number | Str) = #(
+    let source = r##"SIG Sampled = #[(VAL sample :(Number | Str))]
+EXPR #(GO n :Number code :Expression) -> (Number | Str) = #(
   MATCH n WITH #{0: ((EVAL code -> Sampled).sample), Number: (GO (n - 1) code)}
 )
 EXPR #(USE left :Expression) -> (Number | Str) = #(
@@ -1425,7 +1436,7 @@ LET f = (FN :{x :Number} -> :(LIST OF Any) = #(a))
 PRINT (GO 1 code)
 PRINT (USE #(MODULE made = (LET sample = "hi")))
 "##;
-    assert_eq!(super::run(&[SAMPLED, source].concat()), "1\nhi\nhi");
+    assert_eq!(super::run(source), "1\nhi\nhi");
 }
 
 proptest! {
@@ -1434,8 +1445,9 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    /// A body writing any of its holders in place runs as its `LET` spelling, as [`alike`] asks: at the top level, in a called frame, an arm, a
-    /// `MODULE` body and a nested callable. It lays alike graphs too, but in a `MODULE` body, where
+    /// A body writing any of its holders in place runs as its `LET` spelling
+    /// ([`printed_alike`]): at the top level, in a called frame, an arm, a `MODULE` body and a
+    /// nested callable. It lays alike graphs too, but in a `MODULE` body, where
     /// the `LET` spelling makes each holder a member ([`ran_alike`]).
     #[test]
     fn a_body_holding_any_of_its_holders_in_place_reads_as_its_let_spelling(
@@ -1443,7 +1455,12 @@ proptest! {
         written in any::<u8>(),
     ) {
         let (held, inline) = program.render(|holder| written >> (holder % 8) & 1 == 1);
-        spelled_alike(&held, &inline);
+        // A program the load refuses, it refuses in the same words however it is spelled.
+        if let Some(refused) = load_refusal(&held) {
+            prop_assert_eq!(load_refusal(&inline), Some(refused), "{}", inline);
+            return Ok(());
+        }
+        printed_alike(&held, &inline);
         if program.holds != Holds::Module {
             laid_alike(&held, &inline);
         }
@@ -1461,10 +1478,10 @@ EXPR FOR ALL #[Cr] #(ECHO elem :(Counter WITH {Carrier = Cr})) -> Cr = #(elem.ze
 MODULE ints = ((LET zero = 0))
 ";
     let held = "\
-EXPR #(VIA g :Module) -> Number = #(
+EXPR #(VIA g :Module) -> Str = #(
   PRINT \"in\"
   LET m = (EVAL #($g) -> Counter)
-  ECHO m
+  PRINT (ECHO m)
 )
 PRINT (VIA ints)
 ";
@@ -1475,6 +1492,6 @@ PRINT (VIA ints)
             ("ECHO m", "ECHO (EVAL #($g) -> Counter)"),
         ],
     );
-    assert_eq!(super::run(&[prelude, &inline].concat()), "in\n0");
+    assert_eq!(super::run(&[prelude, &inline].concat()), "in\n0\n0");
     alike(prelude, &[(held, &inline)]);
 }

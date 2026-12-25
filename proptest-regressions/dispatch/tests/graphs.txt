@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc a7c913ecba0914e7a1a8a908c744e454d6bc9aadf491b96b5f9ab9b5a4d792a1 # shrinks to case = UnseenMember { member: "(FN FOR ALL #[Item] :{x :Item} -> Item = #(x))", body: "(PRINT (APPLY MOD.missing))" }
 cc 6e47c5149b73ca69fdd15f38fb50d741f3d3271024e7135783bd3d3a9357e015 # shrinks to case = UnseenMember { member: "(FN FOR ALL #[Item] :{x :Item} -> Item = #(x))", body: "(PRINT (APPLY MOD.identity))" }
+cc b5f4dd0f90a89ce08c1ae06403651d07c97ea9d94e386e8d647edc9811817447 # shrinks to case = UnseenMember { member: "(FN FOR ALL #[Item] :{x :Item} -> Item = #(x))", body: "(LET go :(FN :{x :Number} -> Number) = MOD.identity)\n  (PRINT (go {x = 1}))" }

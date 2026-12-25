@@ -349,6 +349,9 @@ pub(super) fn waits_on(
     (!marks.is_empty()).then_some(marks)
 }
 
+/// `SUBJECT`'s head, its `Elt` a parameter.
+const MET_SUBJECT: &str = "EXPR #(SUBJECT x :Elt AT Elt :Type)";
+
 /// `Pick`, `Named`, and `pk`, which is named and whose overloads `PICK` a number or a string.
 const PK: &str = r#"SIG Pick FOR ALL #[Carrier] = #[(EXPR #(PICK x :Carrier) -> Str)]
 SIG Named = #[(VAL name :Str)]
@@ -359,8 +362,9 @@ MODULE pk = (
 )
 "#;
 
-/// `SUBJECT`'s body: a header over `pk` at a meet the lattice cannot spell over `Elt`.
-const MET_HEADER: &str = r#"#(SUBJECT x :Elt) -> Str = #(
+/// `SUBJECT`'s return and body: a header over `pk` at a meet the lattice cannot spell over `Elt`,
+/// which `pk` fits only at some types, so `Elt` is a `:Type` parameter, checked where a call binds it.
+const MET_HEADER: &str = r#"-> Str = #(
   USING (pk :! ((Pick WITH {Carrier = Elt}) & Named)) SCOPE (
     PICK x
   )
@@ -384,10 +388,10 @@ fn a_registration_whose_bound_misses_the_builtins_asks_nothing() {
     assert!(!marked, "no unit is marked for an overlap");
 }
 
-/// Two views over two module parameters are two types at the load, and one at the run where the
-/// parameters are bound alike: the load refuses nothing reading one's carrier as the other's.
+/// Two views over two module parameters are two types, so the load refuses reading one's carrier as
+/// the other's, though a call may bind the parameters alike.
 #[test]
-fn views_over_two_parameters_refuse_nothing_at_the_load() {
+fn views_over_two_parameters_are_two_types_at_the_load() {
     let source = format!(
         "{COUNTER}MODULE ints = ((LET Carrier = Number) (LET zero = 0) \
          (LET succ = (FN :{{x :Number}} -> Number = #(x))))\n\
@@ -396,7 +400,10 @@ fn views_over_two_parameters_refuse_nothing_at_the_load() {
          LET v = (n :| Counter)\n  LET mixed :(v.Carrier) = w.zero\n  {{c = mixed}}\n)\n\
          PRINT (OUTER stamped AND ints)\n"
     );
-    assert_eq!(super::run(&source), "{c = Carrier(0)}");
+    assert_eq!(
+        super::run(&source),
+        "load: <test>:7:3: this value is Carrier, which may not satisfy its annotation Carrier"
+    );
 }
 
 /// A scheme over two names two layers bind: `h`'s type names `Elt`, which `f`'s frame binds, and
@@ -477,9 +484,9 @@ EXPR FOR ALL #[Elt] #(SUBJECT x :Elt) -> Elt = #(
 /// declared picks. Its units hold nothing.
 #[test]
 fn header_picks_over_a_carried_type_no_application_spells_are_a_fresh_load_s() {
-    let source = format!("{PK}EXPR FOR ALL #[Elt] {MET_HEADER}");
+    let source = format!("{PK}{MET_SUBJECT} {MET_HEADER}");
     let carried = opened(&source, |door| {
-        let f = quantified(door);
+        let f = subject(door.root());
         let expressions = f.type_expressions();
         let met = expressions
             .iter()
@@ -495,8 +502,10 @@ fn header_picks_over_a_carried_type_no_application_spells_are_a_fresh_load_s() {
     });
     assert!(carried.starts_with('('), "a derived name: {carried}");
     for (call, declared, picked) in [("\"a\"", "Str", "s"), ("1", "Number", "n")] {
-        let ran = super::run(&format!("{source}PRINT (SUBJECT {call})"));
-        let restart = format!("{PK}LET Elt = :{declared}\nEXPR {MET_HEADER}PRINT (SUBJECT {call})");
+        let ran = super::run(&format!("{source}PRINT (SUBJECT {call} AT :{declared})"));
+        let restart = format!(
+            "{PK}LET Elt = :{declared}\nEXPR #(SUBJECT x :Elt) {MET_HEADER}PRINT (SUBJECT {call})"
+        );
         // The run picks what a fresh load with `Elt` declared picks.
         assert_eq!(ran, picked, "under `Elt := {declared}`");
         assert_eq!(ran, super::run(&restart), "under `Elt := {declared}`");
@@ -523,7 +532,7 @@ fn a_header_at_a_meet_surfaces_each_operand_s_names() {
     );
     assert_eq!(
         super::run(&format!(
-            "{PK}EXPR FOR ALL #[Elt] {MET_HEADER}PRINT (SUBJECT \"a\")\nPRINT (SUBJECT 1)"
+            "{PK}{MET_SUBJECT} {MET_HEADER}PRINT (SUBJECT \"a\" AT :Str)\nPRINT (SUBJECT 1 AT :Number)"
         )),
         "s\nn"
     );
@@ -587,9 +596,9 @@ pub(super) fn restarted_by<R>(restart: &str, read: impl FnOnce(&Door<'_, '_>) ->
     opened(restart, read)
 }
 
-/// Two overloads of `PICK`, one at `Number` and one at `Str`.
+/// Two overloads of `PICK`, one at `Number` and one at any type.
 const PICK: &str = "EXPR #(PICK x :Number) -> Str = #(\"n\")\n\
-                    EXPR #(PICK x :Str) -> Number = #(1)\n";
+                    EXPR FOR ALL #[Other] #(PICK x :Other) -> Number = #(1)\n";
 
 /// A use the load keeps two candidates of over `Elt` is selected by the instance a binding of
 /// `Elt` makes: the `Number` overload, which returns `Str`.
@@ -599,13 +608,14 @@ fn binding_a_for_all_name_selects_the_overload_at_its_type() {
         "{PICK}EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(Number | Str) = #(\n  LET p = (PICK x)\n  p\n)"
     );
     let (load, under) = opened(&source, |door| {
-        let f = quantified(door);
+        let f = subject(door.root());
         let elt = unknown(door.symbols(), f, "Elt");
         let under = (door.under(f, &[(elt, Bound::Type(KType::NUMBER))])).expect("no refusal");
         let read = |facts: &Facts<'_>| (narrowing(door, facts, f, "p"), ends(door, facts, f, "p"));
         (narrowing(door, door.load(), f, "p"), read(&under))
     });
-    assert_eq!(load, "kept maybe maybe");
+    // Candidates are listed last declared first.
+    assert_eq!(load, "kept always maybe");
     assert_eq!(under, ("selected".to_string(), "[Str, Str]".to_string()));
 }
 
@@ -630,15 +640,17 @@ fn two_parameters_at_one_for_all_name_carry_two_names() {
     });
 }
 
-/// Two `FIRST` overloads: one over a record whose field `x` is `Elt`, one at `Number`.
+/// Three `FIRST` overloads: one over a record whose field `x` is `Elt`, one at `Number` and one at
+/// any type.
 const FIRSTS: &str = "EXPR FOR ALL #[Elt] #(FIRST r :{x :Elt}) -> Elt = #(r.x)\n\
-                      EXPR #(FIRST n :Number) -> Number = #(n)\n";
+                      EXPR #(FIRST n :Number) -> Number = #(n)\n\
+                      EXPR FOR ALL #[Other] #(FIRST o :Other) -> Str = #(\"other\")\n";
 
 /// `SUBJECT`'s body: `s` calls `FIRST` over `y :Item`, and `t` reads `s` alone.
 const SELECTS: &str =
-    "#(SUBJECT y :Item) -> :(Number | Str) = #(\n  LET s = (FIRST y)\n  LET t = s\n  t\n)";
+    "#(SUBJECT y :Item) -> Str = #(\n  LET s = (FIRST y)\n  LET t = s\n  \"done\"\n)";
 
-/// A call keeping two candidates over `y :Item` is typed by which runs: the instance a binding of
+/// A call keeping three candidates over `y :Item` is typed by which runs: the instance a binding of
 /// `Item` makes gives `s` and `t` what a fresh load with `Item` declared selects — the record
 /// overload under a record and the `Number` one under `Number`.
 #[test]
@@ -966,6 +978,24 @@ pub(super) mod laws {
             // it, at `Tee`'s solution.
             let refused = restarted.first().is_some_and(|line| line.starts_with("load: "));
             prop_assume!(!refused || case.held);
+            // An argument of another type than `Elt` may lie outside the bound at some binding, so
+            // where no overload takes the rest the load refuses it whatever this binding is.
+            let unsure = case.other.is_some() && (case.held || !case.fallback);
+            // Only the call itself may be refused so.
+            let source = case.render();
+            let called = (source.lines()).position(|line| {
+                let line = line.trim_start();
+                line.starts_with("inner {") || line.starts_with("INNER ")
+            });
+            let refused_at_call = called.is_some_and(|index| {
+                rendered[0].starts_with(&format!("load: <test>:{}:", index + 1))
+            });
+            if unsure
+                && refused_at_call
+                && rendered.iter().any(|line| line.contains("may not satisfy"))
+            {
+                return Ok(());
+            }
             let restart = case.restart();
             let call = (restart.lines()).position(|line| line.trim_start().starts_with("inner {"));
             let at_call = call.is_some_and(|index| {
@@ -1039,7 +1069,7 @@ pub(super) mod laws {
 
     /// The stored laws draw each module a call passes on — through an alias, a capture, a retype,
     /// a member read and a surfaced name — under a binding of the module: on a fixed seed, one of
-    /// 1024 cases does, for each.
+    /// 4096 cases does, for each.
     #[test]
     fn the_stored_laws_draw_a_bound_module_passed_on() {
         use proptest::strategy::ValueTree;
@@ -1049,7 +1079,7 @@ pub(super) mod laws {
             TestRng::deterministic_rng(RngAlgorithm::ChaCha),
         );
         let strategy = super::super::generate::resumable();
-        let cases: Vec<_> = (0..1024)
+        let cases: Vec<_> = (0..4096)
             .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
             .collect();
         for (pass, bound) in [

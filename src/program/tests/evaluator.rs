@@ -4,8 +4,9 @@
 //! list of literals, names and quotes, `(EVAL code -> <Type>)` through the
 //! [`EVAL` door](crate::program::eval), whose declared type it does not read,
 //! `(WHEN c THEN a ELSE b)`,
-//! `(a MINUS b)`, `(FIRST xs)` over a list data node whose first cell is an edge, a call `(f x)` of
-//! a function with one parameter, and a `FN`, born through the [lambda door](crate::knot::lambda).
+//! `(a MINUS b)`, `(FIRST xs)` over a list data node whose first cell is an edge, a call
+//! `(f {x = a})` of a function with one parameter, and a `FN`, born through the
+//! [lambda door](crate::knot::lambda).
 //! Its load runs koan's walk, so every fact a run reads is the walk's. `WHEN`, `THEN`,
 //! `ELSE`, `MINUS` and `FIRST` are no builtin shapes, so the shape builder walks them as plain
 //! calls; anything else is refused.
@@ -19,7 +20,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use crate::knot::{KBuiltins, KReading, KValue, Knotted, lambda, quote};
+use crate::knot::{KBuiltins, KReading, KValue, Knotted, builtin, lambda, quote};
 use crate::memory::{Active, Bump, BumpAllocator, Writer, collect};
 use crate::parse::BuiltinShapeId;
 use crate::parse::{ExpressionPart, KExpression, KLiteral, Spanned};
@@ -27,16 +28,14 @@ use crate::program::{
     CallKind, Delivered, Evaluated, Evaluator, KBundle, Language, Next, Node, Program, call, eval,
 };
 use crate::scheduler::{Held, Step, StepError, Taken, Use};
-use crate::scope::{
-    BodyShape, Builtins, CaptureSlot, Code, Inner, Located, Offer, Position, Site, Slot,
-};
-use crate::symbols::{KeywordSymbol, SymbolInterner, TypeSymbol, ValueSymbol};
-use crate::type_lattice::KType;
+use crate::scope::{BodyShape, Builtins, CaptureSlot, Inner, Located, Offer, Site};
+use crate::symbols::{BinderSymbol, KeywordSymbol, SymbolInterner, TypeSymbol, ValueSymbol};
+use crate::type_lattice::{DispatchTokenElement, KType};
 use crate::values::{Chain, Circular, Knotted as _, Link, List, Record, TypeValue, Value};
 
 thread_local! {
     static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// What every call `(f x)` hands its frame as the load's contributions: none, unless a test
+    /// What every call `(f {x = a})` hands its frame as the load's contributions: none, unless a test
     /// stands in for a load that recorded some.
     static CONTRIBUTED: RefCell<Vec<Option<KType>>> = const { RefCell::new(Vec::new()) };
 }
@@ -47,7 +46,7 @@ pub(super) fn reset() {
     CONTRIBUTED.with(|contributed| contributed.borrow_mut().clear());
 }
 
-/// Make every call `(f x)` hand its frame `contributed`, per parameter in symbol order, as a call
+/// Make every call `(f {x = a})` hand its frame `contributed`, per parameter in symbol order, as a call
 /// by name the load recorded contributions for does.
 pub(super) fn contribute(contributed: Vec<Option<KType>>) {
     CONTRIBUTED.with(|cell| *cell.borrow_mut() = contributed);
@@ -92,11 +91,31 @@ impl Language for Mini {
         })
         .collect();
         // Its keyworded calls are no builtin shapes, so each key holds an overload for the shape
-        // builder to find; the evaluator reads the keyword itself and never the overload.
-        let overloads: Vec<_> = ["WHEN _ THEN _ ELSE _", "_ MINUS _", "FIRST _"]
-            .into_iter()
-            .map(|text| (symbols.key(text).expect("a key"), Value::Null))
-            .collect();
+        // builder to find and the walk to type: over anything, returning what every program here
+        // needs of it. The evaluator reads the keyword itself and never the overload, whose native,
+        // `PRINT`, only tells the walk to read the declared return.
+        let parameter = BinderSymbol::declared("y", symbols).expect("a value token");
+        let first = types.function_type(scratch, &[(parameter, KType::NUMBER)], KType::ANY);
+        let overloads: Vec<_> = [
+            ("WHEN _ THEN _ ELSE _", KType::NUMBER),
+            ("_ MINUS _", KType::NUMBER),
+            ("FIRST _", first),
+        ]
+        .into_iter()
+        .map(|(text, returns)| {
+            let elements: Vec<_> = text
+                .split(' ')
+                .map(|word| match word {
+                    "_" => DispatchTokenElement::Slot(KType::ANY),
+                    word => DispatchTokenElement::Keyword(
+                        KeywordSymbol::declared(word, symbols).expect("a keyword"),
+                    ),
+                })
+                .collect();
+            let overload = builtin(writer, types.shape_type(&elements, &[], returns), 0);
+            (symbols.key(text).expect("a key"), Value::Knotted(overload))
+        })
+        .collect();
         Builtins::new(
             writer,
             scratch,
@@ -469,19 +488,20 @@ fn evaluate<'graph, 'here, 'scratch>(
                 }
             }
         }
-        [head, argument] => {
-            let argument = match gathered(step, node, delivered, &[(site(argument), Use::Keeps)]) {
+        [head, arguments] => {
+            let ExpressionPart::RecordLiteral([(parameter, argument)]) = &arguments.value else {
+                return Next::Failed(StepError::Refused);
+            };
+            let sites = [(view.shape().site(argument), Use::Keeps)];
+            let argument = match gathered(step, node, delivered, &sites) {
                 Ok(values) => values[0].value,
                 Err(next) => return next,
             };
             let Some(callee) = read(&view, &head.value) else {
                 return Next::Failed(StepError::Refused);
             };
-            let Some(parameter) = parameter(&door, callee) else {
-                return Next::Failed(StepError::Refused);
-            };
             let writer = step.writer();
-            let arguments = Record::new(writer, &[(parameter, argument)], types, &scratch);
+            let arguments = Record::new(writer, &[(*parameter, argument)], types, &scratch);
             let contributed =
                 CONTRIBUTED.with(|cell| collect(writer, cell.borrow().iter().copied()));
             let request = |owed| {
@@ -514,20 +534,6 @@ fn evaluate<'graph, 'here, 'scratch>(
 /// A step that took both its states.
 type Taking<'a, 'graph, 'step, 'here, 'scratch, 'lent> =
     Step<'a, 'graph, 'step, 'here, 'scratch, 'lent, KBundle, Taken, Taken>;
-
-/// The name of `callee`'s one **value** parameter. A quantified callee's type-parameter slots are
-/// bound by the frame from its solved group, not by the caller, so they are skipped here.
-fn parameter<'step>(
-    code: &Code<'step>,
-    callee: KValue<'_, '_>,
-) -> Option<crate::symbols::BinderSymbol> {
-    let function = callee.as_callable().and_then(Knotted::function)?;
-    let shape = code.shape(function.body().segment);
-    (0..shape.slots())
-        .map(|slot| shape.slot_name(Slot(slot as u32)))
-        .filter(|name| matches!(name, crate::symbols::BinderSymbol::Value(_)))
-        .find(|name| shape.slot(*name).map(|(_, at)| at) == Some(Position::PARAMETER))
-}
 
 /// Hand `value` on, placed where the node's `Use` says.
 fn finished<'graph, 'here>(

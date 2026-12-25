@@ -42,7 +42,7 @@ SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
 SIG Nest = #[(VAL inner :Any)]
 MODULE strs = ((LET zero = \"a\"))
 MODULE outer = ((LET inner = strs))
-EXPR #(NEEDS n :Number) -> Number = #(n)
+EXPR FOR ALL #[Elt] #(NEEDS n :Elt) -> Number = #(1)
 EXPR #(USE m :Counter) -> Number = #(NEEDS m.zero)
 EXPR #(VIA o :Nest) -> Number = #(USE o.inner)
 PRINT \"start\"
@@ -97,18 +97,22 @@ PRINT (WHICH {p = 1})";
 #[test]
 fn a_value_a_binding_makes_opaque_is_never_retyped() {
     let source = "\
-EXPR FOR ALL #[Elt] #(FORCE x :Elt) -> Number = #(x :! Number)
-EXPR #(RELAY box :{p :Any}) -> Number = #(FORCE box.p)
+EXPR FOR ALL #[Elt] #(FORCE x :Elt) -> Str = #(
+  LET y = (x :! Elt)
+  \"x\"
+)
+EXPR #(RELAY box :{p :Any}) -> Str = #(FORCE box.p)
 PRINT (RELAY {p = 1})";
     assert_eq!(
         run(source),
-        "load: <test>:1:50: an opaque value can't be retyped with `:!`\n  `x` at <test>:1:51 is read at a type that hides what it holds\n  in (FORCE box.p) at <test>:2:42"
+        "load: <test>:2:11: an opaque value can't be retyped with `:!`\n  `x` at <test>:2:12 is read at a type that hides what it holds\n  in (FORCE box.p) at <test>:5:39"
     );
 }
 
 /// A field declared at a `FOR ALL` name a binding makes `Any` is read opaque, as a fresh load reads
-/// it with the field declared at `Any`: a `:!`, an annotated `LET`, a return, an application and a
-/// use none admits each refuse in the fresh load's words, the call beneath.
+/// it with the field declared at `Any`: a `:!`, a comparison and a `MATCH … WITH` each refuse in the
+/// fresh load's words, the call beneath. An annotated `LET`, a return, an application and a use each
+/// need more than the unbounded name says, so they are refused at the name, whatever a call binds.
 #[test]
 fn a_field_a_binding_makes_opaque_is_refused_as_a_fresh_load_refuses_it() {
     let program = |head: &str, returns: &str, body: &str| {
@@ -127,11 +131,35 @@ PRINT (RELAY {{p = 1}})"
     let (bound, fresh) = ("FOR ALL #[Elt] #(TELL r :{f :Elt})", "#(TELL r :{f :Any})");
     let hides = "is read at a type that hides what it holds";
     let retyped = "an opaque value can't be retyped with `:!`";
+    let beneath = "in (TELL {f = box.p}) at <test>";
+    let asked = "FOR ALL #{Elt: Number}";
     assert_eq!(
-        run(&program(bound, "Number", "r.f :! Number")),
-        format!(
-            "load: <test>:3:54: {retyped}\n  `r.f` at <test>:4:3 {hides}\n  in (TELL {{f = box.p}}) at <test>:6:42"
-        )
+        run(&program(bound, "Str", "LET y = (r.f :! Elt)\n  \"x\"")),
+        format!("load: <test>:4:11: {retyped}\n  `r.f` at <test>:4:12 {hides}\n  {beneath}:7:39")
+    );
+    assert_eq!(
+        run(&program(fresh, "Str", "LET y = (r.f :! Any)\n  \"x\"")),
+        format!("load: <test>:4:11: {retyped}\n  `r.f` at <test>:4:12 {hides}")
+    );
+    let compared = "no overload of `_ == _` admits these arguments:\n  (Any, Number), which can never satisfy (Any, Any)";
+    let equal = "LET y = (r.f == 1)\n  \"x\"";
+    assert_eq!(
+        run(&program(bound, "Str", equal)),
+        format!("load: <test>:4:11: {compared}\n  `r.f` at <test>:4:12 {hides}\n  {beneath}:7:39")
+    );
+    assert_eq!(
+        run(&program(fresh, "Str", equal)),
+        format!("load: <test>:4:11: {compared}\n  `r.f` at <test>:4:12 {hides}")
+    );
+    let matched = "an opaque value can't be matched against guards";
+    let guarded = "MATCH r.f WITH #{Number: (\"n\"), _: (\"x\")}";
+    assert_eq!(
+        run(&program(bound, "Str", guarded)),
+        format!("load: <test>:3:51: {matched}\n  `r.f` at <test>:4:9 {hides}\n  {beneath}:6:39")
+    );
+    assert_eq!(
+        run(&program(fresh, "Str", guarded)),
+        format!("load: <test>:3:36: {matched}\n  `r.f` at <test>:4:9 {hides}")
     );
     assert_eq!(
         run(&program(fresh, "Number", "r.f :! Number")),
@@ -141,7 +169,8 @@ PRINT (RELAY {{p = 1}})"
     assert_eq!(
         run(&program(bound, "Number", "LET n :Number = r.f\n  n")),
         format!(
-            "load: <test>:4:3: {annotated}\n  `r.f` at <test>:4:19 {hides}\n  in (TELL {{f = box.p}}) at <test>:7:42"
+            "load: <test>:4:3: this value is Elt, which may not satisfy its annotation Number\n  \
+             `Elt`\u{27}s bound does not say so; `{asked}` would"
         )
     );
     assert_eq!(
@@ -152,7 +181,8 @@ PRINT (RELAY {{p = 1}})"
     assert_eq!(
         run(&program(bound, "Number", "r.f")),
         format!(
-            "load: <test>:3:54: {returned}\n  ` r.f ` at <test>:3:54 {hides}\n  in (TELL {{f = box.p}}) at <test>:6:42"
+            "load: <test>:3:54: this body returns Elt, which may not satisfy its declared return \
+             Number\n  `Elt`\u{27}s bound does not say so; `{asked}` would"
         )
     );
     assert_eq!(
@@ -162,9 +192,7 @@ PRINT (RELAY {{p = 1}})"
     let applied = "an opaque value can't be applied";
     assert_eq!(
         run(&program(bound, "Number", "LET g = r.f\n  (g 1)")),
-        format!(
-            "load: <test>:5:3: {applied}\n  `r.f` at <test>:4:11 {hides}\n  in (TELL {{f = box.p}}) at <test>:7:42"
-        )
+        "load: <test>:5:3: Elt may not be read by Number"
     );
     assert_eq!(
         run(&program(fresh, "Number", "LET g = r.f\n  (g 1)")),
@@ -173,9 +201,8 @@ PRINT (RELAY {{p = 1}})"
     let none = "no overload of `SHOW _` admits this argument:\n  Any, which can never satisfy Str\n  Any, which can never satisfy Number";
     assert_eq!(
         run(&program(bound, "Str", "SHOW r.f")),
-        format!(
-            "load: <test>:3:51: {none}\n  `r.f` at <test>:4:8 {hides}\n  in (TELL {{f = box.p}}) at <test>:6:39"
-        )
+        "load: <test>:3:51: no overload of `SHOW _` admits this argument:\n  \
+         Elt, which may not satisfy Str\n  Elt, which may not satisfy Number"
     );
     assert_eq!(
         run(&program(fresh, "Str", "SHOW r.f")),
@@ -183,10 +210,10 @@ PRINT (RELAY {{p = 1}})"
     );
 }
 
-/// A value a binding makes opaque is annotated and returned in the words a fresh load refuses it
-/// in: each names the read that made it opaque, the call beneath.
+/// A value a binding could make opaque is annotated and returned only at what its name's bound
+/// says, so each is refused at the declaration, naming the bound it needs and no call.
 #[test]
-fn a_value_a_binding_makes_opaque_names_its_read_where_it_is_annotated_or_returned() {
+fn a_value_a_binding_could_make_opaque_is_refused_where_it_is_annotated_or_returned() {
     let source = "\
 EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Number = #(
   LET n :Number = x
@@ -197,7 +224,7 @@ PRINT \"start\"
 PRINT (RELAY {p = 1})";
     assert_eq!(
         run(source),
-        "load: <test>:2:3: this value is Any, which can never satisfy its annotation Number\n  `x` at <test>:2:19 is read at a type that hides what it holds\n  in (TELL box.p) at <test>:5:42"
+        "load: <test>:2:3: this value is Elt, which may not satisfy its annotation Number\n  `Elt`\u{27}s bound does not say so; `FOR ALL #{Elt: Number}` would"
     );
     let source = "\
 EXPR FOR ALL #[Elt] #(TELL x :Elt) -> Number = #(x)
@@ -206,7 +233,7 @@ PRINT \"start\"
 PRINT (RELAY {p = 1})";
     assert_eq!(
         run(source),
-        "load: <test>:1:49: this body returns Any, which can never satisfy its declared return Number\n  `x` at <test>:1:50 is read at a type that hides what it holds\n  in (TELL box.p) at <test>:2:42"
+        "load: <test>:1:49: this body returns Elt, which may not satisfy its declared return Number\n  `Elt`\u{27}s bound does not say so; `FOR ALL #{Elt: Number}` would"
     );
 }
 
@@ -308,10 +335,10 @@ PRINT (LAUNDER {p = 1})";
     );
 }
 
-/// An opaque argument binds `Elt` to `Any`, so `TELL`'s instance refuses in its body, naming
-/// the read that made it opaque as a fresh load does, the call beneath.
+/// An opaque argument may bind `Elt` to `Any`, which no `SHOW` takes, so `TELL` is refused where it
+/// is declared, naming no call.
 #[test]
-fn an_instance_bound_to_any_refuses_in_its_body_with_the_call_beneath() {
+fn a_use_a_binding_could_make_opaque_is_refused_at_its_declaration() {
     let source = "\
 EXPR #(SHOW n :Number) -> Str = #(\"number\")
 EXPR #(SHOW s :Str) -> Str = #(\"string\")
@@ -320,7 +347,7 @@ EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
 PRINT (RELAY {p = 1})";
     assert_eq!(
         run(source),
-        "load: <test>:3:46: no overload of `SHOW _` admits this argument:\n  Any, which can never satisfy Str\n  Any, which can never satisfy Number\n  `x` at <test>:3:52 is read at a type that hides what it holds\n  in (TELL box.p) at <test>:4:39"
+        "load: <test>:3:46: no overload of `SHOW _` admits this argument:\n  Elt, which may not satisfy Str\n  Elt, which may not satisfy Number"
     );
 }
 
@@ -339,10 +366,10 @@ PRINT (DIRECT {p = 1})";
     assert_eq!(run(source), "any\nany");
 }
 
-/// An instance's refusal reaches a list built over an opaque argument, a slot an earlier slot
-/// solved, and a return, worded through the opaque read as a fresh load words it.
+/// A refusal reaches a list built over an argument a binding could make opaque, a slot an earlier
+/// slot solved, and a return of an opaque value at a name.
 #[test]
-fn an_instance_refusal_reaches_values_built_over_an_opaque_argument() {
+fn a_refusal_reaches_values_built_over_an_opaque_argument() {
     let source = "\
 EXPR #(SUM xs :(LIST OF Number)) -> Number = #(0)
 EXPR FOR ALL #[Elt] #(TOTAL x :Elt) -> Number = #(SUM [x])
@@ -350,7 +377,7 @@ EXPR #(RELAY box :{p :Any}) -> Number = #(TOTAL box.p)
 PRINT (RELAY {p = 1})";
     assert_eq!(
         run(source),
-        "load: <test>:2:50: no overload of `SUM _` admits this argument:\n  :(LIST OF Any), which can never satisfy :(LIST OF Number)\n  in (TOTAL box.p) at <test>:3:42"
+        "load: <test>:2:50: no overload of `SUM _` admits this argument:\n  :(LIST OF Elt), which may not satisfy :(LIST OF Number)"
     );
     let source = "\
 EXPR FOR ALL #[Elt] #(INTO xs :(LIST OF Elt) PUT x :Elt) -> :(LIST OF Elt) = #(xs)
@@ -365,11 +392,13 @@ EXPR FOR ALL #[Elt] #(STASH box :{p :Any} BESIDE x :Elt) -> Elt = #(box.p)
 PRINT (STASH {p = 1} BESIDE 2)";
     assert_eq!(
         run(source),
-        "load: <test>:1:68: this body returns Any, which can never satisfy its declared return Number\n  `box.p` at <test>:1:68 is read at a type that hides what it holds\n  in (STASH {p = 1} BESIDE 2) at <test>:2:7"
+        "load: <test>:1:68: this body returns Any, which may not satisfy its declared return Elt\n  `box.p` at <test>:1:68 is read at a type that hides what it holds"
     );
 }
 
-/// Each use an opaque value is refused, made in an instance whose `FOR ALL` name the call binds to `Any`, is refused there, the call beneath.
+/// Each use an opaque value is refused, made in an instance whose `FOR ALL` name the call binds to
+/// `Any`, is refused there, the call beneath. An application needs a bound that says what the name
+/// takes, so it is refused at its declaration.
 #[test]
 fn each_instance_refuses_an_opaque_use_with_the_call_beneath() {
     let source = "\
@@ -382,7 +411,7 @@ PRINT \"start\"
 PRINT (RELAY {p = (FN :{x :Number} -> Number = #(x))})";
     assert_eq!(
         run(source),
-        "load: <test>:2:11: an opaque value can't be applied\n  `f` at <test>:2:12 is read at a type that hides what it holds\n  in (CALL box.p) at <test>:5:42"
+        "load: <test>:2:11: Elt may not be read by :{x :Number}"
     );
     let source = "\
 EXPR FOR ALL #[Elt] #(SAME x :Elt) -> Bool = #(x == 1)
@@ -507,13 +536,12 @@ EXPR #(GIVE x :Number) -> (Value | Type) = #(x)";
     );
 }
 
-/// `TELL`'s `PAIR either WITH x` is left to the call: `either` carries a type the load cannot
-/// read. Under `RELAY`'s binding `x` is opaque, so the use refuses as a fresh load of `TELL` would,
-/// and as the same body over `box.p` refuses at its own load: the selection asks whether each
-/// argument is opaque, past its candidates' refusal.
+/// `TELL`'s `PAIR either WITH x` selects the one `PAIR`, whatever `x` holds: no use is left to the
+/// call for `RELAY`'s binding, which makes `x` opaque, to refuse, and none over `box.p`, opaque
+/// where it is written.
 ///
 /// ```text
-/// EXPR FOR ALL #[Ty] #(SEL n :Number WITH x :Ty) -> Ty = #(x)
+/// EXPR FOR ALL #[Ty] #(SEL n :(Number | Str) WITH x :Ty) -> Ty = #(x)
 /// EXPR FOR ALL #[First, Second] #(PAIR a :First WITH b :Second) -> Str = #("pair")
 /// EXPR FOR ALL #[Elt] #(TELL x :Elt IN box :{p :Any} ON a :(Number | Str)) -> Str = #(
 ///   LET either = (SEL a WITH box.p)
@@ -523,11 +551,11 @@ EXPR #(GIVE x :Number) -> (Value | Type) = #(x)";
 /// PRINT (RELAY {p = 1})
 /// ```
 #[test]
-fn a_binding_making_an_argument_opaque_refuses_a_use_left_to_the_call() {
+fn a_binding_making_an_argument_opaque_leaves_a_selected_use_selected() {
     let program = |second: &str| {
         format!(
             "\
-EXPR FOR ALL #[Ty] #(SEL n :Number WITH x :Ty) -> Ty = #(x)
+EXPR FOR ALL #[Ty] #(SEL n :(Number | Str) WITH x :Ty) -> Ty = #(x)
 EXPR FOR ALL #[First, Second] #(PAIR a :First WITH b :Second) -> Str = #(\"pair\")
 EXPR FOR ALL #[Elt] #(TELL x :Elt IN box :{{p :Any}} ON a :(Number | Str)) -> Str = #(
   LET either = (SEL a WITH box.p)
@@ -537,21 +565,9 @@ EXPR #(RELAY box :{{p :Any}}) -> Str = #(TELL box.p IN box ON 1)
 PRINT (RELAY {{p = 1}})"
         )
     };
-    let refusal = "an opaque value can't be passed to a call whose overload the load can't select";
-    assert_eq!(
-        run(&program("x")),
-        format!(
-            "load: <test>:5:3: {refusal}\n  `x` at <test>:5:20 is read at a type that hides what it \
-             holds\n  in (TELL box.p IN box ON 1) at <test>:7:39"
-        )
-    );
-    assert_eq!(
-        run(&program("box.p")),
-        format!(
-            "load: <test>:5:3: {refusal}\n  `box.p` at <test>:5:20 is read at a type that hides \
-             what it holds"
-        )
-    );
+    for second in ["x", "box.p"] {
+        assert_eq!(run(&program(second)), "pair", "{second}");
+    }
 }
 
 /// A use whose overload the load leaves to the call — a key a `USING` fills — refuses an opaque

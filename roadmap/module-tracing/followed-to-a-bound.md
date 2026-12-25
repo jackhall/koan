@@ -162,7 +162,7 @@ panics the load ([`sites.rs`](../../src/scope/shape/sites.rs)).
 - *What following licenses — decided.* What a call is given, and never a body
   its declared types do not allow. `USE m :Counter`, which reads `m.zero` as a
   `Number` with `Carrier` left open, is refused where it is written
-  ([a check over a `FOR ALL` name](../types/checks-at-every-binding.md)).
+  ([what a body may ask of a `FOR ALL` name](../../design/quantified-types.md#what-a-body-may-ask-of-a-for-all-name)).
 - *A type name passed a carrier read through a path over a view — open.* It
   passes nothing today, so its reader knows the type by its bounds. Recommended:
   leave it so, since followed it feeds one view's content into a later view's
