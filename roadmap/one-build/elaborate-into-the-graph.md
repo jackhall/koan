@@ -155,3 +155,5 @@ no upper bound in the order. No program is known to go wrong by it.
   expression shape's rule lives.
 - [A small union split where it is bound](small-unions-split.md) — a body
   typed once per member.
+- [Every instance is made at load](instances-at-load.md) — a stored question
+  for each answer an instance takes.

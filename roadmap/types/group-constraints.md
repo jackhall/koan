@@ -57,7 +57,7 @@ Six things a body needs of a name have no bound that says them:
   a binding, so a body cannot be judged once per member
   ([a check settled arm by arm](checks-by-arm.md)).
 - **A use some candidate admits.** A body uses a keyworded expression shape
-  over the name where its candidates cover the name's bound
+  over the name where one candidate takes all the name's bound allows
   ([a check over a `FOR ALL` name](checks-at-every-binding.md)), and no bound
   says "whatever has a candidate".
 
@@ -108,8 +108,8 @@ Six things a body needs of a name have no bound that says them:
   [a small union split](../one-build/small-unions-split.md) instances it; or
   the union bound kept, and a check narrowed arm by arm.
 - *A use some candidate admits — decided.* No constraint: a signature the
-  caller passes as a module, as a program writes today. A use whose candidates
-  do not cover the bound is refused
+  caller passes as a module, as a program writes today. A use with no
+  candidate that takes all the bound allows is refused
   ([a check over a `FOR ALL` name](checks-at-every-binding.md)).
 - *A predicate type — open.* A type of the values of a base type that pass a
   check, such as a `Length` no negative `Number` inhabits. It constrains

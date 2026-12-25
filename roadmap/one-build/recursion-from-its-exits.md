@@ -22,18 +22,18 @@ EXPR #(STEP n :Number) -> Counter = #(
 EXPR #(SHOW n :Number) -> Str = #("a number")
 EXPR #(SHOW s :Str) -> Str = #("a string")
 LET two = (STEP 2)
-PRINT (SHOW two.zero)
+PRINT (MATCH two.zero WITH #{Number: (SHOW it), Str: (SHOW it)})
 ```
 
 `STEP` leaves its recursion only through `ints`. From there `FLIP` gives `strs`,
 and from `strs` it gives `ints`, so `two.zero` is a `Number` or a `Str`. The
-bounds also count the `FLIP` over `Bool`, which no call reaches, and no `SHOW`
+bounds also count the `FLIP` over `Bool`, which no call reaches, and no arm
 takes a `Bool`.
 
 **Acceptance criteria.**
 
-- `two.zero` above is known to be at most `Number | Str`, and its `SHOW` has a
-  candidate at every type it may have.
+- `two.zero` above is known to be at most `Number | Str`, and its `MATCH` has an
+  arm for every type it may have.
 - An arm of a recursion that no exit leads to adds nothing to the bounds of the
   recursion's names.
 - Binding more only narrows a name's bounds, over the same generated texts as

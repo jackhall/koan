@@ -29,8 +29,7 @@ The spine, each step the shared ground of the next:
 2. [Elaboration builds the graph](elaborate-into-the-graph.md), over
    [the crate's builder](../../bindgraph/README.md#built-as-it-is-asked).
    The walk, the folds and the lay go.
-3. [A small union split where it is bound](small-unions-split.md), then
-   [every instance is made at load](instances-at-load.md), which also takes
+3. [Every instance is made at load](instances-at-load.md), which also takes
    [a module followed to a bound](../module-tracing/followed-to-a-bound.md).
    Outside an `EVAL`, the run then judges no type.
 4. [What the agent tier keeps](agent-tier-keeps.md),
@@ -43,6 +42,9 @@ by the same pass, and after it
 [a key an entry binds typed by its functions](entry-keys-typed.md); and
 [the run reads site answers](run-reads-site-answers.md), where a run cell
 performs an answer instead of reading a node's syntax.
+
+[A small union split where it is bound](small-unions-split.md) is optional, and
+nothing on the spine waits on it.
 
 Two items read more from a recursion's text:
 [one followed from its exits](recursion-from-its-exits.md), over the crate's

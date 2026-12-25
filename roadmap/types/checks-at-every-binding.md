@@ -116,7 +116,7 @@ a member is unhandled from the run that meets it.
   refused at load.
 - Applying a value typed by a `FOR ALL` name, `(x 0)` or `x {a = 1}` over
   `x :Elt`, loads only where `Elt`'s bound is a list, a dict or a function
-  type.
+  type, or a union whose every member takes the argument.
 - The load reads a derived name from above as a type written over names, so a
   check through one is settled where it holds at every binding. `WRAP` above
   loads. So does
@@ -149,17 +149,15 @@ a member is unhandled from the run that meets it.
 
   ```koan
   EXPR #(DOUBLE n :Number) -> Number = #(n * 2)
-  EXPR #(DOUBLE s :Str) -> Str = #(s)
+  EXPR FOR ALL #[Item] #(DOUBLE x :Item) -> Item = #(x)
   EXPR FOR ALL #{Elt: :(Number | Str)} #(TWICE x :Elt) -> Elt = #(DOUBLE x)
   ```
 
-- A keyworded use over a `FOR ALL` name loads only where its candidates cover
-  the name's bound. `TELL` above is refused at load, and loads at
-  `FOR ALL #{Elt: Number}`. Under `Elt: :(Number | Str)` it loads with a `SHOW`
-  at each, and a binding picks which one runs. So
-  `EXPR FOR ALL #{Elt: :{size :Any}} #(DESCRIBE x :Elt) -> Str = #(SHOW (x.size))`,
-  with `SHOW` at `Number` and at `Str`, is refused, and the message asks for
-  the bound `:{size :(Number | Str)}` or a `SHOW` at `Any`.
+- A keyworded use over a `FOR ALL` name loads only where one candidate takes
+  everything the name's bound allows. `TELL` above is refused at load, and loads
+  at `FOR ALL #{Elt: Number}`. Under `Elt: :(Number | Str)` it is refused with a
+  `SHOW` at each member, since `Elt` may be the union itself, and loads with one
+  `SHOW` at `Number | Str`.
 - A check over a module's carrier is judged where the body is written, with
   the carrier between its bounds. `USE` above is refused at load, called or
   not. It loads at `m :(Counter WITH {Carrier = Number})`, and where `Counter`
@@ -248,11 +246,28 @@ a member is unhandled from the run that meets it.
   scrutinee's static type, or the `MATCH` has a `_` arm.
   `MATCH v WITH #{Number: (it), Str: (LENGTH it)}` over
   `v :(Number | Str | Bool)` is refused at load, naming `Bool`.
-- A keyworded use over a union loads only where every member has a candidate
-  that admits it. Under `EXPR #(SHOW n :Number) -> Str` alone,
-  `EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(SHOW v)` is refused at load,
-  naming `Str`; with `EXPR #(SHOW s :Str) -> Str` beside it, `DESCRIBE` loads,
-  and the call picks the candidate.
+- A keyworded use over a union loads only where one candidate takes the whole
+  union. With a `SHOW` at `Number` and one at `Str`, the first `DESCRIBE` is
+  refused at load, called or not, and the second loads:
+
+  ```koan
+  EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(SHOW v)
+  ```
+
+  ```koan
+  EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(
+    MATCH v WITH #{Number: (SHOW it), Str: (SHOW it)})
+  ```
+
+- A candidate that takes only some members of a union never runs over it. This
+  prints `anything`, where today it prints `number`:
+
+  ```koan
+  EXPR #(KIND n :Number) -> Str = #("number")
+  EXPR FOR ALL #[Elt] #(KIND x :Elt) -> Str = #("anything")
+  EXPR #(GO v :(Number | Str)) -> Str = #(KIND v)
+  PRINT (GO 1)
+  ```
 - An ascription that narrows a union, `v :! Number` over `v :(Number | Str)`,
   is refused at load.
 - A check of a value held at a union against a `:Type` parameter loads only
@@ -309,12 +324,16 @@ a member is unhandled from the run that meets it.
   `MATCH … WITH` guard naming the type, the one place a program narrows.
 - *An ascription — decided.* No exemption as the written request for a check,
   over a `FOR ALL` name or over a union.
-- *A keyworded use over a union — decided.* Covered member by member: each
-  member has a candidate that admits it, and which one runs stays the call's.
+- *A keyworded use over a union — decided.* Judged at the static type: one
+  candidate takes the whole union, or the body tests the value with a `MATCH`.
+  Judging it member by member is
+  [a small union split](../one-build/small-unions-split.md)'s.
+- *A more specific candidate over a union — decided.* The static type selects:
+  a candidate that takes only some members is dropped, whatever type the value
+  carries.
 - *Where a union's members are judged — decided.* At the site, one judgement
-  per member of the static type, so the rule does not wait on
-  [a small union split where it is bound](../one-build/small-unions-split.md),
-  whose instances would leave a body past its limit of twelve unjudged.
+  per member of the static type. A keyworded use is the exception, judged at the
+  whole union.
 - *A check a wider value would pass — decided.* Refused, as a union's is, so
   that no check is left to a value: `v :{x :Number}` handed to a slot
   `:{x :Number, y :Number}` is decided by the value with no union in sight,
@@ -332,8 +351,8 @@ a member is unhandled from the run that meets it.
   [a module followed to a bound](../module-tracing/followed-to-a-bound.md)'s.
 - *An instance wanted at a `FOR ALL` name — decided.* Refused, as `GIVE` is: a
   body uses a name only as its bound allows at every binding.
-- *Selection — decided.* Covered at load, over the name's bound as over a
-  union's members, and which candidate runs stays a binding's. Two candidates
+- *Selection — decided.* One candidate takes all the name's bound allows, the
+  union itself under a union bound. Which candidate runs stays a binding's. Two candidates
   that tie at some binding are refused where that binding is made, since no
   bound rules a tie out.
 - *A module's carrier — decided.* Judged as a `FOR ALL` name is. Otherwise a
@@ -343,9 +362,9 @@ a member is unhandled from the run that meets it.
 - *A `:Type` parameter — decided.* The rule reads `FOR ALL` names alone. A
   `:Type` parameter declares no bound a message could ask for, so a check
   over one stays its binding's.
-- *Which bound licenses applying a value — open.* Whether a bound that is a
-  union of lists, dicts and function types licenses `(x 0)`. Recommended: it
-  does, where each member takes the argument, as a union's check is judged.
+- *Which bound licenses applying a value — decided.* A list, a dict or a
+  function type, and a union of them where each member takes the argument, as a
+  union's check is judged.
 - *How the load reads a derived name from above — decided.* Each rule that
   types a derived name gives, beside its closed ends, an upper end written
   over names — `RETYPED TO Elt` at most `Elt`, a decided name at most the

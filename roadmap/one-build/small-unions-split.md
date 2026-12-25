@@ -1,7 +1,12 @@
 # A small union split where it is bound
 
-**Problem.** A name declared at a union is typed at most that union, so a
-use of it that the members would answer differently is left to the call:
+**Optional.** A `MATCH` over the value says the same thing today. Judging a use
+member by member may take a new kind of question in the graph, which nothing
+else needs yet.
+
+**Problem.** A name declared at a union is judged at that union, so a use of it
+needs one candidate that takes every member
+([selection](../../src/dispatch/README.md#selection)):
 
 ```text
 EXPR #(SHOW n :Number) -> Str = #("number")
@@ -9,13 +14,18 @@ EXPR #(SHOW s :Str) -> Str = #("string")
 EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(SHOW v)
 ```
 
-`SHOW v` is *maybe* for both candidates, and every call of `DESCRIBE` admits
-and ranks them again from the type `v` carries
-([where a call runs](../../design/gradual-typing.md#where-a-call-runs)),
-though the text names both members and what each selects.
+`DESCRIBE` is refused, though the text names both members and what each would
+select, and the program writes a `MATCH` whose arms are alike. So is `SHOW x`
+over `x :Elt` under `FOR ALL #{Elt: :(Number | Str)}`, since `Elt` may be bound
+to the union itself.
 
 **Acceptance criteria.**
 
+- `DESCRIBE` above loads, and so does its body over `x :Elt` under
+  `FOR ALL #{Elt: :(Number | Str)}`, called with a value held at the union.
+- Two reads of one name are one choice. With a `PAIR` over two `Number`s and one
+  over two `Str`s, `PAIR v v` over `v :(Number | Str)` loads, and `PAIR v w`
+  over `v` and `w` both so declared is refused.
 - A name declared at a union asks which member it carries, and its bind site
   has one `BoundInstance` per member
   ([what a bind site binds](../../design/binding-graph.md#what-a-bind-site-binds));
@@ -27,10 +37,15 @@ though the text names both members and what each selects.
   its bind sites, number at most twelve. A body past twelve has one instance,
   in which each use over a split name has its arms laid at load. The run tests
   the value and takes one arm, and admits and ranks no candidate.
-- Every program's output equals its output unsplit.
+- A program that loads unsplit prints what it printed.
 
 **Directions.**
 
+- *What asks which member a name carries — open.* For a name declared at a union,
+  a `NameQuestion` with one answer per member, so its bind site has an
+  `AnswerBranch` per member. A `FOR ALL` name bounded by a union may be bound to
+  the union, and its value then carries a member the binding does not name, which
+  may need a new kind of question in [`bindgraph`](../../bindgraph/README.md).
 - *Which names split — open.* A parameter and a statement's binder, each a
   single value with one answer per frame. A union inside a list or a dict has
   an answer per element, so it splits where an element is bound to a name — a
@@ -52,5 +67,5 @@ though the text names both members and what each selects.
 
 **Unblocks:**
 
-- [Every instance is made at load](instances-at-load.md) — an instance per
-  member, and the arms laid past the limit.
+- [A check settled arm by arm](../types/checks-by-arm.md) — a use over a name
+  bounded by a union judged member by member.

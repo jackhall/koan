@@ -98,32 +98,35 @@ between them allows it:
   annotation, an ascription, a declared return, a field read. Over a
   `FOR ALL` name it holds at every type the name's bound allows, and over a
   union on every member.
-- **A keyworded use** is covered. Each candidate gets a verdict, and together
-  the candidates that are left admit every type the arguments may carry.
+- **A keyworded use** is judged at its arguments' static types. Each candidate
+  gets a verdict, and one of them admits every type the arguments may carry.
 
   | Verdict | Means | The load |
   |---|---|---|
   | *never* | no call within the arguments' static types is admitted | drops the candidate |
   | *always* | every such call is admitted | may select the winner |
-  | *maybe* | some such calls are admitted | keeps the candidate, beside others that take the rest |
+  | *maybe* | some such calls are admitted | keeps the candidate only beside one that is *always* |
 
 - **A `MATCH … WITH`** has an arm for every type its scrutinee may carry, or a
   `_` arm. It is the one place a program narrows: an arm's `it` has the arm's
   type.
 
-So this loads, since a `Number` and a `Str` each have a `SHOW`, and each call
-runs the one its argument takes:
+So a value held at a union is matched before a use that takes one member:
 
 ```koan
 EXPR #(SHOW n :Number) -> Str = #("number")
 EXPR #(SHOW s :Str) -> Str = #("string")
-EXPR FOR ALL #{Elt: :(Number | Str)} #(TELL x :Elt) -> Str = #(SHOW x)
+EXPR #(TELL x :(Number | Str)) -> Str = #(
+  MATCH x WITH #{Number: (SHOW it), Str: (SHOW it)})
 PRINT (TELL 1)
 PRINT (TELL "hi")
 ```
 
-Over `FOR ALL #[Elt]`, `TELL` is refused where it is written, called or not:
-nothing says that `x` is a `Number` or a `Str`. A body that needs more than its
+With `SHOW x` as its body, `TELL` is refused where it is written, called or not:
+neither `SHOW` takes a `Number | Str`. So it is under
+`FOR ALL #{Elt: :(Number | Str)}`, whose `Elt` may be the union itself. Beside a
+`SHOW` that takes any value, `SHOW x` over the union runs that one, even where
+`x` carries a `Number`. A body that needs more than its
 declaration says changes the declaration, which is what a caller reads. A
 `:Type` parameter declares no bound to change, so a check over one is judged
 where a call gives it its type.
@@ -157,8 +160,7 @@ has decided what each call does at every type its arguments may carry, so a call
 judges nothing:
 
 1. it **picks** among the ways the load laid, where a value decides: it tests
-   which member of a union an argument holds, and runs the candidate or the
-   arm the load chose for that member;
+   which guard of a `MATCH` the scrutinee satisfies, and runs that arm;
 2. it **binds** each variable to the type the load solved, written over the
    caller's names, from each argument's
    [contribution](../src/dispatch/README.md#static-types): the upper end of

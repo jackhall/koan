@@ -96,13 +96,13 @@ Under
 
 ```koan
 EXPR #(SHOW n :Number) -> Str = #("number")
-EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR FOR ALL #[Item] #(SHOW x :Item) -> Str = #("other")
 EXPR FOR ALL #{Elt: :(Number | Str)} #(DESCRIBE x :Elt) -> Str = #(SHOW x)
 ```
 
 the use `SHOW x` asks for the type of `x`, then whether it fits each `SHOW`.
-Either may, depending on `Elt`, so both asks are kept, as a question over `x`.
-Together the two take all that `Elt`'s bound allows, so the use is covered. Both
+The second always does, so the use loads. The first may, depending on `Elt`, so
+that ask is kept, as a question over `x`. Both
 return `Str`, so the use is a `Str` whichever runs, and the check that the body
 returns one holds at every binding and leaves nothing. The graph has one
 question.

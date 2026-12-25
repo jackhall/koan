@@ -23,6 +23,9 @@ taken only where `Elt` is `Number`, which the bound does not say. So `TWICE`
 is refused at load, and the program writes `TWICE` twice, once per type, or
 returns `:(Number | Str)`.
 
+The use `DOUBLE x` is refused there too, before its return is checked: `Elt` may
+be the union itself, which neither `DOUBLE` takes.
+
 **Acceptance criteria.**
 
 - The program above loads and prints `8`, then `ab`.
@@ -51,6 +54,8 @@ returns `:(Number | Str)`.
 
 **Requires:**
 
+- [A small union split where it is bound](../one-build/small-unions-split.md) —
+  a use over a name bounded by a union judged member by member.
 - [A check over a `FOR ALL` name holds at every binding](checks-at-every-binding.md)
   — the refusal this item lifts.
 

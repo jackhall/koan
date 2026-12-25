@@ -303,11 +303,15 @@ EXPR FOR ALL #{Elt: :{size :Any}} #(GROW x :Elt) -> Elt = #(
 | `EXPR FOR ALL #{Elt: :{size :Number}} #(FRESH x :Elt) -> Elt = #({size = 1})` | refuses: a bound caps a name from above, so nothing says a value built here lies under `Elt` |
 | `EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])` | loads: `[x]` is at most `LIST OF Elt`, whatever `Elt` is |
 
-A keyworded use over the name is covered: its candidates together take
-everything the bound allows, and a binding picks among them. `SHOW x` at a
-`SHOW` over `Number` and one over `Str` loads under `#{Elt: :(Number | Str)}`,
-and is refused under `#[Elt]`. A body that wants to handle any value tests it,
-as `SIZEOR` does above.
+A keyworded use over the name needs one candidate that takes everything the
+bound allows. A union bound allows the union itself, so `SHOW x` at a `SHOW`
+over `Number` and one over `Str` is refused under `#{Elt: :(Number | Str)}`, as
+it is under `#[Elt]`, and loads under `#{Elt: Number}`. A body that wants to
+handle each member tests the value, as `SIZEOR` does above.
+
+Applying a value typed by the name, `(x 0)` or `x {a = 1}`, needs a bound that
+is a list, a dict or a function type, or a union whose every member takes the
+argument.
 
 Every unknown type has two bounds, and a check reads both. What `x :Elt`
 carries is a name of its own, at most `Elt`, and narrows as `Elt` is bound;

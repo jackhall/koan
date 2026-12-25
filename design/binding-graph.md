@@ -47,7 +47,7 @@ answer.
 ```koan
 SIG Boxed FOR ALL #{Sample: :(Number | Str)} = #[(VAL sample :Sample)]
 EXPR #(SHOW n :Number) -> Str = #("number")
-EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR FOR ALL #[Elt] #(SHOW x :Elt) -> Str = #("other")
 EXPR FOR ALL #{Elem: :(Number | Str)} #(REPORT x :Elem code :Block) -> Str = #(
   (LET first = (SHOW x))
   (LET built = (EVAL code -> Boxed))
@@ -72,8 +72,8 @@ PRINT (REPORT 5 #(
   site.
 
 `REPORT`'s body is split across two `BindingNode`s, and the load reaches the
-first through a call without waiting for the second. Were either bound left out,
-nothing would say that a `SHOW` takes the value, and the load would refuse
+first through a call without waiting for the second. Were the second `SHOW` left
+out, none would take all that either bound allows, and the load would refuse
 `REPORT` where it is written
 ([what a body may ask](quantified-types.md#what-a-body-may-ask-of-a-for-all-name)).
 
@@ -272,13 +272,10 @@ node, whose bounds are closed types, so no recipe stands beside it: a `FOR ALL`
 bound inside a type, a `SIG`'s `VAL` scheme or a `SIG`'s own group, that names
 an encloser's name is refused at the load.
 
-**A small union is split where it is bound.** A name declared at a union
-asks which member it carries, a `NameQuestion` with one answer per member, so
-its bind site has an `AnswerBranch` per member and the frame picks its
-instance by one test as it binds. A body is split while its combinations,
-across all of its bind sites, number at most twelve. Past that it has one
-instance, in which each use over the union has an arm laid per member, and the
-run tests the value and takes one. No run admits or ranks a candidate.
+**A name declared at a union is judged at that union.** A use of it needs one
+candidate that takes the whole union, so which member the name carries is no
+question of the graph. A `MATCH` tells the members apart, and the run tests the
+value there and takes an arm. No run admits or ranks a candidate.
 
 **A name bound to an erasing type is opaque.** A `FOR ALL` name an opaque
 argument solves is bound to the erased type itself, and a slot declared at it
@@ -318,7 +315,7 @@ it is decided in one of two places:
 
     ```koan
     EXPR FOR ALL #{Elt: Number} #(ONLY x :Elt) -> Str = #("number")
-    EXPR #(ONLY x :Str) -> Str = #("string")
+    EXPR FOR ALL #[Item] #(ONLY x :Item) -> Str = #("other")
     EXPR FOR ALL #{Outer: :(Number | Str)} #(WRAP a :Outer) -> Str = #(ONLY a)
     ```
 
@@ -497,17 +494,21 @@ calls the body. Under
 
 ```koan
 EXPR #(SHOW n :Number) -> Str = #("number")
-EXPR #(SHOW s :Str) -> Str = #("string")
+EXPR FOR ALL #[Item] #(SHOW x :Item) -> Str = #("other")
 EXPR FOR ALL #{Elt: :(Number | Str)} #(DESCRIBE x :Elt) -> Str = #(SHOW x)
 EXPR #(FIRST xs :(LIST OF :(Number | Str))) -> Str = #(
-  MATCH (xs 0) UNDER Result WITH #{Ok: (DESCRIBE it), _: ("none")}
+  MATCH (xs 0) UNDER Result WITH #{
+    Ok: (MATCH it WITH #{Number: (DESCRIBE it), Str: (DESCRIBE it)})
+    _: ("none")
+  }
 )
 PRINT (FIRST [1 "a"])
 PRINT (FIRST ["a" 1])
 ```
 
-`DESCRIBE` has two instances, both made at load, and the call in `FIRST` picks
-one by looking at `it`. The program prints `number`, then `string`. A body asks
+`DESCRIBE` has two instances, both made at load, one per call, and the `MATCH`
+in `FIRST` picks the call by looking at `it`. The program prints `number`, then
+`other`. A body asks
 of a `FOR ALL` name only what its bound allows, so the one question left over
 such a name is which of several candidates runs, and the combinations stay few.
 
@@ -697,6 +698,7 @@ is a reference that evaluates the same graph from scratch.
   — a start from every entry, and no instance made by a run cell outside an
   `EVAL`.
 - [A small union split where it is bound](../roadmap/one-build/small-unions-split.md)
+  — a use over a union judged member by member, and the question that asks which.
 - [A module is followed through a value, to a bound](../roadmap/module-tracing/followed-to-a-bound.md)
   — the parts a record or a union parameter binds.
 - [The run reads site answers](../roadmap/one-build/run-reads-site-answers.md)

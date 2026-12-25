@@ -231,9 +231,7 @@ its type. Every other builtin wins what it ties with, and the
 Which candidate a use runs is decided where the program loads, and for an
 `EVAL`'s code at its entry: by the text, or by an
 [instance](../../design/binding-graph.md#instances) where a binding changes the
-answer. No frame admits or ranks a candidate. Where the members of a union pick
-different ones, the frame tests the value and runs the one laid for what it
-finds. A call evaluates its slots — an `ATTR` label written bare is read as the
+answer. No frame admits or ranks a candidate. A call evaluates its slots — an `ATTR` label written bare is read as the
 name it is, not evaluated — and hands them to that candidate. To decide,
 [`select`](select.rs):
 
@@ -266,11 +264,12 @@ the others, never a bind-time error. The candidate list is fixed per site.
 the arguments' [static types](#static-types): *never*, *always* or *maybe*. A
 *never* candidate can never admit what the call passes, and is dropped; a use
 left with none refuses the load, as a statically typed language refuses it. So
-does a use its candidates do not **cover**: every type the arguments' bounds
-allow, each member of a union among them, must have a candidate that admits it.
-Under `EXPR #(SHOW n :Number) -> Str` alone,
-`EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(SHOW v)` is refused, naming
-`Str`, and with a `SHOW` at `Str` beside it, it loads. A *maybe* candidate an
+does a use with no *always* candidate: one candidate must take everything the
+arguments' static types allow, a union whole. Under a `SHOW` at `Number` and one
+at `Str`, `EXPR #(DESCRIBE v :(Number | Str)) -> Str = #(SHOW v)` is refused,
+and a `MATCH` over `v` that calls `SHOW it` in an arm for each member loads. A
+candidate that takes only some members of a union is dropped beside one that
+takes them all, so the type a value carries never selects. A *maybe* candidate an
 *always* one strictly outranks at the first class, both closed, is dropped too:
 whenever it admits, elimination drops it at that class (the selection's
 decision, [`site.rs`](../scope/site.rs), asks the lattice's `outranks`, the
@@ -2346,10 +2345,10 @@ tutorial snippet is checked against its shown output by
 - [The features project's unplanned work](../../roadmap/features/README.md#unplanned-work) — a
   warning for an overload never selected.
 - [A check over a `FOR ALL` name holds at every binding](../../roadmap/types/checks-at-every-binding.md)
-  — a check a binding or a union's member decides, refused at load, and a use's
-  candidates and a `MATCH`'s arms held to covering what they read.
+  — a check a binding or a union's member decides, refused at load, a use held
+  to a candidate that takes all it reads, and a `MATCH`'s arms to covering it.
 - [A small union split where it is bound](../../roadmap/one-build/small-unions-split.md)
-  — no candidate admitted or ranked by a frame.
+  — a use over a union judged member by member.
 - [Every instance is made at load](../../roadmap/one-build/instances-at-load.md)
   — no argument admitted, group solved or program stopped for a type by a frame
   outside an `EVAL`.

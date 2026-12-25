@@ -115,8 +115,8 @@ a release build, where loading the program takes under 0.1 s.
   PRINT "start"
   USING (m :! Twicer) SCOPE (PRINT (TWICE #(1 + 2) AS Str))
   ```
-- A generic call over a union solves its name at the declared union, in every
-  instance the union splits into. This prints `list`, where today it prints
+- A generic call over a union solves its name at the declared union, whichever
+  member the value carries. This prints `list`, where today it prints
   `nums`, since `ID`'s `Elt` is solved from the type `[x]` carries:
 
   ```koan
@@ -167,15 +167,15 @@ a release build, where loading the program takes under 0.1 s.
 - *Too many combinations — open.* A callable's answers may multiply past what
   is worth laying. The load refuses it and asks for a narrower declaration; or
   it lays each use's arms apart, and the run tests and takes one per use, as
-  [a small union split](small-unions-split.md) does past its limit.
+  [a small union split](small-unions-split.md) would past its limit.
   Recommended: the second.
 
 ## Dependencies
 
 **Requires:**
 
-- [A small union split where it is bound](small-unions-split.md) — an instance
-  per member, and the arms laid past its limit.
+- [Elaboration builds the graph](elaborate-into-the-graph.md) — a stored
+  question for each answer an instance takes.
 - [A module member is born at its static union](../types/union-members-born-at-static-type.md)
   — every module binder's type known at load.
 - [A module is followed through a value, to a bound](../module-tracing/followed-to-a-bound.md)

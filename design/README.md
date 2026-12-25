@@ -128,9 +128,14 @@ taken only where `Elt` is `Number`.
    `:{size :Number, width :Number}` takes an arm declared at
    `:{size :Number}`, and the arm's result lacks `width`.
 
+Under the second the use itself must load first. `Elt` may be the union, which
+neither `DOUBLE` takes, so `DOUBLE x` is refused until
+[a small union split](../roadmap/one-build/small-unions-split.md) judges it
+member by member.
+
 **What bounds the answer.** The roadmap already carries the second as an item
 of its own, and [a check over a `FOR ALL` name](../roadmap/types/checks-at-every-binding.md)
-says `TWICE` loads under it. Inside that item, settling an arm whose return
+leaves `TWICE` to it. Inside that item, settling an arm whose return
 is written over its own argument's type reads that type through
 [a head reading its parameters](../src/elaborate/README.md#a-head-reading-its-parameters).
 
