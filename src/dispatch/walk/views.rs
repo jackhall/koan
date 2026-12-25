@@ -11,7 +11,7 @@
 //! body's identity.
 //!
 //! What a `:|` reads of its operand is an [`Operand`](crate::knot::module::view::Operand)
-//! ([`operand_of`](super::super::graph::trees::Apply::operand_of), in tree application): the
+//! ([`operand_of`](super::super::graph::trees::Applying::operand_of), in tree application): the
 //! type it carries, its bare member's digest, and that member as a view — a body a transparent
 //! view of itself, a closed view by what the load computed for it, and a module a frame binds by
 //! what the frame recorded beside its digest. Where no tree shows a cell — a container literal's,
@@ -20,7 +20,7 @@
 //! views any module alike, so the load lays it from types alone
 //! ([`pinned_view`](view::pinned_view)); one leaving a parameter unpinned is laid over a module
 //! whose tree the load sees, through the same nested view tree a member read through the view
-//! builds ([`nested_view_tree`](super::super::graph::trees::Apply::nested_view_tree)), and over
+//! builds ([`nested_view_tree`](super::super::graph::trees::Applying::nested_view_tree)), and over
 //! any other is viewed at run, its carrier keyed on content the load does not see.
 //!
 //! See [the module design](../../../design/modules.md#the-load-and-the-run).

@@ -18,6 +18,7 @@
 
 use bindgraph::Site as GraphSite;
 
+use super::calls::{CallAt, LaidCall};
 use super::{Fold, GraphTerm, NameId, NameKind, TermId};
 use crate::memory::{BumpVec, Lays};
 use crate::scope::{
@@ -26,8 +27,8 @@ use crate::scope::{
 use crate::type_lattice::{Interval, TypeNode};
 
 impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
-    /// Lays the onward call of each statement holders bind at, which gives each its arrival: run
-    /// once every call is laid.
+    /// Gathers the onward call of each statement holders bind at, which gives each its arrival:
+    /// run once every name is laid and before any call is.
     pub(super) fn lay_holders(&mut self) {
         let mut holders = BumpVec::new_in(self.scratch);
         for (&(unknown, kind), &name) in self.named.iter() {
@@ -40,10 +41,10 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         let mut arrivals: BumpVec<'_, (GraphSite, BumpVec<'_, (NameId, TermId)>)> =
             BumpVec::new_in(self.scratch);
         for (unknown, holder) in holders.iter().copied() {
+            let at = self.bound_at(unknown);
             let Some(term) = self.arrival(unknown) else {
                 continue;
             };
-            let at = self.bound_at(unknown);
             match arrivals.iter_mut().find(|(site, _)| *site == at) {
                 Some((_, mapping)) => mapping.push((holder, term)),
                 None => {
@@ -53,11 +54,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 }
             }
         }
-        for (at, mapping) in &arrivals {
-            self.text.arrives(*at, mapping.to_vec());
-            self.calls.push(super::LaidCall {
+        for (at, mapping) in arrivals {
+            self.calls.push(LaidCall {
                 callee: at.body(),
                 written: None,
+                at: CallAt::Onward(at),
+                mapping,
             });
         }
     }
@@ -71,7 +73,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 shape.position_of(slot) != Position::PARAMETER && shape.held_site(slot).is_some()
             }
             Address::Held(_) => true,
-            Address::Capture(_) => false,
+            Address::Capture(_) | Address::Part(_) => false,
         };
         held && matches!(self.bound_at(unknown), GraphSite::Statement(..))
     }
@@ -83,8 +85,9 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     }
 
     /// The holder `unknown`'s arrival: the carried term over its static ends, those of the carried
-    /// name it is typed at where the walk names it by one. `None` where the load typed it no type,
-    /// or its ends read a name no binding writes in.
+    /// name it is typed at where the walk names it by one. `None` where
+    /// the load typed it no type, or its ends read a name no binding writes in, or one resting on
+    /// the holder's own statement, as a type naming a path through the holder does.
     fn arrival(&mut self, unknown: Unknown) -> Option<TermId> {
         let shape = self.shapes.shape_at(unknown.segment);
         let typed = match unknown.at {
@@ -93,11 +96,13 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 Holding::Scheme(..) => return None,
             },
             Address::Held(site) => self.load.value_type(self.types, shape, site)?,
-            Address::Capture(_) => return None,
+            Address::Capture(_) | Address::Part(_) => return None,
         };
         let typed = self.own_ends(unknown, typed);
-        let (term, _) = self.carried_term(unknown.segment, typed)?;
-        Some(term)
+        let (term, reads) = self.carried_term(unknown.segment, typed)?;
+        let at = self.bound_at(unknown);
+        let own = reads.iter().any(|name| self.rests_on(*name, at));
+        (!own).then_some(term)
     }
 
     /// `typed`, the static type of the holder `unknown`, read through the carried name it is
@@ -121,7 +126,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
 
     /// The carried term over `typed`'s ends, read in `segment`, beside the names they read, as
     /// [`type_term`](Self::type_term) reads them.
-    fn carried_term(
+    pub(super) fn carried_term(
         &mut self,
         segment: Segment,
         typed: Interval,

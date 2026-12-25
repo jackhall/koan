@@ -241,7 +241,10 @@ code, a kind for a type value, each it lies under, and for a module each
 signature application it fits, its head parameters pinned at what *fits*
 solves (`pinned_at_fit`, over `fit_solution`, the solve the view door reads
 too) — and keeps its own type where there is none, so a
-list ascribed `Any` stays as precise as it was. A record value seen at a record
+list ascribed `Any` stays as precise as it was. A module held at a meet of
+signature types is pinned in each part at the least type it fits that part at,
+so its parts may pin one name apart, and a call wanting one part at that type
+admits it. A record value seen at a record
 type keeps at `Null` each field its own type lacks or has at exactly `Null`:
 `{x = 1, y = null} :! :{x :Number, y :(Number | Null)}` carries
 `{x :Number, y :Null}`. The target depends on the

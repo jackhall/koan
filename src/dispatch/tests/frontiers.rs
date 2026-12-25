@@ -119,7 +119,10 @@ fn a_call_over_a_for_all_name_against_closed_overloads_waits_on_it() {
     );
     loaded(&source, |program| {
         let f = quantified(program);
-        assert_eq!(waits(program, f, "p"), [unknown(program, f, "Elt")]);
+        assert_eq!(
+            waits(program, f, "p"),
+            [unknown(program, f, "x"), unknown(program, f, "Elt")]
+        );
     });
     let closed =
         format!("{PICK}LET f = (FN :{{x :Number}} -> Str = #(\n  LET p = (PICK x)\n  p\n))");
@@ -199,7 +202,10 @@ fn a_fellow_read_in_a_knot_waits_on_nothing_the_fellow_reads() {
             unit_of(program, f, "b"),
             "one knot, one unit"
         );
-        assert_eq!(waits(program, f, "a"), [unknown(program, f, "Elt")]);
+        assert_eq!(
+            waits(program, f, "a"),
+            [unknown(program, f, "x"), unknown(program, f, "Elt")]
+        );
     });
     let fellows = "EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :{next :Any, v :Number} = #(\n  \
                    LET a = {next = b, v = 1}\n  LET b = {next = a, v = 1}\n  a\n)";
@@ -221,7 +227,10 @@ fn a_fact_in_an_inner_body_over_an_outer_name_waits_on_the_outer_slot() {
     loaded(&source, |program| {
         let f = quantified(program);
         let g = nested_of(f, ShapeKind::Callable);
-        assert_eq!(waits(program, g, "p"), [unknown(program, f, "Elt")]);
+        assert_eq!(
+            waits(program, g, "p"),
+            [unknown(program, f, "x"), unknown(program, f, "Elt")]
+        );
     });
 }
 

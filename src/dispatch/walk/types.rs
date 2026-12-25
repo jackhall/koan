@@ -72,7 +72,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TypeContext<'graph, '
         // every binding of it answers. `read_declared` noted what the read crossed.
         let carried = (self.landed_slot_ungathered(level, coordinate))
             .and_then(|(at, slot)| self.giver_ungathered(self.unknown_at(at, slot)))
-            .and_then(|giver| giver.carried());
+            .and_then(|giver| giver.carried())
+            .filter(|carried| judge::is_carried(self, self.types, carried.ty()));
         Some(match carried {
             Some(carried) => Bound::Type(Interval::point(carried.ty())),
             None => held,

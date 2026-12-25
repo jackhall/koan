@@ -100,15 +100,16 @@ fn a_nested_callable_substitutes_its_enclosing_names_by_level() {
 }
 
 #[test]
-fn typing_a_quote_s_code_a_second_time_interns_no_type() {
+fn typing_a_quote_s_code_a_second_time_interns_only_its_own_parameter_s_name() {
     let quote = "#(MODULE lib = (LET f = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(\n  \
                  LET g = (FN :{} -> Elt = #(x))\n  \
                  PRINT y\n  \
                  x\n\
                  ))))";
     let count = |source: &str| loaded(source, |program| program.tiers().frozen.len());
+    // Each code's `x` is a binder of its own, so carries a name of its own.
     assert_eq!(
-        count(&format!("LET q = {quote}")),
+        count(&format!("LET q = {quote}")) + 1,
         count(&format!("LET q = {quote}\nLET r = {quote}"))
     );
 }
@@ -219,7 +220,7 @@ fn a_crossing_into_code_reads_over_the_encloser_s_name() {
             let [read] = typed_parts(program, code(f))[..] else {
                 panic!("the code reads one part")
             };
-            assert_eq!(ends(program, read), "[(RETYPED TO Elt), Elt]");
+            assert_eq!(ends(program, read), "[(CARRIED BY x), Elt]");
         },
     );
     assert_eq!(

@@ -32,7 +32,7 @@ pub use members::{
 };
 
 use crate::memory::{BumpAllocator, BumpVec, Lays, collect};
-use crate::type_lattice::{DeclaredType, KKind, KType, Parametric, Verdict};
+use crate::type_lattice::{DeclaredType, KKind, KType, Parametric, PathClass, Verdict};
 use crate::values::digest::DigestHasher;
 use crate::values::{Chain, Restamping};
 
@@ -240,6 +240,17 @@ pub trait Rebinds {
         binding: super::facts::Binding<'_>,
         ty: DeclaredType<Parametric>,
     ) -> super::Closed;
+
+    /// The module `binding` reads the path class `class` off, met in a type read in the body
+    /// `segment`, where it gives the class no type.
+    fn unread(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        segment: Segment,
+        binding: super::facts::Binding<'_>,
+        class: PathClass,
+    ) -> Option<KType>;
 
     /// Whether `ty` names a derived name the load did not mint: a layer's, which only a layer's
     /// table closes.
@@ -886,7 +897,8 @@ pub enum Passing<'a> {
     Point(u16),
     /// A type value written over names.
     Type(Parametric),
-    /// A module, by the content tree its callee's parameter binds: the argument's tree retyped to
+    /// A module, or a record or a newtype holding one, by the content tree its callee's parameter
+    /// binds: the argument's tree retyped to
     /// the parameter's closed declared type, or as it is at a parameter typed at a bare `FOR ALL`
     /// name, over load content or one leaf on a binder of a body on the call's lexical chain or a
     /// call's holder, which the walk follows.

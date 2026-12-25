@@ -603,12 +603,13 @@ impl<'step, 'graph, 'cell, XF: KnottedFamily<'graph>> Reading<'step, 'graph, 'ce
         self.view
     }
 
-    /// `view`, another activation's, read through this step's door.
+    /// `view`, another activation's, read through this step's door, its facts closed under what
+    /// `view`'s own slots bound.
     pub fn beside(&self, view: ActivationView<'graph, 'cell, XF>) -> Self {
         Reading {
             view,
             shape: self.facts.shapes().shape_at(view.segment),
-            facts: self.facts,
+            facts: self.facts.framed(view.handle_words(), view.binding),
         }
     }
 

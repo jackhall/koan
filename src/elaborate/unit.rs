@@ -331,7 +331,9 @@ where
         let name = match address {
             Address::Slot(slot) => shape.slot_name(slot),
             Address::Capture(capture) => shape.captures()[capture.index()].name,
-            Address::Held(_) => unreachable!("a run-bound type name has a binder"),
+            Address::Held(_) | Address::Part(_) => {
+                unreachable!("a run-bound type name has a binder")
+            }
         };
         let BinderSymbol::Type(name) = name else {
             unreachable!("a run-bound name is a type name");
@@ -521,6 +523,8 @@ where
                         path @ Variable::Path { .. } => path,
                     });
                 }
+                // A derived name it holds is no variable it lists.
+                self.rigid.set(self.rigid.get() + 1);
                 TypeAt::Rigid(value)
             }
             Class::RunBound {

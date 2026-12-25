@@ -14,7 +14,7 @@ where that fit names a type the carried signature hides
 *Fits* answers otherwise in two cases, so a callable fitting a declared member
 refuses calls the member admits, and the law
 `a_fitting_shape_admits_every_call_the_other_does` fails at
-`PROPTEST_CASES=16384`:
+`PROPTEST_CASES=16384`, and on some seeds at 2048:
 
 - *A meet beside agreeing applications.* The applications' pin wins, though
   another part of the meet lets the module fit lower. The law's counterexample,
@@ -23,8 +23,9 @@ refuses calls the member admits, and the law
   fits the same shape pinned at `Elt = Number`, which admits a call carrying
   `(SIG … (b: Elt) WITH {Elt = :(Number | Str)}) & (SIG … (a: Elt) WITH {Elt = :(Number | Str)}) & SIG (b: Number, a: Number)`.
   `a` solves `Elt = Number | Str`, outside its bound, and refuses. The retype
-  that stamps a pin on a bound value pins it at what *fits* solves instead
-  (`pinned_at_fit` in [`surface.rs`](../../src/values/surface.rs)).
+  that stamps a pin on a bound value (`pinned_at_fit` in
+  [`surface.rs`](../../src/values/surface.rs)) pins it at what *fits* solves
+  instead, and in a meet each part at its own.
 - *A signature that leaves the parameter unnamed.* A module read out of a
   record parameter's field is known only at its signature. Under
 
@@ -50,7 +51,8 @@ slots across a meet's signatures, so `a: Type & (Number | Str)` gives `Never`.
 **Acceptance criteria.**
 
 - `a_fitting_shape_admits_every_call_the_other_does` passes at
-  `PROPTEST_CASES=16384`, with the seeds `1546e36f…` and `c988c243…` in
+  `PROPTEST_CASES=16384`, with the seeds `1546e36f…`, `c988c243…` and
+  `e70b11d76a5b5e7a29ed4152fbfd41a71eb08756d1f2fb894b2a80cf0576b6ef` in
   `lattice/proptest-regressions/types/tests/properties.txt`.
 - The program above is refused, at `COUNT rr.c`, through `view` as through
   `counting`.

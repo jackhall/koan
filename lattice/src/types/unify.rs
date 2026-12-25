@@ -1420,7 +1420,9 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
 impl<'run, T> Admits<'_, '_, 'run, T> {
     /// Whether the signature type `carried` fills the declared signature type `declared`, which
     /// pins a parameter to a type over a free variable. A variable an earlier class pinned is read
-    /// at its pin first. Each open pin is then solved from what the carried side fixes for it: its
+    /// at its pin first, save where that holds a variable of the other side's group, whose
+    /// numbering this group's shares: it stays, and what reaches it is checked against its pin.
+    /// Each open pin is then solved from what the carried side fixes for it: its
     /// own pin where an application of the same signature pins it, else what `carried`'s least fit
     /// to the signature solves the parameter to. Every pin a module fits at is admitted, as the
     /// parameter occurs in the signature's members and within its bound
@@ -1441,7 +1443,7 @@ impl<'run, T> Admits<'_, '_, 'run, T> {
             &mut |at, node, context| match *node {
                 _ if !at.contains_quantified() => Some(at),
                 TypeNode::Quantified { index, .. } if context.binder_depth() == 0 => {
-                    collector.pinned(index)
+                    (collector.pinned(index)).filter(|to| !to.contains_quantified())
                 }
                 _ => None,
             },

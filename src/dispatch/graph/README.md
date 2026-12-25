@@ -12,9 +12,11 @@ to the graph as it types it, and this module answers over it
 
 A name of the graph is one of the variables the types a question or a term
 names are written over: a site name's lexical level, or a derived name — an
-answered name, or a module binder's carried name. A module binder's
-**content name** is no variable: a question reads it only through a view's
-carrier or a tree's identity over the binder.
+answered name, or a binder's carried name — or a path class's variable. What a
+parameter declared at a bare `FOR ALL` name or at a union carries is a carried
+name too, and a union parameter is judged at its declared union in every call.
+A module binder's **content name** is no variable: a question reads it only
+through a view's carrier or a tree's identity over the binder.
 
 A binding gives a name a `Content`: a type, the type a module carries, or a
 module's digest beside its bare signature and sealing. A type may still be
@@ -40,13 +42,14 @@ holds for every content between
   it.
 - **Apply.** `apply` writes a binding into a term, each name it leaves open
   written as its open variable, and gives nothing where a derived name's rule
-  cannot compute over the content. A module a call passes by its content tree
-  is applied by tree application, giving the callee's carried and content
-  names what a frame binds its parameter to. Where the binding leaves the
-  tree open but gives its one leaf, read through no member, a carried type
-  alone, the carried name gets that type retyped as the run retypes it. Where
-  the carried type does not fit the parameter's declared type, nothing
-  passes: the call is refused where it is judged.
+  cannot compute over the content. It reduces one rule, the term's own: any
+  other name the term reads is handed its content by the crate. A module a
+  call passes by its content tree is applied by tree application, giving the
+  callee's carried and content names what a frame binds its parameter to.
+  Where the binding leaves the tree open but gives its one leaf, read through
+  no member, a carried type alone, the carried name gets that type retyped as
+  the run retypes it. Where the carried type does not fit the parameter's
+  declared type, nothing passes: the call is refused where it is judged.
 - **Arrives.** A content arrives at a holder only where a run binding the
   holder at its site would bind exactly it, by the name's kind: a type name a
   concrete type, a carried name the type a module carries, a content name a
@@ -67,17 +70,41 @@ names left open: **module substitution** ([`classes.rs`](classes.rs)), what a
 binding makes a path class's variable and what a path reads off a module's
 content tree, through the module the class's recipe tree shows: a leaf's by the
 type its binder carries, a retype's by its restamp target over what its source
-shows, a closed tree's by its signature; and **tree application**
+shows, a closed tree's by its signature, and a retype to a meet leaving a head
+parameter open by none where its source shows none, or shows a type that leaves
+one open itself; and **tree application**
 ([`trees.rs`](trees.rs)), a content tree with a call or a binding written into
 its leaves and the views, retypes, member reads, record values and variants over
 it built again, and a `MATCH` arm's `it` reduced where it can tell the arm the
 run takes, by the run's own choice of arm: to the content the run binds `it` to,
 or, where the run takes another arm, to nothing that passes. Applying a binding
-to a tree works out each view and each restamp in it once.
+to a tree works out each view and each restamp in it once. Module substitution
+leaves a class unanswered where its type is not each pin written on its module,
+and the run refuses the path. One door, `Classes::class_outcome`, gives a class
+its type or says why it has none (`Unread`): the signature that declares no such
+member, the module the class was read off, or the class its paths fall in with
+the binding written in. The run words its fault by that answer
+(`Rebinds::unread`), never by a search of its own. Tree application is one
+evaluator, `Applying`: the walk calls it over the records it is writing,
+with nothing bound, and the domain over the laid ones, under what an instance
+binds.
 [`modules.rs`](modules.rs) hands both what a question asked under a binding
-reads: the class recipes the graph holds and the contents the binding gives the
-names a recipe reads. Every function here is closed over its inputs and types no
+reads: the class recipes the graph holds, every path of a class with the binder
+it is rooted at, an alias's application stripped of its pins, and the contents the binding gives the names those read. All
+the paths of a class are one type in a run, so whichever root the binding binds
+answers it. Every function here is closed over its inputs and types no
 statement.
+
+A frame closing a type of a record reads each name the type is written over
+through the crate, under what its slots bind (`rebound_under`), and leaves a
+name its binding says nothing of as it stands. Where that name is written over
+names an earlier node answers, the crate is given them first, all of one node's
+under one view, so the node is evaluated once. A carried name it closes itself.
+Where it binds the binder to a module, the name is the type that module
+carries: the binder's ends never close to another type, and reading them would
+read the ends of every module it is built from. Any other carried name is the
+one type its two ends close to, else the type its binder's value carries, else
+itself between the ends written over.
 
 ## The run's door and the load's refusals
 

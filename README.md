@@ -240,7 +240,7 @@ src/
 │   ├── derived.rs        DerivedTerm / DerivedName — a derived name's term, named by its content, the store of the names a walk lays, and handed, the one function giving a term its type under a binding
 │   ├── runs.rs           runs — which of a keyworded use's candidates runs, as every binding agrees, beside winner and never_runs, the two steps of selection the run shares
 │   ├── application.rs    an application over a head written over names: a read, a call by name or unknown by what a binding gives the head
-│   ├── heads.rs          spellings over a head — a member read, an application, a pin, a code kind, a construction's upper end — each a closed function of the head, a view's shown signature, a module's type member read through what it fits (path_through), a run's pinning of a solution's pieces, and a pin outside its parameter's bound
+│   ├── heads.rs          spellings over a head — a member read, an application, a pin, a code kind, a construction's upper end — each a closed function of the head, a view's shown signature, a module's type member read through what it fits (path_through), a run's pinning of a solution's pieces, whether a type fixes the signature of a member read off it, why a path off a module has no type (missing_member), and a pin outside its parameter's bound
 │   ├── nominal.rs        a NEWTYPE, UNION or family over run-bound names: each member a derived name over the group, sealed by the binding that closes it
 │   ├── signed.rs         a SIG over run-bound names: a derived name over the signature's skeleton, sealed by one closed rule
 │   ├── relay.rs          Relay — the copier of a refusal into another layer, every slice and tree with it
@@ -301,6 +301,7 @@ src/
 │   ├── load.rs           LoadStore — the load's store: the walk's unit and closing records laid in program storage, binding nothing
 │   ├── folds.rs          fold — what the load folds over the walk's unit and closing records: whether each body's frame caches, the names each entry and statement seam binds, and each closure's contract
 │   ├── lay.rs            the fold to the binding graph's text: bodies, statements, site names, answered names, questions and calls read off the load's records (GraphFacts, GraphQuestion), the answer function (GraphAnswers), each node's handle placed in its body's slab (Layout), and Instances, a base's instances run cells make
+│   ├── lay/calls.rs      the calls gathered and laid last, without what a recursion would build over itself and a frame can bind
 │   └── lay/held.rs       holders and results: a binder or a part held in place that holds a call's value, the arrival an onward call gives it, and what a callable's value carries to a caller
 ├── knot.rs           pub mod knot — functions, modules and circular data as values: the 16-byte Knotted member that closes Value's parameter, the Node it holds, the KValue / KActivation aliases, Supplied, and the field a USING source names
 ├── knot/
@@ -369,7 +370,7 @@ src/
     ├── rules.rs          each native's type rule: from what a call's slots hold, the type each argument needs and the call's return interval
     ├── graph.rs          koan's fact domain over the binding graph (GraphDomain): Content, what a binding gives a name; ask, a question asked of names bound to content; apply, a term with a binding written in; the run's instance door and the load's refusals through the graph
     ├── graph/classes.rs  module substitution: what a binding makes a path class's variable, and what a path reads off a module's content tree
-    ├── graph/trees.rs    tree application: a content tree with a call or a binding written into its leaves, and the views, retypes and member reads over it built again
+    ├── graph/trees.rs    tree application, the one evaluator the walk and the domain call: a content tree with a call or a binding written into its leaves, and the views, retypes and member reads over it built again
     └── graph/modules.rs  module content under a binding of the graph: the class recipes a base's fold laid, read with the contents a binding gives
 ```
 

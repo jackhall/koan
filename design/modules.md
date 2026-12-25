@@ -205,7 +205,13 @@ A path through a root declared at a meet of signature types, or at a name
 bounded by one, is the one type at which the module fits every part declaring
 the member. A module may fit the meet with no such type: `odd`, whose `zero`
 is `0` and `count` is `"c"`, fits `(Counter WITH {Carrier = Number}) & Tally`,
-each part at its own `Carrier`. So the load takes such a path in a body only
+each part at its own `Carrier`. Each signature of a meet keeps only the pins
+written on it, so to require one `Carrier` a program pins every part. Where
+the one type is not a pin written on a part, the path has none: a run that
+reads one off a module so held, through a name annotated at the meet, an alias
+of it, or a field of a record, a newtype or a signature declared at it, refuses
+it. With no pin written, as in `Counter & Tally`, `odd`
+fits both parts at `Number | Str`, which an alias's path reads. So the load takes such a path in a body only
 where every module fitting the meet has the member — one part declares it, the
 parts declaring it fix it alike, by a pin or a manifest member, or each leaves it open under one bound and
 reads it only covariantly — or where the root is a parameter whose own head
@@ -540,8 +546,6 @@ equal content give two types; koan keys it on content, so they give one.
   a module bound from an action as a leaf.
 - [A module is followed through a value, to a bound](../roadmap/module-tracing/followed-to-a-bound.md)
   — a module read out of a record, a union, a list literal or a `MATCH`.
-- [One tree application](../roadmap/one-build/one-tree-application.md) — a path
-  through a record's field, and a member read under its body's captures.
 - [A view hides by type alone](../roadmap/types/views-hide-by-type.md)
   — a view's barrier made of its types, and every nested module member a
   view, whether or not its signature hides a parameter.

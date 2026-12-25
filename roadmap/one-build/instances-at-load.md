@@ -23,6 +23,29 @@ LET fs = [(FN :{v :Number} -> Str = #(DESCRIBE v))]
 PRINT (MATCH (fs 0) UNDER Result WITH #{Ok: (it {v = 1}), _: ("none")})
 ```
 
+A member of a `:Module` parameter is typed at the run too, once a call binds the
+parameter. Where the slot it is passed at is open and the module's member is
+quantified, the call faults after the program has started. This prints `start`
+and then finds no overload of `MAP _ OVER _`:
+
+```koan
+MODULE nums = (
+  (LET zero = 0)
+  (LET step = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x)))
+)
+EXPR FOR ALL #[Elt Oth] #(MAP f :(FN :{x :Elt} -> Oth) OVER y :Elt) -> Oth = #(f {x = y})
+EXPR #(GO x :Module) -> Str = #(
+  (MAP x.step OVER x.zero)
+  ("ok")
+)
+PRINT "start"
+PRINT (GO nums)
+```
+
+A frame that closes its types as the program runs pays for it at each call. One
+call of a body holding 16 modules, each built over the last, takes about 3.6 s in
+a release build, where loading the program takes under 0.1 s.
+
 **Acceptance criteria.**
 
 - Outside an `EVAL`, no frame makes an instance, admits a candidate or ranks
@@ -91,6 +114,46 @@ PRINT (MATCH (fs 0) UNDER Result WITH #{Ok: (it {v = 1}), _: ("none")})
   )
   PRINT "start"
   USING (m :! Twicer) SCOPE (PRINT (TWICE #(1 + 2) AS Str))
+  ```
+- A generic call over a union solves its name at the declared union, in every
+  instance the union splits into. This prints `list`, where today it prints
+  `nums`, since `ID`'s `Elt` is solved from the type `[x]` carries:
+
+  ```koan
+  EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)
+  EXPR #(SHOW x :(LIST OF Number)) -> Str = #("nums")
+  EXPR FOR ALL #[Elt] #(SHOW x :(LIST OF Elt)) -> Str = #("list")
+  EXPR #(GO x :(Number | Str)) -> Str = #(SHOW (ID [x]))
+  PRINT (GO 1)
+  ```
+- So does a generic call over a member read off a meet pinned in part, at the
+  type the module declares the member at. This prints `list`, `list`, `nums` and
+  `nums`, where today it prints `nums` four times:
+
+  ```koan
+  SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+  SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]
+  MODULE unis = (
+    (LET zero :(Number | Str) = 0)
+    (LET more :(Number | Str) = 1)
+  )
+  MODULE ints = ((LET zero = 0) (LET more = 1))
+  EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)
+  EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])
+  EXPR #(SHOW xs :(LIST OF Number)) -> Str = #("nums")
+  EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #("list")
+  EXPR #(LOCAL x :Stack) -> Str = #(
+    (LET y :((Counter WITH {Carrier = x.Carrier}) & Stack) = x)
+    (SHOW [(ID y.zero)])
+  )
+  EXPR #(FIELD x :Stack) -> Str = #(
+    (LET q :{it :((Counter WITH {Carrier = x.Carrier}) & Stack)} = {it = x})
+    (SHOW (WRAP q.it.more))
+  )
+  PRINT (LOCAL unis)
+  PRINT (FIELD unis)
+  PRINT (LOCAL ints)
+  PRINT (FIELD ints)
   ```
 - The instances made and the load's time are recorded over the example
   programs, before and after.

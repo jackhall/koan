@@ -23,11 +23,11 @@ use smallvec::SmallVec;
 
 use crate::build::lay::BaseInstances;
 use crate::knot::{KInner, KRegionHeader};
-use crate::knot::{KValue, KValueFamily};
+use crate::knot::{KValue, KValueFamily, KnottedFamily};
 use crate::memory::Projects;
 use crate::memory::{
-    Active, CellHandle, CrossedOperand, DeliverError, Delivered, Dormant, Erased, Header, Operand,
-    Ready, ReattachableOverBoth, Receipt, Stale, StepContext, Writer, resident,
+    Active, Bump, CellHandle, CrossedOperand, DeliverError, Delivered, Dormant, Erased, Header,
+    Operand, Ready, ReattachableOverBoth, Receipt, Stale, StepContext, Writer, resident,
 };
 use crate::scheduler::continuation::{
     BirthAt, Born, Continuation, ContinuationFamily, NativeStep, Provenance, Report, Rested,
@@ -38,7 +38,9 @@ use crate::scheduler::depot::{Compose, Lending};
 use crate::scheduler::kept::{Held, Kept, KeptPart};
 use crate::scope::{Code, ComposedRoot, ComposedSyntax, Facts, Inner, Line, Link};
 use crate::type_lattice::Halves;
-use crate::values::{Chain, ContentDigest, DepotRef, Half, KeptCell, TypeTiers, Types};
+use crate::values::{
+    Chain, ContentDigest, DepotRef, Half, KeptCell, TypeTiers, Types, adopt_value,
+};
 
 /// The raw context a step runs in: every door `cellgraph` hands one, over the bundle's families.
 /// Only a [`Step`] and the drain hold one.
@@ -810,14 +812,15 @@ where
 
     /// `held` placed where a child this cell asked with `use_` would have delivered it, as
     /// [`finish`](Self::finish) delivers a value to its home, and held here beside its carrier,
-    /// kept there; `check` reads a pinned value's types, as [`finish_with`](Self::finish_with)'s
-    /// does. In the cell itself a value is held beside its kept part, or kept here where it has
-    /// none. Ends nothing. `None` where the place is gone.
+    /// kept there. In a caching body `body` is the chain it runs on: a value placed out of the cell
+    /// leaves that body, so its types are adopted into the region first, and a pinned one's debug
+    /// check reads that chain. In the cell itself a value is held beside its kept part, or kept
+    /// here where it has none. Ends nothing. `None` where the place is gone.
     pub fn crossed_as(
         &mut self,
         use_: Use,
         held: Held<'graph, 'here>,
-        check: Option<&Chain<'_, '_, '_, '_>>,
+        body: Option<&Chain<'_, '_, '_, '_>>,
     ) -> Option<Held<'graph, 'here>> {
         let target = self.provenance.target(use_, self.cell);
         if target.0 == self.cell {
@@ -830,8 +833,11 @@ where
                 kept: Some(KeptPart { kept, path: &[] }),
             });
         }
-        let placed = self.cross_into(target, held, check).ok()?;
-        Some(self.pinned_back(placed, check))
+        if let Some(body) = body {
+            adopt_value::<KnottedFamily>(&self.types(), body, &held.value, &Bump::new());
+        }
+        let placed = self.cross_into(target, held, body).ok()?;
+        Some(self.pinned_back(placed, body))
     }
 
     /// `held` crossed into `target`: its kept carrier handed on unchanged where it passes there at

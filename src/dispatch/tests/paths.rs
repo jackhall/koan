@@ -1038,8 +1038,11 @@ fn a_path_through_a_modules_member_is_read_through_the_module() {
         "MODULE mixed = (LET inner = (WRAP other))",
         "(PRINT (SAME box.inner.zero AND mixed.inner.zero))",
     ]);
+    // The frame refuses where it binds the second module, before the selection runs.
     assert!(
-        mixed.contains("no overload of `SAME _ AND _` admits (Carrier, Carrier)"),
+        mixed.contains(
+            "no overload of `SAME _ AND _` admits these arguments:\n  (Carrier, Carrier)"
+        ),
         "{mixed}"
     );
 }
@@ -1361,17 +1364,12 @@ fn called_through_two_chains(depth: usize) -> String {
     )
 }
 
-/// How many derived names the load of `source` worked out afresh under some binding, beside how
-/// many bindings its domain's asks were asked under.
-fn derived_fresh(source: &str) -> (usize, usize) {
-    use crate::dispatch::graph::{BINDINGS_LAID, DERIVED_FRESH};
+/// How many times the load of `source` reduced a derived name's rule under some binding.
+fn derived_fresh(source: &str) -> usize {
+    use crate::dispatch::graph::DERIVED_FRESH;
     DERIVED_FRESH.with(|count| count.set(0));
-    BINDINGS_LAID.with(|count| count.set(0));
     loaded(source, |_| ());
-    let read = |count: &'static std::thread::LocalKey<std::cell::Cell<usize>>| {
-        count.with(std::cell::Cell::get)
-    };
-    (read(&DERIVED_FRESH), read(&BINDINGS_LAID))
+    DERIVED_FRESH.with(std::cell::Cell::get)
 }
 
 /// Every question a call into bodies built over a parameter asks is asked under the call's binding
@@ -1380,7 +1378,7 @@ fn derived_fresh(source: &str) -> (usize, usize) {
 #[test]
 fn a_call_site_through_bodies_over_a_parameter_works_out_each_derived_name_once() {
     super::assert_linear("derived names worked out afresh", |n| {
-        derived_fresh(&called_through_bodies(n / 8)).0
+        derived_fresh(&called_through_bodies(n / 8))
     });
     let [at12, at24, at48] = [12, 24, 48].map(|depth| {
         let source = called_through_bodies(depth);
@@ -1397,16 +1395,30 @@ fn a_call_site_through_bodies_over_a_parameter_works_out_each_derived_name_once(
     );
 }
 
-/// Questions over two parameters read `m`'s names, `k`'s, or both in either order, so they are
-/// asked under several bindings: each still works out each derived name once.
+/// Questions over two parameters read `m`'s names, `k`'s, or both in either order: each reads a
+/// derived name as the graph's one answer for it, so the reductions grow with the text.
 #[test]
-fn a_call_site_through_bodies_over_two_parameters_works_out_each_derived_name_once_per_binding() {
-    let (_, bindings) = derived_fresh(&called_through_two_chains(1));
-    assert!(
-        bindings > 2,
-        "the questions are asked under {bindings} bindings"
-    );
+fn a_call_site_through_bodies_over_two_parameters_reduces_each_derived_name_once() {
     super::assert_linear("derived names worked out afresh", |n| {
-        derived_fresh(&called_through_two_chains(n / 8)).0
+        derived_fresh(&called_through_two_chains(n / 8))
     });
+}
+
+/// A name is answered once however many sites read it: `m.Carrier` and what `[m.zero]` is typed at
+/// are each reduced as often for eight reads as for sixty-four.
+#[test]
+fn a_name_read_from_many_sites_is_answered_once() {
+    let source = |sites: usize| {
+        let reads: String = (0..sites)
+            .map(|at| format!("  (LET x{at} :(m.Carrier) = m.zero)\n  (LET l{at} = [m.zero])\n"))
+            .collect();
+        format!("{COUNTER}EXPR #(GO m :Counter) -> Str = #(\n{reads}  \"done\")\nPRINT (GO ints)")
+    };
+    let counts = |sites: usize| (classes_fresh(&source(sites)), derived_fresh(&source(sites)));
+    let (classes, derived) = counts(8);
+    assert!(
+        classes > 0 && derived > 0,
+        "{classes} classes, {derived} derived names"
+    );
+    assert_eq!(counts(64), (classes, derived));
 }

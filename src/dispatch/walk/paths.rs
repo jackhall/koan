@@ -52,11 +52,12 @@ use crate::elaborate::{SignatureMember, applied_member, signature_member};
 use crate::memory::{BumpVec, collect};
 use crate::parse::ExpressionPart;
 use crate::scope::{
-    Address, AskRole, Binder, BinderAt, BodyShape, Callable, CaptureSlot, CaptureSource, Closed,
-    Coordinate, Elaboration, Holder, Identity, Leaf, PathEntry, PathName, Position, Reach,
-    Registered, Resolution, Resolved, Root, Segment, ShapeError, ShapeKind, Site, SiteLayout, Slot,
-    SpelledRoot, Static, StaticCallable, StaticRegistered, StaticType, Store, Target, Tree,
-    Unknown, Unresolved, Variable as Located, Visited, path_spelling, source_of, tree_own_types,
+    Address, AskRole, Binder, BinderAt, BinderPart, BodyShape, Callable, CaptureSlot,
+    CaptureSource, Closed, Coordinate, Elaboration, Holder, Identity, Leaf, PathEntry, PathName,
+    Position, Reach, Registered, Resolution, Resolved, Root, Segment, ShapeError, ShapeKind, Site,
+    SiteLayout, Slot, SpelledRoot, Static, StaticCallable, StaticRegistered, StaticType, Store,
+    Target, Tree, Unknown, Unresolved, Variable as Located, Visited, path_spelling, source_of,
+    tree_own_types,
 };
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, HeadRead, TypeSymbol, ValueSymbol};
@@ -581,11 +582,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     // binding of names would close: the run binds the root at its statement, its
                     // carried module the path's.
                     let tree = match entry.root {
-                        Root::Binder(binder) if matches!(tree.identity(), Identity::Unnamed(_)) => {
-                            Tree::bound(binder, entry.chain, None)
-                        }
                         Root::Binder(binder)
-                            if held.is_none() && view.is_none() && nameless(types, tree) =>
+                            if matches!(tree.identity(), Identity::Unnamed(_))
+                                || held.is_none() && view.is_none() && nameless(types, tree) =>
                         {
                             self.note_named_unknown(binder.unknown());
                             Tree::bound(binder, entry.chain, None)
@@ -599,7 +598,40 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     )
                 }
             };
+        // A path left open off a tree no binding of names gives whole, or off a body typed over
+        // what it captures, which shows no signature closed whatever a binding substitutes: the
+        // frame reads it off what its root holds.
+        if let (Root::Binder(binder), Resolved::Class(_) | Resolved::Over(_)) =
+            (entry.root, resolved)
+            && !self.shows_by_names(tree)
+        {
+            self.note_named_unknown(binder.unknown());
+        }
         Ok((Resolution { tree, resolved }, at, lacks))
+    }
+
+    /// Whether a binding of the names `tree` reads gives a module whose signature it shows: under
+    /// any headers, a binder of the run being typed shows what the binding binds it to, and a body
+    /// its own signature, where the load typed that closed. A member of what a binder holds is not
+    /// shown so: the binder's type may leave the member's signature open. A view's root is named
+    /// already
+    /// ([`binder_root`](Self::binder_root)).
+    fn shows_by_names(&self, tree: Tree<'o>) -> bool {
+        let mut bare = tree;
+        while let Tree::Retyped { source, .. } = bare {
+            bare = *source;
+        }
+        match bare {
+            Tree::Body { body, .. } => {
+                self.signature_of(self.shape_at(body)).is_some() && self.named_through(tree)
+            }
+            Tree::Leaf(Leaf::Bound {
+                chain,
+                within: None,
+                ..
+            }) => chain.is_empty() && self.named_through(tree),
+            _ => tree.closed(),
+        }
     }
 
     /// What a path reads of the binder `binder` its root names, read from `level`. `None` where
@@ -645,7 +677,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 true => self.note_named_unknown(unknown),
                 // A root's paths close by module substitution where its tree reads only names a
                 // binding substitutes, which shows the signature or the carriers the paths are
-                // read off — save a view's, whose carriers the run mints: its root is named.
+                // read off — save a view's, whose carriers the run mints: its root is named. So
+                // is a body's that shows none, where a path reads it (`resolve_entry`).
                 false if self.named_through(tree) && !matches!(tree.bare(), Tree::View { .. }) => {
                     self.note_named_of(tree)
                 }
@@ -1318,23 +1351,29 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         typed.upper == declared
             && (typed.lower == KType::NEVER.into()
                 || judge::retyped_lower(self, self.types, typed.lower, declared))
-            && matches!(
-                judge::node_unless_variable(self.types, declared),
-                Some(
-                    TypeNode::Signature { .. }
-                        | TypeNode::SignatureApply { .. }
-                        | TypeNode::SignatureMeet { .. }
-                )
-            )
+            && (self.applies(declared) || {
+                let mut each = true;
+                judge::each_met(self, self.types, declared, &mut |part| {
+                    each &= self.applies(part);
+                }) && each
+            })
+    }
+
+    /// Whether `ty` is a signature or an application of one.
+    fn applies(&self, ty: Parametric) -> bool {
+        matches!(
+            judge::node_unless_variable(self.types, ty),
+            Some(TypeNode::Signature { .. } | TypeNode::SignatureApply { .. })
+        )
     }
 
     /// `typed`, the static type of a value the run retypes by its fit to `declared`, rooted at
     /// `root` through `chain` in the shape at `level`: where it is at most `declared`, a signature
     /// or an application leaving a head parameter unpinned, exactly `declared` pinned at the paths
     /// through the value ([`pinned`](Self::pinned)), since the run re-stamps the value at what its
-    /// fit solves and each path reads that; `typed` otherwise. A meet is the meet of its members
-    /// each so pinned, as the run's fit pins each; it stays at most itself where some member's
-    /// path is out of reach.
+    /// fit solves and each path reads that; `typed` otherwise. A meet, formed or left to a binding,
+    /// is the meet of its parts each so pinned, as the run's fit pins each; it stays at most itself
+    /// where some part's path is out of reach.
     pub(super) fn at_its_paths(
         &mut self,
         level: ChainLevel,
@@ -1347,20 +1386,30 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         if !self.pins_at_paths(declared, typed) {
             return Ok(typed);
         }
-        if let Some(TypeNode::SignatureMeet { members }) =
-            judge::node_unless_variable(types, declared)
-        {
-            let mut each = BumpVec::with_capacity_in(members.len(), self.scratch);
-            for member in members.iter() {
-                each.push(match self.pinned(level, root, chain, member, None)? {
+        let mut parts = BumpVec::new_in(self.scratch);
+        if judge::each_met(self, types, declared, &mut |part| parts.push(part)) {
+            for part in parts.iter_mut() {
+                *part = match self.pinned(level, root, chain, *part, None)? {
                     Some((signature, pins)) => {
                         types.signature_apply(self.scratch, signature, &pins)
                     }
-                    None if leaves_unpinned(self.types, member) => return Ok(typed),
-                    None => member,
-                });
+                    None if leaves_unpinned(self.types, *part) => return Ok(typed),
+                    None => *part,
+                };
             }
-            let met = types.signature_meet(self.scratch, &each);
+            // A formed meet stays one, whose members the load reads; one a binding meets is met
+            // by its rule, which joins two parts the binding pins alike.
+            let met = match judge::node_unless_variable(types, declared) {
+                Some(TypeNode::SignatureMeet { .. }) => types.signature_meet(self.scratch, &parts),
+                _ => {
+                    let mut met = parts[0];
+                    for part in &parts[1..] {
+                        let Ok(both) = judge::met(self, types, self.scratch, met, *part);
+                        met = both;
+                    }
+                    met
+                }
+            };
             return Ok(match met == declared {
                 true => typed,
                 false => Interval::point(met),
@@ -1616,6 +1665,9 @@ impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
 impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> ClassFacts<'p, 'o>
     for Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
 {
+    /// The walk binds no root.
+    fn class_paths(&self, _: PathClass, _: &mut dyn FnMut(BinderPart<'o>, PathEntry<'o>)) {}
+
     fn class_of(&self, class: PathClass) -> Option<ClassOf<'o>> {
         self.class_read(class)
     }
@@ -1633,6 +1685,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> ClassFacts<'p, 'o>
     fn rebind(&self, _: Segment, _: DeclaredType<Parametric>) -> Closed {
         Closed::Same
     }
+
+    /// The walk binds nothing, so it closes no pin.
+    fn written_pins(&self, _: PathClass, _: &ClassOf<'o>, _: &mut dyn FnMut(Parametric)) {}
 
     fn declared(&self, body: Segment, slot: Slot) -> StaticType<'o> {
         self.declared_cell(self.shape_at(body), slot)

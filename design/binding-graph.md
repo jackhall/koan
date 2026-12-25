@@ -226,12 +226,14 @@ since two modules of one carried type hide their carriers behind two types.
 **A record or union parameter binds one name for each part its body reads**, of
 that part's aspect: the two names of `xs.head`, the type `r.Ty` denotes, the
 member a union carries. Two record values that differ in a field no question
-reads share an instance. A part passed on whole, `xs.tail`, is no name of this
-body: the call's mapping is a term over the parameter, and the callee's own bind
-site reads its own parts. The parts are as many as the type has paths, each
+reads share an instance. A module binder names a part so where its type leaves
+open a parameter of the signature it declares that member at, since the module
+a run holds there may pin it. A part passed on whole, `xs.tail`, is no name of
+this body: the call's mapping is a term over the parameter, and the callee's own
+bind site reads its own parts. The parts are as many as the type has paths, each
 recursive type entered once
-([how far a value is followed](modules.md#how-far-a-value-is-followed)), so a function that recurs
-down a chain has the same instances however long the chain.
+([how far a value is followed](modules.md#how-far-a-value-is-followed)), so a
+function that recurs down a chain has the same instances however long the chain.
 
 **A bound over an encloser's name.** A `FOR ALL` bound may name a name of
 the encloser:
@@ -413,6 +415,12 @@ PRINT (USE (SAME strs))
 at `Str`, which `USE` does not take, and the load refuses the last line.
 Declared `EXPR FOR ALL #{Elt: Counter} #(SAME m :Elt) -> Elt`, it passes
 `strs` on and is refused alike.
+
+A view passes as the view of what it views, a tree of its own. Where a pin of
+its application is written over a type name, the name counts as built
+([refusing a recursion that grows](../bindgraph/README.md#refusing-a-recursion-that-grows)).
+Where one reads a module's path, the view passes nothing: each turn of a
+recursion would build its module over the last, and no declaration bounds that.
 
 **`AnswersName`** is how a type reaches an answered name. A caller reads its
 callee's result through the name its statement binds, and never through the
@@ -683,9 +691,6 @@ is a reference that evaluates the same graph from scratch.
 
 ## Open work
 
-- [One tree application](../roadmap/one-build/one-tree-application.md) — every
-  derived name and path class a name of the graph, and what a parameter at a
-  `FOR ALL` name carries a name of its own.
 - [Elaboration builds the graph](../roadmap/one-build/elaborate-into-the-graph.md)
   — the text typed and the graph built in one pass.
 - [Every instance is made at load](../roadmap/one-build/instances-at-load.md)

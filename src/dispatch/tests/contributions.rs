@@ -152,7 +152,16 @@ fn a_closure_carries_every_enclosing_type_name_bound_at_its_birth() {
             }
         };
         let mut carried = facts.type_captures(f).to_vec();
-        let mut expected = [local("Elt"), local("Key")]
+        // `x` is captured as the binder whose carried type `f`'s types name.
+        let x = BinderSymbol::Value(
+            crate::symbols::ValueSymbol::declared("x", program.symbols()).expect("a value token"),
+        );
+        let (x, _) = (outer.slot(x)).expect("a value binder");
+        let x = Coordinate::Activation {
+            hops: 0,
+            target: Target::Local(x),
+        };
+        let mut expected = [x, local("Elt"), local("Key")]
             .map(crate::scope::CaptureRead::At)
             .to_vec();
         carried.sort_by_key(|coordinate| format!("{coordinate:?}"));

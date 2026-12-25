@@ -59,8 +59,8 @@ pub(crate) mod tests;
 
 pub use admission::{
     ConstructionRefused, SealRefused, admits, admits_part, construction, dict_type, list_type,
-    part_ktype, payload_of, record_type, representation, satisfies, sealing, solves_identity,
-    untagged,
+    may_hold_module, part_ktype, payload_of, record_type, representation, satisfies, sealing,
+    solves_identity, untagged,
 };
 pub use circular::{Binding, Circular, CodeView, FunctionIdentity, Resolved, binding_at};
 #[cfg(test)]

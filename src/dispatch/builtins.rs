@@ -36,7 +36,7 @@ use crate::symbols::{BinderSymbol, KeywordSymbol, Symbol, SymbolInterner, TypeSy
 #[cfg(test)]
 use crate::type_lattice::DispatchTokenElement;
 use crate::type_lattice::{KType, TypeNode, builtin_types, meet};
-use crate::values::{Chain, Circular, Concatenation, Seen, TypeValue, Value, record_type};
+use crate::values::{Chain, Concatenation, TypeValue, Value, record_type};
 
 use super::rules;
 use super::{Evaluation, Operand};
@@ -706,18 +706,6 @@ fn field<'graph, 'here>(
     types: &Chain<'_, 'here, '_, '_>,
     scratch: BumpAllocator<'_>,
 ) -> Option<KValue<'graph, 'here>> {
-    let mut seen = Seen::of(value);
-    while tagged(seen.value()) {
-        let payload = seen.surface(types, scratch).expect("a tagged value opens");
-        seen = payload.child(0, types, scratch);
-    }
-    Some(seen.field(name, types, scratch)?.restamped(writer, types))
-}
-
-/// Whether `value` is tagged, a knot's data node included.
-fn tagged(value: KValue<'_, '_>) -> bool {
-    match value {
-        Value::Tagged(_) => true,
-        _ => matches!(value.as_circular(), Some((_, Circular::Tagged(_)))),
-    }
+    let seen = crate::knot::opened(value, types, scratch).field(name, types, scratch)?;
+    Some(seen.restamped(writer, types))
 }

@@ -169,6 +169,55 @@ a member is unhandled from the run that meets it.
   loads as written, and over `MODULE ints = (LET zero = 0)` the call
   `(USE (SAME ints))`, with that pin on `USE`, loads: what a declared return
   leaves open, a call takes from the callee's body.
+- So is a check over a module pinned at another parameter's member, such as
+  `g.Carrier`. This is refused at load, and prints nothing:
+
+  ```koan
+  SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+  SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]
+  SIG Third FOR ALL #[Carrier] = #[(VAL last :Carrier)]
+  MODULE ints = ((LET zero = 0) (LET more = 1) (LET last = 2))
+
+  EXPR #(GO g :Counter k :((Stack WITH {Carrier = g.Carrier}) & (Third WITH {Carrier = g.Carrier})) n :Number) -> Str = #(
+    (LET h :(Counter & Stack) = k)
+    (MATCH n WITH #{0: "ok", _: (GO g h (n - 1))})
+  )
+
+  PRINT "start"
+  PRINT (GO ints ints 2)
+  ```
+
+- Each of these is refused at load and prints nothing, as it is where the pin
+  is `Number`. The first reads a member its view leaves out, and the second
+  hands on a `v` that `y.Carrier`, a list, never takes:
+
+  ```koan
+  SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+  SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]
+  MODULE ints = ((LET zero = 0) (LET more = 1))
+  EXPR #(GO g :Counter k :Stack n :Number) -> Str = #(
+    (LET h = (k :| (Counter WITH {Carrier = g.Carrier})))
+    (MATCH n WITH #{9: ((PRINT h.more) ("more")), _: "skip"})
+  )
+  PRINT "start"
+  PRINT (GO ints ints 0)
+  ```
+
+  ```koan
+  SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+  SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]
+  MODULE ints = ((LET zero = 0) (LET more = 1))
+  EXPR FOR ALL #[Elt] #(LIFT m :(Counter WITH {Carrier = Elt})) -> :(Stack WITH {Carrier = :(LIST OF Elt)}) = #(
+    MODULE up OVER #[m] = ((LET zero = [m.zero]) (LET more = [m.zero m.zero]))
+  )
+  EXPR #(AA x :Counter v :(LIST OF x.Carrier) n :Number) -> Str = #(
+    (LET y :(Counter & Stack) = (LIFT x))
+    (MATCH n WITH #{0: "ok", _: (AA y v (n - 1))})
+  )
+  PRINT "start"
+  PRINT (AA ints [ints.zero] 1)
+  ```
+
 - `GIVE`, which returns a quantified function at a name it does not lie under,
   is refused at load:
 
@@ -206,6 +255,19 @@ a member is unhandled from the run that meets it.
   and the call picks the candidate.
 - An ascription that narrows a union, `v :! Number` over `v :(Number | Str)`,
   is refused at load.
+- A check of a value held at a union against a `:Type` parameter loads only
+  where the type the parameter is bound to admits every member. The first call
+  is refused at load, naming `Str`, and the second loads and prints `1`:
+
+  ```koan
+  EXPR #(CAST y :(Number | Str) TO Ty :Type) -> :(Number | Str) = #(
+    (LET v :Ty = y)
+    (v)
+  )
+  PRINT (CAST 1 TO :Number)
+  PRINT (CAST 1 TO :(Number | Str))
+  ```
+
 - A check over a value whose static type is unknown is refused at load, a
   `MATCH … UNDER` scrutinee among them.
 - A construction's payload is a check like any other. After

@@ -301,6 +301,66 @@ fn pair_prefers_one_variable_to_two() {
     );
 }
 
+/// `PAIR xs :(LIST OF Elt) WITH y :(Counter WITH {Carrier = LIST OF Elt})` lies under
+/// `PAIR x :Elt WITH y :(Counter WITH {Carrier = Elt})`, whose `Elt` the first class solves to the
+/// other head's list. The two heads number their variables alike, so the pin read at that
+/// solution holds the other head's variable, never its own again. The same with the variables of
+/// a two-variable head crossed.
+#[test]
+fn a_pin_reads_an_earlier_solution_over_the_other_heads_variable() {
+    let bump = Bump::new();
+    let world = World::new(&bump);
+    let zero = BinderSymbol::declared("zero", &world.symbols).expect("a value token");
+    let BinderSymbol::Value(zero) = zero else {
+        unreachable!("a lower-case token names a value")
+    };
+    let carrier = world.name("Carrier");
+    let member = world.types.head_parameter(carrier, KType::ANY);
+    let mut draft = SchemaDraft::new(world.region);
+    draft.origin = SigOrigin::Declared;
+    draft.insert_parameter(carrier, member);
+    draft.insert_value_slot(zero, member);
+    let counter = world.types.signature(world.region, draft);
+    let pinned = |pin: Handle| {
+        let pins = [(BinderSymbol::Type(carrier), pin)];
+        Slot(
+            world
+                .types
+                .signature_apply::<Handle>(world.region, counter, &pins),
+        )
+    };
+    let ranks = |narrow, wide| {
+        assert_eq!(world.select(&[narrow, wide]), [0]);
+        assert_eq!(
+            shape_specificity(&world.types, world.region, narrow, wide),
+            Specificity::StrictlyMore
+        );
+    };
+
+    let list = world.types.list(world.var(0));
+    let pair = |x: Handle| world.head(&["Elt"], &[Kw("PAIR"), Slot(x), Kw("WITH"), pinned(x)], &[]);
+    ranks(pair(list), pair(world.var(0)));
+
+    let both = |x: Handle, y: Handle, z: Handle| {
+        let parts = [
+            Kw("PAIR"),
+            Slot(x),
+            Kw("WITH"),
+            Slot(y),
+            Kw("AT"),
+            pinned(x),
+            pinned(z),
+        ];
+        world.head(&["First", "Second"], &parts, &[])
+    };
+    let (first, second) = (world.var(0), world.var(1));
+    let lists = [world.types.list(second), world.types.list(first)];
+    ranks(
+        both(lists[0], lists[1], lists[1]),
+        both(first, second, second),
+    );
+}
+
 /// *Fits* over static types: a later class reads an earlier variable at its reach
 /// interval, so `PAIR` in written order refuses a candidate whose second slot a call may fill with
 /// a type the first did not carry, and `APPLY` admits one whose second slot lies above the first's

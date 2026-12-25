@@ -907,6 +907,31 @@ fn a_held_frames_tail_call_adopts_what_it_hands_on() {
 }
 
 #[test]
+fn a_binder_a_hop_hands_on_adopts_its_types_out_of_the_body_building_it() {
+    // `held` is built in the loop's cell, where the hop reads it, over a view whose type lies in
+    // the scratch of the hop building it.
+    for (first, second) in [
+        ("(m :| Counter)", "(MATCH n WITH #{9: ints, _: m})"),
+        ("({it = m}).it", "(m :| Counter)"),
+        ("(m :| Counter)", "(m :| Counter)"),
+    ] {
+        let source = format!(
+            "EXPR #(ONE m :Module n :Number) -> Str = #(\
+             (LET held = {first}) \
+             (EXPR #(INONE k :Number) -> Str = #(TWO held (n - 1))) \
+             (MATCH n WITH #{{0: \"done\", _: (INONE n)}}))\n\
+             EXPR #(TWO m :Module n :Number) -> Str = #(\
+             (LET held = {second}) \
+             (EXPR #(INTWO k :Number) -> Str = #(ONE held (n - 1))) \
+             (MATCH n WITH #{{0: \"done\", _: (INTWO n)}}))\n\
+             PRINT (ONE ints 4)"
+        );
+        assert!(caching(&source) > 0, "{source}");
+        assert_eq!(ran(1, &source).printed, "done", "{source}");
+    }
+}
+
+#[test]
 fn a_received_list_passed_on_is_not_entered() {
     let adopted = |length: usize| {
         let source = received_list(length);

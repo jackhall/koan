@@ -44,6 +44,7 @@ fn spelled(program: &Program<'_>, unknown: Unknown) -> String {
         Address::Slot(slot) => spelled_slot(program, shape, slot),
         Address::Capture(at) => format!("capture {} of {}", at.0, named(program, shape)),
         Address::Held(_) => format!("held in {}", named(program, shape)),
+        Address::Part(_) => format!("part in {}", named(program, shape)),
     }
 }
 

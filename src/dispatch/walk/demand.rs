@@ -151,11 +151,6 @@ impl<'p, 'o, 'graph> Demand<'p, 'o, 'graph> {
         finished
     }
 
-    /// Whether the callable `segment` is entered and not in a finished component.
-    pub(super) fn typing_body(&self, segment: Segment) -> bool {
-        (self.marks.get(&segment)).is_some_and(|mark| mark.on_stack)
-    }
-
     /// Note a call from the innermost callable the walk types into `callee`, where that is still on
     /// the stack: whether it is. The caller reaches what `callee` does where the call just walked
     /// it, else `callee` itself.

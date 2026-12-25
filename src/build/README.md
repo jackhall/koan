@@ -242,6 +242,13 @@ bound names an encloser's name is declared under that bound's term:
 `FOR ALL #{Tee: Elt}` nested under `FOR ALL #[Elt]` is at most `Elt`'s name,
 which a binding of `Elt` closes.
 
+A module *fits* the signature it is passed at, but the order never looks at a
+signature's members, so the module's type does not lie under that signature. So
+the graph keeps a name declared at a signature under `Module`. A name declared
+at any other type that a type minted at the run may fit, such as a record type
+or a list of modules, it keeps under `Any`. A union is kept member by member.
+The declared type still bounds what a reader sees of a name left open.
+
 A name is told by its **lexical address**, the segment and the
 coordinate the shape binds it at, never by its lattice node, which every body
 numbering its chain alike shares. A mention of a fellow member of its own
@@ -304,7 +311,12 @@ leaves.
 **A path's class is a name.** Two paths read alike off identical content trees
 share one ([paths](../dispatch/README.md#paths)). Its term reads the member off
 the module its root names, or the part of the record or newtype its root holds,
-and its bounds are the member's as the root's declared type says them.
+and its bounds are the member's as the root's declared type says them. The term
+mentions the names a pin written on that module is over, too: they decide only
+whether the path has a type. Every path of the class is one type in a run, whichever root it is read off, so the
+class is answered off any root a binding binds. A question that already reads
+one of those binders reads the class by a name whose term reads it too, and no
+question waits on a binder for the class alone.
 
 **A content tree's parts are names.** What the load knows of a module is
 [a tree](../../design/modules.md#the-load-and-the-run) whose parts the graph
@@ -343,7 +355,7 @@ holds its term's digest, never its term.
   closure closes its own types after the body around it is gone.
 - **A captured module** is bound at a body's entry where the binder it comes
   from is bound by a frame, as the graph says, never by testing the value the
-  capture holds.
+  capture holds, and each part of it the graph names is bound with it.
 - **A body composes the types its solves name.** A callable's, a `MODULE`
   body's or a quote's code's captures hold each variable a contribution or a
   solution inside it names, marked as the solve is laid and known as the body
@@ -370,12 +382,16 @@ does the same over its own code when it is composed.
   owning body is: a statement for its entry, then one per unit, each after
   the parts it holds. So no statement binds two units' names.
 - **Site names** are the [names](#names) a body's entry and statements bind,
-  each with its two bounds. A module binder's content name is read only where a
-  class or a question reads the binder's identity, under a view or another tree
-  over the binder.
+  each with its two bounds, beside the two names of each part a site of the
+  text reads, bound where the value is: a part of a record or a newtype, or a
+  member of a module whose type leaves the member's signature open. A module
+  binder's content name is read only where a class or a question reads the
+  binder's identity, under a view or another tree over the binder.
 - **Answered names** are the decided names, one per segment reading each, with
   an `AnswersName` edge on each arm of its deciding question giving that arm's
-  type, and the derived names, each typed on a site by its term.
+  type, and the derived names and path classes, each typed on a site by its
+  term. Those only a frame reads, closing a type of a record, are laid too, and
+  no instance is filed under them.
 - **Questions** are the stored site questions some binding may decide
   otherwise.
 - **Calls.** Each candidate of a use's selection question passes its callee
@@ -383,8 +399,8 @@ does the same over its own code when it is composed.
   selects passes it at the call's site. A module parameter's carried and
   content names are mapped by two terms over the content tree the call
   passes
-  ([edges](../../design/binding-graph.md#edges)), and a record or union
-  parameter's parts by one term each.
+  ([edges](../../design/binding-graph.md#edges)), and the parts of a record, a
+  union or a module parameter by one term each.
 - **Holders** ([`held`](lay/held.rs)). A value whose type the text does not
   fix — an `EVAL`'s result, a call whose result an answer decides, a value
   followed no further
@@ -395,6 +411,16 @@ does the same over its own code when it is composed.
   decided name per candidate, that name is the holder's **arrival**, which an
   **onward call** on the holder's statement gives it, so the instance that
   follows the call makes the holder's too.
+- **What a call leaves out** ([`calls`](lay/calls.rs)). Calls are gathered as
+  they are met and laid last, once everything that gives a name its type is
+  known. Where the calls of a recursion would give a name a type built over
+  itself, an entry a frame can bind for itself is not laid: first a holder's
+  arrival, which leaves the holder at its declared ends; then what a call passes
+  over a path; then what it passes for a module, the module's type or its
+  content, which leaves the name to its callee's entry. Each step runs only
+  while something still grows. Once nothing does, a name the same call passes
+  bare within that recursion is left out beside the entry, so the two are never
+  bound apart. What still grows is laid, and [refused](#refusal).
 - A body's entry is **open to callers** outside the text where its name
   escapes, where it is a quote's code, and where an `EVAL` offers it to the
   code it runs. A quote's code is **staged**: what it asks is owned no
@@ -417,18 +443,19 @@ combination of answers the bounds allow
 ([instances](../../design/binding-graph.md#instances)). They are frozen with the
 load, and no run cell makes one.
 
-A frame holds one slab of handles, one per node owning a question in its
-body, at the width the load fixed. A call whose instance the load knows hands
-its callee's frame the handle. Where a value decides — a member of a union, an
-element read out of a list, a module an `EVAL` gives — the frame tests the value
-as it reaches the bind site ([`instanced`](../program/body.rs)) and writes the
-handle laid for what it finds. Its readers read a discrete answer
+A frame holds one slab of handles, one per node owning a question in its body,
+at the width the load fixed. A call whose instance the load knows hands its
+callee's frame the handle. Where a value decides — a member of a union, an
+element read out of a list, a module an `EVAL` gives — the frame tests the
+value as it reaches the bind site ([`instanced`](../program/body.rs)) and
+writes the handle laid for what it finds. Its readers read a discrete answer
 through the handle, and close a type of a base record by writing the frame's
-binding in; what a binding closes a type to over content that lasts as long
-as the load rests in the agent tier, so a loop closes it once. A
-closure carries the handle words of each frame around it as they stood at its
-birth, so a frame answers a question an encloser's node owns through those
-words.
+binding in, each derived name and path it is written over read through the
+crate under what the frame's slots bind; what a binding closes a type to over
+content that lasts as long as the load rests in the agent tier, so a loop
+closes it once. A closure carries the handle words of each frame around it as
+they stood at its birth, so a frame answers a question an encloser's node owns
+through those words.
 
 An `EVAL` makes its code's instances as it enters the code, each found by its
 view or made by the evaluation the load runs. They are kept beside the base's
@@ -450,12 +477,14 @@ A program is refused where it loads, and only an `EVAL`'s code later, where the
   among what is refused
   ([the return check](../dispatch/README.md#static-types)). Finishing the
   graph refuses a recursion whose calls compose into a type built over itself,
-  one in a quote's code no `EVAL` runs included, naming the `FOR ALL` name it
-  grows, and asking for a declared recursive type. An instance the load makes
+  one in a quote's code no `EVAL` runs included, naming the name it grows and a
+  written call on the recursion that passes it, and asking for a declared
+  recursive type. An instance the load makes
   that answers a question with a refusal refuses the load: the refusal is worded
   under that instance's binding, then names the call that entered it on a line
   of its own, `in <call text> at <location>`, as a faulting call's frame line
-  names its call. An `EVAL`'s declared result is located at the `EVAL` and takes
+  names its call. An instance answers for the whole of its body, so a call no
+  candidate admits is refused in a `MATCH` arm the program never takes. An `EVAL`'s declared result is located at the `EVAL` and takes
   no such line.
 - **By an `EVAL`:** a composition checks its syntax when it arrives, keeping its
   refusal so every frame born under it faults alike; and the entry refuses what
@@ -513,6 +542,11 @@ oracle.
   a `FOR ALL` name is declared, so the run binds that name to a signature
   type. A program the load refuses runs no frame; the stored laws hold its
   refusal.
+- **A module handed down reads as itself.** A module a call passes bare, in a
+  record, in a newtype or as a view, through however many functions hand it
+  on, is read as itself, a view's hidden type kept hidden, and each reduction
+  the domain makes gives what working every name out where it is met gives
+  ([framed](../dispatch/tests/framed.rs)).
 - **Monotone.** Binding more of a program's names, one at a time in any
   order, only narrows each ask of a stored question: an answer reached with a
   name open holds for every binding of it, with one carve-out: once a name is
@@ -578,12 +612,12 @@ scheduler hands a step its door and no more.
 ## Open work
 
 - [What the agent tier keeps](../../roadmap/one-build/agent-tier-keeps.md)
-  — where a type a frame closes stays warm across hops.
+  — where a type a frame closes stays warm across hops, and a carried name a
+  frame closes answered by the crate.
 - [Elaboration builds the graph](../../roadmap/one-build/elaborate-into-the-graph.md)
-  — the text typed and the graph built in one pass.
+  — the text typed and the graph built in one pass, and a call's result bounded
+  by the order alone.
 - [Every instance is made at load](../../roadmap/one-build/instances-at-load.md)
   — a start from every entry.
-- [One tree application](../../roadmap/one-build/one-tree-application.md) —
-  every derived name and path class a name of the graph.
 - [A module is followed through a value, to a bound](../../roadmap/module-tracing/followed-to-a-bound.md)
   — a module read out of a list literal, a `MATCH` or a record.

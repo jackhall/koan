@@ -255,6 +255,28 @@ fn a_call_unfolds_into_the_tree_its_function_builds() {
     assert_eq!(digest, digest_back(&mut substrate, "a"));
 }
 
+/// A call unfolds through a callee whose own call picks a body written after it: the walk types
+/// what a tree unfolds before the tree is read, whatever order the text declares it in.
+#[test]
+fn a_call_unfolds_through_a_pick_among_bodies_written_later() {
+    let [out, via, texts, numbers] = [
+        "EXPR #(OUT u :Number) -> Str = #(\n  (LET r = (VIA ints))\n  \
+         (LET z :(r.Carrier) = r.zero)\n  (\"ok\")\n)\n",
+        "EXPR #(VIA m :Counter) -> Counter = #(PICK m.zero)\n",
+        "EXPR #(PICK x :Str) -> Counter = #(strs)\n",
+        "EXPR #(PICK x :Number) -> Counter = #(ints)\n",
+    ];
+    for order in [[out, via, texts, numbers], [numbers, texts, via, out]] {
+        let source = format!(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             MODULE ints = (LET zero = 0)\nMODULE strs = (LET zero = \"s\")\n\
+             {}PRINT (OUT 1)",
+            order.concat()
+        );
+        assert_eq!(crate::dispatch::tests::run(&source), "ok");
+    }
+}
+
 #[test]
 fn a_functor_that_ignores_its_argument_builds_one_tree() {
     let source = format!(

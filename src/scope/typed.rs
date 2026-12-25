@@ -949,6 +949,17 @@ impl PathEntry<'_> {
         hasher.feed((root, chain, label, through.map(|through| through.digest())));
         PathName::Minted(words(hasher.finished().bits()))
     }
+
+    /// Whether the path is read through one signature: a module's fit to that alone, whatever else
+    /// the module is held at.
+    pub fn reads_part(&self, types: &Chain<'_, '_, '_, '_>) -> bool {
+        self.through.is_some_and(|through| {
+            matches!(
+                types.node(through),
+                TypeNode::Signature { .. } | TypeNode::SignatureApply { .. }
+            )
+        })
+    }
 }
 
 impl fmt::Debug for PathEntry<'_> {

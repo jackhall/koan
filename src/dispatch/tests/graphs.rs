@@ -1,7 +1,9 @@
 //! The binding graph each load lays: its bind sites and what each owns, the instances the load
 //! makes from the root, and the recursions it refuses for growing a name over itself.
 
-use bindgraph::{Answers, Binding, Bound, Doors, Graph, NameId, QuestionId, Resting, Site};
+use bindgraph::{
+    Answers, Binding, Bound, Doors, Facts as _, Graph, NameId, QuestionId, Resting, Site,
+};
 
 use crate::build::lay::{
     GraphAnswers, GraphFacts, GraphKept, GraphQuestion, GraphTerm, NameKind, folded,
@@ -16,7 +18,7 @@ use crate::type_lattice::KType;
 use crate::values::tests::reading;
 use crate::values::{BuildBudget, Chain};
 
-use super::super::graph::{Bindings, Content, GraphDomain, Minted, Naming};
+use super::super::graph::{Content, Decisions, GraphDomain, Minted, Naming, Open};
 use super::{Koan, output};
 
 /// Each `BindingNode` of `source`'s graph, by its site, beside the stored rules it owns.
@@ -79,8 +81,14 @@ PRINT (REPORT 5 #(MODULE made = (LET sample = \"hi\")))";
 }
 
 /// Each question of `source`'s graph reading `rule`: the names its asks read, each by its binder's
-/// spelling and which of its names it is.
+/// spelling and which of its names it is, one a term gives by the names that term reads.
 fn questions_reading(source: &str, rule: &str) -> Vec<Vec<String>> {
+    questions_over(source, rule, false)
+}
+
+/// [`questions_reading`], where `through` gives a name a question decides by the names that
+/// question reads, else as `answered`.
+fn questions_over(source: &str, rule: &str, through: bool) -> Vec<Vec<String>> {
     let mut substrate =
         CellSubstrate::load::<Koan>(source, "<test>", 8, BuildBudget::default(), output())
             .expect("the program loads");
@@ -101,6 +109,20 @@ fn questions_reading(source: &str, rule: &str) -> Vec<Vec<String>> {
             let binder = shapes.shape_at(unknown.segment).slot_name(slot);
             format!("{} {:?}", symbols.display(binder.symbol()), held.kind)
         };
+        let given = |name: NameId| {
+            let edge = (laid.graph.answers_edges().iter()).find(|edge| edge.name() == name)?;
+            match *edge.source() {
+                bindgraph::Source::Site { content, .. } => {
+                    let mut read = Vec::new();
+                    facts.mentions(content, &mut |name, _| read.push(name));
+                    Some(read)
+                }
+                bindgraph::Source::Arm { question, .. } if through => {
+                    Some(laid.graph.question(question).reads().to_vec())
+                }
+                bindgraph::Source::Arm { .. } | bindgraph::Source::Call { .. } => None,
+            }
+        };
         (facts.questions.iter())
             .filter_map(|question| match *question {
                 GraphQuestion::Site { question, asks } => Some((question, asks)),
@@ -108,9 +130,16 @@ fn questions_reading(source: &str, rule: &str) -> Vec<Vec<String>> {
             })
             .filter(|(question, _)| format!("{:?}", question.rule()) == rule)
             .map(|(_, asks)| {
-                let mut names: Vec<String> = (asks.iter().flatten())
-                    .flat_map(|ask| facts.ask(*ask).names.iter().map(|name| spelled(*name)))
+                let mut waiting: Vec<NameId> = (asks.iter().flatten())
+                    .flat_map(|ask| facts.ask(*ask).names.iter().copied())
                     .collect();
+                let mut names = Vec::new();
+                while let Some(name) = waiting.pop() {
+                    match given(name) {
+                        Some(read) => waiting.extend(read),
+                        None => names.push(spelled(name)),
+                    }
+                }
                 names.sort();
                 names.dedup();
                 names
@@ -161,7 +190,7 @@ fn answers_under_the_module(
                 let binder = shapes.shape_at(unknown.segment).slot_name(slot);
                 symbols.display(binder.symbol()).to_string()
             }
-            Address::Capture(_) | Address::Held(_) => String::new(),
+            Address::Capture(_) | Address::Held(_) | Address::Part(_) => String::new(),
         };
         let of_binder = |held: NameId, kind: NameKind| {
             let named = facts.name(held);
@@ -225,7 +254,8 @@ fn answers_under_the_module(
                 laid: &keep,
             },
             noted: None,
-            kept: &Bindings::new(&bump),
+            open: Open::Unknown,
+            decisions: &Decisions::new(&bump),
         };
         let owned: Vec<QuestionId> = (graph.node(node).owns().iter())
             .copied()
@@ -338,7 +368,7 @@ EXPR #(CHECK m :Ord) -> Str = #(
   SAME (v.zero) (fixed.zero)
 )
 PRINT (CHECK ints)";
-    let selections = questions_reading(source, "Selection");
+    let selections = questions_over(source, "Selection", true);
     assert!(!selections.is_empty());
     for names in selections {
         assert_eq!(names, ["m Carried", "m Content"]);
@@ -393,7 +423,7 @@ fn answered_after_the_load(
                     let binder = shapes.shape_at(unknown.segment).slot_name(slot);
                     symbols.display(binder.symbol()).to_string()
                 }
-                Address::Capture(_) | Address::Held(_) => String::new(),
+                Address::Capture(_) | Address::Held(_) | Address::Part(_) => String::new(),
             },
             _ => String::new(),
         };
@@ -424,7 +454,8 @@ fn answered_after_the_load(
                 laid: &keep,
             },
             noted: None,
-            kept: &Bindings::new(&bump),
+            open: Open::Unknown,
+            decisions: &Decisions::new(&bump),
         };
         let lend = Bump::new();
         let resting = Resting::new(&lend, None);
@@ -518,6 +549,296 @@ EXPR FOR ALL #[Item] #(DEEPEN y :Item n :Number) -> Str = #(
 )
 PRINT (DEEPEN 1 2)";
     assert_eq!(refused(eval), "loaded");
+}
+
+/// A recursion handing on a module that a `MATCH` picks builds, whatever the arms pick and wherever
+/// the recursion is written: each call hands on one of the modules it was given or names.
+#[test]
+fn a_recursion_passing_on_a_module_a_match_picks_builds() {
+    let modules = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                   MODULE on = (LET zero = 1)\nMODULE off = (LET zero = 0)\n";
+    let step = |name: &str, called: &str, next: &str| {
+        format!(
+            "EXPR #({name} state :Counter n :Number) -> Str = #(\n  (LET next = {next})\n  \
+             (PRINT next.zero)\n  \
+             (MATCH n WITH #{{0: \"done\", _: ({called} next (n - 1))}})\n)\n"
+        )
+    };
+    let picked = "(MATCH n WITH #{2: off, _: state})";
+    let under = "(MATCH ([state] 0) UNDER Result WITH #{Ok: it, _: state})";
+    let built = "(MATCH n WITH #{2: (MODULE made = (LET zero = 7)), _: state})";
+    let within = format!(
+        "EXPR #(OUT first :Counter) -> Str = #(\n  {}\n  (STEP first 2)\n)\n",
+        step("STEP", "STEP", picked)
+            .replace('\n', "\n  ")
+            .trim_end()
+    );
+    let mutual = step("STEP", "BACK", picked) + &step("BACK", "STEP", "state");
+    let bounded = step("STEP", "STEP", picked).replace(
+        "EXPR #(STEP state :Counter",
+        "EXPR FOR ALL #{Held: Counter} #(STEP state :Held",
+    );
+    for (program, call, expected) in [
+        (step("STEP", "STEP", picked), "STEP on 2", "0\n0\n0\ndone"),
+        (step("STEP", "STEP", under), "STEP on 2", "1\n1\n1\ndone"),
+        (step("STEP", "STEP", built), "STEP on 2", "7\n7\n7\ndone"),
+        (within, "OUT on", "0\n0\n0\ndone"),
+        (mutual, "STEP on 2", "0\n0\n0\ndone"),
+        (bounded, "STEP on 2", "0\n0\n0\ndone"),
+    ] {
+        let printed = super::run(&format!("{modules}{program}PRINT ({call})"));
+        assert_eq!(printed, expected, "{program}");
+    }
+}
+
+/// A recursion at a `FOR ALL` name bounded by a meet whose body holds its module on at an
+/// annotation, a view or a retype, a name and a pin at its own member among them, builds, alone, in
+/// a function it holds and between two functions.
+#[test]
+fn a_recursion_at_a_for_all_name_bounded_by_a_meet_builds() {
+    let shared = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Third FOR ALL #[Carrier] = #[(VAL last :Carrier)]\n\
+         SIG Pair FOR ALL #[Carrier Other] = #[(VAL zero :Carrier) (VAL last :Other)]\n\
+         MODULE both = ((LET zero = 0) (LET last = \"s\"))\n\
+         LET Bound = :(Counter & Third)\n";
+    let head = "EXPR FOR ALL #{Wide: Bound} #(GO k :Wide n :Number) -> Str =";
+    for held in [
+        "k",
+        "(k :| Pair)",
+        "(k :! Pair)",
+        "(MATCH n WITH #{1: k, _: k})",
+    ]
+    .map(|value| format!("(LET h = {value})"))
+    .into_iter()
+    .chain(
+        ["Bound", "(Third & Counter)", "Counter"]
+            .map(|declared| format!("(LET h :{declared} = k)")),
+    ) {
+        // `Counter` alone is no `Bound`, so its recursion is at `Counter`.
+        let head = match held.contains(":Counter") {
+            true => head.replace("Bound", "Counter"),
+            false => head.to_owned(),
+        };
+        let zero = match held.contains(":|") {
+            true => "Carrier(0)",
+            false => "0",
+        };
+        let alone = "(MATCH n WITH #{0: \"done\", _: (GO h (n - 1))})";
+        let within = "(EXPR #(INNER m :Number) -> Str = #(GO h (m - 1)))\n  \
+                      (MATCH n WITH #{0: \"done\", _: (INNER n)})";
+        for turn in [alone, within] {
+            let printed = super::run(&format!(
+                "{shared}{head} #(\n  {held}\n  (PRINT h.zero)\n  {turn}\n)\nPRINT (GO both 2)"
+            ));
+            assert_eq!(
+                printed,
+                format!("{zero}\n{zero}\n{zero}\ndone"),
+                "{held} {turn}"
+            );
+        }
+        let between = "(MATCH n WITH #{0: \"done\", _: (BACK h (n - 1))})";
+        let back = format!(
+            "{} #((LET j = k) (MATCH n WITH #{{0: \"done\", _: (GO j (n - 1))}}))",
+            head.replace("GO", "BACK")
+        );
+        let printed = super::run(&format!(
+            "{shared}{head} #(\n  {held}\n  (PRINT h.zero)\n  {between}\n)\n{back}\n\
+             PRINT (GO both 2)"
+        ));
+        assert_eq!(
+            printed,
+            format!("{zero}\n{zero}\ndone"),
+            "{held} between two"
+        );
+    }
+}
+
+/// A recursion that hands a module on beside a value of its own, or as two arguments, builds: each
+/// call passes the module the frame binds, whatever name its callee declares it at.
+#[test]
+fn a_recursion_handing_a_module_on_beside_another_argument_builds() {
+    let shared = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+         LET Bound = :(Counter & Stack)\n\
+         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+         EXPR FOR ALL #[Elt] #(BOX x :Elt) -> :{it :Elt} = #({it = x})\n";
+    for (program, printed) in [
+        (
+            "EXPR FOR ALL #{Wide: Bound} #(AA x :Wide n :Number) -> Str = #(\n  \
+             MATCH n WITH #{0: \"ok\", _: (BB x x.zero (n - 1))}\n)\n\
+             EXPR FOR ALL #[Elt] #(BB x :((Counter WITH {Carrier = Elt}) & Stack) v :Elt n :Number) \
+             -> Str = #(\n  MATCH n WITH #{0: \"ok\", _: (AA x (n - 1))}\n)\n\
+             PRINT (AA ints 3)",
+            "ok",
+        ),
+        (
+            "EXPR #(AA x :Module v :Counter n :Number) -> Str = #(\n  \
+             MATCH n WITH #{0: \"ok\", _: (BB x x (n - 1))}\n)\n\
+             EXPR FOR ALL #{Wide: Bound} #(BB x :Wide v :Wide n :Number) -> Str = #(\n  \
+             MATCH n WITH #{0: \"ok\", _: (AA v v (n - 1))}\n)\n\
+             PRINT (AA ints ints 3)",
+            "ok",
+        ),
+        (
+            "EXPR FOR ALL #{Wide: Bound} #(AA x :Wide v :Counter n :Number) -> Str = #(\n  \
+             (LET q = (BOX x))\n  (LET y :(Counter & Stack) = q.it)\n  (PRINT [x.zero])\n  \
+             (MATCH n WITH #{0: \"ok\", _: (AA y y (n - 1))})\n)\n\
+             PRINT (AA ints ints 2)",
+            "[0]\n[0]\n[0]\nok",
+        ),
+    ] {
+        assert_eq!(
+            super::run(&format!("{shared}{program}")),
+            printed,
+            "{program}"
+        );
+    }
+}
+
+/// A recursion through two functions, one building its module over the one it was given, runs: a
+/// call's content may read the very names its callee's term does.
+#[test]
+fn a_recursion_building_over_a_module_pinned_at_its_own_path_runs() {
+    let shared = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+         EXPR FOR ALL #[Elt] #(LIFT m :(Counter WITH {Carrier = Elt})) -> \
+         :(Stack WITH {Carrier = :(LIST OF Elt)}) = #(\n  \
+         MODULE up OVER #[m] = ((LET zero = [m.zero]) (LET more = [m.zero m.zero]))\n)\n\
+         EXPR FOR ALL #[Elt] #(AA x :(Stack WITH {Carrier = Elt}) v :Elt n :Number) -> Str = #(\n  \
+         (LET w :(Counter WITH {Carrier = x.Carrier}) = x)\n  (LET y :Stack = (LIFT w))\n  \
+         (PRINT [y.zero])\n  \
+         (MATCH n WITH #{0: \"ok\", _: (BB y y.zero (n - 1))})\n)\n\
+         EXPR FOR ALL #[Elt] #(BB x :(Stack WITH {Carrier = Elt}) v :Elt n :Number) -> Str = #(\n  \
+         (PRINT [v])\n  (MATCH n WITH #{0: \"ok\", _: (AA x v (n - 1))})\n)\n";
+    for (turns, printed) in [
+        (0, "[[0]]\nok"),
+        (1, "[[0]]\n[[0]]\nok"),
+        (2, "[[0]]\n[[0]]\n[[[0]]]\nok"),
+    ] {
+        let program = format!("{shared}PRINT (AA ints 0 {turns})");
+        assert_eq!(super::run(&program), printed, "{program}");
+    }
+}
+
+/// A program whose `GO` hands its module through `links` generic calls and reads it in a callable
+/// inside another, beside `overloads` more of `SHOW` than its two.
+fn handed_through(links: &[&str], overloads: usize) -> String {
+    let element = [
+        "Str",
+        "Bool",
+        ":(LIST OF Str)",
+        ":(LIST OF Bool)",
+        ":(LIST OF Number)",
+        ":(Number | Str)",
+        ":(Number | Bool)",
+        ":(Str | Bool)",
+    ];
+    let shows: String = (element[..overloads].iter())
+        .map(|element| format!("EXPR #(SHOW xs :(LIST OF {element})) -> Str = #(\"other\")\n"))
+        .collect();
+    let (mut chain, mut held) = (String::new(), "x".to_string());
+    for link in links {
+        chain += &format!(
+            "  (LET q{link} = ((FN FOR ALL #[Ot{link}] :{{a :Ot{link}}} -> :{{it :Ot{link}}} = \
+             #({{it = a}})) {{a = {held}}}))\n  (LET y{link} :Stack = q{link}.it)\n"
+        );
+        held = format!("y{link}");
+    }
+    format!(
+        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+         EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #(\"list\")\n\
+         EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n{shows}\
+         EXPR FOR ALL #{{Wide: Stack}} #(GO x :Wide) -> Str = #(\n{chain}  \
+         (LET outer = (FN :{{m :Number}} -> Str = #(\n    \
+         (LET inner = (FN FOR ALL #{{Inner: Counter}} :{{p :Inner}} -> Str = \
+         #(SHOW [{held}.zero])))\n    (inner {{p = {held}}})\n  )))\n  \
+         (outer {{m = 1}})\n)\nPRINT (GO ints)"
+    )
+}
+
+/// What a frame works out of a module it is handed grows with the program: a frame asks for each
+/// name once, and a body's names are derived under one view, however many a type or a use reads.
+#[test]
+fn what_a_frame_reads_of_a_module_grows_with_the_program() {
+    use crate::dispatch::graph::DERIVED_FRESH;
+    let worked = |links: &[&str], overloads| {
+        DERIVED_FRESH.with(|count| count.set(0));
+        assert_eq!(super::run(&handed_through(links, overloads)), "nums");
+        DERIVED_FRESH.with(std::cell::Cell::get)
+    };
+    let links = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let by_overloads = [2, 4, 8].map(|count| worked(&links[..1], count));
+    let by_links = [2, 4, 8].map(|count| worked(&links[..count], 1));
+    // A linear cost's second doubling adds twice its first, a quadratic one's four times.
+    for [at2, at4, at8] in [by_overloads, by_links] {
+        assert!(
+            at8 - at4 <= 3 * (at4 - at2),
+            "a frame's work grows too fast: {at2} at 2, {at4} at 4, {at8} at 8"
+        );
+    }
+}
+
+/// A refused recursion is worded over a call on it, though a function it never calls declares a
+/// name the type built over itself is spelled as.
+#[test]
+fn a_recursion_that_grows_is_refused_at_a_call_on_it() {
+    let source = "\
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]
+EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)
+EXPR FOR ALL #[Elt] #(AA x :(Stack WITH {Carrier = Elt}) v :(LIST OF Elt) n :Number) -> Str = #(
+  (LET y :(Counter WITH {Carrier = x.Carrier}) = x)
+  (MATCH n WITH #{0: \"ok\", _: (AA y [y.zero] (n - 1))})
+)
+PRINT 1";
+    assert_eq!(
+        refused(source),
+        "<test>:6:31: each turn of the recursion through (AA y [y.zero] (n - 1)) builds the type \
+         of `Elt` over itself: declare `Elt` at a recursive type"
+    );
+}
+
+/// What a recursive call hands back is typed at the module it was given, not at the caller's own,
+/// where each turn builds its module one level deeper.
+#[test]
+fn a_recursions_result_is_typed_at_the_module_it_was_given() {
+    let printed = super::run(
+        "SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+         EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #(\"list\")\n\
+         EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+         EXPR #(SHOW xs :(LIST OF :(LIST OF Number))) -> Str = #(\"numss\")\n\
+         EXPR FOR ALL #{Wide: Stack} #(GO x :Wide n :Number) -> Wide = #(\n  \
+         (MODULE y OVER #[x] = ((LET zero = [x.zero]) (LET more = [x.more])))\n  \
+         (MATCH n WITH #{0: x, _: ((LET r = (GO y (n - 1))) (PRINT (SHOW [r.zero])) (x))})\n)\n\
+         PRINT (SHOW [(GO ints 2).zero])",
+    );
+    assert_eq!(printed, "list\nnumss\nnums");
+}
+
+/// A recursion each turn of which builds a module at a deeper type runs, where its calls pass on a
+/// module held at the declared bound.
+#[test]
+fn a_recursion_deepening_the_module_it_holds_at_its_bound_builds() {
+    for (bound, declared) in [
+        ("FOR ALL #{Wide: Bound} ", "Wide"),
+        ("", "(Counter & Third)"),
+    ] {
+        let printed = super::run(&format!(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             SIG Third FOR ALL #[Carrier] = #[(VAL last :Carrier)]\n\
+             MODULE both = ((LET zero = 0) (LET last = \"s\"))\n\
+             LET Bound = :(Counter & Third)\n\
+             EXPR {bound}#(GO k :{declared} n :Number) -> Str = #(\n  \
+             (MODULE next OVER #[k] = ((LET zero = [k.zero]) (LET last = k.last)))\n  \
+             (LET h :(Counter & Third) = next)\n  (PRINT [h.zero])\n  \
+             (MATCH n WITH #{{0: \"done\", _: (GO h (n - 1))}})\n)\nPRINT (GO both 2)"
+        ));
+        assert_eq!(printed, "[[0]]\n[[[0]]]\n[[[[0]]]]\ndone", "{declared}");
+    }
 }
 
 #[test]
@@ -876,7 +1197,9 @@ PRINT 1";
             "entry 0: ",
             "entry 1: Selection Hold HoldRetype ReturnCheck",
             "entry 2: ",
-            "entry 3: "
+            "entry 3: ",
+            // `a.Zero` as a frame holding `a` reads it, which no question does.
+            "statement 1 2: "
         ]
     );
     let read = ["Elt Type", "x Carried", "x Content"].map(String::from);
@@ -1026,7 +1349,8 @@ fn a_for_all_name_bounded_by_an_encloser_s_is_declared_under_a_bound_naming_it()
                 laid: &keep,
             },
             noted: None,
-            kept: &Bindings::new(&bump),
+            open: Open::Unknown,
+            decisions: &Decisions::new(&bump),
         };
         let mut binding = Binding::new();
         binding.bind(elt, Content::Type(KType::STR.into()));
@@ -2073,7 +2397,8 @@ fn names_asked(source: &str) -> Vec<String> {
 }
 
 /// The binding graph lays no question over the type an opaque value carries: the load holds it at
-/// `Any`, so no question reads a name for what `box.p` carries, through `KEEP` or `TELL`.
+/// `Any`, so no question reads a name for what `box.p` carries, through `KEEP` or `TELL`. What
+/// `TELL`'s own `x` carries is a name its question reads.
 #[test]
 fn no_question_reads_the_type_an_opaque_value_carries() {
     let keep = "\
@@ -2091,7 +2416,7 @@ EXPR #(RELAY box :{p :Any}) -> Str = #(TELL box.p)
 PRINT (RELAY {p = 1})";
     for source in [keep, show] {
         let carried: Vec<String> = (names_asked(source).into_iter())
-            .filter(|name| name.ends_with("Carried"))
+            .filter(|name| name.ends_with("Carried") && name != "x Carried")
             .collect();
         assert_eq!(carried, Vec::<String>::new(), "in\n{source}");
     }
@@ -2102,4 +2427,57 @@ PRINT (RELAY {p = 1})";
 #[test]
 fn the_program_graph_carries_no_drop_glue() {
     assert!(!std::mem::needs_drop::<Graph<'static, GraphKept>>());
+}
+
+/// Two parameters at one `FOR ALL` name carry two names, each a name the use reads beside `Elt`,
+/// and a binding of `Elt` to `Number` makes both `Number`.
+#[test]
+fn two_parameters_at_one_name_carry_two_names() {
+    let source = "EXPR #(TAKE a :Number AND b :Number) -> Str = #(\"numbers\")\n\
+                  EXPR #(TAKE a :Str AND b :Str) -> Str = #(\"strings\")\n\
+                  EXPR FOR ALL #[Elt] #(SAME x :Elt AS y :Elt) -> Str = #(TAKE x AND y)\n\
+                  PRINT (SAME 1 AS 2)\nPRINT (SAME \"a\" AS \"b\")";
+    assert_eq!(super::run(source), "numbers\nstrings");
+    let read = ["Elt Type", "x Carried", "y Carried"].map(String::from);
+    assert_eq!(questions_reading(source, "Selection"), [read]);
+}
+
+/// A union parameter is read at its declared union in every call, though a `FOR ALL` name in the
+/// same use leaves the use to a binding: no call is refused for the member it passes, whether the
+/// load knows the member or only the run does.
+///
+/// ```koan
+/// EXPR #(TAKE a :Number AND b :Number) -> Str = #("numbers")
+/// EXPR FOR ALL #[Elt] #(SHOW x :(Number | Str) AND y :Elt WHEN n :Number) -> Str = #(
+///   MATCH n WITH #{0: ("skipped"), Number: (TAKE x AND y)}
+/// )
+/// PRINT (SHOW 1 AND 2 WHEN 1)
+/// PRINT (SHOW "a" AND 2 WHEN 0)
+/// ```
+#[test]
+fn a_union_parameter_is_read_at_its_declared_union_in_every_call() {
+    let show = "EXPR #(TAKE a :Number AND b :Number) -> Str = #(\"numbers\")\n\
+                EXPR FOR ALL #[Elt] #(SHOW x :(Number | Str) AND y :Elt WHEN n :Number) -> Str = #(\n  \
+                MATCH n WITH #{0: (\"skipped\"), Number: (TAKE x AND y)}\n)\n";
+    let known = format!("{show}PRINT (SHOW 1 AND 2 WHEN 1)\nPRINT (SHOW \"a\" AND 2 WHEN 0)");
+    assert_eq!(super::run(&known), "numbers\nskipped");
+    let read = ["Elt Type", "x Carried", "y Carried"].map(String::from);
+    assert_eq!(questions_reading(&known, "Selection"), [read]);
+    let element = format!(
+        "{show}LET xs :(LIST OF :(Number | Str)) = [1 \"a\"]\n\
+         PRINT (MATCH (xs 1) UNDER Result WITH #{{Ok: (SHOW it AND 2 WHEN 0), _: (\"none\")}})"
+    );
+    assert_eq!(super::run(&element), "skipped");
+    // Nor does a member a call passes settle what the declared union leaves refused.
+    let instance = "EXPR #(APPLY f :(FN :{n :Number} -> Number) TO x :Number AND z :Number) -> Str = #(\"number\")\n\
+                    EXPR #(APPLY f :(FN :{n :Str} -> Str) TO x :Str AND z :Number) -> Str = #(\"string\")\n\
+                    LET pick = (FN FOR ALL #[Que] :{n :Que} -> Que = #(n))\n\
+                    EXPR FOR ALL #[Elt] #(BOTH a :(Number | Str) AND e :Elt) -> Str = #(APPLY pick TO a AND e)\n\
+                    PRINT (BOTH 1 AND 2)";
+    let refused = super::run(instance);
+    assert!(
+        refused.starts_with("load: ")
+            && refused.contains("this call keeps want this function at different types"),
+        "{refused}"
+    );
 }

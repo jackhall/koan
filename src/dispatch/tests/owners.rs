@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use bindgraph::{Graph, NameId, QuestionId, Site, Source};
+use bindgraph::{Facts as _, Graph, NameId, Site, Source};
 use proptest::prelude::*;
 
 use crate::build::lay::{GraphFacts, GraphKept};
@@ -19,10 +19,11 @@ use super::generate::resumable;
 use super::{Koan, output};
 
 /// The site names `name`'s content depends on, each gathered into `into` once: a site name itself,
-/// or an answered name's, through its deciding question's reads.
+/// or an answered name's, through its deciding question's reads or what the term giving it
+/// mentions.
 fn base(
     graph: &Graph<'_, GraphKept>,
-    deciding: &HashMap<NameId, QuestionId>,
+    waits: &HashMap<NameId, Vec<NameId>>,
     name: NameId,
     into: &mut Vec<NameId>,
 ) {
@@ -32,9 +33,9 @@ fn base(
         }
         return;
     }
-    let question = *(deciding.get(&name)).expect("a question reads only names a question decides");
-    for read in graph.question(question).reads() {
-        base(graph, deciding, *read, into);
+    let read = (waits.get(&name)).expect("a question reads only names a question or a term gives");
+    for read in read {
+        base(graph, waits, *read, into);
     }
 }
 
@@ -50,22 +51,27 @@ fn owner_drift(source: &str) -> Vec<String> {
         let (graph, facts) = (&laid.graph, laid.facts);
         let shapes = running.program().facts().shapes();
         let mut drift = Vec::new();
-        let mut deciding = HashMap::new();
+        let mut waits = HashMap::new();
         for edge in graph.answers_edges() {
             match *edge.source() {
                 Source::Arm { question, .. } => {
-                    deciding.insert(edge.name(), question);
+                    waits.insert(edge.name(), graph.question(question).reads().to_vec());
                 }
-                // An arrival or a callable's result, which only an onward call or another call
-                // reads: a question reading one finds no deciding question in `base`.
-                Source::Call { .. } | Source::Site { .. } => {}
+                Source::Site { content, .. } => {
+                    let mut read = Vec::new();
+                    facts.mentions(content, &mut |name, _| read.push(name));
+                    waits.insert(edge.name(), read);
+                }
+                // A callable's result, which only an onward call or another call reads: a
+                // question reading one finds nothing it waits on in `base`.
+                Source::Call { .. } => {}
             }
         }
         let bind_site = |name: NameId| bound_at(facts, shapes, name);
         for (at, question) in graph.questions().iter().enumerate() {
             let mut names = Vec::new();
             for read in question.reads() {
-                base(graph, &deciding, *read, &mut names);
+                base(graph, &waits, *read, &mut names);
             }
             let mut latest: Option<Site> = None;
             for name in names {

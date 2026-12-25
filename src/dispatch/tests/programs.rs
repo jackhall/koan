@@ -810,3 +810,38 @@ fn a_unit_record_marked_undecided_lays_its_question() {
     assert!(laid > 0, "the tutorial's records lay questions");
     assert!(bare.is_empty(), "{bare:#?}");
 }
+
+/// Every derived name and path the tutorial's programs, and those reading a path through a module
+/// each way one is held, read is answered by the crate: over each program's load and run, no question is
+/// left out of the graph, and every reduction the domain makes over the contents it is handed is
+/// what working each name out where it is met gives.
+#[test]
+fn no_name_is_worked_out_outside_the_crate() {
+    use crate::dispatch::graph::COMPARED;
+    use crate::program::CellSubstrate;
+    COMPARED.with(|compared| compared.set(Some((0, 0))));
+    let mut left = Vec::new();
+    let snippets = tutorial_snippets();
+    let snippets = (snippets.iter()).map(|(file, code)| (file.to_string(), format!("{code}\n")));
+    let built = super::held_modules::one_to_each_hold_and_place().into_iter();
+    for (file, source) in snippets.chain(built.map(|source| ("built".to_string(), source))) {
+        let budget = BuildBudget::default();
+        if let Ok(mut substrate) =
+            CellSubstrate::load::<super::Koan>(&source, "<test>", 8, budget, output())
+        {
+            let laid = substrate.with(|running| running.binding_graph().facts.left);
+            if laid > 0 {
+                left.push(format!("{file}: {laid}"));
+            }
+        }
+        run(&source);
+    }
+    let counts = COMPARED.with(|compared| compared.replace(None));
+    let (seen, apart) = counts.expect("the test set it");
+    assert!(left.is_empty(), "questions left out: {left:?}");
+    assert!(seen > 0, "the tutorial's programs reduce names");
+    assert_eq!(
+        apart, 0,
+        "of {seen} reductions, some read a name the crate gave nothing for"
+    );
+}

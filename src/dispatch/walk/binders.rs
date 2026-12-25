@@ -13,19 +13,87 @@
 //! compile error. The door mints a binder's name once, memoized by binder, and every later read of
 //! the type the binder carries takes that name.
 
+use std::cell::Cell;
+
 use crate::elaborate::judge::{self, Derives, Marks, free_variables};
 use crate::elaborate::schema_of;
+use crate::memory::BumpAllocator;
 use crate::scope::{
-    Address, CaptureSlot, CarriedName, CarriedTerm, Carrier, Coordinate, DerivedTerm, Giver,
-    NamedBinder, Site, Slot, Store, Target, TextContent, Tree, Unknown,
+    Address, Binds, CaptureSlot, CarriedName, CarriedTerm, Carrier, Coordinate, DerivedId,
+    DerivedTerm, Giver, Holds, NamedBinder, Question, Site, Slot, Store, Target, TextContent, Tree,
+    Unknown,
 };
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{DeclaredType, Interval, KType, Parametric, TypeNode, Variable};
+use crate::values::Chain;
 
+use super::super::memo::Memo;
 use super::{Bound, ChainLevel, Landing, Pass, ShapeKind};
 
 /// The token a [`CarriedTerm`] is built from: only this file makes one.
 pub(crate) struct Minting(());
+
+/// What the declared union types each derived name at, worked out once per walk: `None` for a name
+/// that reads no union parameter.
+pub(super) struct Members<'p> {
+    /// Whether the walk has named a union parameter's type: until then no question reads one.
+    named: Cell<bool>,
+    declared: Memo<'p, DerivedId, Option<Parametric>, ()>,
+}
+
+impl<'p> Members<'p> {
+    pub(super) fn new(scratch: BumpAllocator<'p>) -> Self {
+        Members {
+            named: Cell::new(false),
+            declared: Memo::new(scratch),
+        }
+    }
+}
+
+/// A binding of nothing but each union parameter's carried name, to its own lower end.
+struct AtDeclared<'w, P>(&'w P);
+
+impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> Binds
+    for AtDeclared<'_, Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>>
+{
+    fn level(&self, _: &Chain<'_, '_, '_, '_>, _: usize) -> Option<KType> {
+        None
+    }
+
+    fn term(&self, id: DerivedId) -> Option<DerivedTerm<'_>> {
+        self.0.term(id)
+    }
+
+    fn bound_kept(&self, id: DerivedId) -> Option<Option<Parametric>> {
+        self.0.members.declared.hit(&id).map(|(bound, ())| bound)
+    }
+
+    fn keep_bound(&self, id: DerivedId, bound: Option<Parametric>) {
+        self.0.members.declared.file(id, bound, ());
+    }
+
+    fn name(
+        &self,
+        _: &Chain<'_, '_, '_, '_>,
+        _: BumpAllocator<'_>,
+        term: DerivedTerm<'_>,
+    ) -> Option<Parametric> {
+        let Ok(named) = self.0.derive(term);
+        Some(named)
+    }
+
+    fn written(&self, _: &Chain<'_, '_, '_, '_>, variable: Variable) -> Option<Parametric> {
+        let Variable::Derived { term, .. } = variable else {
+            return None;
+        };
+        match self.0.term(term)? {
+            DerivedTerm::Carried(carried) if carried.holds() == Holds::Member => {
+                Some(carried.ends().lower)
+            }
+            _ => None,
+        }
+    }
+}
 
 /// What binds a binder [`settle_binder`](Pass::settle_binder) decides for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,16 +112,45 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// The name of the type the module binder `binder`, spelled `name`, carries, within `ends`:
     /// minted at its first call for `binder`, and the same name at every later one.
     pub(super) fn carried(&self, binder: Unknown, name: Carrier, ends: Interval) -> CarriedName {
-        let term = CarriedTerm::new(&Minting(()), binder, name, ends);
+        self.carried_holding(binder, name, Holds::Module, ends)
+    }
+
+    /// [`carried`](Self::carried) of a binder that holds `holds`.
+    pub(super) fn carried_holding(
+        &self,
+        binder: Unknown,
+        name: Carrier,
+        holds: Holds,
+        ends: Interval,
+    ) -> CarriedName {
+        let term = CarriedTerm::new(&Minting(()), binder, name, holds, ends);
+        if holds == Holds::Member {
+            self.members.named.set(true);
+        }
         let first = *self.carried.borrow_mut().entry(binder).or_insert(term);
         debug_assert_eq!(first, term, "one carried name per binder");
         self.carried_name(first)
     }
 
+    /// `question` as the declared union types each union parameter it reads
+    /// ([`Marks::at_declared`]).
+    pub(super) fn reading_at_declared<'x>(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'x>,
+        question: &Question<'_>,
+    ) -> Option<Question<'x>> {
+        if !self.members.named.get() {
+            return None;
+        }
+        let (declared, reads) = question.substituted(types, scratch, &AtDeclared(self));
+        reads.then_some(declared)
+    }
+
     /// The name of `term`'s type.
     fn carried_name(&self, term: CarriedTerm) -> CarriedName {
         let Ok(derived) = self.derive(DerivedTerm::Carried(term));
-        CarriedName::new(&Minting(()), derived)
+        CarriedName::new(&Minting(()), derived, term.holds())
     }
 
     /// The name the door minted for `binder`, where it minted one.
@@ -92,7 +189,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let holder = match address {
                 Address::Slot(slot) => crate::scope::Holder::Slot(slot),
                 Address::Held(site) => crate::scope::Holder::Held(site),
-                Address::Capture(_) => unreachable!("a capture is settled at its code's entry"),
+                Address::Capture(_) | Address::Part(_) => {
+                    unreachable!("a capture is settled at its code's entry, a part at no site")
+                }
             };
             let unit = self.units.innermost();
             (self.holders).hold((unknown.segment, holder), tree, identities, unit);
@@ -118,6 +217,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         // A part held in place holds whatever its holder test held.
         if bound_by != BoundBy::Held && !self.holds_module(typed) {
             return match tree {
+                // A parameter whose type the call gives carries a name its body's entry binds.
+                None if bound_by == BoundBy::Parameter && name.is_some() => {
+                    Some(Giver::Entry(name))
+                }
                 Some(tree @ Tree::Building { .. }) if tree.closed() => {
                     Some(Giver::Text(TextContent::Built(tree)))
                 }
@@ -272,6 +375,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     pub(super) fn holds_module(&self, typed: Interval) -> bool {
         judge::module_node(self, self.types, self.scratch, typed.upper).is_some()
             && self.declares_schema(typed.upper)
+    }
+
+    /// [`holds_module`](Self::holds_module) by the bound alone, asking and marking nothing: for a
+    /// read that hands out the names a mark falls on, which would mark itself again.
+    pub(super) fn bounded_by_module(&self, typed: Interval) -> bool {
+        judge::names_module(self, self.types, typed.upper) && self.declares_schema(typed.upper)
     }
 
     /// Whether `ty` is a module type, each signature with the schema a module binder's reads go

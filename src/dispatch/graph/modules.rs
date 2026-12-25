@@ -5,28 +5,28 @@
 //!
 //! A class's recipe is read off its root's content tree. Where the binding binds a binder a leaf of
 //! that tree holds, the tree is substituted as a fresh load builds it under the binding
-//! ([`Apply::substituted`]), and a view over it reads what it binds ([`Apply::view_of`]): a binder
+//! ([`Applying::substituted`]), and a view over it reads what it binds ([`Applying::view_of`]): a binder
 //! binds the module its two names' contents give it, a call unfolds into its callee's laid summary,
 //! and a member read through a body is a tree no binder names, which resolves nothing. A class the
 //! binding renames another to is filed nowhere: an ask's answer is discrete, so the renamed class
-//! never leaves the asks under that binding, read in that body ([`Bindings`](super::Bindings)).
+//! never leaves the ask.
 
 use std::cell::Cell;
 
 use crate::elaborate::judge::{Derives, Marks};
 use crate::knot::module::view::{Exposure, Operand};
-use crate::memory::{BumpAllocator, BumpVec, bump_table, resident};
+use crate::memory::{BumpAllocator, BumpVec, Lays, bump_table, resident};
 use crate::scope::{
-    Address, Binder, BinderAt, Bound, Closed, Identity, Leaf, LoadFacts, NameAddress, OpenKind,
-    Root, Segment, ShapeError, Site, Slot, StaticCallable, StaticType, Tree, Unknown, rebound,
-    tree_types,
+    Address, Binder, BinderAt, BinderPart, Bound, Closed, Identity, Leaf, LoadFacts, NameAddress,
+    OpenKind, PathEntry, Root, Segment, ShapeError, Site, Slot, StaticCallable, StaticType, Tree,
+    Unknown, rebound, tree_types,
 };
 use crate::type_lattice::{DeclaredType, KType, Parametric, PathClass};
 use crate::values::Chain;
 
 use super::classes::{ClassFacts, ClassOf};
-use super::trees::{Apply, Substitution, TreeFacts, TreeMemos};
-use super::{Content, GraphFacts, Writes};
+use super::trees::{Applying, Records, Substitution, TreeMemos};
+use super::{Content, GraphFacts, Naming, Writes};
 
 type Read<'o, T> = Result<T, ShapeError<'o>>;
 
@@ -61,33 +61,42 @@ impl<'m, 'g> Modules<'m, 'g> {
     /// The module the passed tree `tree`, written at `site`, is with `writes` written in by tree
     /// application, where the binding closes it: the type it carries, beside its bare member's
     /// digest and, where the load knows them, its bare signature and sealing, as a frame records
-    /// them beside its digest. `None` where the tree stays open.
+    /// them beside its digest. With `part`, what the tree holds there. `None` where the tree stays
+    /// open.
     pub(super) fn passed<'w, 'x>(
         &self,
         types: &'x Chain<'_, '_, '_, 'x>,
         scratch: BumpAllocator<'x>,
         writes: &Writes<'w, '_, 'g>,
-        tree: Tree<'x>,
+        (tree, part): (Tree<'x>, Option<BinderPart<'x>>),
         site: Site,
     ) -> Option<Operand<'x>>
     where
         'g: 'x,
         'm: 'w,
     {
-        let mut facts = Applying {
-            writes,
-            modules: *self,
-            types,
-            scratch,
-            memos: TreeMemos::new(scratch),
-        };
+        let mut records = Laid::new(*self, writes.naming, types, scratch);
         let mut done = bump_table(scratch);
-        let mut apply = facts.apply();
+        let mut apply = records.under(writes);
         let applied =
             (apply.substituted(tree, Substitution::Binding(self.segment), site, &mut done))
                 .ok()
                 .filter(Tree::closed)?;
-        apply.operand_of(applied, site).ok()
+        let held = match part {
+            Some(part) => apply.read_chain(applied, part.chain, site).ok()??,
+            None => applied,
+        };
+        apply.operand_of(held, site).ok()
+    }
+
+    /// The content tree the load holds for the name `unknown`: a slot's, or a part's.
+    fn tree_held(&self, unknown: Unknown) -> Option<Tree<'g>> {
+        match unknown.at {
+            Address::Slot(slot) => {
+                (self.load).content(self.load.shapes().shape_at(unknown.segment), slot)
+            }
+            _ => self.facts.part(unknown).map(|part| part.tree()),
+        }
     }
 
     /// The site a fresh load reads the content tree of the path root `root` from: an inline root's
@@ -135,12 +144,10 @@ impl<'f, 'w, 'n, 'g: 'x, 'x, 'tier: 'x, 'pair, 'reg>
     /// The identity of each open tree a slot the binding binds holds, sorted, beside the type the
     /// first such slot's module carries.
     fn holding(&self) -> BumpVec<'x, (Identity, KType)> {
-        let load = self.modules.load;
         let mut holding = BumpVec::new_in(self.scratch);
         for named in self.writes.named {
             if let NameAddress::Site(unknown) = named.address
-                && let Address::Slot(slot) = unknown.at
-                && let Some(tree) = load.content(load.shapes().shape_at(unknown.segment), slot)
+                && let Some(tree) = self.modules.tree_held(unknown)
                 && let identity @ Identity::Open(_) = tree.identity()
                 && let Some(carried) = named.content.and_then(|held| held.carries(self.types))
             {
@@ -153,15 +160,9 @@ impl<'f, 'w, 'n, 'g: 'x, 'x, 'tier: 'x, 'pair, 'reg>
         holding
     }
 
-    /// Tree application over the laid facts and the binding.
-    fn applying(&self) -> Applying<'f, 'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
-        Applying {
-            writes: self.writes,
-            modules: self.modules,
-            types: self.types,
-            scratch: self.scratch,
-            memos: TreeMemos::new(self.scratch),
-        }
+    /// The laid records tree application reads.
+    fn records(&self) -> Laid<'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
+        Laid::new(self.modules, self.writes.naming, self.types, self.scratch)
     }
 }
 
@@ -180,6 +181,15 @@ impl Derives for Substituting<'_, '_, '_, '_, '_, '_, '_, '_> {
 impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
     for Substituting<'_, '_, '_, 'g, 'x, 'tier, '_, '_>
 {
+    fn class_paths(&self, class: PathClass, each: &mut dyn FnMut(BinderPart<'o>, PathEntry<'o>)) {
+        for (root, entry) in self.modules.facts.class_paths(class) {
+            (self.modules.load).minting(self.types, |ty| {
+                (entry.through.iter()).for_each(|through| ty((*through).into()));
+            });
+            each(root, entry);
+        }
+    }
+
     fn class_of(&self, class: PathClass) -> Option<ClassOf<'o>> {
         let (entry, resolution) = self.modules.facts.class(class)?;
         self.modules.minted(self.types, resolution.tree);
@@ -208,6 +218,11 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
         rebound(self.types, self.scratch, ty, self.writes)
     }
 
+    fn written_pins(&self, class: PathClass, of: &ClassOf<'o>, each: &mut dyn FnMut(Parametric)) {
+        let of = (class, &of.entry, of.resolution.tree);
+        (self.modules.load).each_written_pin(self.types, self.scratch, of, each);
+    }
+
     fn declared(&self, body: Segment, slot: Slot) -> StaticType<'o> {
         let shape = self.modules.load.shapes().shape_at(body);
         self.modules.load.declared_type(self.types, shape, slot)
@@ -227,9 +242,9 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
         if let Some(applied) = self.applied.get() {
             return Some(applied);
         }
-        let mut facts = self.applying();
+        let mut records = self.records();
         let mut done = bump_table(self.scratch);
-        let applied = (facts.apply())
+        let applied = (records.under(self.writes))
             .substituted(
                 tree,
                 Substitution::Binding(self.modules.segment),
@@ -248,50 +263,180 @@ impl<'p, 'o: 'p, 'g: 'x, 'x: 'o, 'tier: 'x> ClassFacts<'p, 'o>
             .get()
             .filter(|tree| tree.identity() == identity)?;
         let (_, site) = self.recipe.get()?;
-        let mut facts = self.applying();
-        facts.apply().view_of(applied, site).ok()
+        let mut records = self.records();
+        records.under(self.writes).view_of(applied, site).ok()
     }
 
     fn file_class(&self, _: PathClass, _: ClassOf<'o>) {}
 }
 
-/// Tree application's facts under a binding of the graph: the load's laid records, and the
-/// binding's contents. What it works out lasts as long as it does: one application.
-pub(super) struct Applying<'f, 'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
+/// What an instance binds, as tree application writes it in: the binding's contents, beside the
+/// load's records, which say what tree each binder it binds holds.
+#[derive(Clone, Copy)]
+pub struct Under<'f, 'w, 'n, 'g> {
     writes: &'f Writes<'w, 'n, 'g>,
     modules: Modules<'w, 'g>,
+}
+
+impl<'g> Under<'_, '_, '_, 'g> {
+    /// The module the binding binds a binder of `segment`, or of a block around it out to the
+    /// first other shape, whose content tree the load holds as one of `identity`: holders of one
+    /// tree are one module, as the walk reads them.
+    pub(super) fn held<'o>(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        lay: impl Lays<'o>,
+        segment: Segment,
+        identity: Identity,
+    ) -> Option<Tree<'o>>
+    where
+        'g: 'o,
+    {
+        let shapes = self.modules.load.shapes();
+        let mut body = segment;
+        loop {
+            let shape = shapes.shape_at(body);
+            let held = (self.writes.named.iter()).find_map(|named| {
+                let NameAddress::Site(unknown) = named.address else {
+                    return None;
+                };
+                let holds = unknown.segment == body
+                    && matches!(named.content, Some(Content::Module { .. }))
+                    && self.modules.tree_held(unknown).map(|tree| tree.identity())
+                        == Some(identity);
+                holds.then_some(unknown)
+            });
+            if let Some(unknown) = held {
+                return match self.bound(types, lay, unknown)? {
+                    Bound::Module { tree, .. } => Some(*tree),
+                    Bound::Type(_) | Bound::Carried(_) => None,
+                };
+            }
+            if shape.kind() != crate::scope::ShapeKind::Block {
+                return None;
+            }
+            body = shapes.parent(body)?.0;
+        }
+    }
+
+    /// A type name's closed type, or a module binder's module: its carried name's type beside the
+    /// closed tree the load computed for its content name's digest (else the digest with its bare
+    /// signature and sealing), retyped where it carries a type other than its bare signature, as a
+    /// frame binds a module seen through a header.
+    pub(super) fn bound<'o>(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        lay: impl Lays<'o>,
+        unknown: Unknown,
+    ) -> Option<Bound<'o>>
+    where
+        'g: 'o,
+    {
+        let address = NameAddress::Site(unknown);
+        let (mut carried, mut module) = (None, None);
+        for named in self.writes.named {
+            if named.address != address {
+                continue;
+            }
+            match named.content? {
+                Content::Type(DeclaredType::Type(ty)) => {
+                    return types.concrete(ty).map(Bound::Type);
+                }
+                Content::Carried(held) => carried = Some(held),
+                Content::Module { digest, bare } => module = Some((digest, bare)),
+                Content::Type(DeclaredType::Scheme(_)) => return None,
+            }
+        }
+        // A value that is no module carries a type and holds no content.
+        let ((digest, bare), carried) = match (module, carried?) {
+            (Some(module), carried) => (module, carried),
+            (None, carried) => return Some(Bound::Carried(carried)),
+        };
+        let headed = bare.signature != Some(carried);
+        // The closed tree the load computed for the module, as a layer stages it, else its digest.
+        let load = self.modules.load;
+        let mut tree: &'o Tree<'o> = match load.tree_of(digest) {
+            Some(tree) => {
+                load.minting(types, |each| tree_types(tree, each));
+                tree
+            }
+            None => resident(lay, Tree::Digest(digest, Some(resident(lay, bare)))),
+        };
+        if headed {
+            tree = resident(lay, Tree::retyped_closed(carried, tree));
+        }
+        Some(Bound::Module { carried, tree })
+    }
+
+    /// `ty` with the binding written in.
+    pub(super) fn rebind(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        ty: DeclaredType<Parametric>,
+    ) -> Closed {
+        rebound(types, scratch, ty, self.writes)
+    }
+}
+
+/// The load's laid records as tree application reads them. What an application works out lasts as
+/// long as this does.
+pub(super) struct Laid<'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
+    modules: Modules<'w, 'g>,
+    naming: Naming<'n>,
     types: &'x Chain<'tier, 'pair, 'reg, 'x>,
     scratch: BumpAllocator<'x>,
     memos: TreeMemos<'x, 'x, ()>,
 }
 
-impl<'f, 'w, 'n, 'g: 'x, 'x, 'tier: 'x, 'pair, 'reg>
-    Applying<'f, 'w, 'n, 'g, 'x, 'tier, 'pair, 'reg>
-{
-    fn apply(&mut self) -> Apply<'_, 'x, 'x, 'g, 'tier, 'pair, 'reg, BumpAllocator<'x>, Self> {
-        Apply {
+impl<'w, 'n, 'g: 'x, 'x, 'tier: 'x, 'pair, 'reg> Laid<'w, 'n, 'g, 'x, 'tier, 'pair, 'reg> {
+    fn new(
+        modules: Modules<'w, 'g>,
+        naming: Naming<'n>,
+        types: &'x Chain<'tier, 'pair, 'reg, 'x>,
+        scratch: BumpAllocator<'x>,
+    ) -> Self {
+        Laid {
+            modules,
+            naming,
+            types,
+            scratch,
+            memos: TreeMemos::new(scratch),
+        }
+    }
+
+    /// The evaluator over these records, under what `writes` binds.
+    #[allow(clippy::type_complexity)]
+    fn under<'f>(
+        &'f mut self,
+        writes: &'f Writes<'w, 'n, 'g>,
+    ) -> Applying<'f, 'w, 'n, 'x, 'x, 'g, 'tier, 'pair, 'reg, BumpAllocator<'x>, Self> {
+        let modules = self.modules;
+        let load = modules.load;
+        Applying {
             types: self.types,
             scratch: self.scratch,
             lay: self.scratch,
-            shapes: self.modules.load.shapes(),
-            facts: self,
+            shapes: load.shapes(),
+            records: self,
+            binding: Some(Under { writes, modules }),
         }
     }
 }
 
-impl Marks for Applying<'_, '_, '_, '_, '_, '_, '_, '_> {
+impl Marks for Laid<'_, '_, '_, '_, '_, '_, '_> {
     fn open(&self, _: OpenKind, _: Option<DeclaredType<Parametric>>, _: DeclaredType<Parametric>) {}
 }
 
-impl Derives for Applying<'_, '_, '_, '_, '_, '_, '_, '_> {
+impl Derives for Laid<'_, '_, '_, '_, '_, '_, '_> {
     type Unwalked = crate::scope::Unwalked;
 
     fn derive(&self, term: crate::scope::DerivedTerm<'_>) -> Result<Parametric, Self::Unwalked> {
-        Ok((self.writes.naming).named(self.types, self.scratch, term))
+        Ok(self.naming.named(self.types, self.scratch, term))
     }
 }
 
-impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, 'tier, '_, '_> {
+impl<'g: 'x, 'x, 'tier: 'x> Records<'x, 'x> for Laid<'_, '_, 'g, 'x, 'tier, '_, '_> {
     /// A member read through a body is its laid content where nothing need be written in: the
     /// content is closed, or the body captures nothing. Else it is a tree no binder names: its
     /// laid content is written over the body's own captures, which the tree read through does not
@@ -328,39 +473,6 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
         Ok(summary.map(|summary| self.modules.minted(self.types, summary)))
     }
 
-    /// The module the binding binds a binder of `segment`, or of a block around it out to the
-    /// first other shape, whose content tree the load holds as one of `identity`: holders of one
-    /// tree are one module, as the walk reads them.
-    fn held(&self, segment: Segment, identity: Identity) -> Option<Tree<'x>> {
-        let (load, shapes) = (self.modules.load, self.modules.load.shapes());
-        let mut body = segment;
-        loop {
-            let shape = shapes.shape_at(body);
-            let held = (self.writes.named.iter()).find_map(|named| {
-                let NameAddress::Site(unknown) = named.address else {
-                    return None;
-                };
-                let crate::scope::Address::Slot(slot) = unknown.at else {
-                    return None;
-                };
-                let holds = unknown.segment == body
-                    && matches!(named.content, Some(Content::Module { .. }))
-                    && load.content(shape, slot).map(|tree| tree.identity()) == Some(identity);
-                holds.then_some(unknown)
-            });
-            if let Some(unknown) = held {
-                return match self.bound(unknown)? {
-                    Bound::Module { tree, .. } => Some(*tree),
-                    Bound::Type(_) | Bound::Carried(_) => None,
-                };
-            }
-            if shape.kind() != crate::scope::ShapeKind::Block {
-                return None;
-            }
-            body = shapes.parent(body)?.0;
-        }
-    }
-
     /// The binder birthing the `MODULE` body `body`, where the load settled it as given at its
     /// statement and it lies on the reading chain, as the walk reads it.
     fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
@@ -376,54 +488,6 @@ impl<'g: 'x, 'x, 'tier: 'x> TreeFacts<'x, 'x> for Applying<'_, '_, '_, 'g, 'x, '
             body: parent,
             at: crate::scope::BinderAt::Slot(slot),
         })
-    }
-
-    /// A type name's closed type, or a module binder's module: its carried name's type beside the
-    /// closed tree the load computed for its content name's digest (else the digest with its bare
-    /// signature and sealing), retyped where it carries a type other than its bare signature, as a
-    /// frame binds a module seen through a header.
-    fn bound(&self, unknown: Unknown) -> Option<Bound<'x>> {
-        let address = NameAddress::Site(unknown);
-        let (mut carried, mut module) = (None, None);
-        for named in self.writes.named {
-            if named.address != address {
-                continue;
-            }
-            match named.content? {
-                Content::Type(DeclaredType::Type(ty)) => {
-                    return self.types.concrete(ty).map(Bound::Type);
-                }
-                Content::Carried(held) => carried = Some(held),
-                Content::Module { digest, bare } => module = Some((digest, bare)),
-                Content::Type(DeclaredType::Scheme(_)) => return None,
-            }
-        }
-        // A value that is no module carries a type and holds no content.
-        let ((digest, bare), carried) = match (module, carried?) {
-            (Some(module), carried) => (module, carried),
-            (None, carried) => return Some(Bound::Carried(carried)),
-        };
-        let headed = bare.signature != Some(carried);
-        // The closed tree the load computed for the module, as a layer stages it, else its digest.
-        let load = self.modules.load;
-        let mut tree: &'x Tree<'x> = match load.tree_of(digest) {
-            Some(tree) => {
-                self.modules.minted(self.types, *tree);
-                tree
-            }
-            None => resident(
-                self.scratch,
-                Tree::Digest(digest, Some(resident(self.scratch, bare))),
-            ),
-        };
-        if headed {
-            tree = resident(self.scratch, Tree::retyped_closed(carried, tree));
-        }
-        Some(Bound::Module { carried, tree })
-    }
-
-    fn rebind(&self, _: Segment, ty: DeclaredType<Parametric>) -> Closed {
-        rebound(self.types, self.scratch, ty, self.writes)
     }
 
     /// A binding's application reads laid records alone, so an entry stands for nothing to gather.
@@ -494,15 +558,9 @@ impl<'w, 'g> Modules<'w, 'g> {
     where
         'g: 'x,
     {
-        let mut facts = Applying {
-            writes,
-            modules: self,
-            types,
-            scratch,
-            memos: TreeMemos::new(scratch),
-        };
+        let mut records = Laid::new(self, writes.naming, types, scratch);
         let mut done = bump_table(scratch);
-        (facts.apply())
+        (records.under(writes))
             .substituted(tree, Substitution::Binding(self.segment), site, &mut done)
             .ok()
     }

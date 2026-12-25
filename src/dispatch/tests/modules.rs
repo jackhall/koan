@@ -1973,16 +1973,17 @@ fn a_view_seals_a_nested_member_its_signature_leaves_unpinned() {
              PRINT \"start\"\n{call}"
         ))
     };
-    // Refused where the call binds `o`: `VIA` returns the nested view's carrier.
+    // Refused at the load, under the module the call passes: `VIA` returns the nested view's
+    // carrier.
     let refused = via(
         "Number",
         "(LET i = o.inner)\n  (ECHO i)",
         "PRINT (VIA (outer :| Outer))",
     );
-    assert!(
-        refused.starts_with("start\nerror:")
-            && refused.contains("returned Carrier, which does not satisfy Number"),
-        "{refused}"
+    assert_eq!(
+        refused,
+        "load: <test>:8:3: this body returns Carrier, which can never satisfy its declared return \
+         Number\n  in (VIA (outer :| Outer)) at <test>:11:7"
     );
     for body in [
         "(LET i = o.inner)\n  (PRINT (ECHO i))",

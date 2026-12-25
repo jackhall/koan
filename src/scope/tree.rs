@@ -373,6 +373,20 @@ impl Binder {
     }
 }
 
+/// A part of a binder's value: what the value members `chain` read off it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BinderPart<'graph> {
+    pub of: Binder,
+    pub chain: &'graph [ValueSymbol],
+}
+
+impl<'graph> BinderPart<'graph> {
+    /// The part's content tree: a leaf on its binder.
+    pub fn tree(self) -> Tree<'graph> {
+        Tree::bound(self.of, self.chain, None)
+    }
+}
+
 /// Which run of a leaf's body holds its binder: a `MODULE` or `GROUP` body's by its builder
 /// captures, or a callee's by the call the load unfolded.
 #[derive(Clone, Copy)]

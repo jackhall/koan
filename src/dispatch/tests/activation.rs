@@ -409,10 +409,9 @@ fn an_eval_whose_registrations_wait_on_a_dollar_name_checks_their_overlap_in_its
 }
 
 #[test]
-fn a_type_member_of_a_body_s_module_is_checked_at_run_as_a_fresh_load_checks_it() {
-    // `t`'s annotation is `inner.Tag`, the carrier `c` binds: the load leaves it over the path,
-    // and the frame reads it off `inner`'s value, so `WRAP held 5` refuses `"s"` at `Number`,
-    // as a fresh load with `c` declared refuses it at the load.
+fn a_type_member_of_a_body_s_module_is_checked_at_the_call_as_a_fresh_load_checks_it() {
+    // `t`'s annotation is `inner.Tag`, the carrier `c` binds: the call `WRAP held 5` binds `c`, so
+    // the load refuses `"s"` at `Number` there, as it does where `c` is declared.
     // `Counter` and `ints` are the prelude's.
     let counter = "LET held :Counter = ints\n";
     let body = "#(\n  MODULE inner OVER #[c extra] = \
@@ -422,27 +421,23 @@ fn a_type_member_of_a_body_s_module_is_checked_at_run_as_a_fresh_load_checks_it(
         "{counter}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Number = {body}\
          PRINT \"loaded\"\nPRINT (WRAP held 5)\n"
     );
-    let refused = ran(&bound);
-    let fault = (refused.printed.strip_prefix("loaded\nerror: "))
-        .unwrap_or_else(|| panic!("the frame refuses `t`: {}", refused.printed));
-    assert!(
-        fault.starts_with("Str does not satisfy its annotation Number"),
-        "{fault}"
-    );
     let declared = format!(
         "{counter}LET c = held\nEXPR FOR ALL #[Elt] #(WRAP extra :Elt) -> Number = {}\
          PRINT (WRAP 5)\n",
         body.replace("#[c extra]", "#[extra]")
     );
-    let refused = super::run(&super::caching::program(0, &declared));
-    let refused = refused
-        .strip_prefix("load: ")
-        .expect("the declared program refuses");
+    let refusal = |source: &str| {
+        let refused = super::run(&super::caching::program(0, source));
+        let refused = refused.strip_prefix("load: ").map(unlocated);
+        refused.expect("the load refuses").to_string()
+    };
+    let (bound, declared) = (refusal(&bound), refusal(&declared));
     assert!(
-        unlocated(refused)
-            .starts_with("this value is Str, which can never satisfy its annotation Number"),
-        "{refused}"
+        declared.starts_with("this value is Str, which can never satisfy its annotation Number"),
+        "{declared}"
     );
+    assert!(bound.starts_with(declared.trim_end()), "{bound}");
+    assert!(bound.contains("in (WRAP held 5)"), "{bound}");
 }
 
 /// The segment and site of the `PICK r.zero` the callable `g` is, and whether the load selected it.

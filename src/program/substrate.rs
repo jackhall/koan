@@ -15,7 +15,7 @@ use crate::memory::{
 use crate::parse::parse_with_path;
 use crate::scheduler::{DrainStalled, Graph, NativeStep, Placement, Resting, Scheduler, Work};
 use crate::scope::{Address, Inner, Link, LoadFacts, NameAddress, ShapeError, Trace};
-use crate::symbols::SymbolInterner;
+use crate::symbols::{BinderSymbol, SymbolInterner};
 use crate::type_lattice::{Agent, Halves, RootBuilder};
 use crate::values::{BuildBudget, Chain, Half, KeptCell, TypeTiers, Types};
 
@@ -273,8 +273,8 @@ pub(crate) fn bound_graph<'graph, L: Language>(
     symbols: &SymbolInterner,
     lend: &'graph Bump,
 ) -> Result<BindingGraph<'graph>, ShapeError<'graph>> {
-    let crate::build::lay::Folded { text, facts } =
-        crate::build::lay::folded(load, types, scratch, writer);
+    let folded = crate::build::lay::folded(load, types, scratch, writer);
+    let (text, facts) = (folded.text, folded.facts);
     // A question left out has no owner a run can read its answer through.
     debug_assert_eq!(
         facts.left, 0,
@@ -284,8 +284,10 @@ pub(crate) fn bound_graph<'graph, L: Language>(
     // The lay works in a bump of its own, released once the graph is laid.
     let graph = match text.finish(facts, lend, &Bump::new()) {
         Ok(graph) => &*lend.alloc(graph),
-        Err(bindgraph::LayError::Grows { edge, name }) => {
-            return Err(grows(load, facts, edge, name));
+        Err(bindgraph::LayError::Grows { .. }) => {
+            let (name, at) = folded.grows.expect("a recursion grows at a written call");
+            let name = grown(load, facts, name);
+            return Err(ShapeError::Grows { name, at });
         }
         Err(bindgraph::LayError::Malformed(malformed)) => {
             panic!("the load's records fold to a malformed text: {malformed}")
@@ -326,33 +328,23 @@ pub(crate) fn bound_graph<'graph, L: Language>(
     })
 }
 
-/// The refusal of a recursion whose call `edge` builds `name` over itself.
-fn grows<'graph>(
+/// The binder of `name`, one a call on a recursion that grows passes: what its refusal names.
+fn grown<'graph>(
     load: &LoadFacts<'graph>,
     facts: &GraphFacts<'graph>,
-    edge: bindgraph::Edge,
     name: bindgraph::NameId,
-) -> ShapeError<'graph> {
-    let shapes = load.shapes();
+) -> BinderSymbol {
     let NameAddress::Site(unknown) = facts.name(name).address else {
         panic!("a name a call passes is a site name");
     };
-    let shape = shapes.shape_at(unknown.segment);
-    let grown = match unknown.at {
+    let unknown = facts.root(unknown);
+    let shape = load.shapes().shape_at(unknown.segment);
+    match unknown.at {
         Address::Slot(slot) => shape.slot_name(slot),
         Address::Capture(capture) => shape.captures()[capture.index()].name,
-        Address::Held(_) => {
+        Address::Held(_) | Address::Part(_) => {
             unreachable!("a call passes entry names, and a part held in place binds at a statement")
         }
-    };
-    let bindgraph::Edge::Passes(edge) = edge else {
-        panic!("the fold lays no answering edge");
-    };
-    let written = || shapes.written(unknown.segment).map(|form| form.source);
-    let at = (facts.call(edge)).or_else(written);
-    ShapeError::Grows {
-        name: grown,
-        at: at.expect("a callable body is written"),
     }
 }
 
@@ -475,7 +467,7 @@ impl CellSubstrate {
                         program.facts(),
                         crate::scope::Spellings::new(&owner.symbols),
                     ),
-                    (L::rebind, L::instance),
+                    (L::rebind, L::unread, L::instance),
                     &owner.instances,
                     budget.bytes.get(),
                 ),

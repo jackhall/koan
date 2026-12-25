@@ -1,6 +1,6 @@
 //! Uses of many candidates and `MATCH`es of many arms: ranking `n` of them asks of `n²` pairs, and
 //! what the load and the run do over one grows no faster, however many types and calls read its
-//! decision.
+//! decision. Modules each built from two of the ones before cost a frame no more than their number.
 
 use crate::program::{CellSubstrate, Ran};
 use crate::scope::{PAIRING, REBOUND, REWRITTEN};
@@ -120,4 +120,40 @@ fn a_match_of_open_arms_costs_no_more_than_their_pairs() {
         )
     };
     assert_quadratic(source, "5");
+}
+
+/// Each step holds two modules, each built from both of the step before, so a frame that read a
+/// module it holds through the ends of the ones it is built from would read twice as many at each
+/// step.
+#[test]
+fn modules_each_built_from_the_two_before_are_closed_once_each() {
+    let source = |steps: usize| {
+        let later: String = (1..steps)
+            .map(|at| {
+                let before = at - 1;
+                format!(
+                    "  LET a{at} = (PICK a{before} b{before})\n  \
+                     LET b{at} = (PICK b{before} a{before})\n"
+                )
+            })
+            .collect();
+        let last = steps - 1;
+        format!(
+            "SIG Holds FOR ALL #[Zero] = #[(VAL zero :Zero)]\n\
+             EXPR #(MK x :Number) -> (Holds WITH {{Zero = Number}}) = #(\n  \
+             MODULE built OVER #[x] = (LET zero = x)\n  built\n)\n\
+             EXPR #(MK x :Str) -> (Holds WITH {{Zero = Str}}) = #(\n  \
+             MODULE built OVER #[x] = (LET zero = x)\n  built\n)\n\
+             EXPR FOR ALL #[Left Right] #(PICK l :Left r :Right) -> (Left | Right) = #(l)\n\
+             EXPR FOR ALL #[Elt] #(GO x :Elt) -> Elt = #(\n  \
+             LET a0 = (MK x)\n  LET b0 = (MK x)\n{later}  a{last}.zero\n)\n\
+             PRINT (GO 1)"
+        )
+    };
+    let [at4, at8, at16] = [4, 8, 16].map(|steps| halves(&source(steps), "1")[1].closed);
+    assert!(
+        at8 <= 3 * at4 && at16 <= 3 * at8,
+        "the run closes more types than the modules it holds: {at4} at 4 steps, {at8} at 8, \
+         {at16} at 16"
+    );
 }

@@ -463,14 +463,14 @@ fn a_container_or_nominal_parameter_is_exact() {
                 let declared = declared.to_string();
                 assert_eq!(ends(program, f, name), (declared.clone(), declared));
             }
-            let never = "Never".to_string();
+            // A union parameter's lower end is the name of the type its argument carries.
             assert_eq!(
                 ends(program, f, "u"),
-                (never.clone(), ":(Number | Str)".to_string())
+                ("(CARRIED BY u)".to_string(), ":(Number | Str)".to_string())
             );
             assert_eq!(
                 ends(program, f, "m"),
-                (never, ":(None | Some)".to_string()),
+                ("(CARRIED BY m)".to_string(), ":(None | Some)".to_string()),
                 "a union keeps a variant's own type"
             );
         },

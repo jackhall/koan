@@ -18,13 +18,18 @@ use crate::values::{Chain, Knotted};
 use super::builtins::Builtins;
 use super::facts::{Address, UnitId, Unknown};
 use super::groups::Claims;
+use super::question::free_variables;
 use super::shape::{
     BodyShape, Candidate, CaptureChain, CaptureSlot, CaptureSource, ComponentIndex, Coordinate,
     Lands, PathId, Position, Segment, ShapeError, ShapeKind, Site, Slot, Target, UnitIndex, follow,
     source_of,
 };
 use super::signature::declare_quantifiers;
-use super::typed::{AsWritten, Handoff, Unwalked, ViewSlots};
+use super::tree::{Leaf, Tree};
+use super::typed::{
+    AsWritten, Handoff, PathEntry, Resolution, Static, StaticType, Unwalked, ViewSlots,
+};
+use crate::type_lattice::{Parametric, Variable};
 
 mod memos;
 mod tails;
@@ -300,6 +305,42 @@ impl<'graph> Shapes<'graph> {
         }
     }
 
+    /// The type the module `resolution` read the path `entry` of `segment` off writes its own
+    /// member at, where a binding of `segment`'s names reads it: the module is a body the callable
+    /// reading the path runs, each capture its content composes still what its encloser holds, and
+    /// `declared` leaves the member written over names that `segment` reads as the body does.
+    pub fn own_member<'a>(
+        &self,
+        (entry, resolution): (&PathEntry<'_>, &Resolution<'_>),
+        segment: Segment,
+        (types, scratch): (&Chain<'_, '_, '_, '_>, BumpAllocator<'_>),
+        declared: impl FnOnce(Segment, Slot) -> StaticType<'a>,
+    ) -> Option<Parametric> {
+        let (Tree::Body { body, captures, .. }, None) = (resolution.tree, entry.through) else {
+            return None;
+        };
+        let held = |tree: &Tree<'_>| {
+            let bare = matches!(tree, Tree::Leaf(Leaf::Bound { within: None, .. }));
+            tree.closed() || bare
+        };
+        if self.owner(body) != self.owner(segment) || !captures.iter().all(|(_, tree)| held(tree)) {
+            return None;
+        }
+        let (slot, _) = self.shape_at(body).slot(BinderSymbol::Type(entry.label))?;
+        let Static::Rigid { value, .. } = declared(body, slot) else {
+            return None;
+        };
+        let alike = |variable: &Variable| match *variable {
+            Variable::Lexical { level, .. } => {
+                let of = |reader| self.unknown_of_level(reader, LexicalLevel::of_node(level));
+                of(body) == of(segment)
+            }
+            _ => true,
+        };
+        let variables = free_variables(types, scratch, value.into());
+        variables.iter().all(alike).then_some(value)
+    }
+
     /// The unit of `segment` that runs its statement `statement`. An inline body's units keep
     /// records of their own, as an owning body's do.
     pub fn running(&self, segment: Segment, statement: u32) -> UnitId {
@@ -404,6 +445,7 @@ impl Shapes<'_> {
         let slot = match unknown.at {
             Address::Capture(_) => return at(segment, UnitIndex::ENTRY),
             Address::Held(site) => return at(segment, declaring.unit_of_site(site)),
+            Address::Part(_) => unreachable!("a part binds where the binder it is read off does"),
             Address::Slot(slot) => slot,
         };
         match declaring.position_of(slot) == Position::PARAMETER {
@@ -491,7 +533,7 @@ impl Shapes<'_> {
         let target = match address {
             Address::Slot(slot) => Target::Local(slot),
             Address::Capture(capture) => Target::Capture(capture),
-            Address::Held(_) => return None,
+            Address::Held(_) | Address::Part(_) => return None,
         };
         let by_home = self.levels[segment.index() as usize].levels_by_home;
         let at = by_home

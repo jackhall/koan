@@ -10,7 +10,8 @@
 //! programs, a site naming a quantified variable, with and without the contexts drawn around it;
 //! [`retypes`](super::retypes) retypes a value drawn under a [`retyped_type`] at each retype site;
 //! [`held`](super::held) runs [`held()`] programs, a body reading modules through holders, beside
-//! the same body with some of them written in place.
+//! the same body with some of them written in place; and [`framed`](super::framed) runs
+//! [`passed()`] programs, a module handed down to the body that reads it.
 
 use proptest::prelude::*;
 
@@ -2924,5 +2925,87 @@ fn a_held_program_renders_as_source_that_loads() {
                 loaded.err().map(|e| e.to_string())
             );
         }
+    }
+}
+
+/// How a [`Passed`] program's call hands a module over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    /// The module itself, at `:Counter`.
+    Bare,
+    /// In the newtype `Hop`, whose field `c` holds it.
+    Newtype,
+    /// In a record holding it at `c`.
+    Record,
+    /// A `:|` view of it.
+    View,
+}
+
+/// A program handing modules down to a body that reads one: each call passes one of two modules, by
+/// a [`Route`], through so many functions passing their parameter on, and the body hands two reads
+/// of it to a use whose two parameters share one `FOR ALL` name.
+#[derive(Clone, Debug)]
+pub(super) struct Passed {
+    calls: Vec<(Route, usize, bool)>,
+}
+
+/// The [`Passed`] programs: up to four calls, each through at most two functions.
+pub(super) fn passed() -> impl Strategy<Value = Passed> {
+    let route = prop_oneof![
+        Just(Route::Bare),
+        Just(Route::Newtype),
+        Just(Route::Record),
+        Just(Route::View),
+    ];
+    prop::collection::vec((route, 0..3usize, any::<bool>()), 1..=4)
+        .prop_map(|calls| Passed { calls })
+}
+
+impl Passed {
+    /// The program, and what it prints: a module's own reads run the overload at its member's
+    /// type, and a view's, whose type is hidden, the one at any type.
+    pub(super) fn render(&self) -> (String, String) {
+        let mut source = String::from(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+MODULE strs = (LET zero = \"s\")
+NEWTYPE Hop = :{c :Counter}
+EXPR #(TAKE a :Number AND b :Number) -> Str = #(\"numbers\")
+EXPR #(TAKE a :Str AND b :Str) -> Str = #(\"strings\")
+EXPR FOR ALL #[Tee] #(TAKE a :Tee AND b :Tee) -> Str = #(\"alike\")
+EXPR FOR ALL #[Elt] #(PAIR x :Elt AND y :Elt) -> Str = #(TAKE x AND y)
+",
+        );
+        for (keyword, declared, module) in [
+            ("BARE", ":Counter", "p"),
+            ("NEWTYPE", ":Hop", "p.c"),
+            ("RECORD", ":{c :Counter}", "p.c"),
+        ] {
+            source += &format!(
+                "EXPR #(READ{keyword} p {declared}) -> Str = #(\n  \
+                 LET z :({module}.Carrier) = {module}.zero\n  \
+                 (PAIR z AND {module}.zero)\n)\n\
+                 EXPR #(ONCE{keyword} p {declared}) -> Str = #(READ{keyword} p)\n\
+                 EXPR #(TWICE{keyword} p {declared}) -> Str = #(ONCE{keyword} p)\n"
+            );
+        }
+        let mut printed = Vec::new();
+        for (route, relays, string) in &self.calls {
+            let module = if *string { "strs" } else { "ints" };
+            let (keyword, argument) = match route {
+                Route::Bare => ("BARE", module.to_string()),
+                Route::Newtype => ("NEWTYPE", format!("(Hop {{c = {module}}})")),
+                Route::Record => ("RECORD", format!("{{c = {module}}}")),
+                Route::View => ("BARE", format!("({module} :| Counter)")),
+            };
+            let through = ["READ", "ONCE", "TWICE"][*relays];
+            source += &format!("PRINT ({through}{keyword} {argument})\n");
+            printed.push(match (route, string) {
+                (Route::View, _) => "alike",
+                (_, false) => "numbers",
+                (_, true) => "strings",
+            });
+        }
+        (source, printed.join("\n"))
     }
 }

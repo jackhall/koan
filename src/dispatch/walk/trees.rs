@@ -35,7 +35,7 @@
 //!
 //! Writing a call or a binding into a tree, and building the retypes, views and member reads
 //! over it, is [tree application](super::super::graph::trees): the walk applies over its own facts,
-//! the records it is writing, binding nothing ([`TreeFacts`]).
+//! the records it is writing, binding nothing ([`Records`]).
 //!
 //! A keyworded call only an answer selects among is a **call leaf**, keyed on its candidates'
 //! callees and its argument trees, so two writes of one call are one tree at load and under every
@@ -51,11 +51,11 @@
 //! module is the content tree its callee's parameter binds, the argument's retyped to the
 //! parameter's declared type, where the load follows it ([`followed`]): load content, or one leaf
 //! on a binder of a body on the call's lexical chain read through retypes at closed types and a
-//! chain of members. A parameter typed at a bare `FOR ALL` name takes a module at the name's
-//! closed point, or as it is where the name is bound to the type the argument carries
-//! ([`Solved`]); the run binds its module names only where the name is a module's type.
-//! The [binding graph's fold](../../build/README.md#the-binding-graphs-text) reads those records as
-//! its calls' edges.
+//! chain of members, or a view over either; a record or a newtype passes its tree alike. A
+//! parameter typed at a bare `FOR ALL` name takes a module at the name's closed point, or as it is
+//! where the name is bound to the type the argument carries ([`Solved`]); the run binds its module
+//! names only where the name is a module's type. The [binding graph's
+//! fold](../../build/README.md#the-binding-graphs-text) reads those records as its calls' edges.
 //!
 //! Trees on the chain are memoized per shape and site, and each binder's tree once on the chain and
 //! once through each body's tree, each for as long as what shaped it stands
@@ -64,27 +64,29 @@
 //! through itself.
 
 use crate::elaborate::judge::{self, NoMarks};
-use crate::memory::{BumpVec, bump_set, collect, resident};
+use crate::memory::{Bump, BumpVec, bump_set, collect, resident};
 use crate::parse::{ExpressionPart, KExpression};
 use crate::scope::Built as Building;
 use crate::scope::{
-    Address, ArmNode, BornAt, CalleeBody, IMPLICIT, InstanceRead, LexicalLevel, Part, Summary,
-    UnitId,
+    Address, ArmNode, BornAt, CalleeBody, IMPLICIT, InstanceRead, LexicalLevel, Part, UnitId,
 };
 use crate::scope::{
     Binder, BinderAt, BodyShape, Called, Callee, Candidate, CaptureSlot, CaptureSource,
-    ClosureCapture, Coordinate, Fixed, Identity, KnotNode, Leaf, Narrowing, NodeCapture,
-    ParameterBinding, Passing, Point, Position, Reach, Segment, Selection, ShapeError,
-    ShapeGroupMap, ShapeKind, Site, Slot, Static, StaticCallable, StaticInstance, StaticType,
-    Store, Target, Traced, Tree, Within,
+    ClosureCapture, Coordinate, Fixed, KnotNode, Leaf, Narrowing, NodeCapture, ParameterBinding,
+    Passing, Point, Position, Reach, Segment, Selection, ShapeError, ShapeGroupMap, ShapeKind,
+    Site, Slot, Static, StaticCallable, StaticInstance, StaticType, Store, Target, Traced, Tree,
+    Within, free_variables,
 };
 use crate::symbols::BinderSymbol;
-use crate::type_lattice::{DeclaredType, Interval, KKind, KType, NodeSchema, Parametric, TypeNode};
+use crate::type_lattice::{
+    DeclaredType, Interval, KKind, KType, NodeSchema, Parametric, TypeNode, Variable,
+};
 use crate::values::digest::literal_digest;
+use crate::values::{may_hold_module, retypes_data};
 
 use super::super::evaluate::{Form, Wanted, of_node, of_part, slots};
 use super::super::graph::trees::{
-    self as graph, Apply, TreeFacts, TreeMemos, named_type, type_tree,
+    self as graph, Applying, Records, TreeMemos, named_type, type_tree,
 };
 use super::{CapturesAddress, ChainLevel, Landing, MemoKept, Missed, Pass, ShapeAddress};
 use crate::knot::module::view::Ascription;
@@ -938,6 +940,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             };
             arguments.push((parameter, self.tree(level, part)?));
         }
+        // Typed first: the evaluator reads records and types nothing.
+        self.typed_before(callee)?;
         let unfolded = self.applying().unfold(
             callee,
             &arguments,
@@ -1447,9 +1451,9 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// What the argument `part`, in a use in the shape at `level` at `site`, passes at a parameter
     /// of the closed declared type `declared`: a `FOR ALL` name or `:Type` parameter of the
     /// callable owning the shape, named bare, at that same closed declared type, passed on; a type
-    /// value, closed or written over names; or, at a signature, the module's content tree
-    /// ([`passed_tree`](Self::passed_tree)). `None` for anything else, and where `declared` is not
-    /// closed.
+    /// value, closed or written over names; or, at a signature, a record or a newtype, the
+    /// argument's content tree ([`passed_tree`](Self::passed_tree)). `None` for anything else, and
+    /// where `declared` is not closed.
     fn fixed_argument(
         &mut self,
         level: ChainLevel,
@@ -1473,15 +1477,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             Some(Static::Rigid { value, .. }) => return Some(Passing::Type(value)),
             Some(Static::Unknown) | None => {}
         }
-        if declared.kind_of(types) != KKind::Signature {
+        if declared.kind_of(types) != KKind::Signature
+            && !(retypes_data(types, declared) && may_hold_module(types, self.scratch, declared))
+        {
             return None;
         }
         let tree = self.passed_tree(level, part, declared, site)?;
         Some(Passing::Module(resident(self.lay, tree)))
     }
 
-    /// The content tree the module argument `part`, in a use in the shape at `level` at `site`,
-    /// binds its callee's parameter of the closed declared type `declared`, a signature, to: its
+    /// The content tree the argument `part`, in a use in the shape at `level` at `site`, binds its
+    /// callee's parameter of the closed declared type `declared` to: its
     /// own tree — a
     /// part held in place's, its holder's — retyped to `declared` as the callee's frame retypes
     /// it, where the load follows it ([`followed`]). A parameter of a callable passed bare at its
@@ -1496,6 +1502,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let tree = self.tree(level, part).ok()?;
         let tree = match self.own_declared(tree) {
             Some(own) if own == declared => tree,
+            // What a record or a newtype holds is read through its header, so nothing within a
+            // literal is re-stamped here.
+            _ if declared.kind_of(self.types) != KKind::Signature => {
+                Tree::retyped(self.types, declared.into(), resident(self.lay, tree))
+            }
             _ => (self.applying())
                 .retyped_tree(tree, declared.into(), site)
                 .ok()?,
@@ -1621,6 +1632,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             arguments.push((parameter, self.tree(level, value)?));
         }
         let site = self.node_site(level, node);
+        self.typed_before(callee)?;
         let unfolded = (self.applying()).unfold(callee, &arguments, solution, site)?;
         Ok(unfolded.filter(|tree| !self.chosen_inside(*tree, callee)))
     }
@@ -1670,32 +1682,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
 impl<'p, 'o: 'p, 'x, 'graph: 'o + 'p, 'tier: 'o, 'pair, 'reg, S: Store<'o>>
     Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S>
 {
-    /// An application of trees over the walk's facts: the records it is writing.
-    pub(super) fn applying(&mut self) -> Applying<'_, 'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S> {
-        Apply {
+    /// The evaluator over the records the walk is writing, with nothing bound.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn applying(
+        &mut self,
+    ) -> Applying<'_, '_, '_, 'p, 'x, 'graph, 'tier, 'pair, 'reg, S::Lay, Self> {
+        Applying {
             types: self.types,
             scratch: self.scratch,
             lay: self.lay,
             shapes: self.shapes,
-            facts: self,
+            records: self,
+            binding: None,
         }
     }
 }
 
-/// [`Pass::applying`]'s application.
-pub(super) type Applying<'f, 'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S> = Apply<
-    'f,
-    'p,
-    'x,
-    'graph,
-    'tier,
-    'pair,
-    'reg,
-    <S as Store<'o>>::Lay,
-    Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S>,
->;
-
-impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
+impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> Records<'p, 'o>
     for Pass<'p, 'o, '_, 'graph, 'tier, '_, '_, S>
 {
     /// The member's tree read off the body's text, its captures the tree's.
@@ -1718,22 +1721,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
         self.signature_of(self.shape_at(body))
     }
 
-    /// The summary of `callee`, a kept call's callee, walking it first where the walk has not:
-    /// `None` where the call does not unfold — the callee is still being typed, or recursive.
+    /// The summary of `callee`, which the walk typed before it read a tree calling it: `None`
+    /// where the call does not unfold, the callee still being typed or recursive.
     fn summary(&mut self, callee: Segment) -> Read<'o, Option<Tree<'o>>> {
-        let callee = self.shape_at(callee);
-        if !self.kept_call(callee)? {
-            // A body still being typed, or a recursive one, never unfolds.
-            if !self.has_closed(callee) && !self.demand.typing_body(callee.segment()) {
-                self.falls_back_on(callee.segment());
-            }
+        if self.demand.reaches(callee, false) {
             return Ok(None);
         }
-        Ok(self.summary_of(callee).and_then(Summary::last))
-    }
-
-    fn held(&self, _: Segment, _: Identity) -> Option<Tree<'o>> {
-        None
+        let Some(closing) = self.closed(callee) else {
+            self.falls_back_on(callee);
+            return Ok(None);
+        };
+        Ok(closing.summary.last())
     }
 
     fn born(&self, body: Segment) -> Option<crate::scope::Binder> {
@@ -1745,15 +1743,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> TreeFacts<'p, 'o>
             body: parent,
             at: crate::scope::BinderAt::Slot(slot),
         })
-    }
-
-    fn bound(&self, _: crate::scope::Unknown) -> Option<crate::scope::Bound<'o>> {
-        None
-    }
-
-    /// The walk binds nothing, so a type stands as it is.
-    fn rebind(&self, _: Segment, _: DeclaredType<Parametric>) -> crate::scope::Closed {
-        crate::scope::Closed::Same
     }
 
     /// What the entry's miss gathered: a read of it gathers the same.
@@ -1795,19 +1784,19 @@ fn keeps_scheme(shape: &BodyShape<'_>, slot: Slot) -> bool {
     plain && !tail
 }
 
-/// Whether the load follows `tree`, a module's content tree a call passes: one whose term over the
-/// caller's names a binding can apply to the content a run binds. It is load content, a closed tree
-/// whose bare member is a body or a view; a retype at a closed type over a followed tree; a leaf on
-/// a binder of a body on the call's lexical chain, read through any chain of members; the holder
-/// of a call the load does not unfold, which passes what an answer gives the holder; an arm's `it`
-/// over a closed or followed scrutinee; or a record value or a variant whose every part is closed
-/// or followed.
+/// Whether the load follows `tree`, the content tree of an argument a call passes: one whose term
+/// over the caller's names a binding can apply to the content a run binds. It is load content, a
+/// closed tree whose bare member is a body, a view, or a record value or a variant; a retype at a
+/// closed type over a followed tree; a view over a followed tree whose application is written over
+/// type names alone; a leaf on a binder of a body on the call's lexical chain, read through any
+/// chain of members; the holder of a call the load does not unfold, which passes what an answer
+/// gives the holder; an arm's `it` over a closed or followed scrutinee; or a record value or a
+/// variant whose every part is closed or followed.
 ///
 /// A leaf on a block's parameter — a surfaced name its operand's tree reads nothing for, an arm's
-/// `it` the walk could not build a node for — is not followed, nor is a view over a leaf, a
-/// wrapping body or knot over one, or a leaf of another run. Those are the
-/// [tree application](../../../roadmap/one-build/one-tree-application.md) and
-/// [partial evaluation](../../../roadmap/one-build/partial-evaluation.md) items'.
+/// `it` the walk could not build a node for — is not followed, nor is a wrapping body or knot over
+/// a leaf, or a leaf of another run. Those are the
+/// [partial evaluation](../../../roadmap/one-build/partial-evaluation.md) item's.
 fn followed(
     types: &crate::values::Chain<'_, '_, '_, '_>,
     shapes: &crate::scope::Shapes<'_>,
@@ -1818,16 +1807,40 @@ fn followed(
         shape.kind() == ShapeKind::Block
             && matches!(binder.at, BinderAt::Slot(slot) if shape.position_of(slot) == Position::PARAMETER)
     };
-    let module = |tree: &Tree<'_>| matches!(tree.bare(), Tree::Body { .. } | Tree::View { .. });
+    let over_type_names = |ty: Parametric| {
+        let scratch = Bump::new();
+        (free_variables(types, &scratch, ty.into()).iter())
+            .all(|variable| matches!(variable, Variable::Lexical { .. }))
+    };
+    let content = |tree: &Tree<'_>| {
+        let bare = tree.bare();
+        matches!(
+            bare,
+            Tree::Body { .. } | Tree::View { .. } | Tree::Building { .. }
+        )
+    };
     if tree.closed() {
-        return module(&tree);
+        return content(&tree);
     }
     !tree.reach(|tree| match *tree {
         // What holds a closed part checks it.
         _ if tree.closed() => Reach::Skip,
         Tree::Retyped {
             carried, source, ..
-        } if judge::static_of(types, carried).is_some() && (!source.closed() || module(source)) => {
+        } if judge::static_of(types, carried).is_some()
+            && (!source.closed() || content(source)) =>
+        {
+            Reach::Enter
+        }
+        // A pin over a module's path would build each turn's module over the last.
+        Tree::View {
+            application,
+            admitted,
+            ..
+        } if [application, admitted]
+            .iter()
+            .all(|ty| over_type_names(*ty)) =>
+        {
             Reach::Enter
         }
         Tree::Arm { .. } | Tree::Building { .. } => Reach::Enter,

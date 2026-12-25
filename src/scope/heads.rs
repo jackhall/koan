@@ -17,11 +17,13 @@ use crate::memory::{BumpAllocator, BumpVec};
 use crate::symbols::{BinderSymbol, Symbol, TypeSymbol, ValueSymbol};
 use crate::type_lattice::{
     DeclaredType, Group, Interval, Judged, KType, MeetMember, Members, NodeSchema, Parametric,
-    PieceStep, SchemaDraft, SigOrigin, SigSchema, SolveRecord, TypeNode, Verdict,
-    constructor_param_names, judge_by_class, meet_member, member, piece, pin_within_bound,
+    PieceStep, SchemaDraft, SigOrigin, SigSchema, SolveRecord, TypeNode, Verdict, bound_above,
+    constructor_param_names, fits, judge_by_class, meet_member, member, piece, pin_within_bound,
     scheme_slots, shape_slots, substitute_parameters, under_pins,
 };
 use crate::values::{Chain, ConstructionRefused};
+
+use super::{Elaboration, Site};
 
 /// The type the record under `owner` declares `name` with, read through every newtype layer above
 /// it — a `NEWTYPE`'s representation, a union variant's payload. `None` when no record lies under
@@ -365,9 +367,10 @@ pub fn view_signature(
 
 /// The type every module under the closed `signature` declares its value member `name` at: a
 /// signature's or an application's under its pins, a union's the join of its members', a meet's
-/// the meet of what each member declaring it declares, and `Never`'s `Never`, since no module
-/// reaches the read; `Any` where it declares the member at a scheme or over a head parameter it
-/// leaves unpinned, a read the run judges by value. `None` where it declares no such member.
+/// the meet of what each member declaring it at a type it pins declares, and `Never`'s `Never`,
+/// since no module reaches the read; the type above every module's member where it declares it
+/// only over a head parameter it leaves unpinned, and `Any` only at a scheme, reads the run judges
+/// by value. `None` where it declares no such member.
 pub fn signature_value(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -386,22 +389,21 @@ pub fn signature_value(
             Some(types.union_of(scratch, &joined))
         }
         TypeNode::SignatureMeet { members } => {
-            let mut met: Option<KType> = None;
+            let (mut met, mut above) = (None, None);
             for each in members.iter() {
-                let read = match declared_value(types, scratch, each, name) {
+                let (held, read) = match declared_value(types, scratch, each, name) {
                     Declared::No => continue,
-                    Declared::Unread => return Some(KType::ANY),
-                    Declared::At(read) => read,
+                    Declared::Unread(read) => (&mut above, read),
+                    Declared::At(read) => (&mut met, read),
                 };
-                met = Some(met.map_or(read, |held| {
+                *held = Some(held.map_or(read, |held| {
                     crate::type_lattice::meet(types, scratch, held, read)
                 }));
             }
-            met
+            met.or(above)
         }
         _ => match declared_value(types, scratch, signature, name) {
-            Declared::At(read) => Some(read),
-            Declared::Unread => Some(KType::ANY),
+            Declared::At(read) | Declared::Unread(read) => Some(read),
             Declared::No => None,
         },
     }
@@ -409,9 +411,9 @@ pub fn signature_value(
 
 /// The lower end of a read of the value member `name` through a module under the closed
 /// `signature`: what a retype to [`signature_value`]'s type re-stamps at, but `Never` where some
-/// module declares the member at a scheme or over a head parameter it leaves unpinned, a read the
-/// run judges by value, so the `Any` standing for it erases nothing. `None` where it declares no
-/// such member.
+/// module declares the member at a scheme or over a head parameter it leaves unpinned, whose
+/// [`signature_value`] is only a type above what each module holds there, so nothing is re-stamped
+/// at it. `None` where it declares no such member.
 pub fn signature_value_below(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -437,11 +439,15 @@ fn value_unread(
         TypeNode::Union { members } => {
             (members.iter()).any(|each| value_unread(types, scratch, each, name))
         }
-        TypeNode::SignatureMeet { members } => (members.iter())
-            .any(|each| matches!(declared_value(types, scratch, each, name), Declared::Unread)),
+        TypeNode::SignatureMeet { members } => (members.iter()).any(|each| {
+            matches!(
+                declared_value(types, scratch, each, name),
+                Declared::Unread(_)
+            )
+        }),
         _ => matches!(
             declared_value(types, scratch, signature, name),
-            Declared::Unread
+            Declared::Unread(_)
         ),
     }
 }
@@ -494,8 +500,10 @@ pub fn pin_pieces(
 /// The type member `label` the closed `module`, a signature, an application of one or a meet of
 /// such, declares itself: the pin, where it is an application pinning `label`, else its manifest
 /// member, read under the application's pins ([`under_pins`]); over a meet, the one type its parts
-/// fix it at, as the lattice reads a meet's member ([`meet_member`]). `None` where it declares no
-/// such member at a closed type, or a meet's parts fix it at none.
+/// fix it at, as the lattice reads a meet's member ([`meet_member`]). A module held at a meet
+/// carries each open part at the least pin it fits that part at, so where the parts fix `label`
+/// apart it is the join of those types, where `module` fits every part there ([`shared_pin`]).
+/// `None` where it declares no such member at a closed type, or a meet's parts have none.
 fn own_member(
     types: &Chain<'_, '_, '_, '_>,
     scratch: BumpAllocator<'_>,
@@ -505,6 +513,7 @@ fn own_member(
     if let Some(member) = meet_member(types, scratch, module, label, &mut |a, b| a == b) {
         return match member {
             MeetMember::Declared { fixed, .. } => fixed,
+            MeetMember::Disagrees => shared_pin(types, scratch, module, label),
             _ => None,
         };
     }
@@ -524,6 +533,46 @@ fn own_member(
     types.concrete(under_pins(types, scratch, signature, &held, fixed).0)
 }
 
+/// The join of the types the parts of the closed meet `module` fix `label` at, a pin or a manifest
+/// member, where `module` fits every part pinned at it and no manifest member is another. `None`
+/// otherwise.
+fn shared_pin(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    module: KType,
+    label: TypeSymbol,
+) -> Option<KType> {
+    let TypeNode::SignatureMeet { members } = types.node(module) else {
+        return None;
+    };
+    let name = BinderSymbol::Type(label);
+    let mut at = BumpVec::with_capacity_in(members.len(), scratch);
+    at.extend((members.iter()).filter_map(|part| own_member(types, scratch, part, label)));
+    let shared = types.union_of(scratch, &at);
+    let mut parts = BumpVec::with_capacity_in(members.len(), scratch);
+    parts.extend(members.iter().map(|part| match types.node(part) {
+        TypeNode::SignatureApply { signature, pins } => {
+            let mut shown = BumpVec::with_capacity_in(pins.len(), scratch);
+            shown.extend(pins.iter().map(|(held, pin)| match held == name {
+                true => (held, shared),
+                false => (held, pin),
+            }));
+            types.signature_apply(scratch, signature, &shown)
+        }
+        _ => part,
+    }));
+    let met = types.signature_meet(scratch, &parts);
+    if !fits(types, scratch, module, met) {
+        return None;
+    }
+    match meet_member(types, scratch, met, label, &mut |a, b| a == b) {
+        Some(MeetMember::Declared { fixed, .. }) => fixed,
+        Some(_) => None,
+        // One part lies under the rest, pinned alike.
+        None => Some(shared),
+    }
+}
+
 /// Whether the closed `through`, a signature or an application of one, names `label` a head
 /// parameter, pinned or open; a meet, where some part does.
 fn names_parameter(types: &Chain<'_, '_, '_, '_>, through: KType, label: TypeSymbol) -> bool {
@@ -536,6 +585,59 @@ fn names_parameter(types: &Chain<'_, '_, '_, '_>, through: KType, label: TypeSym
     };
     matches!(types.node(signature), TypeNode::Signature { schema, .. }
         if member(schema.parameters, label).is_some())
+}
+
+/// The type read off the closed `held` through `chain`, each step a record's field or a module's
+/// value member. `None` where a step names none at a type.
+pub(super) fn module_at(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    held: KType,
+    chain: &[ValueSymbol],
+) -> Option<KType> {
+    chain
+        .iter()
+        .try_fold(held, |held, step| match types.node(held) {
+            TypeNode::Record { fields } => fields.get(step.symbol()),
+            _ => member_declared(types, scratch, held, *step)?.as_type(),
+        })
+}
+
+/// Why a path reading `label`, at `site`, off the closed `module` has no type: the module has no
+/// such member, or no one type for it.
+pub(super) fn missing_member(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    (module, label): (KType, TypeSymbol),
+    site: Site,
+) -> Elaboration {
+    let (owner, name) = (module.into(), label.symbol());
+    match meet_member(types, scratch, module, label, &mut |a, b| a == b) {
+        None | Some(MeetMember::Absent) => Elaboration::NoSuchMember { owner, name, site },
+        Some(_) => Elaboration::MemberDisagrees { owner, name, site },
+    }
+}
+
+/// Whether the closed `held` fixes the signature of the module read off it through `chain`, each
+/// step a record's field or a module's value member: one declared at a signature leaving a
+/// parameter open may pin more in the module a run holds. Not where a meet declares it, whose
+/// parts may pin apart.
+pub fn fixes_member(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    held: KType,
+    chain: &[ValueSymbol],
+) -> bool {
+    let read = module_at(types, scratch, held, chain);
+    let (signature, pins) = match read.map(|read| (read, types.node(read))) {
+        Some((read, TypeNode::Signature { .. })) => (read, None),
+        Some((_, TypeNode::SignatureApply { signature, pins })) => (signature, Some(pins)),
+        _ => return false,
+    };
+    matches!(types.node(signature), TypeNode::Signature { schema, .. }
+    if schema.parameters.iter().all(|(name, _)| {
+        pins.is_some_and(|pins| pins.get(BinderSymbol::Type(*name).symbol()).is_some())
+    }))
 }
 
 /// What every module under the closed `signature` declares its value member `name` at, a scheme
@@ -591,8 +693,9 @@ fn declared_read(
 enum Declared {
     /// No such member.
     No,
-    /// A scheme, or a type over a head parameter the application leaves unpinned.
-    Unread,
+    /// A scheme, or a type over a head parameter the application leaves unpinned: the type above
+    /// every module's member, `Any` for a scheme.
+    Unread(KType),
     /// This type.
     At(KType),
 }
@@ -609,9 +712,12 @@ fn declared_value(
         return Declared::No;
     };
     // A parameter the application leaves unpinned stays in the read, which is then not closed.
-    match read.as_type().and_then(|read| types.concrete(read)) {
+    let Some(read) = read.as_type() else {
+        return Declared::Unread(KType::ANY);
+    };
+    match types.concrete(read) {
         Some(read) => Declared::At(read),
-        None => Declared::Unread,
+        None => Declared::Unread(bound_above(types, scratch, read)),
     }
 }
 

@@ -12,15 +12,17 @@
 //! load's walk is one caller, resolving a path at its first read too ([`Classes::resolved_off`]).
 
 use crate::elaborate::judge::{self, Derives};
-use crate::elaborate::{SignatureMember, path_binding, signature_member};
+use crate::elaborate::{SignatureMember, member_module, path_binding, signature_member};
 use crate::knot::module::view::Exposure;
-use crate::memory::BumpAllocator;
+use crate::memory::{BumpAllocator, BumpVec};
 use crate::scope::{
-    Closed, Identity, Leaf, PathEntry, Resolution, Resolved, Root, Segment, Shapes, Slot, Static,
-    StaticType, Tree, Unknown,
+    BinderPart, Closed, Identity, Leaf, PathEntry, Resolution, Resolved, Segment, Shapes, Slot,
+    Static, StaticType, Tree, Unknown,
 };
 use crate::symbols::{BinderSymbol, TypeSymbol, ValueSymbol};
-use crate::type_lattice::{DeclaredType, KType, Parametric, PathClass, TypeNode};
+use crate::type_lattice::{
+    DeclaredType, KType, MeetMember, Parametric, PathClass, TypeNode, meet_member,
+};
 use crate::values::Chain;
 
 /// A path of a class beside its resolution: what the class reads. Any of the class's paths says
@@ -31,8 +33,23 @@ pub struct ClassOf<'o> {
     pub resolution: Resolution<'o>,
 }
 
+/// Why a binding gives a class no type.
+#[derive(Clone, Copy, Default)]
+pub struct Unread {
+    /// The signature the module the binding gives declares no such member in, where it reads one.
+    pub lacks: Option<Parametric>,
+    /// The module the class was read off that gives it no type: it has no such member, or not one
+    /// type for it.
+    pub off: Option<KType>,
+    /// The class its paths fall in with the binding written in, where that is another.
+    pub renamed: Option<PathClass>,
+}
+
 /// What module substitution reads past a class's recipe: laid facts, and the binding's content.
 pub trait ClassFacts<'p, 'o>: Derives {
+    /// Hand `each` every path of `class` a binding may read it at, beside what it is read off.
+    fn class_paths(&self, class: PathClass, each: &mut dyn FnMut(BinderPart<'o>, PathEntry<'o>));
+
     /// The recipe of `class`: one of its paths beside its resolution.
     fn class_of(&self, class: PathClass) -> Option<ClassOf<'o>>;
 
@@ -45,6 +62,10 @@ pub trait ClassFacts<'p, 'o>: Derives {
 
     /// `ty`, written over the names of `segment`'s chain, with the binding written in.
     fn rebind(&self, segment: Segment, ty: DeclaredType<Parametric>) -> Closed;
+
+    /// Hand `each` every type the module of the class `class`, whose recipe is `of`, was written to
+    /// be pinned at at its label.
+    fn written_pins(&self, class: PathClass, of: &ClassOf<'o>, each: &mut dyn FnMut(Parametric));
 
     /// What the load fixed for the declaration at `slot` of the body `body`.
     fn declared(&self, body: Segment, slot: Slot) -> StaticType<'o>;
@@ -79,7 +100,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
     /// (`through`, `None` where it is not): a root holding the signature `held` exactly, exact at
     /// `exact`, or a view showing `view`. The type it is at every run; else `Err` beside the
     /// signature every run finds no such member in. Module substitution runs it again over what a
-    /// binding makes the root ([`class_bound`](Self::class_bound)).
+    /// binding makes the root ([`class_outcome`](Self::class_outcome)).
     pub fn resolved_off(
         &self,
         entry: PathEntry<'o>,
@@ -104,6 +125,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         // member that signature fixes: the run's restamp target only pins more of it.
         let retyped = || match (tree, entry.through) {
             (Tree::Retyped { carried, .. }, None) => judge::static_of(types, carried)
+                .filter(|carried| self.fixes(*carried, entry.label))
                 .and_then(|carried| path_binding(types, scratch, carried, &[], entry.label, None)),
             _ => None,
         };
@@ -165,6 +187,18 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         }
     }
 
+    /// Whether every module retyped to the signature `to` has the one member `label` it gives: not
+    /// where `to` is a meet some part of which leaves `label` open, which the module's own fit
+    /// pins, maybe apart from the others.
+    fn fixes(&self, to: KType, label: TypeSymbol) -> bool {
+        let to = Parametric::from(to);
+        match meet_member(self.types, self.scratch, to, label, &mut |a, b| a == b) {
+            None | Some(MeetMember::Absent) => true,
+            Some(MeetMember::Declared { guaranteed, .. }) => guaranteed,
+            Some(MeetMember::Varies { .. } | MeetMember::Disagrees) => false,
+        }
+    }
+
     /// The signature a module of `exact`, a root's exact static type, holds after the value
     /// members `chain`, where it declares no type member `label` at any binding: a signature
     /// declares its members whatever its pins are.
@@ -178,7 +212,11 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         let signature = |held: Parametric| {
             matches!(
                 judge::node_unless_variable(types, held),
-                Some(TypeNode::Signature { .. } | TypeNode::SignatureApply { .. })
+                Some(
+                    TypeNode::Signature { .. }
+                        | TypeNode::SignatureApply { .. }
+                        | TypeNode::SignatureMeet { .. }
+                )
             )
         };
         let mut held = exact;
@@ -194,10 +232,18 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                 _ => return None,
             }
         }
-        (signature(held)
-            && signature_member(self.facts, types, scratch, held, BinderSymbol::Type(label))
-                .is_none())
-        .then_some(held)
+        // A meet some part of which declares the member gives it no one type where the parts pin
+        // it apart.
+        let none = match meet_member(types, scratch, held, label, &mut |a, b| a == b) {
+            Some(member) => member == MeetMember::Absent,
+            None => {
+                signature(held) && {
+                    let label = BinderSymbol::Type(label);
+                    signature_member(self.facts, types, scratch, held, label).is_none()
+                }
+            }
+        };
+        none.then_some(held)
     }
 
     /// The pin of `label` in the application `exact`, a root's exact static type, holds after the
@@ -231,60 +277,149 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
     /// class's paths read through a module binder the binding binds, the path read off the module
     /// it carries, as a walk resolving the path under that binding reads it
     /// (`resolve_entry`) — module substitution; a view's own class, the
-    /// carrier the view the binding substitutes hides its label behind; otherwise the class the
-    /// paths fall in with the binding written into their application and tree, where it differs
-    /// ([`Resolved::class_of`]). `None` where the walk holds no path of the class, or the binding
-    /// leaves it as it is.
-    pub fn class_bound(&self, segment: Segment, class: PathClass) -> Option<Resolved> {
-        self.class_outcome(segment, class).ok()
-    }
-
-    /// [`class_bound`](Self::class_bound), beside the signature the module the binding gives
-    /// declares no such member in, where it reads one: what a stored [`Question::Declared`]
-    /// refuses at.
+    /// carrier the view the binding substitutes hides its label behind. An error where the walk
+    /// holds no path of the class, or the binding gives it no type, beside the class the paths fall
+    /// in with the binding written into their application and tree, where it differs
+    /// ([`Resolved::class_of`]).
+    ///
+    /// [`Unread`] says why the binding gives no type: what a stored [`Question::Declared`] refuses
+    /// at, and what words the fault of a run reading the class.
     ///
     /// [`Question::Declared`]: crate::scope::Question::Declared
-    pub fn class_outcome(
+    pub fn class_outcome(&self, segment: Segment, class: PathClass) -> Result<Resolved, Unread> {
+        let (resolved, module) = self.class_read(segment, class)?;
+        if let Resolved::Closed(read) = resolved
+            && !self.at_written_pins(segment, class, read)
+        {
+            let off = module.map(|module| self.retyped(segment, class, module));
+            return Err(Unread {
+                off,
+                ..Unread::default()
+            });
+        }
+        Ok(resolved)
+    }
+
+    /// The type `module`, which `class` is read off, is at under the retype its recipe reads it
+    /// through, where that is closed: what its own fit pins there beside what is written.
+    fn retyped(&self, segment: Segment, class: PathClass, module: KType) -> KType {
+        let to = match self.facts.class_of(class).map(|of| of.resolution.tree) {
+            Some(Tree::Retyped { carried, .. }) => self.closed(segment, carried),
+            _ => None,
+        };
+        let pinned = |to| crate::values::pinned_at_fit(self.types, self.scratch, module, to);
+        to.and_then(pinned).unwrap_or(module)
+    }
+
+    /// `ty`, written over the names of `segment`'s chain, closed by the binding.
+    fn closed(&self, segment: Segment, ty: Parametric) -> Option<KType> {
+        match self.facts.rebind(segment, ty.into()) {
+            Closed::Same => judge::static_of(self.types, ty),
+            Closed::Type(DeclaredType::Type(closed)) => Some(closed),
+            _ => None,
+        }
+    }
+
+    /// Whether `read`, what the binding makes `class`, is each type the class's module was written
+    /// to be pinned at at the label: a module may fit a meet's parts at no one type.
+    fn at_written_pins(&self, segment: Segment, class: PathClass, read: KType) -> bool {
+        let Some(of) = self.facts.class_of(class) else {
+            return true;
+        };
+        let mut alike = true;
+        (self.facts).written_pins(class, &of, &mut |pin| {
+            alike &= (self.closed(segment, pin)).is_none_or(|closed| closed == read);
+        });
+        // What the module's header is written at, closed: a type leaving a parameter open is no
+        // module's own fit, which pins each.
+        let tree = of.resolution.tree;
+        let declared = match tree {
+            Tree::Retyped { carried, .. } => self.closed(segment, carried),
+            _ => None,
+        };
+        let declared =
+            declared.filter(|to| !of.entry.reads_part(self.types) && self.leaves_open(*to));
+        if let Some(TypeNode::SignatureMeet { members }) =
+            declared.map(|to| judge::closed_type_node(self.types, to))
+        {
+            let label = BinderSymbol::Type(of.entry.label).symbol();
+            alike &= (members.iter()).all(|part| match judge::closed_type_node(self.types, part) {
+                TypeNode::SignatureApply { pins, .. } => {
+                    pins.get(label).is_none_or(|pin| pin == read)
+                }
+                _ => true,
+            });
+        }
+        alike
+    }
+
+    /// [`class_outcome`](Self::class_outcome), whatever the roots were written to pin, beside the
+    /// module the class is read off.
+    fn class_read(
         &self,
         segment: Segment,
         class: PathClass,
-    ) -> Result<Resolved, Option<Parametric>> {
+    ) -> Result<(Resolved, Option<KType>), Unread> {
         let Some(of) = self.facts.class_of(class) else {
-            return Err(None);
+            return Err(Unread::default());
         };
-        let mut lacks = None;
+        let mut unread = Unread::default();
         // A root the binding binds is exactly the module it carries, whatever its tree's leaves
-        // read: the path is read off that, as a fresh load with the root declared reads it. Else
-        // any binder it binds that holds the class's tree does, which is the module at the end of
-        // the path's chain. So which of a class's paths its recipe is turns on no statement's
-        // order, save where the module is bound only as another's member.
-        let at_root = (self.bound_root(of.entry.root)).map(|carried| (carried, of.entry));
-        let held = || {
-            let carried = (self.facts).carried_holding(of.resolution.tree.identity())?;
-            let entry = PathEntry {
+        // read, so each path of the class is read off that, as a fresh load with the root declared
+        // reads it; else any binder holding the class's tree is the module at the chain's end. All
+        // are one type in a run, so the first that gives it stands.
+        let mut read = BumpVec::new_in(self.scratch);
+        self.facts.class_paths(class, &mut |root, entry| {
+            let carried = self.facts.carried(root.of.unknown());
+            read.extend(carried.map(|carried| (carried, entry)));
+            // The part the chain reads, where the root's type leaves what that holds open.
+            let part = (!root.chain.is_empty())
+                .then(|| self.facts.carried_holding(root.tree().identity()))
+                .flatten();
+            let at_part = PathEntry {
                 chain: &[],
-                ..of.entry
+                ..entry
             };
-            Some((carried, entry))
+            read.extend(part.map(|carried| (carried, at_part)));
+        });
+        let holder = (self.facts).carried_holding(of.resolution.tree.identity());
+        let at_end = PathEntry {
+            chain: &[],
+            ..of.entry
         };
-        if let Some((carried, entry)) = at_root.or_else(held) {
-            let closed = match of.entry.through {
+        read.extend(holder.map(|carried| (carried, at_end)));
+        for (carried, entry) in read {
+            let closed = match entry.through {
                 None => Some(None),
-                Some(through) => match self.facts.rebind(segment, through.into()) {
-                    Closed::Same => judge::static_of(self.types, through).map(Some),
-                    Closed::Type(DeclaredType::Type(closed)) => Some(Some(closed)),
-                    _ => None,
-                },
+                Some(through) => self.closed(segment, through).map(Some),
             };
+            let module = member_module(self.types, self.scratch, carried, entry.chain);
             match self.resolved_off(
                 entry,
                 closed,
                 (Some(carried), None, None),
                 of.resolution.tree,
             ) {
-                Ok(resolved) => return Ok(resolved),
-                Err(missing) => lacks = lacks.or(missing),
+                Ok(resolved) => return Ok((resolved, module)),
+                Err(missing) => {
+                    unread.lacks = unread.lacks.or(missing);
+                    unread.off = unread.off.or(closed.and(module));
+                }
             }
+        }
+        // A body's own member, written over names the binding closes, whatever else the body leaves
+        // open.
+        let own = self.shapes.own_member(
+            (&of.entry, &of.resolution),
+            segment,
+            (self.types, self.scratch),
+            |body, slot| self.facts.declared(body, slot),
+        );
+        if let Some(own) = own
+            && let Closed::Type(DeclaredType::Type(closed)) = self.facts.rebind(segment, own.into())
+        {
+            let module = self.shown(of.resolution.tree);
+            return Ok((Resolved::Closed(closed), module));
         }
         let tree = of.resolution.tree;
         let substituted = self.facts.substituted(tree.identity());
@@ -300,7 +435,7 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                     (Some(closed.into()), Some(Some(closed)))
                 }
                 Closed::Partial(DeclaredType::Type(partial)) => (Some(partial), None),
-                _ => return Err(lacks),
+                _ => return Err(unread),
             },
         };
         match tree {
@@ -314,8 +449,8 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                         crate::type_lattice::member(built.to.bindings, of.entry.label)
                 {
                     return judge::static_of(self.types, carrier)
-                        .map(Resolved::Closed)
-                        .ok_or(lacks);
+                        .map(|carrier| (Resolved::Closed(carrier), Some(built.view)))
+                        .ok_or(unread);
                 }
             }
             _ => {}
@@ -331,21 +466,24 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         for (held, exact, chain, tree) in leaf.into_iter().chain(applied) {
             let entry = PathEntry { chain, ..of.entry };
             match self.resolved_off(entry, closed, (Some(held), exact, None), tree) {
-                Ok(resolved) => return Ok(resolved),
-                Err(missing) => lacks = lacks.or(missing),
+                Ok(resolved) => return Ok((resolved, Some(held))),
+                Err(missing) => {
+                    unread.lacks = unread.lacks.or(missing);
+                    unread.off = unread.off.or(closed.and(Some(held)));
+                }
             }
         }
         // A module the binding gives that declares no such member renames no class.
-        if lacks.is_some_and(|owner| judge::static_of(self.types, owner).is_some()) {
-            return Err(lacks);
+        if (unread.lacks).is_some_and(|owner| judge::static_of(self.types, owner).is_some()) {
+            return Err(unread);
         }
         // The class the paths fall in, the binding written into their application and tree.
         let tree = substituted.unwrap_or(tree);
         let Some(renamed) = Resolved::class_of(of.entry.label, through, tree.identity()) else {
-            return Err(lacks);
+            return Err(unread);
         };
         if renamed == class {
-            return Err(lacks);
+            return Err(unread);
         }
         let entry = PathEntry {
             through,
@@ -358,15 +496,22 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
         };
         self.facts
             .file_class(renamed, ClassOf { entry, resolution });
-        Ok(Resolved::Class(renamed))
+        Err(Unread {
+            renamed: Some(renamed),
+            ..unread
+        })
     }
 
-    /// The type the module the binding binds to `root`'s binder carries, where it binds one.
-    fn bound_root(&self, root: Root) -> Option<KType> {
-        let Root::Binder(binder) = root else {
-            return None;
-        };
-        self.facts.carried(binder.unknown())
+    /// Whether `to` is a meet with a part leaving a head parameter unpinned. A path read through
+    /// the meet itself is that parameter's bound, where the module a run holds may carry less: a
+    /// signature or an application so read gives no type.
+    fn leaves_open(&self, to: KType) -> bool {
+        match judge::closed_type_node(self.types, to) {
+            TypeNode::SignatureMeet { members } => {
+                (members.iter()).any(|part| super::trees::leaves_unpinned(self.types, part.into()))
+            }
+            _ => false,
+        }
     }
 
     /// The signature `tree`, a module's content tree, shows at every run, where it fixes one: a
@@ -389,18 +534,22 @@ impl<'p, 'o: 'p, 'x, 'g, 'tier: 'o, 'pair, 'reg, F: ClassFacts<'p, 'o>>
                 _ => None,
             }
             .or_else(|| {
-                // A retype shows its restamp target over what its source shows.
+                // A retype shows its restamp target over what its source shows, where that pins
+                // every head parameter, as each module's type does.
                 let to = judge::static_of(self.types, carried)?;
-                Some(match self.shown(*source) {
-                    Some(own) => {
-                        match crate::values::retype_target(self.types, self.scratch, own.into(), to)
-                        {
-                            DeclaredType::Type(target) => target,
-                            DeclaredType::Scheme(_) => to,
-                        }
-                    }
-                    None => to,
-                })
+                let pinned = |own: &KType| {
+                    !self.leaves_open(*own)
+                        && !super::trees::leaves_unpinned(self.types, (*own).into())
+                };
+                let Some(own) = self.shown(*source).filter(pinned) else {
+                    return (!self.leaves_open(to)).then_some(to);
+                };
+                Some(
+                    match crate::values::retype_target(self.types, self.scratch, own.into(), to) {
+                        DeclaredType::Type(target) => target,
+                        DeclaredType::Scheme(_) => to,
+                    },
+                )
             }),
             Tree::Digest(_, Some(bare)) => bare.signature,
             Tree::Body { body, .. } => self.facts.signature(body),

@@ -132,6 +132,17 @@ impl Language for Koan {
     ) -> crate::scope::Closed {
         graph::rebound_under(instances, types, scratch, segment, binding, ty)
     }
+
+    fn unread<'graph>(
+        instances: &Instances<'graph>,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        segment: Segment,
+        binding: crate::scope::Binding<'_>,
+        class: crate::type_lattice::PathClass,
+    ) -> Option<KType> {
+        graph::unread_under(instances, types, scratch, segment, binding, class)
+    }
 }
 
 /// What one node in flight is evaluated over: the program, the view it reads names through beside

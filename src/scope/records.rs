@@ -22,7 +22,7 @@ use crate::parse::{ExpressionPart, KExpression, copied};
 use crate::source::SourceRef;
 use crate::symbols::{BinderSymbol, Symbol};
 use crate::type_lattice::{
-    DeclaredType, Interval, KType, Parametric, Term, TypeDigest, TypeNode, Verdict,
+    DeclaredType, Interval, KType, Parametric, PathClass, Term, TypeDigest, TypeNode, Verdict,
 };
 use crate::values::{Chain, ContentDigest, Restamping, Retype, Weight};
 
@@ -34,6 +34,7 @@ use super::facts::{Address, Binding, Bound, Frontier, UnitId, Unknown};
 use super::keyed::Keyed;
 use super::question::{Answer, Posed, Question};
 use super::record_types::{Close, CloseLaying, Closed, Closer, Laying, Named};
+use super::rule::Rule;
 use super::shape::{
     BodyShape, Candidate, CaptureSlot, Coordinate, Lands, Located, Segment, ShapeError, Site, Slot,
     Target, UnitIndex, looked_up,
@@ -43,7 +44,7 @@ use super::site::{
     Asked, AskedBy, Passing, Payload, Selectable, SiteAnswer, SiteAnswers, SiteQuestion, SiteRule,
     WantedAt,
 };
-use super::tree::Tree;
+use super::tree::{BinderAt, Leaf, Tree};
 use super::typed::{
     Arms, BodyClass, Caching, CandidateRoute, Contribution, Elaboration, Elimination, Handoff,
     Holding, InstanceRead, Kept, MemberWanted, Narrowing, PathEntry, PathName, Pick, Point, Points,
@@ -329,11 +330,12 @@ pub struct Closing<'a> {
     pub questions: Keyed<'a, SiteQuestion<'a>>,
 }
 
-/// What a callable's frame re-stamps each argument and its value at, where the walk knew how: the
-/// restamp to each value parameter's type, by name, and to its return.
+/// What a callable's frame re-stamps each argument and its value at: each value parameter's type
+/// as its body reads it, by name, beside how a retype to it re-stamps where the walk knew how; and
+/// the restamp to its return, where it knew that.
 #[derive(Clone, Copy, Debug)]
 pub struct Retypes<'a> {
-    pub parameters: &'a [(Symbol, Restamp)],
+    pub parameters: &'a [(Symbol, Parametric, Option<Restamping>)],
     pub returns: Option<Restamp>,
 }
 
@@ -346,9 +348,8 @@ impl Retypes<'_> {
 
     /// The retype to the parameter `name`'s type, where it is closed.
     pub fn parameter(&self, types: &Chain<'_, '_, '_, '_>, name: Symbol) -> Option<Retype> {
-        (self.parameters.iter())
-            .find(|(each, _)| *each == name)
-            .and_then(|(_, restamp)| restamp.retype(types))
+        let (_, at, how) = *self.parameters.iter().find(|(each, ..)| *each == name)?;
+        Restamp { how: how?, at }.retype(types)
     }
 
     /// The retype to the return type, where it is closed.
@@ -1090,6 +1091,8 @@ fn binder_coordinate(
             let target = match binder.at {
                 Address::Slot(slot) => Target::Local(slot),
                 Address::Capture(capture) => Target::Capture(capture),
+                // A frame binds a part with its binder, which it reads.
+                Address::Part(_) => return None,
                 Address::Held(site) => {
                     let held = folds.get(at.index() as usize)?.held;
                     let index = held.binary_search(&site).ok()? as u32;
@@ -1439,9 +1442,9 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     /// `fact`, a fact of `shape` read at `site` where the cell runs, as a reader handed it back
     /// with its types resolving in `types`: closed, refused at every run, or left open to the run's
     /// own door. A rigid fact never reaches the run — every variable the
-    /// load left open is bound in a layer the cell reads — save one over a path the load read off a
-    /// signature lacking its member, which every run refuses; any other is a bug, refused as the
-    /// load refuses a name with no binding.
+    /// load left open is bound in a layer the cell reads — save one over a path off a module that
+    /// has no such member, or none at one type, which is refused as such; any other is a bug,
+    /// refused as the load refuses a name with no binding.
     pub fn at_run<C, R>(
         &self,
         types: &Chain<'_, '_, '_, '_>,
@@ -1514,6 +1517,20 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
     ) -> Elaboration {
         let shapes = self.shapes();
         let path = |root: Segment, name| self.path(types, shapes.shape_at(root), name);
+        // A path off a module that has no such member has no type at this binding.
+        let scratch = crate::memory::Bump::new();
+        let missing = variables.iter().find_map(|variable| {
+            let Variable::Path { root, entry, class } = *variable else {
+                return None;
+            };
+            let (rebinds, binding) = self.0.rebinding()?;
+            let module = rebinds.unread(types, &scratch, shape.segment(), binding, class)?;
+            let read = (module, path(root, entry)?.0.label);
+            Some(super::heads::missing_member(types, &scratch, read, site))
+        });
+        if let Some(missing) = missing {
+            return missing;
+        }
         #[cfg(test)]
         rigid_at_run();
         debug_assert!(
@@ -2658,6 +2675,137 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
         self.resolved_laying(types, scratch, shape.segment(), selected)
     }
 
+    /// The ends, over names, of the type the binder at `at` of `shape` carries, where it is a
+    /// parameter its call gives its type: one at a type variable or a union.
+    pub fn solved_ends(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        shape: &BodyShape<'_>,
+        at: Address,
+    ) -> Option<Interval> {
+        let carried = self.giver(shape, at)?.carried()?;
+        let TypeNode::Derived { term, .. } = types.node(carried.ty()) else {
+            return None;
+        };
+        match self.derived_name(term)?.term {
+            DerivedTerm::Carried(carried) if carried.holds() != super::Holds::Module => {
+                Some(carried.ends())
+            }
+            _ => None,
+        }
+    }
+
+    /// Hand `each` every type the module `entry` reads its label off, whose content tree is `tree`,
+    /// was written to be pinned at there, which a module held at a meet does not tell from the pins
+    /// its own fit gives it: what an annotation it is retyped at pins, or a parameter's declared
+    /// type. Read off any other binder, a pin at a type name alone is written: any other may be a
+    /// module's own fit. None for a path read through one signature, which is that part's own pin.
+    pub fn each_written_pin(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        (class, entry, tree): (PathClass, &PathEntry<'_>, Tree<'_>),
+        each: &mut dyn FnMut(Parametric),
+    ) {
+        if entry.reads_part(types) {
+            return;
+        }
+        let (upper, chain, written) = match tree {
+            Tree::Retyped { carried, .. } => (Some(carried), &[][..], true),
+            Tree::Leaf(
+                Leaf::Bound { binder, chain, .. }
+                | Leaf::Call {
+                    holder: Some(binder),
+                    chain,
+                    ..
+                },
+            ) => {
+                let shape = self.shapes().shape_at(binder.body);
+                let declared = binder.slot().and_then(|slot| {
+                    let name = shape.slot_name(slot).symbol();
+                    let (closing, _) = self.0.closing(binder.body)?;
+                    let mut parameters = closing.retypes.parameters.iter();
+                    let (_, declared, _) = parameters.find(|(each, ..)| {
+                        shape.position_of(slot) == super::Position::PARAMETER && *each == name
+                    })?;
+                    Some(*declared)
+                });
+                // As laid: a frame's binding writes in the types a module's own fit gives it.
+                let typed = || match binder.at {
+                    BinderAt::Slot(slot) => {
+                        match self.at_slot(shape, slot, |typed| typed.binders)? {
+                            Holding::Type(typed) => Some(typed),
+                            _ => None,
+                        }
+                    }
+                    BinderAt::Held(site) => self.at_site(shape, site, |typed| typed.parts),
+                };
+                let upper = declared.or_else(|| typed().map(|typed| typed.upper));
+                (self.minted(types, upper), chain, declared.is_some())
+            }
+            _ => return,
+        };
+        let mut pending = BumpVec::new_in(scratch);
+        pending.extend(upper.map(|upper| (upper, chain, written)));
+        while let Some((held, chain, written)) = pending.pop() {
+            match (types.node(held), chain) {
+                (TypeNode::Derived { term, .. }, _) => {
+                    match self.derived_name(term).map(|name| name.term) {
+                        Some(DerivedTerm::Carried(carried)) => {
+                            pending.push((carried.ends().upper, chain, written));
+                        }
+                        Some(DerivedTerm::Output {
+                            rule: Rule::Meet,
+                            operands,
+                            ..
+                        }) => pending.extend(
+                            (operands.iter())
+                                .filter_map(|part| Some((part.as_type()?, chain, written))),
+                        ),
+                        _ => {}
+                    }
+                }
+                (TypeNode::Record { fields }, [step, rest @ ..]) => {
+                    pending.extend(
+                        fields
+                            .get(step.symbol())
+                            .map(|field| (field, rest, written)),
+                    );
+                }
+                (TypeNode::SignatureMeet { members }, _) => {
+                    pending.extend(
+                        members
+                            .iter()
+                            .map(|part: Parametric| (part, chain, written)),
+                    );
+                }
+                (TypeNode::SignatureApply { pins, .. }, []) => {
+                    let pin =
+                        (pins.get(entry.label.symbol())).filter(|pin| match types.node(*pin) {
+                            TypeNode::Lexical { .. } => true,
+                            TypeNode::Path { class: held, .. } => written && held != class,
+                            _ => written,
+                        });
+                    pin.into_iter().for_each(&mut *each);
+                }
+                // A newtype declares its field as written, and a signature its member.
+                (_, [step, rest @ ..]) => {
+                    let Some(held) = types.concrete(held) else {
+                        continue;
+                    };
+                    let field = super::heads::declared_field(types, scratch, held, step.symbol());
+                    let member =
+                        || super::heads::member_declared(types, scratch, held, *step)?.as_type();
+                    pending.extend(match field {
+                        Some(field) => Some((field.into(), rest, true)),
+                        None => member().map(|member| (member.into(), rest, written)),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Who gives the binder at `address` of `shape` its content, where the load decided it: a
     /// slot's in its unit's record, a part held in place's in its site's.
     pub fn giver(&self, shape: &BodyShape<'_>, address: Address) -> Option<Giver<'a>> {
@@ -2671,6 +2819,7 @@ impl<'a, S: RecordSource<'a>> FactsOver<S> {
                 let held = Held::Site(shape.segment(), site);
                 self.fact(shape, held, |typed| typed.givers, address)
             }
+            Address::Part(_) => None,
             Address::Capture(_) => {
                 let entry = UnitId {
                     segment: shape.segment(),

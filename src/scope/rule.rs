@@ -626,7 +626,8 @@ impl Rule {
                 let read = signature_value(types, scratch, bound, *name);
                 (KType::NEVER, read.unwrap_or(KType::ANY))
             }
-            // A view lies under the application it is ascribed to, as `:|` admits it.
+            // A view fits the application it is ascribed to, as `:|` admits it: an end read by
+            // *fits*, since by the order, which never looks at members, it lies under `Module`.
             (Rule::View, [_, DeclaredType::Type(application)]) => {
                 (KType::NEVER, bound_above(types, scratch, *application))
             }

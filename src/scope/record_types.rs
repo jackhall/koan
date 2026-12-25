@@ -17,7 +17,7 @@ use super::records::{
     AtRun, BodySignature, Born, Closing, Restamp, Retypes, Summary, Typed, UnitFacts,
 };
 use super::rigid::spelled_point;
-use super::shape::{NeverSatisfied, Repeated, ShapeError};
+use super::shape::{NeverSatisfied, Repeated, Segment, ShapeError};
 use super::site::{Passing, Selection};
 use super::tree::{
     ArmGuard, ArmNode, Built, Identity, KnotNode, Leaf, Part, Reach, Tree, Unfolded, ViewRecord,
@@ -79,6 +79,16 @@ impl UnitFacts<'_> {
     }
 }
 
+/// Hand `each` every type the record `facts` names, beside the body it is read in.
+pub fn read_types(facts: &UnitFacts<'_>, each: &mut dyn FnMut(Segment, DeclaredType<Parametric>)) {
+    for (segment, typed) in facts.typed.iter() {
+        typed_types(typed, &mut |ty| each(*segment, ty));
+    }
+    for (segment, born) in facts.born.iter() {
+        born_types(born, &mut |ty| each(*segment, ty));
+    }
+}
+
 impl Closing<'_> {
     /// Hand `each` every type this closing names.
     pub fn each_type(&self, each: &mut Each<'_>) {
@@ -91,14 +101,7 @@ impl Closing<'_> {
             // Written over names and applied where a binding decides them, as a unit's are.
             questions: _,
         } = self;
-        let Retypes {
-            parameters,
-            returns,
-        } = retypes;
-        for (_, retype) in parameters.iter() {
-            retype.each_named(each);
-        }
-        returns.each_named(each);
+        retypes.each_named(each);
         if let Summary::Last(summary) = summary {
             tree_types(summary, each);
         }
@@ -827,8 +830,8 @@ impl Named for Retypes<'_> {
             parameters,
             returns,
         } = self;
-        for (_, retype) in parameters.iter() {
-            retype.each_named(each);
+        for (_, declared, _) in parameters.iter() {
+            declared.each_named(each);
         }
         returns.each_named(each);
     }
@@ -1255,8 +1258,8 @@ impl Close for Restamp {
 impl<'l> CloseLaying<'l> for Retypes<'l> {
     fn closed_laying(self, closer: &mut impl Laying<'l>) -> Self {
         Retypes {
-            parameters: close_slice(closer, self.parameters, |(name, restamp), closer| {
-                (name, restamp.closed(closer))
+            parameters: close_slice(closer, self.parameters, |(name, declared, how), closer| {
+                (name, declared.closed(closer), how)
             }),
             returns: self.returns.closed(closer),
         }
@@ -1919,7 +1922,7 @@ fn close_givers<'l>(
             Address::Slot(_) => {
                 giver.with_tree(|tree| substituted_tree(closer, tree).map_or(tree, |tree| *tree))
             }
-            Address::Held(_) | Address::Capture(_) => giver,
+            Address::Held(_) | Address::Capture(_) | Address::Part(_) => giver,
         };
         (address, giver)
     });

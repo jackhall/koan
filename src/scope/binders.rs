@@ -9,6 +9,7 @@
 use crate::dispatch::Minting;
 use crate::type_lattice::Parametric;
 
+use super::derived::Holds;
 use super::shape::Slot;
 use super::tree::Tree;
 
@@ -47,19 +48,28 @@ pub struct NamedBinder<'a> {
     pub tree: Tree<'a>,
 }
 
-/// The name of the type a module binder carries: a derived name only the walk's binder door mints.
+/// The name of the type a binder carries, beside what the binder holds: a derived name only the
+/// walk's binder door mints.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct CarriedName(Parametric);
+pub struct CarriedName {
+    ty: Parametric,
+    holds: Holds,
+}
 
 impl CarriedName {
-    /// The carried name `ty`, a name the walk's binder door minted.
-    pub(crate) fn new(_: &Minting, ty: Parametric) -> Self {
-        CarriedName(ty)
+    /// The carried name `ty` of a binder that holds `holds`, a name the walk's binder door minted.
+    pub(crate) fn new(_: &Minting, ty: Parametric, holds: Holds) -> Self {
+        CarriedName { ty, holds }
     }
 
     /// The name as a type.
     pub fn ty(self) -> Parametric {
-        self.0
+        self.ty
+    }
+
+    /// What its binder holds.
+    pub fn holds(self) -> Holds {
+        self.holds
     }
 }
 

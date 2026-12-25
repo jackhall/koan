@@ -34,7 +34,7 @@ use crate::memory::collect;
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, bump_table};
 pub use crate::scope::free_variables;
 use crate::scope::{
-    Answer, Decider, DerivedId, DerivedTerm, NeverSatisfied, Nominals, OpenKind, Question,
+    Answer, Decider, DerivedId, DerivedTerm, Holds, NeverSatisfied, Nominals, OpenKind, Question,
     Rebounds, Restamp, Rule, Shaped, Showing, Signed, Unwalked, bare_variable, constructed_upper,
     handed, is_module, is_variable, kind_varies, lone_arm, rigid_verdict,
 };
@@ -130,6 +130,20 @@ pub trait Marks {
         None
     }
 
+    /// `question` with the carried name of each union parameter it reads written as its own lower
+    /// end, what the declared union alone types a read of it at. The load judges that, so it
+    /// refuses a body as the declared union does, and a call sharpens only what that leaves
+    /// undecided. `None` where it reads none, and outside a walk.
+    fn at_declared<'x>(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'x>,
+        question: &Question<'_>,
+    ) -> Option<Question<'x>> {
+        let _ = (types, scratch, question);
+        None
+    }
+
     /// Whether the lexical variable at `level` is a type binder the text declares and the load
     /// left unknown, which no bound describes: `false` outside a walk, which reads no shapes.
     fn declares_type(&self, level: usize) -> bool {
@@ -182,7 +196,31 @@ pub fn rigid<M: Marks + ?Sized>(
     scratch: BumpAllocator<'_>,
     question: &Question<'_>,
 ) -> Option<Answer> {
-    rigid_answer(types, scratch, &|id| marks.term(id), question)
+    let declared = at_declared(marks, types, scratch, question);
+    let judged = declared.as_ref().unwrap_or(question);
+    rigid_answer(types, scratch, &|id| marks.term(id), judged)
+}
+
+/// `question` as the declared union types each union parameter it reads
+/// ([`Marks::at_declared`]): what a door judges.
+fn at_declared<'x, M: Marks + ?Sized>(
+    marks: &M,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    question: &Question<'_>,
+) -> Option<Question<'x>> {
+    marks.at_declared(types, scratch, question)
+}
+
+/// What a value parameter declared at `declared` holds, where its call gives its type: a type
+/// variable's solution or a member of a union. Bookkeeping on the declared type's head, so it
+/// never marks.
+pub fn given_by_a_call(types: &Chain<'_, '_, '_, '_>, declared: Parametric) -> Option<Holds> {
+    match types.node(declared) {
+        TypeNode::Lexical { .. } | TypeNode::Quantified { .. } => Some(Holds::Solved),
+        TypeNode::Union { .. } => Some(Holds::Member),
+        _ => None,
+    }
 }
 
 /// Ask `question` at a door: its [`rigid`] answer, noted beside it ([`posed`]); then that.
@@ -276,7 +314,7 @@ pub fn verdict<'x, 'tier: 'x, U>(
     asked: Question<'_>,
 ) -> Judged<'x> {
     let (shape, read) = verdict_read(types, scratch, &asked);
-    let judged = crate::scope::judge_signed(types, scratch, shape, read);
+    let judged = judged(marks, types, scratch, shape, read);
     judged_verdict(marks, types, scratch, asked, judged)
 }
 
@@ -303,11 +341,23 @@ pub fn verdict_read<'q, 'x>(
 /// binding within the arguments' ends; a caller reading it judges through [`judged_verdict`]
 /// too.
 pub fn judged<'x, 'tier: 'x>(
+    marks: &dyn Marks,
     types: &Chain<'tier, '_, '_, '_>,
     scratch: BumpAllocator<'x>,
     shape: Shaped<'_>,
     arguments: &[Interval],
 ) -> Judged<'x> {
+    let question = Question::Verdict {
+        shape,
+        arguments,
+        solved: 0,
+    };
+    let Question::Verdict {
+        shape, arguments, ..
+    } = at_declared(marks, types, scratch, &question).unwrap_or(question)
+    else {
+        unreachable!("a substitution keeps a question's kind");
+    };
     crate::scope::judge_signed(types, scratch, shape, arguments)
 }
 
@@ -324,7 +374,8 @@ pub fn judged_verdict<'x, U>(
 ) -> Judged<'x> {
     let mut verdict = judged.verdict;
     let (shape, arguments) = verdict_read(types, scratch, &question);
-    let rigid = rigid_verdict(types, &question, verdict);
+    let declared = at_declared(marks, types, scratch, &question).unwrap_or(question);
+    let rigid = rigid_verdict(types, &declared, verdict);
     if rigid.is_none() {
         verdict = Verdict::Maybe;
     }
@@ -1312,6 +1363,17 @@ pub fn node_unless_variable<'n>(
     (!is_variable(&node)).then_some(node)
 }
 
+/// Whether `ty` is a type a rule gives, which no declaration names and a binding may close to
+/// `Any`: a derived name's own node, or a union with one as a member. It reads the type's shape
+/// alone, so it never marks.
+pub fn is_derived(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    let derived = |ty: Parametric| matches!(types.node(ty), TypeNode::Derived { .. });
+    match types.node(ty) {
+        TypeNode::Union { members } => members.iter().any(derived),
+        _ => derived(ty),
+    }
+}
+
 /// The class of `ty` where it is a path variable's own node. A class is named by its content, so
 /// reading it judges nothing a binding could change.
 pub fn path_class(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> Option<PathClass> {
@@ -1319,6 +1381,15 @@ pub fn path_class(types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> Option<PathC
         TypeNode::Path { class, .. } => Some(class),
         _ => None,
     }
+}
+
+/// Whether `ty` may type a module binder: a variable where its bound is a signature, which alone
+/// names the schema the binder's reads go through, or where it is a signature at every binding;
+/// any other type as it stands. Bookkeeping on the bound, so it never marks.
+pub fn names_module(marks: &dyn Marks, types: &Chain<'_, '_, '_, '_>, ty: Parametric) -> bool {
+    !bare_variable(types, DeclaredType::Type(ty))
+        || is_signature_name(marks, types, ty)
+        || (own_variable(types, ty).rigid_bound()).is_some_and(|bound| is_module(types, bound))
 }
 
 /// `ty`'s node, where a rule reads off it whether a binder declared at `ty` is a module binder —
@@ -1334,11 +1405,7 @@ pub fn module_node<'n>(
     if !bare_variable(types, DeclaredType::Type(ty)) {
         return node_unless_variable(types, ty);
     }
-    // Only a bound that is a signature names the schema a module binder's reads go through: a
-    // variable bounded by any other is no module binder, whatever a binding gives it, save a name
-    // that is a signature at every binding.
-    let bound = own_variable(types, ty).rigid_bound();
-    if !is_signature_name(marks, types, ty) && !bound.is_some_and(|bound| is_module(types, bound)) {
+    if !names_module(marks, types, ty) {
         return None;
     }
     match ask(marks, types, scratch, Question::Module { ty }) {
@@ -2129,6 +2196,37 @@ pub fn ruled<'x, U>(
         outputs.push(handed(types, scratch, term, name).ok().flatten()?);
     }
     Some(collect(scratch, outputs.iter().copied()))
+}
+
+/// Hand `each` every part of `ty`, where it is a meet of signatures, formed or left to a binding
+/// ([`Rule::Meet`]), a part that is itself a meet by its own parts; whether it is one. A structural
+/// read of the parts, so it never marks.
+pub fn each_met(
+    marks: &dyn Marks,
+    types: &Chain<'_, '_, '_, '_>,
+    ty: Parametric,
+    each: &mut dyn FnMut(Parametric),
+) -> bool {
+    let mut part = |part| {
+        if !each_met(marks, types, part, each) {
+            each(part);
+        }
+    };
+    match types.node(ty) {
+        TypeNode::SignatureMeet { members } => members.iter().for_each(part),
+        TypeNode::Derived { term, .. } => match marks.term(term) {
+            Some(DerivedTerm::Output {
+                rule: Rule::Meet,
+                operands,
+                ..
+            }) => (operands.iter())
+                .filter_map(|operand| operand.as_type())
+                .for_each(&mut part),
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 
 /// The meet of `a` and `b` through [`Rule::Meet`]: closed where both are, `a` where they are one

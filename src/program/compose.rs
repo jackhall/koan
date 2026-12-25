@@ -126,7 +126,7 @@ pub(crate) fn composed<'a, 'graph, L: Language>(
         let instances = Instances::new(
             binding,
             (facts, spellings),
-            (L::rebind, L::instance),
+            (L::rebind, L::unread, L::instance),
             home.lend,
             home.budget,
         );

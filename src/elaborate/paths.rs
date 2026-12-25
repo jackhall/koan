@@ -180,7 +180,10 @@ pub fn path_binding(
     let inner = member_module(types, scratch, held, chain)?;
     match through {
         Some(through) => crate::scope::path_through(types, scratch, inner, label, through),
-        None => member_type(types, scratch, inner, BinderSymbol::Type(label)),
+        // Off a meet pinning its parts apart, the one type the module fits every part at, if any.
+        None => member_type(types, scratch, inner, BinderSymbol::Type(label)).or_else(|| {
+            crate::scope::path_through(types, scratch, inner, label, KType::EMPTY_SIGNATURE)
+        }),
     }
 }
 

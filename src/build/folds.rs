@@ -242,16 +242,19 @@ impl Gate<'_, '_> {
                 if self.run_binds(Unknown { segment: at, at: Address::Slot(slot) }))
     }
 
-    /// Whether the run binds `binder`, a module binder, as the load names it: its giver is its
-    /// body's entry or its statement, or its body binds it at its statement as a seam.
+    /// Whether the run binds `binder`, as the load names it: its giver is its body's entry or its
+    /// statement, or its body binds it at its entry, which some unit waits on it at, as a record
+    /// parameter a path reads a module out of, or at its statement as a seam.
     fn run_binds(&self, binder: Unknown) -> bool {
         let shape = self.load.shapes().shape_at(binder.segment);
         let given = matches!(
             self.load.giver(shape, binder.at),
             Some(Giver::Entry(_) | Giver::Statement(_))
         );
-        let seams = self.folds[binder.segment.index() as usize].seams;
+        let folds = &self.folds[binder.segment.index() as usize];
+        let seams = folds.seams;
         given
+            || folds.waits.contains(&binder.at)
             || matches!(binder.at, Address::Slot(slot)
                 if seams.binary_search_by_key(&slot, |seam| seam.slot).is_ok())
     }
@@ -333,7 +336,7 @@ fn waits_at_entry(
             shapes.shape_at(unknown.segment).position_of(slot) == Position::PARAMETER
         }
         Address::Capture(_) => true,
-        Address::Held(_) => false,
+        Address::Held(_) | Address::Part(_) => false,
     };
     bound
         && entered(unknown.segment)

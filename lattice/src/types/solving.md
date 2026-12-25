@@ -153,8 +153,11 @@ A **declared signature application** pinning a head parameter to a type that
 names the call's variable, as `elem :(Counter WITH {Carrier = Cr})` does, is
 solved by the module the argument carries, since the order compares a pin by
 identity. At a covariant position, each variable an earlier
-[priority class](#priority-classes) solved is substituted first; what is still
-open is solved from what the carried side fixes for it: its own pin, where its
+[priority class](#priority-classes) solved is substituted first, save one whose
+solution holds a variable of the other head's group, as ranking two heads
+gives: the two groups number their variables alike, so written in it would read
+as this group's own. That variable stays, and what reaches it is checked against
+its solution. What is still open is solved from what the carried side fixes for it: its own pin, where its
 applications of the signature each pin every open parameter and agree, and
 otherwise what *fits* solves the parameter to, the module's least fit
 ([`fits_application`](sig_relations.rs)). So a carried meet whose applications

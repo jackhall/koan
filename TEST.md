@@ -174,10 +174,11 @@ one the load makes from the root ([`made.rs`](src/dispatch/tests/made.rs)); each
 at a bind site under a staged binding ([`framed.rs`](src/dispatch/tests/framed.rs)), at every step
 of a widening chain of bindings in any order as a fresh store; and each one a run makes at
 `SUBJECT`'s bind sites when the drawn program calls it with values (`generate::called`), under the
-type names its frame bound, a `FOR ALL` name the call binds to a signature type among them. A drawn program the load refuses runs no frame, and the stored laws
-hold its refusal. The owner law
-([`owners.rs`](src/dispatch/tests/owners.rs)) holds each question to the latest bind site its
-reads depend on.
+type names its frame bound, a `FOR ALL` name the call binds to a signature type among them. A module handed down
+(`generate::passed`) is read as itself, and each reduction of the domain compared with working every
+name out in place. A drawn program the load refuses runs no frame, and the stored laws hold its
+refusal. The owner law ([`owners.rs`](src/dispatch/tests/owners.rs)) holds each question to the
+latest bind site its reads depend on.
 
 ## Generated images
 

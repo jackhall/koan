@@ -136,7 +136,15 @@ impl<'d, 'graph: 'd> Door<'d, 'graph> {
                     if let Some(at) = at {
                         bound.push((*name, at));
                     }
-                    at.is_none() && !laid.graph.is_answered(*name)
+                    // What a parameter at a bound name carries closes with the name.
+                    let solved = match laid.facts.name(*name).address {
+                        NameAddress::Site(unknown) => {
+                            let shape = self.running.program().shapes().shape_at(unknown.segment);
+                            (self.load().solved_ends(self.types, shape, unknown.at)).is_some()
+                        }
+                        _ => false,
+                    };
+                    at.is_none() && !solved && !laid.graph.is_answered(*name)
                 });
                 if open || laid.graph.node(node).handle_width() == 0 {
                     continue;
@@ -599,6 +607,27 @@ fn binding_a_for_all_name_selects_the_overload_at_its_type() {
     });
     assert_eq!(load, "kept maybe maybe");
     assert_eq!(under, ("selected".to_string(), "[Str, Str]".to_string()));
+}
+
+/// Two parameters at one `FOR ALL` name carry two names, each closed to the type a binding gives
+/// the `FOR ALL` name.
+#[test]
+fn two_parameters_at_one_for_all_name_carry_two_names() {
+    let source = "EXPR FOR ALL #[Elt] #(BOTH x :Elt AND y :Elt) -> Str = #(\n  \
+                  LET first = [x]\n  LET second = [y]\n  \"ok\"\n)";
+    opened(source, |door| {
+        let f = quantified(door);
+        assert_eq!(ends(door, door.load(), f, "x"), "[(CARRIED BY x), Elt]");
+        assert_eq!(ends(door, door.load(), f, "y"), "[(CARRIED BY y), Elt]");
+        let elt = unknown(door.symbols(), f, "Elt");
+        let under = (door.under(f, &[(elt, Bound::Type(KType::NUMBER))])).expect("no refusal");
+        for name in ["first", "second"] {
+            assert_eq!(
+                ends(door, &under, f, name),
+                "[:(LIST OF Number), :(LIST OF Number)]"
+            );
+        }
+    });
 }
 
 /// Two `FIRST` overloads: one over a record whose field `x` is `Elt`, one at `Number`.

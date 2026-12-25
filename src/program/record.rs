@@ -118,6 +118,20 @@ pub trait Language {
         let _ = (instances, types, scratch, segment, binding, ty);
         crate::scope::Closed::Same
     }
+
+    /// The module `binding` reads the path class `class` off, met in a type a base record names in
+    /// the body `segment`, where it gives the class no type. Reads none by default.
+    fn unread<'graph>(
+        instances: &Instances<'graph>,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        segment: crate::scope::Segment,
+        binding: crate::scope::Binding<'_>,
+        class: crate::type_lattice::PathClass,
+    ) -> Option<crate::type_lattice::KType> {
+        let _ = (instances, types, scratch, segment, binding, class);
+        None
+    }
 }
 
 /// Where a program's output goes: `print` takes what `PRINT` renders, and `error` the diagnostic

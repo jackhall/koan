@@ -1849,7 +1849,9 @@ fn frame_binding<'graph, 'here>(
             .map(|at| Address::Capture(crate::scope::CaptureSlot(at)));
         for at in slots.chain(captures) {
             let (held, unknown) = match at {
-                Address::Held(_) => unreachable!("a frame's slots and captures"),
+                Address::Held(_) | Address::Part(_) => {
+                    unreachable!("a frame's slots and captures")
+                }
                 Address::Slot(slot) => (view.bound(slot), Some(Unknown { segment, at })),
                 Address::Capture(capture) => {
                     let held = match view.closure().get(capture) {
@@ -1890,7 +1892,8 @@ fn frame_binding<'graph, 'here>(
                     Address::Capture(capture) => {
                         let named = facts.binds_capture(shape, capture);
                         // The law: a capture the load names holds a module at run, or its entry
-                        // waits on it, or it reads a rooted seam, which need hold none.
+                        // waits on it, or it reads a rooted seam or a parameter, which need
+                        // hold none.
                         let source = || match unknown.at {
                             Address::Capture(taken) => facts.capture_lands(shape, taken),
                             _ => Some(unknown),
@@ -1902,8 +1905,15 @@ fn frame_binding<'graph, 'here>(
                                         == Some(SeamKind::Rooted))
                             })
                         };
+                        let given = || {
+                            source().is_some_and(|source| {
+                                matches!(source.at, Address::Slot(slot)
+                                    if code.shape(source.segment).position_of(slot)
+                                        == Position::PARAMETER)
+                            })
+                        };
                         debug_assert!(
-                            !named || waited || value.as_module().is_some() || rooted(),
+                            !named || waited || value.as_module().is_some() || rooted() || given(),
                             "the load names {capture:?} of {segment:?}, which holds no module"
                         );
                         named
@@ -1923,6 +1933,7 @@ fn frame_binding<'graph, 'here>(
                 continue;
             };
             staged.push((unknown, bound));
+            parts_bound(step, types, (unknown, value), &mut staged);
             // A module a callable captures is bound at the encloser's binder it reads, too, where
             // the load names it: the callable's records name a path through it by the binder
             // rooting its chain. A binder capture of a quote's code's capture lands where that
@@ -1935,6 +1946,7 @@ fn frame_binding<'graph, 'here>(
                 && !staged.iter().any(|(each, _)| *each == binder)
             {
                 staged.push((binder, bound));
+                parts_bound(step, types, (binder, value), &mut staged);
             }
         }
         // Each part its body holds in place and has bound, at its held site.
@@ -1950,10 +1962,33 @@ fn frame_binding<'graph, 'here>(
             let memo = Some(reading.held_memo(index));
             if let Some(bound) = bound_of(lay, value, types, &scratch, memo) {
                 staged.push((unknown, bound));
+                parts_bound(step, types, (unknown, value), &mut staged);
             }
         }
     }
     Binding::laid(lay, &mut staged)
+}
+
+/// Binds each part of `value`, which a frame holds for the binder `of`, that its base's graph
+/// names: what the value holds there, as the frame binds the binder itself ([`bound_of`]).
+fn parts_bound<'graph, 'here>(
+    step: &Taking<'_, 'graph, '_, 'here, '_, '_>,
+    types: &Chain<'_, 'here, '_, '_>,
+    (of, value): (Unknown, KValue<'graph, 'here>),
+    staged: &mut BumpVec<'_, (Unknown, Bound<'here>)>,
+) {
+    let Some(instances) = step.instances() else {
+        return;
+    };
+    let (lay, scratch) = (step.writer(), Bump::new());
+    for (unknown, part) in instances.graph().facts.parts(of) {
+        if staged.iter().any(|(each, _)| *each == unknown) {
+            continue;
+        }
+        let bound = crate::knot::part(lay, value, part.chain, types, &scratch)
+            .and_then(|held| bound_of(lay, held, types, &scratch, None));
+        staged.extend(bound.map(|bound| (unknown, bound)));
+    }
 }
 
 /// The bind site of the binding graph at the unit `unit` of the body `view` runs reached: what the
@@ -2047,9 +2082,10 @@ fn written_through(
     }
 }
 
-/// Whether the parameter `unknown` is typed at a bare `FOR ALL` name its frame binds to a type
-/// no module carries: then its carried and content names are absent, neither bound nor open, as
-/// the load's call edge passes none there.
+/// Whether the parameter `unknown` is declared at a union, or at a bare `FOR ALL` name its frame
+/// binds to a type no module carries: then its carried and content names are absent, neither bound
+/// nor open, as the load's call edge passes none there. Its carried name is read at its ends, so a
+/// union parameter is judged at its declared union in every call.
 fn module_names_absent<'graph, 'here>(
     step: &Taking<'_, 'graph, '_, 'here, '_, '_>,
     types: &Chain<'_, 'here, '_, '_>,
@@ -2063,6 +2099,10 @@ fn module_names_absent<'graph, 'here>(
     let shape = code.shape(unknown.segment);
     if shape.position_of(slot) != Position::PARAMETER {
         return false;
+    }
+    let carried = (facts.giver(shape, unknown.at)).and_then(|giver| giver.carried());
+    if carried.is_some_and(|carried| carried.holds() == crate::scope::Holds::Member) {
+        return true;
     }
     let Some(Err(name)) = facts.parameter_declared(types, shape, slot) else {
         return false;
@@ -2103,7 +2143,8 @@ fn instanced_at<'graph, 'here>(
             })
             .any(|encloser| encloser == body)
     });
-    for name in earlier.flat_map(|held| held.names().iter().copied()) {
+    let names = earlier.flat_map(|held| held.names().iter().copied());
+    for name in names.filter(|name| laid.facts.asked(*name)) {
         let named = laid.facts.name(name);
         let crate::scope::NameAddress::Site(unknown) = named.address else {
             continue;
@@ -2146,6 +2187,8 @@ fn instanced_at<'graph, 'here>(
                         let shape = code.shape(view.segment());
                         (facts.held_index(shape, site)).and_then(|at| view.held(at))
                     }
+                    // Bound with its binder, or not at all.
+                    Address::Part(_) => None,
                 }),
         };
         if let Some(value) = held
@@ -2176,7 +2219,8 @@ fn instanced_at<'graph, 'here>(
     // A binding that leaves a name the node reads open answers less than the frame knows: the
     // node holds no instance, and its readers read the load's records.
     let open = (laid.graph.relevant(node).iter()).any(|name| {
-        !laid.graph.is_answered(*name)
+        laid.facts.asked(*name)
+            && !laid.graph.is_answered(*name)
             && !bound.iter().any(|(each, _)| each == name)
             && !absent.contains(name)
     });

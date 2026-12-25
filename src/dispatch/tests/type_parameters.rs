@@ -365,6 +365,317 @@ fn a_head_read_through_an_open_meet_is_its_twins_hidden_variable() {
     assert_eq!(registered_type(&echo), registered_type(&twin));
 }
 
+/// The modules and signatures the tests of a path off a module held at a meet read.
+const HELD_AT_A_MEET: &str = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+     SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+     SIG Eater FOR ALL #[Carrier] = #[(VAL zero :Carrier) (EXPR #(EAT _ :Carrier) -> Str)]\n\
+     MODULE ints = (LET zero = 0)\n\
+     MODULE unis = (LET zero :(Number | Str) = \"s\")\n\
+     MODULE narrow = ((LET zero = 0) (LET more = 1))\n\
+     MODULE mixed = ((LET zero = 0) (LET more = \"s\"))\n\
+     MODULE eats = ((LET zero = 0) (LET more = \"s\") \
+     (EXPR #(EAT x :(Number | Str)) -> Str = #(\"ate\")))\n\
+     EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+     EXPR #(KIND x :(LIST OF Number)) -> Str = #(\"numbers\")\n\
+     EXPR #(KIND x :(LIST OF (Number | Str))) -> Str = #(\"either\")\n";
+
+/// A path off a module held at a meet whose parts it fits at different least pins is the one type
+/// it fits every part at, whichever name holds the module: `narrow`, all numbers, fits `Stack` at
+/// the `Number | Str` that `unis` carries. Where that is not the type a part was written to pin, as
+/// `mixed` fits `Stack` at no `Number`, the path is refused where the run reads it.
+#[test]
+fn a_path_off_a_module_held_at_a_meet_is_the_type_it_fits_every_part_at() {
+    let pinned = "(Counter WITH {Carrier = g.Carrier})";
+    let meets = [
+        (format!("({pinned} & Stack)"), true),
+        (format!("(Stack & {pinned})"), true),
+        ("(Counter & Stack)".to_string(), false),
+    ];
+    for (meet, pinned) in &meets {
+        for (parameter, name) in [
+            ("k", format!("(LET h :{meet} = k)")),
+            ("k", "(LET h = k)".to_string()),
+            ("k", "(LET h = (ID k))".to_string()),
+            ("k", "(LET r = {it = k})\n  (LET h = r.it)".to_string()),
+            ("k", "(LET h = (MATCH 1 WITH #{0: k, _: k}))".to_string()),
+            ("r", "(LET h = r.it)".to_string()),
+            ("r", format!("(LET h :{meet} = r.it)")),
+        ] {
+            for (g, k, kind) in [
+                ("ints", "narrow", Some("numbers")),
+                (
+                    "unis",
+                    "narrow",
+                    pinned.then_some("either").or(Some("numbers")),
+                ),
+                ("ints", "mixed", (!pinned).then_some("either")),
+            ] {
+                let (slot, argument) = match parameter {
+                    "r" => (format!("r :{{it :{meet}}}"), format!("{{it = {k}}}")),
+                    _ => (format!("k :{meet}"), k.to_string()),
+                };
+                let printed = run(&format!(
+                    "{HELD_AT_A_MEET}EXPR #(GO g :Counter {slot}) -> Str = #(\n  {name}\n  \
+                     (LET t :(LIST OF h.Carrier) = [h.zero])\n  \
+                     (MODULE w OVER #[h] = (LET u :(h.Carrier) = h.zero))\n  \
+                     (PRINT [w])\n  (KIND t)\n)\nPRINT \"start\"\nPRINT (GO {g} {argument})"
+                ));
+                let right = match kind {
+                    Some("numbers") => {
+                        printed.contains("u: Number)") && printed.ends_with("numbers")
+                    }
+                    Some(kind) => {
+                        printed.contains("u: :(Number | Str))") && printed.ends_with(kind)
+                    }
+                    None => {
+                        printed.starts_with("start")
+                            && printed.contains("fix its member Carrier at different types")
+                    }
+                };
+                assert!(right, "{meet} {name} {g} {k}: {printed}");
+            }
+        }
+    }
+}
+
+/// A callable in another's body whose parameter is pinned over the outer one's module, or beside a
+/// part pinned at another of its parameters, reads the path as one pinned in its own head does.
+#[test]
+fn a_path_off_a_parameter_pinned_over_an_enclosing_module_is_that_pin_or_refused() {
+    let two = "SIG Two FOR ALL #[Carrier Other] = \
+               #[(VAL zero :Carrier) (VAL more :Carrier) (VAL last :Other)]\n\
+               MODULE narrows = ((LET zero = 0) (LET more = 1) (LET last = 2))\n\
+               MODULE mixes = ((LET zero = 0) (LET more = \"s\") (LET last = 3))\n";
+    let read = "(LET h = k)\n    (LET t :(LIST OF h.Carrier) = [h.zero])\n    (KIND t)";
+    for part in ["Stack", "Two", "(Two WITH {Other = Number})"] {
+        let meet = format!("((Counter WITH {{Carrier = g.Carrier}}) & {part})");
+        let nested = format!(
+            "EXPR #(GO g :Counter o :(Counter & {part})) -> Str = #(\n  \
+             (EXPR #(IN k :{meet}) -> Str = #(\n    {read}\n  ))\n  (IN o)\n)\n"
+        );
+        let flat = format!("EXPR #(GO g :Counter k :{meet}) -> Str = #(\n    {read}\n)\n");
+        for go in [nested, flat] {
+            for (arguments, kind) in [
+                ("ints narrows", Some("numbers")),
+                ("unis narrows", Some("either")),
+                ("ints mixes", None),
+            ] {
+                let printed = run(&format!(
+                    "{HELD_AT_A_MEET}{two}{go}PRINT \"start\"\nPRINT (GO {arguments})"
+                ));
+                let right = match kind {
+                    Some(kind) => printed == format!("start\n{kind}"),
+                    None => {
+                        printed.starts_with("start")
+                            && printed.contains("fix its member Carrier at different types")
+                    }
+                };
+                assert!(right, "{go} {arguments}: {printed}");
+            }
+        }
+    }
+}
+
+/// A part declaring its member a manifest type beside a part left open or pinned elsewhere: the
+/// path is that type where the module fits every part at it, and refused at the run where a pin
+/// closes to another.
+#[test]
+fn a_path_off_a_meet_with_a_manifest_member_is_that_member_or_refused() {
+    let wide = run("SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Wide = #[(LET Carrier = :(Number | Str)) (VAL zero :Number)]\n\
+         MODULE wide = ((LET Carrier = :(Number | Str)) (LET zero = 0))\n\
+         EXPR #(GO k :(Wide & Counter)) -> Str = #(\n  (LET h = k)\n  \
+         (LET t :(h.Carrier) = h.zero)\n  (PRINT :(h.Carrier))\n  (\"ok\")\n)\n\
+         PRINT (GO wide)");
+    assert_eq!(wide, ":(Number | Str)\nok");
+    let apart = run("SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Fixed = #[(LET Carrier = Number) (VAL zero :Number)]\n\
+         MODULE unis = (LET zero :(Number | Str) = \"s\")\n\
+         MODULE both = ((LET Carrier = Number) (LET zero = 0))\n\
+         EXPR #(GO g :Counter k :Fixed) -> Str = #(\n  \
+         (LET h :(Fixed & (Counter WITH {Carrier = g.Carrier})) = k)\n  \
+         (LET t :(h.Carrier) = h.zero)\n  (\"ok\")\n)\nPRINT \"start\"\nPRINT (GO unis both)");
+    assert!(
+        apart.starts_with("start") && apart.contains("fix its member Carrier at different types"),
+        "{apart}"
+    );
+}
+
+/// A module read out of a record, guarded by a signature with a parameter its slot's says nothing
+/// of, loads, and takes the arm the type it is held at fits, whatever else it declares.
+#[test]
+fn a_module_read_out_of_a_record_is_guarded_by_a_signature_with_another_parameter() {
+    for module in ["lasts", "both"] {
+        let printed = run(&format!(
+            "SIG Third FOR ALL #[Carrier] = #[(VAL last :Carrier)]\n\
+             SIG Pair FOR ALL #[Carrier Other] = #[(VAL zero :Carrier) (VAL last :Other)]\n\
+             MODULE lasts = (LET last = \"z\")\n\
+             MODULE both = ((LET zero = 0) (LET last = \"z\"))\n\
+             EXPR #(GO q :{{it :Third}}) -> Str = #(\n  (LET k = q.it)\n  (MATCH k WITH #{{\n    \
+             Pair: ((LET pair :Pair = it) (LET third :Third = pair) (\"pair\")),\n    \
+             _: \"third\"\n  }})\n)\nPRINT (GO {{it = {module}}})"
+        ));
+        assert_eq!(printed, "third");
+    }
+}
+
+/// Holding a module at a meet pins each part at the least type the module fits that part at, so a
+/// call wanting one part at that type admits it.
+#[test]
+fn a_module_held_at_a_meet_is_admitted_at_each_parts_least_pin() {
+    for meet in ["(Counter & Stack)", "(Stack & Counter)"] {
+        let printed = run(&format!(
+            "{HELD_AT_A_MEET}\
+             EXPR #(NUM c :(Counter WITH {{Carrier = Number}})) -> Str = #(\"number\")\n\
+             EXPR #(NUM c :(Counter WITH {{Carrier = (Number | Str)}})) -> Str = #(\"either\")\n\
+             EXPR #(GO k :{meet}) -> Str = #(NUM k)\nPRINT (GO mixed)"
+        ));
+        assert_eq!(printed, "number");
+    }
+}
+
+/// A path off a module held at a meet with no one type there is refused where the run reads it,
+/// and only there; a member no part declares is refused by the load.
+#[test]
+fn a_path_no_module_at_a_meet_has_is_refused() {
+    let go = |body: &str| {
+        run(&format!(
+            "{HELD_AT_A_MEET}EXPR #(GO k :(Eater & Stack) n :Number) -> Str = #(\n  \
+             (LET h = k)\n  (MATCH n WITH #{{\n    0: (\"zero\"),\n    _: ({body})\n  }})\n)\n\
+             PRINT (GO eats 0)\nPRINT (GO eats 1)"
+        ))
+    };
+    let apart = go("(LET t :(h.Carrier) = h.zero) (\"read\")");
+    assert!(
+        apart.starts_with("zero") && apart.contains("fix its member Carrier at different types"),
+        "{apart}"
+    );
+    let absent = go("(LET t :(k.Other) = k.zero) (\"read\")");
+    assert!(
+        absent.starts_with("load: ") && absent.contains("has no member Other"),
+        "{absent}"
+    );
+}
+
+/// A pin written on one part of a meet is one the member must be, wherever the text writes it: on
+/// an annotation over one already held at a meet, in a record's, a newtype's or a signature's field,
+/// or on a parameter. A path reading the member at another type is refused at the run, where a
+/// module fitting every part at the pin is read at it, and one pinned nowhere at the type it fits
+/// every part at.
+#[test]
+fn a_pin_written_wherever_a_module_is_held_is_one_its_member_must_be() {
+    let shapes = [
+        ("", "(LET j :(Counter & Stack) = k)\n  (LET h :$ = j)"),
+        (
+            "",
+            "(LET j :{it :(Counter & Stack)} = {it = k})\n  (LET h :$ = j.it)",
+        ),
+        ("", "(LET r :{it :$} = {it = k})\n  (LET h = r.it)"),
+        (
+            "",
+            "(LET r :{box :{it :$}} = {box = {it = k}})\n  (LET h = r.box.it)",
+        ),
+        (
+            "",
+            "(SIG Holds = #[(VAL it :$)])\n  (MODULE m OVER #[k] = (LET it = k))\n  \
+             (LET r :Holds = m)\n  (LET h = r.it)",
+        ),
+    ];
+    let closed = [
+        (
+            "NEWTYPE Box = :{it :$}\n",
+            "(LET r = (Box {it = k}))\n  (LET h = r.it)",
+        ),
+        (
+            "NEWTYPE Box = :{it :$}\nEXPR #(OPEN r :Box) -> Str = #(\n  (LET h = r.it)\n  \
+             (LET t :(h.Carrier) = h.zero)\n  (PRINT :(h.Carrier))\n  (\"ok\")\n)\n",
+            "(LET h = k)\n  (OPEN (Box {it = k}))",
+        ),
+    ];
+    let go = |(before, body): (&str, &str), pinned: &str, module: &str| {
+        let read = match before.contains("OPEN") {
+            true => "",
+            false => "(LET t :(h.Carrier) = h.zero)\n  (PRINT :(h.Carrier))\n  ",
+        };
+        run(&format!(
+            "{HELD_AT_A_MEET}{}EXPR #(GO g :Counter k :(Counter & Stack)) -> Str = #(\n  \
+             {}\n  {read}(\"ok\")\n)\nPRINT \"start\"\nPRINT (GO ints {module})",
+            before.replace('$', pinned),
+            body.replace('$', pinned)
+        ))
+    };
+    let over = "((Counter WITH {Carrier = g.Carrier}) & Stack)";
+    let number = "((Counter WITH {Carrier = Number}) & Stack)";
+    for (shape, pin) in (shapes.iter().map(|shape| (*shape, over)))
+        .chain(closed.iter().map(|shape| (*shape, number)))
+    {
+        let apart = go(shape, pin, "mixed");
+        assert!(
+            apart.starts_with("start") && apart.contains("fix its member Carrier at different"),
+            "{shape:?}: {apart}"
+        );
+        assert_eq!(go(shape, pin, "narrow"), "start\nNumber\nok", "{shape:?}");
+        let unpinned = go(shape, "(Counter & Stack)", "mixed");
+        // A `VAL` member a signature leaves unpinned is read at its bound.
+        if !shape.1.contains("SIG") {
+            assert_eq!(unpinned, "start\n:(Number | Str)\nok", "{shape:?}");
+        }
+    }
+}
+
+/// A `MATCH`'s value handed on from an arm's `it` leaves the arm at a type naming nothing the arm
+/// binds, so a path off it is read under any call.
+#[test]
+fn a_path_off_a_module_an_arm_hands_on_is_read_outside_it() {
+    for arms in [
+        "MATCH x WITH #{Stack: it, _: x}",
+        "MATCH x WITH #{Stack: (ID it), _: x}",
+        "MATCH x WITH #{_: it}",
+    ] {
+        for read in ["(ID y.zero)", "(ID y).zero", "(ID (ID y.more))"] {
+            let printed = run(&format!(
+                "{HELD_AT_A_MEET}EXPR #(GO x :Stack) -> Str = #(\n  (LET y = ({arms}))\n  \
+                 (PRINT [{read}])\n  (\"ok\")\n)\nPRINT (GO narrow)"
+            ));
+            let expected = match read.contains("more") {
+                true => "[1]\nok",
+                false => "[0]\nok",
+            };
+            assert_eq!(printed, expected, "{arms} {read}");
+        }
+    }
+}
+
+/// A type name bound to a parameter's member, where another parameter is pinned at it, builds
+/// types over it.
+#[test]
+fn a_type_name_for_a_member_another_parameter_is_pinned_at_builds_types() {
+    let go = |module: &str| {
+        run(&format!(
+            "{HELD_AT_A_MEET}EXPR #(GO g :Counter k :(Stack WITH {{Carrier = g.Carrier}})) -> Str \
+             = #(\n  (LET Ty = :(g.Carrier))\n  (LET h :(Counter WITH {{Carrier = Ty}}) = k)\n  \
+             (LET xs :(LIST OF Ty) = [h.zero k.more])\n  (PRINT :(LIST OF Ty))\n  (PRINT xs)\n  \
+             (\"ok\")\n)\nPRINT (GO {module} narrow)"
+        ))
+    };
+    assert_eq!(go("ints"), ":(LIST OF Number)\n[0, 1]\nok");
+}
+
+/// Two heads that pin a signature at a variable an earlier slot solves, one to a list of the
+/// other's: the narrower runs, and ranking them ends.
+#[test]
+fn a_pin_at_a_list_ranks_above_a_pin_at_its_variable() {
+    let narrow = "EXPR FOR ALL #[Elt] #(PAIR x :(LIST OF Elt) WITH y :(Counter WITH {Carrier = (LIST OF Elt)})) -> Str = #(\"narrow\")\n";
+    let wide = "EXPR FOR ALL #[Elt] #(PAIR x :Elt WITH y :(Counter WITH {Carrier = Elt})) -> Str = #(\"wide\")\n";
+    for (first, second) in [(narrow, wide), (wide, narrow)] {
+        let printed = run(&format!(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             MODULE lists = (LET zero = [1])\n{first}{second}PRINT (PAIR [1] WITH lists)"
+        ));
+        assert_eq!(printed, "narrow");
+    }
+}
+
 /// A path a body reads through a meet that a module may fit with no one member is refused at load:
 /// a part pinning the member beside one leaving it open, at a binder, a parameter, a `FOR ALL`
 /// name's bound or an inner head's slot; open parts one of which reads it contravariantly; a part
@@ -1000,4 +1311,506 @@ fn an_instance_at_a_piece_is_wanted_at_its_bases_piece() {
                   LET pick = (FN FOR ALL #[Elt] :{x :Elt} -> Elt = #(x))\n\
                   PRINT (APPLY pick TO {f = (FN :{x :Number} -> Number = #(x))})";
     assert_eq!(run(source), "1");
+}
+
+/// A module held inside a type a name is bounded by, at any depth or as a union's member, or handed
+/// back by a generic call through a name bounded by a meet, is one the frame binds: every read of it
+/// picks the overload its own type does.
+#[test]
+fn a_module_inside_a_names_bound_is_one_the_frame_binds() {
+    let shared = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+         EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+         EXPR FOR ALL #[Elt] #(BOX x :Elt) -> :{it :Elt} = #({it = x})\n\
+         EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #(\"list\")\n\
+         EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n";
+    for (held, field) in [
+        ("Counter", ":Counter"),
+        (":(Counter & Stack)", ":(Counter & Stack)"),
+    ] {
+        for (bound, passed, module) in [
+            (held.to_string(), "ints", "x"),
+            (format!(":{{it {field}}}"), "{it = ints}", "x.it"),
+            (
+                format!(":{{a :{{it {field}}}}}"),
+                "{a = {it = ints}}",
+                "x.a.it",
+            ),
+        ] {
+            for (uses, printed) in [
+                ("(PRINT (SHOW [x]))", "list"),
+                ("(LET y = (ID x))\n  (PRINT (SHOW [y]))", "list"),
+                ("(LET y = (BOX x).it)\n  (PRINT (SHOW [y]))", "list"),
+                ("(LET y = (ID @))\n  (PRINT (SHOW [y.zero]))", "nums"),
+                (
+                    "(LET y :Counter = (BOX @).it)\n  (PRINT (SHOW [y.zero]))",
+                    "nums",
+                ),
+            ] {
+                let program = format!(
+                    "{shared}EXPR FOR ALL #{{Elt: {bound}}} #(GO x :Elt) -> Str = #(\n  {}\n  \
+                     (\"ok\")\n)\nPRINT (GO {passed})",
+                    uses.replace('@', module)
+                );
+                assert_eq!(super::run(&program), format!("{printed}\nok"), "{program}");
+            }
+        }
+        let program = format!(
+            "{shared}EXPR FOR ALL #{{Elt: :(Number | :{{it {field}}})}} #(GO x :Elt) -> Str = #(\n  \
+             (LET y = (ID x))\n  (SHOW [y])\n)\nPRINT (GO {{it = ints}})"
+        );
+        assert_eq!(super::run(&program), "list", "{program}");
+    }
+}
+
+/// A value member read off a module at a meet pinned over a name picks the overload its type does,
+/// whichever parts are pinned: one a pinned part declares is at most the pin, and one only an
+/// unpinned part declares is at most that part's path through the module.
+#[test]
+fn a_member_off_a_meet_pinned_in_part_is_at_most_the_pin() {
+    let pinned = "WITH {Carrier = x.Carrier}";
+    for head in [
+        "EXPR #(GO x :Stack)",
+        "EXPR #(GO x :(Counter & Stack))",
+        "EXPR FOR ALL #{Wide: :(Counter & Stack)} #(GO x :Wide)",
+    ] {
+        for declared in [
+            format!("((Counter {pinned}) & Stack)"),
+            format!("(Counter & (Stack {pinned}))"),
+            format!("((Counter {pinned}) & (Stack {pinned}))"),
+        ] {
+            for (read, over_number, over_union) in [
+                ("[y.zero]", "nums", "nums"),
+                ("(WRAP y.zero)", "nums", "mixed"),
+                ("(ID [y.zero])", "nums", "mixed"),
+                ("[(ID y.zero)]", "nums", "nums"),
+                ("[(ID y.more)]", "nums", "nums"),
+                ("(WRAP y.more)", "nums", "mixed"),
+                ("(WRAP (ID y.more))", "nums", "mixed"),
+            ] {
+                for (module, printed) in [("ints", over_number), ("unis", over_union)] {
+                    let program = format!(
+                        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                         SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+                         MODULE unis = ((LET zero :(Number | Str) = 0) (LET more :(Number | Str) = 1))\n\
+                         EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+                         EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+                         EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #(\"list\")\n\
+                         EXPR #(SHOW xs :(LIST OF (Number | Str))) -> Str = #(\"mixed\")\n\
+                         EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+                         {head} -> Str = #(\n  (LET y :{declared} = x)\n  (SHOW {read})\n)\n\
+                         PRINT (GO {module})"
+                    );
+                    assert_eq!(super::run(&program), printed, "{program}");
+                }
+            }
+        }
+    }
+}
+
+/// A value member a body reads off a module it captures, held at a meet pinned over a name, picks
+/// the overload it does where the module is held.
+#[test]
+fn a_member_a_nested_body_reads_off_a_meet_pinned_in_part_is_read_as_beside_it() {
+    let pinned = "WITH {Carrier = x.Carrier}";
+    for declared in [
+        "(Counter & Stack)".to_string(),
+        format!("((Counter {pinned}) & Stack)"),
+        format!("(Counter & (Stack {pinned}))"),
+    ] {
+        for read in ["(WRAP y.zero)", "(WRAP y.more)"] {
+            for body in [
+                format!("(LET ff = (FN :{{n :Number}} -> Str = #(SHOW {read})))\n  (ff {{n = 1}})"),
+                format!("(MODULE built OVER #[y] = (LET out = (SHOW {read})))\n  (built.out)"),
+            ] {
+                for (module, printed) in [("ints", "nums"), ("unis", "list")] {
+                    let program = format!(
+                        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                         SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+                         MODULE unis = ((LET zero :(Number | Str) = 0) (LET more :(Number | Str) = 1))\n\
+                         EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+                         EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #(\"list\")\n\
+                         EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+                         EXPR #(GO x :Stack) -> Str = #(\n  (LET y :{declared} = x)\n  {body}\n)\n\
+                         PRINT (GO {module})"
+                    );
+                    assert_eq!(super::run(&program), printed, "{program}");
+                }
+            }
+        }
+    }
+}
+
+/// A member one part of a meet declares at a union, and another at its own open parameter, is read
+/// at what both hold it to.
+#[test]
+fn a_member_off_a_meet_is_read_at_every_part_declaring_it() {
+    let printed = super::run(
+        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+         SIG Loose FOR ALL #[Carrier] = #[(VAL zero :(Number | Str)) (VAL more :Carrier)]\n\
+         MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+         EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+         EXPR #(ONLY xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+         EXPR FOR ALL #{Wide: :(Loose & Counter)} #(GO x :Wide) -> Str = #(\n  \
+         (LET y :((Loose WITH {Carrier = x.Carrier}) & Counter) = x)\n  (ONLY (WRAP y.zero))\n)\n\
+         PRINT (GO ints)",
+    );
+    assert_eq!(printed, "nums");
+}
+
+/// A member of a module nested in one a `FOR ALL` name types is read at its own type, though the
+/// name's bound pins the inner signature at its own open parameter.
+#[test]
+fn a_member_of_a_module_nested_under_a_bounded_name_is_read_at_its_type() {
+    for body in [
+        "(SHOW (WRAP x.inner.zero))",
+        "(LET y = x.inner)\n  (SHOW (WRAP y.zero))",
+        "(LET ff = (FN :{n :Number} -> Str = #(SHOW (WRAP x.inner.zero))))\n  (ff {n = 1})",
+    ] {
+        let program = format!(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             SIG Holder FOR ALL #[Carrier] = #[(VAL inner :(Counter WITH {{Carrier = Carrier}}))]\n\
+             MODULE ints = (LET zero = 0)\n\
+             MODULE held = (LET inner = ints)\n\
+             EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+             EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+             EXPR FOR ALL #{{Wide: Holder}} #(GO x :Wide) -> Str = #(\n  {body}\n)\n\
+             PRINT (GO held)"
+        );
+        assert_eq!(super::run(&program), "nums", "{program}");
+    }
+}
+
+/// A call's result keeps the pin its return writes on a module it holds in a record, a list or a
+/// meet, whatever types the argument the pin is read off: one the load knows only as a `FOR ALL`
+/// name, or as a `:Module`, included.
+#[test]
+fn a_call_s_result_keeps_the_pin_on_a_module_it_holds() {
+    let pinned = "(Counter WITH {Carrier = x.Carrier})";
+    let results = [
+        (pinned.to_string(), "(x)", "(WRAP (KEEP x).zero)"),
+        (
+            format!("{{it :{pinned}}}"),
+            "({it = x})",
+            "(WRAP (KEEP x).it.zero)",
+        ),
+        (format!("({pinned} & Stack)"), "(x)", "(WRAP (KEEP x).zero)"),
+        (format!("(LIST OF :{pinned})"), "([x])", "(KEEP x)"),
+    ];
+    for head in [
+        "FOR ALL #{Wide: Stack} #(GO x :Wide)",
+        "FOR ALL #[Elt] #(GO x :(Stack WITH {Carrier = Elt}))",
+        "#(GO x :Stack)",
+        "#(GO x :Module)",
+    ] {
+        for (returned, body, read) in &results {
+            for show in [
+                format!("(SHOW {read})"),
+                format!(
+                    "(LET y = (KEEP x))\n  (SHOW {})",
+                    read.replace("(KEEP x)", "y")
+                ),
+            ] {
+                let program = format!(
+                    "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                     SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                     MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+                     EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+                     EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+                     EXPR #(SHOW xs :(LIST OF :(Counter WITH {{Carrier = Number}}))) -> Str = #(\"nums\")\n\
+                     EXPR #(KEEP x :Stack) -> :{returned} = #{body}\n\
+                     EXPR {head} -> Str = #(\n  {show}\n)\n\
+                     PRINT (GO ints)"
+                );
+                assert_eq!(super::run(&program), "nums", "{program}");
+            }
+        }
+    }
+}
+
+/// A member read off a module a generic call returns unpinned in a record solves a call by the type
+/// it carries: the type above every module's member there never stands for it.
+#[test]
+fn a_member_a_generic_call_leaves_open_solves_a_call_by_what_it_carries() {
+    for head in [
+        "FOR ALL #{Wide: Stack} #(GO x :Wide)",
+        "FOR ALL #[Elt] #(GO x :(Stack WITH {Carrier = Elt}))",
+        "#(GO x :Stack)",
+    ] {
+        for show in [
+            "(SHOW (WRAP (KEEP x).it.zero))",
+            "(LET zero = (KEEP x).it.zero)\n  (SHOW (WRAP zero))",
+            "(LET y = (KEEP x).it)\n  (SHOW (WRAP y.zero))",
+            "(LET mk = (FN FOR ALL #[Elt] :{x :Elt} -> :(LIST OF Elt) = #([x])))\n  \
+             (SHOW (mk {x = (KEEP x).it.zero}))",
+        ] {
+            let program = format!(
+                "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                 SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                 MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+                 EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+                 EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+                 EXPR FOR ALL #[Elt] #(KEEP x :(Counter WITH {{Carrier = Elt}})) \
+                 -> :{{it :Counter}} = #({{it = x}})\n\
+                 EXPR {head} -> Str = #(\n  {show}\n)\n\
+                 PRINT (GO ints)"
+            );
+            assert_eq!(super::run(&program), "nums", "{program}");
+        }
+    }
+}
+
+/// A module a generic call builds from a member keeps its members and the type they share, wherever
+/// that member is read from: a type the load knows only as a name, or one no binding shows.
+#[test]
+fn a_module_built_from_a_member_is_read_at_the_type_that_built_it() {
+    for head in [
+        "FOR ALL #{Wide: Counter} #(GO x :Wide)",
+        "FOR ALL #[Elt] #(GO x :(Counter WITH {Carrier = Elt}))",
+        "#(GO x :Counter)",
+    ] {
+        for value in ["x.zero", "(ID x.zero)", "(LOSE x).zero", "(HOLD x).it.zero"] {
+            for made in ["(MAKE @)", "(ID (MAKE @))"] {
+                for read in [
+                    "(BOTH made made.zero)",
+                    "(BOTH made @)",
+                    "(SHOW (WRAP made.zero))",
+                    "(SHOW (SAME made.zero @))",
+                ] {
+                    let program = format!(
+                        "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                         MODULE ints = (LET zero = 0)\n\
+                         EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+                         EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+                         EXPR FOR ALL #[Elt] #(SAME x :Elt y :Elt) -> :(LIST OF Elt) = #([x y])\n\
+                         EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"good\")\n\
+                         EXPR FOR ALL #[Elt] #(BOTH x :(Counter WITH {{Carrier = Elt}}) v :Elt) \
+                         -> Str = #(\"good\")\n\
+                         EXPR FOR ALL #[Elt] #(LOSE x :(Counter WITH {{Carrier = Elt}})) \
+                         -> :Counter = #(x)\n\
+                         EXPR FOR ALL #[Elt] #(HOLD x :(Counter WITH {{Carrier = Elt}})) \
+                         -> :{{it :Counter}} = #({{it = x}})\n\
+                         EXPR FOR ALL #[Elt] #(MAKE x :Elt) -> (Counter WITH {{Carrier = Elt}}) \
+                         = #(MODULE built OVER #[x] = (LET zero = x))\n\
+                         EXPR {head} -> Str = #(\n  (LET made = {made})\n  {read}\n)\n\
+                         PRINT (GO ints)",
+                        made = made.replace('@', value),
+                        read = read.replace('@', value),
+                    );
+                    assert_eq!(super::run(&program), "good", "{program}");
+                }
+            }
+        }
+    }
+}
+
+/// A module a generic call builds at a signature is refused at load under an annotation wanting a
+/// member it lacks, the member it is built from read off a type the load knows only as a name.
+#[test]
+fn a_module_built_from_a_member_is_refused_at_load_under_a_wider_annotation() {
+    let program = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                   SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                   MODULE ints = (LET zero = 0)\n\
+                   EXPR FOR ALL #[Elt] #(MAKE x :Elt) -> (Counter WITH {Carrier = Elt}) \
+                   = #(MODULE built OVER #[x] = (LET zero = x))\n\
+                   EXPR FOR ALL #{Wide: Counter} #(GO x :Wide) -> Str = #(\n  \
+                   (LET made :Stack = (MAKE x.zero))\n  (\"done\")\n)\n\
+                   PRINT (GO ints)";
+    let printed = super::run(program);
+    assert!(
+        printed.starts_with("load: ") && printed.contains("which can never satisfy its annotation"),
+        "{printed}"
+    );
+}
+
+/// A function a generic call returns takes what the call solved, never `Any`, where the load knows
+/// the argument only by the type above every binding's: each overload, annotation and `MATCH` arm
+/// is judged at what the function carries.
+#[test]
+fn a_function_a_generic_call_returns_takes_only_what_the_call_solved() {
+    let run = |uses: &str, body: &str| {
+        super::run(&format!(
+            "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+             MODULE ints = (LET zero = 0)\n\
+             EXPR FOR ALL #[Elt] #(LOSE x :(Counter WITH {{Carrier = Elt}})) \
+             -> :{{it :Counter}} = #({{it = x}})\n\
+             EXPR FOR ALL #[Elt] #(EATER x :Elt) -> :(FN :{{v :Elt}} -> Str) \
+             = #(FN :{{v :Elt}} -> Str = #(\"eaten\"))\n\
+             EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+             EXPR FOR ALL #[Elt] #(MAYBE x :Elt) -> :(Elt | Null) = #(x)\n\
+             {uses}\
+             EXPR FOR ALL #{{Wide: Counter}} #(GO x :Wide) -> Str = #(\n  {body}\n)\n\
+             PRINT (GO ints)"
+        ))
+    };
+    let strs = "EXPR #(USE f :(FN :{v :Str} -> Str)) -> Str = #(\"strs\")\n";
+    let nums = "EXPR #(USE f :(FN :{v :Number} -> Str)) -> Str = #(\"nums\")\n";
+    let any = "EXPR FOR ALL #[Elt] #(USE f :(FN :{v :Elt} -> Str)) -> Str = #(\"any\")\n";
+    let used = "(USE (EATER (LOSE x).it.zero))";
+    assert_eq!(run(&format!("{strs}{nums}"), used), "nums");
+    assert_eq!(run(&format!("{strs}{any}"), used), "any");
+    let annotated = "(LET f :(FN :{v :Str} -> Str) = (EATER (LOSE x).it.zero))\n  (f {v = \"a\"})";
+    let refused = run("", annotated);
+    assert!(
+        refused.contains("does not satisfy its annotation"),
+        "{refused}"
+    );
+    let show = "EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+                EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #(\"list\")\n";
+    let matched = "(MATCH (MAYBE (LOSE x).it.zero) WITH #{Null: \"null\", _: (SHOW (WRAP it))})";
+    assert_eq!(run(show, matched), "nums");
+}
+
+/// A recursion that builds its next module from a member of this one loads, its type the same at
+/// each turn.
+#[test]
+fn a_recursion_building_a_module_from_a_member_loads() {
+    let program = "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                   MODULE strs = (LET zero = \"a\")\n\
+                   EXPR FOR ALL #[Elt] #(ZERO m :(Counter WITH {Carrier = Elt})) -> Elt = #(m.zero)\n\
+                   EXPR FOR ALL #[Elt] #(MAKE x :Elt) -> (Counter WITH {Carrier = Elt}) \
+                   = #(MODULE built OVER #[x] = (LET zero = x))\n\
+                   EXPR FOR ALL #[Elt] #(TURN x :(Counter WITH {Carrier = Elt}) v :Elt n :Number) \
+                   -> Str = #(\n  \
+                   (LET made = (MAKE (ZERO x)))\n  \
+                   (MATCH n WITH #{0: \"done\", _: (TURN made v (n - 1))})\n)\n\
+                   PRINT (TURN strs strs.zero 2)";
+    assert_eq!(super::run(program), "done");
+}
+
+/// A member read off a `:Module` where a function is wanted is instanced only where the module
+/// declares it a quantified function: one it declares at a type is read as it is.
+#[test]
+fn a_plain_member_of_an_unseen_module_is_read_where_its_slot_is_open() {
+    for (call, printed) in [
+        ("(PAIR x.step x.step)", "pair"),
+        ("(CALL x.step x.zero)", "0"),
+        ("(CALL x.step (ID x.zero))", "0"),
+    ] {
+        let program = format!(
+            "MODULE plain = ((LET zero = 0) (LET step = (FN :{{x :Number}} -> Number = #(x))))\n\
+             EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+             EXPR FOR ALL #[Elt] #(PAIR x :Elt y :Elt) -> Str = #(\"pair\")\n\
+             EXPR FOR ALL #[Elt] #(CALL f :(FN :{{x :Elt}} -> Elt) y :Elt) -> Elt = #(f {{x = y}})\n\
+             EXPR #(GO x :Module) -> {result} = #(\n  {call}\n)\n\
+             PRINT (GO plain)",
+            result = if printed == "pair" { "Str" } else { "Number" },
+        );
+        assert_eq!(super::run(&program), printed, "{program}");
+    }
+}
+
+/// A value member read off a module at a meet one part of which is pinned at a closed type picks
+/// the overload the pin does.
+#[test]
+fn a_member_off_a_meet_pinned_in_part_at_a_closed_type_is_at_most_it() {
+    for head in [
+        "EXPR #(GO x :Stack)",
+        "EXPR #(GO x :(Counter & Stack))",
+        "EXPR FOR ALL #{Wide: :(Counter & Stack)} #(GO x :Wide)",
+    ] {
+        for declared in [
+            "((Counter WITH {Carrier = Number}) & Stack)",
+            "(Counter & (Stack WITH {Carrier = Number}))",
+        ] {
+            for read in ["[y.zero]", "(WRAP y.zero)", "[(ID y.zero)]"] {
+                let program = format!(
+                    "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                     SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                     MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+                     EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+                     EXPR FOR ALL #[Elt] #(WRAP x :Elt) -> :(LIST OF Elt) = #([x])\n\
+                     EXPR FOR ALL #[Elt] #(SHOW xs :(LIST OF Elt)) -> Str = #(\"list\")\n\
+                     EXPR #(SHOW xs :(LIST OF Number)) -> Str = #(\"nums\")\n\
+                     {head} -> Str = #(\n  (LET y :{declared} = x)\n  (SHOW {read})\n)\n\
+                     PRINT (GO ints)"
+                );
+                assert_eq!(super::run(&program), "nums", "{program}");
+            }
+        }
+    }
+}
+
+/// A member read off a meet nested one signature at a time reads each part once, however deep.
+#[test]
+fn a_member_off_a_deeply_nested_meet_reads_each_part_once() {
+    let names = "abcdefghijklmnop".chars();
+    let (mut signatures, mut members, mut meet) =
+        (String::new(), String::new(), "Wide".to_string());
+    for name in names {
+        signatures += &format!(
+            "SIG Sg{name} FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL v{name} :Carrier)]\n"
+        );
+        members += &format!(" (LET v{name} = 0)");
+        meet = format!("({meet} & Sg{name})");
+    }
+    let program = format!(
+        "{signatures}MODULE ints = ((LET zero = 0){members})\n\
+         EXPR FOR ALL #{{Wide: Sga}} #(GO x :Wide) -> Str = #(\n  \
+         (LET y :{meet} = x)\n  (PRINT [y.zero])\n  (\"ok\")\n)\nPRINT (GO ints)"
+    );
+    assert_eq!(super::run(&program), "[0]\nok");
+}
+
+/// A `MATCH` whose arms give back a module held at a name bounded by a signature loads under an
+/// annotation: naming what a mark over the arms falls on marks nothing itself.
+#[test]
+fn a_module_at_a_name_handed_back_by_every_arm_loads_under_an_annotation() {
+    for bound in ["Counter", ":(Counter & Stack)"] {
+        for given in [
+            "(MATCH n WITH #{0: x, _: x})",
+            "(MATCH n WITH #{0: (ID x), _: x})",
+            "(MATCH n WITH #{0: x, _: (MATCH n WITH #{1: x, _: x})})",
+        ] {
+            for declared in ["Counter", "(Counter WITH {Carrier = x.Carrier})", "Wide"] {
+                let program = format!(
+                    "SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                     SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                     MODULE ints = ((LET zero = 0) (LET more = 1))\n\
+                     EXPR FOR ALL #[Elt] #(ID x :Elt) -> Elt = #(x)\n\
+                     EXPR FOR ALL #{{Wide: {bound}}} #(GO x :Wide n :Number) -> Str = #(\n  \
+                     (LET y :{declared} = {given})\n  (PRINT [y.zero])\n  (\"ok\")\n)\n\
+                     PRINT (GO ints 0)"
+                );
+                assert_eq!(super::run(&program), "[0]\nok", "{program}");
+            }
+        }
+    }
+}
+
+/// A module a `MATCH` arm's generic call builds loads whatever its binder is annotated at, and a
+/// path through the binder is the type the call built it at.
+#[test]
+fn a_module_an_arms_generic_call_builds_loads_at_any_annotation() {
+    for declared in [
+        "",
+        " :Stack",
+        " :(Stack WITH {Carrier = Elt})",
+        " :(Stack & Counter)",
+        " :((Stack WITH {Carrier = Elt}) & Counter)",
+    ] {
+        for given in [
+            "(MATCH 1 WITH #{_: (MKS x)})",
+            "(MATCH 1 WITH #{0: (MKS x), _: (MKS x)})",
+        ] {
+            for (returned, body, printed) in [
+                ("Elt", "(x)", "a"),
+                ("Str", "(LET t :(m.Carrier) = m.zero)\n  (\"ok\")", "ok"),
+            ] {
+                let program = format!(
+                    "SIG Stack FOR ALL #[Carrier] = #[(VAL zero :Carrier) (VAL more :Carrier)]\n\
+                     SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]\n\
+                     EXPR FOR ALL #[El] #(MKS x :El) -> (Stack WITH {{Carrier = El}}) = #(\n  \
+                     MODULE m OVER #[x] = ((LET zero = x) (LET more = x))\n  m\n)\n\
+                     EXPR FOR ALL #[Elt] #(GO x :Elt) -> {returned} = #(\n  \
+                     (LET m{declared} = {given})\n  {body}\n)\n\
+                     PRINT (GO \"a\")"
+                );
+                assert_eq!(super::run(&program), printed, "{program}");
+            }
+        }
+    }
 }

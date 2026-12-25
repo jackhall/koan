@@ -332,9 +332,9 @@ PRINT (DIVE mid)
     let through_inner = substrate.with(|running| {
         let symbols = running.symbols();
         (running.binding_graph().facts.terms.iter()).any(|term| match term {
-            GraphTerm::Tree { tree, binders, .. } => match tree.bare() {
+            GraphTerm::Tree { tree, mentions, .. } => match tree.bare() {
                 Tree::Leaf(Leaf::Bound { chain: [label], .. }) => {
-                    symbols.display(label.symbol()).to_string() == "inner" && binders.len() == 2
+                    symbols.display(label.symbol()).to_string() == "inner" && mentions.len() == 2
                 }
                 _ => false,
             },
@@ -342,4 +342,82 @@ PRINT (DIVE mid)
         })
     });
     assert!(through_inner, "`DIVE` passes `o` read through `inner`");
+}
+
+/// `Counter`, two modules at it, `LOW`, whose use its module decides, and `GO`, which hands `LOW`
+/// what `passed` writes over its own module.
+fn viewing(passed: &str) -> String {
+    format!(
+        "\
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Tagged FOR ALL #[Carrier Tag] = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+MODULE strs = (LET zero = \"s\")
+EXPR FOR ALL #[Elem] #(SAME x :Elem y :Elem) -> Str = #(\"same\")
+EXPR #(LOW m :Counter) -> Str = #(SAME m.zero m.zero)
+EXPR FOR ALL #[Mark] #(TAG m :Tagged x :Mark) -> Str = #(SAME m.zero m.zero)
+{passed}
+PRINT (GO ints)
+PRINT (GO strs)"
+    )
+}
+
+#[test]
+fn a_view_a_call_passes_is_the_view_the_run_builds() {
+    for passed in [
+        "EXPR #(GO g :Counter) -> Str = #(LOW (g :| Counter))",
+        "EXPR #(GO g :Counter) -> Str = #((LET v = (g :| Counter)) (LOW v))",
+        "EXPR #(GO g :Counter) -> Str = #(LOW ((g :| Counter) :| Counter))",
+        "EXPR FOR ALL #[Mark] #(VIA g :Counter x :Mark) -> Str = \
+         #(TAG (g :| (Tagged WITH {Tag = Mark})) x)\n\
+         EXPR #(GO g :Counter) -> Str = #(VIA g 1)",
+    ] {
+        let shown = answered(&viewing(passed));
+        assert_eq!(shown.printed, "same\nsame", "{passed}");
+        assert!(
+            shown.selected_at_the_load("SAME m.zero m.zero"),
+            "the run finds the instance the load made: {passed}"
+        );
+    }
+}
+
+/// `SPIN` views its module at each turn and hands the view on.
+fn spin(view: &str) -> String {
+    format!(
+        "\
+SIG Counter FOR ALL #[Carrier] = #[(VAL zero :Carrier)]
+SIG Tagged FOR ALL #[Carrier Tag] = #[(VAL zero :Carrier)]
+MODULE ints = (LET zero = 0)
+EXPR FOR ALL #[Mark] #(SPIN g :Tagged x :Mark n :Number) -> Number = #(
+  MATCH n WITH #{{
+    0: (0),
+    Number: (SPIN (g :| {view}) x (n - 1))
+  }}
+)
+PRINT (SPIN ints \"x\" 3)"
+    )
+}
+
+/// Whether `source`'s graph maps a callee's name by a view a call passes.
+fn passes_a_view(source: &str) -> bool {
+    let mut substrate =
+        CellSubstrate::load::<Koan>(source, "<test>", 8, BuildBudget::default(), output())
+            .expect("the program loads");
+    substrate.with(|running| {
+        (running.binding_graph().facts.terms.iter()).any(|term| {
+            matches!(term, GraphTerm::Tree { tree, .. } if matches!(tree.bare(), Tree::View { .. }))
+        })
+    })
+}
+
+#[test]
+fn a_recursion_viewing_its_module_ends_and_passes_no_view_pinned_to_its_path() {
+    let over_its_path = spin("(Tagged WITH {Tag = g.Carrier})");
+    assert_eq!(answered(&over_its_path).printed, "0");
+    assert!(!passes_a_view(&over_its_path));
+    for view in ["Tagged", "(Tagged WITH {Tag = Mark})"] {
+        let source = spin(view);
+        assert_eq!(answered(&source).printed, "0", "{view}");
+        assert!(passes_a_view(&source), "{view}");
+    }
 }

@@ -30,7 +30,6 @@ use std::hash::Hash;
 
 use crate::elaborate::judge::{self, Derives, Marks, free_variables};
 use crate::memory::{BumpAllocator, BumpVec, bump_set};
-use crate::scope::Summary;
 use crate::scope::{
     Address, Answer, Arms, BinderAt, BodyShape, Born, ClosureCapture, Contribution, DerivedId,
     DerivedTerm, Frontier, Giver, Identity, InstanceRead, LexicalLevel, Mark, Narrowing, Noted,
@@ -283,23 +282,32 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 leaves.push(leaf);
             }
         };
-        match name.term {
-            DerivedTerm::Carried(carried) => push(TermLeaf::Carried(carried.binder())),
-            _ => name.term.each_type(&mut |ty| {
-                for variable in free_variables(self.types, self.scratch, ty) {
-                    match variable {
-                        Variable::Lexical { level, .. } => {
-                            push(TermLeaf::Level(LexicalLevel::of_node(level)));
-                        }
-                        Variable::Path { class, .. } => push(TermLeaf::Class(class)),
-                        Variable::Derived { term, .. } => match self.term_leaves(term) {
-                            Some(read) => read.iter().for_each(|leaf| push(*leaf)),
-                            None => whole = false,
-                        },
-                        _ => {}
+        let mut read = |push: &mut dyn FnMut(TermLeaf), ty: DeclaredType<Parametric>| {
+            for variable in free_variables(self.types, self.scratch, ty) {
+                match variable {
+                    Variable::Lexical { level, .. } => {
+                        push(TermLeaf::Level(LexicalLevel::of_node(level)));
                     }
+                    Variable::Path { class, .. } => push(TermLeaf::Class(class)),
+                    Variable::Derived { term, .. } => match self.term_leaves(term) {
+                        Some(read) => read.iter().for_each(|leaf| push(*leaf)),
+                        None => whole = false,
+                    },
+                    _ => {}
                 }
-            }),
+            }
+        };
+        match name.term {
+            DerivedTerm::Carried(carried) => {
+                push(TermLeaf::Carried(carried.binder()));
+                // A binding closing both ends of what a call gives closes the name with them.
+                if carried.holds() != crate::scope::Holds::Module {
+                    let ends = carried.ends();
+                    read(&mut push, ends.lower.into());
+                    read(&mut push, ends.upper.into());
+                }
+            }
+            _ => name.term.each_type(&mut |ty| read(&mut push, ty)),
         }
         let leaves: &'p [TermLeaf] = crate::memory::collect(self.scratch, leaves.iter().copied());
         match whole {
@@ -666,7 +674,10 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         each: &mut dyn FnMut(Unknown),
     ) {
         for binder in self.leaf_binders(tree) {
-            if let Some(unknown) = self.chain_module(*binder) {
+            let level = self.level_of(binder.body);
+            let named =
+                level.and_then(|level| self.module_at(level, *binder, Self::bounded_by_module));
+            if let Some(unknown) = named {
                 each(unknown);
             }
         }
@@ -691,10 +702,21 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// gathering it, since its caller notes a module binder, and the note is the read. One that is
     /// none, as the walk has it now, is noted nowhere, so the unit that fixed its type is gathered.
     fn chain_module_at(&self, level: ChainLevel, binder: crate::scope::Binder) -> Option<Unknown> {
+        self.module_at(level, binder, Self::holds_module)
+    }
+
+    /// [`chain_module_at`](Self::chain_module_at), a binder's type judged by `holds`.
+    fn module_at(
+        &self,
+        level: ChainLevel,
+        binder: crate::scope::Binder,
+        holds: impl Fn(&Self, Interval) -> bool,
+    ) -> Option<Unknown> {
         let tables = &self.chain[level].tables();
         match binder.at {
             BinderAt::Slot(slot) => {
-                let unknown = self.module_unknown(level, slot, tables.binder_ungathered(slot));
+                let bound = tables.binder_ungathered(slot);
+                let unknown = self.unknown_where(level, slot, bound, holds);
                 if unknown.is_none() {
                     tables.binder(slot, self);
                 }
@@ -1189,11 +1211,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         );
     }
 
-    /// The summary of the callable body `body`, where the walk closed it.
-    pub(super) fn summary_of(&self, body: &BodyShape<'graph>) -> Option<Summary<'o>> {
-        Some(self.closed(body.segment())?.summary)
-    }
-
     /// The signature every run of the `MODULE` or `GROUP` body `body` ties, where the walk typed it
     /// exactly: its laid signature closed.
     pub(super) fn signature_of(&self, body: &BodyShape<'graph>) -> Option<KType> {
@@ -1226,11 +1243,22 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         slot: Slot,
         bound: Bound<'o>,
     ) -> Option<Unknown> {
+        self.unknown_where(level, slot, bound, Self::holds_module)
+    }
+
+    /// [`module_unknown`](Self::module_unknown), the binder's type judged by `holds`.
+    fn unknown_where(
+        &self,
+        level: ChainLevel,
+        slot: Slot,
+        bound: Bound<'o>,
+        holds: impl Fn(&Self, Interval) -> bool,
+    ) -> Option<Unknown> {
         let shape = self.chain[level].shape();
         let (BinderSymbol::Value(_), Bound::Type(typed)) = (shape.slot_name(slot), bound) else {
             return None;
         };
-        self.holds_module(typed).then_some(Unknown {
+        holds(self, typed).then_some(Unknown {
             segment: shape.segment(),
             at: Address::Slot(slot),
         })
@@ -1319,6 +1347,15 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>> Marks
         self.store.derived_name(id).map(|name| name.term)
     }
 
+    fn at_declared<'x>(
+        &self,
+        types: &crate::values::Chain<'_, '_, '_, '_>,
+        scratch: crate::memory::BumpAllocator<'x>,
+        question: &Question<'_>,
+    ) -> Option<Question<'x>> {
+        self.reading_at_declared(types, scratch, question)
+    }
+
     fn declares_type(&self, level: usize) -> bool {
         let level = LexicalLevel::of_node(level);
         (self.chain.last()).is_some_and(|at| self.shapes.declares_type(at.shape().segment(), level))
@@ -1350,7 +1387,6 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         slot: Option<DeclaredType<Parametric>>,
         judged: DeclaredType<Parametric>,
     ) {
-        // Marking reads a name's unknowns, which may pose rigid questions of its own.
         let Some(last) = self.units.posing(|posed| {
             (posed.iter().rev())
                 .find(|posed| posed.rigid.is_none())

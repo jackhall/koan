@@ -407,6 +407,40 @@ impl values::Knotted for Knotted<'_, '_> {
     }
 }
 
+/// `value` read through every tagged layer over it — a knot's data node's included — each at the
+/// representation that layer's identity names.
+pub fn opened<'graph, 'cell>(
+    value: KValue<'graph, 'cell>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+) -> Seen<'cell, Knotted<'graph, 'cell>> {
+    let tagged = |value: KValue<'_, '_>| match value {
+        Value::Tagged(_) => true,
+        _ => matches!(value.as_circular(), Some((_, Circular::Tagged(_)))),
+    };
+    let mut seen = Seen::of(value);
+    while tagged(seen.value()) {
+        let payload = seen.surface(types, scratch).expect("a tagged value opens");
+        seen = payload.child(0, types, scratch);
+    }
+    seen
+}
+
+/// The value the member chain `chain` reads off `value`, as the run's reads of it do: each a field
+/// of the record under every tagged layer, or a module's member. `None` where one shows none.
+pub fn part<'graph, 'cell>(
+    writer: Writer<'cell, '_>,
+    value: KValue<'graph, 'cell>,
+    chain: &[crate::symbols::ValueSymbol],
+    types: &Chain<'_, 'cell, '_, '_>,
+    scratch: BumpAllocator<'_>,
+) -> Option<KValue<'graph, 'cell>> {
+    chain.iter().try_fold(value, |held, name| {
+        let held = opened(held, types, scratch).restamped(writer, types);
+        field(writer, held, BinderSymbol::Value(*name), types, scratch)
+    })
+}
+
 /// The value `source` holds under `name`: a record's field its type shows — a record data node's
 /// included — restamped in `writer`'s region at the type it is seen at, or a module's member. `None` for any other value, or a name
 /// `source` does not show.

@@ -18,6 +18,7 @@
 //! the order as alphabetical, and a test that pins one must read the symbols, not the source.
 
 use crate::memory::{BumpAllocator, BumpVec};
+use crate::scope::Rule;
 use crate::symbols::{BinderSymbol, TypeSymbol};
 use crate::type_lattice::{
     DeclaredType, KType, MeetMember, Members, Parametric, SigSchema, TypeNode, meet_member,
@@ -115,8 +116,6 @@ pub struct SignatureMember {
 /// declares none; through a module the run builds, partial on whether the module declares it
 /// ([`judge::defined_else`]), `Any` where it does not. An arrival guard is read at the type it
 /// arrives at ([`judge::arriving`]).
-///
-/// [`Rule::SignatureValue`]: crate::scope::Rule::SignatureValue
 pub fn signature_member<U>(
     marks: &dyn Derives<Unwalked = U>,
     types: &Chain<'_, '_, '_, '_>,
@@ -136,6 +135,13 @@ pub fn signature_member<U>(
     if judge::variable_outside(types, scratch, upper, KType::EMPTY_SIGNATURE) {
         return None;
     }
+    // A meet whose every part declaring the member leaves a parameter it names unpinned declares it
+    // at no one type, whatever a binding makes the pins of the others.
+    if let BinderSymbol::Value(_) = name
+        && meets_open(marks, types, scratch, upper, name)
+    {
+        return None;
+    }
     // A value member of a type a binding decides is what the binding's module declares, read
     // whole. Over `FOR ALL` names alone, the bound licenses it, so every binding declares it;
     // through a module the run builds, `Any`, the read's fallback, where the module declares none.
@@ -147,7 +153,7 @@ pub fn signature_member<U>(
         )
     {
         let operands = [DeclaredType::Type(upper)];
-        let rule = crate::scope::Rule::SignatureValue(value);
+        let rule = Rule::SignatureValue(value);
         let read = if judge::over_for_all_names(marks, types, scratch, upper) {
             if !judge::bound_declares(marks, types, scratch, upper, name) {
                 return None;
@@ -203,8 +209,8 @@ pub fn signature_member<U>(
                 _ => None,
             };
         }
-        // A meet's value member is the meet of the types each application declaring it reads it
-        // at.
+        // A meet's value member is the meet of the types each application declaring it at a type it
+        // pins reads it at.
         TypeNode::SignatureMeet { members } => {
             let mut met: Option<DeclaredType<Parametric>> = None;
             for each in members.iter() {
@@ -212,7 +218,7 @@ pub fn signature_member<U>(
                     continue;
                 };
                 if read.unpinned.is_some() {
-                    return None;
+                    continue;
                 }
                 met = Some(match met {
                     None => read.declared,
@@ -236,6 +242,27 @@ pub fn signature_member<U>(
     let mut pins = BumpVec::new_in(scratch);
     pins.extend((pinned.iter()).flat_map(|pins| pins.iter()));
     applied_member(types, scratch, declared, &pins, name)
+}
+
+/// Whether `ty` is a meet, formed or left to a binding ([`Rule::Meet`]), whose every part declaring
+/// its member `name` leaves a head parameter the member names unpinned.
+fn meets_open<U>(
+    marks: &dyn Derives<Unwalked = U>,
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    ty: Parametric,
+    name: BinderSymbol,
+) -> bool {
+    let (mut open, mut pinned) = (false, false);
+    judge::each_met(marks, types, ty, &mut |part| {
+        if let Some(read) = signature_member(marks, types, scratch, part, name) {
+            match read.unpinned {
+                Some(_) => open = true,
+                None => pinned = true,
+            }
+        }
+    });
+    open && !pinned
 }
 
 /// The member `name` of every module fitting `signature`, a declared signature, at `pinned`: its

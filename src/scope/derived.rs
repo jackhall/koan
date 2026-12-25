@@ -53,6 +53,17 @@ pub enum Carrier {
     Written(SourceRef),
 }
 
+/// What a binder with a carried name holds, by what it is declared at.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Holds {
+    /// A module, at every binding.
+    Module,
+    /// A value of the type a call solves a type variable to.
+    Solved,
+    /// A value of one member of a union.
+    Member,
+}
+
 /// The term of the name of the type a module binder carries ([`DerivedTerm::Carried`]). Its
 /// fields are private: only [`new`](Self::new), which takes a [`Minting`] token only the walk's
 /// binder door makes, builds one, so no other site mints a binder's carried name.
@@ -60,16 +71,24 @@ pub enum Carrier {
 pub struct CarriedTerm {
     binder: Unknown,
     name: Carrier,
+    holds: Holds,
     lower: Parametric,
     bound: Parametric,
 }
 
 impl CarriedTerm {
-    /// The term of the type the module binder `binder`, spelled `name`, carries, within `ends`.
-    pub(crate) fn new(_: &Minting, binder: Unknown, name: Carrier, ends: Interval) -> Self {
+    /// The term of the type the binder `binder`, spelled `name`, carries, within `ends`.
+    pub(crate) fn new(
+        _: &Minting,
+        binder: Unknown,
+        name: Carrier,
+        holds: Holds,
+        ends: Interval,
+    ) -> Self {
         CarriedTerm {
             binder,
             name,
+            holds,
             lower: ends.lower,
             bound: ends.upper,
         }
@@ -83,6 +102,11 @@ impl CarriedTerm {
     /// How the name is spelled.
     pub fn name(&self) -> Carrier {
         self.name
+    }
+
+    /// What the binder holds.
+    pub fn holds(&self) -> Holds {
+        self.holds
     }
 
     /// The ends every binding's carried type lies within.
@@ -158,13 +182,15 @@ pub enum DerivedTerm<'a> {
 }
 
 /// Where a name a rigid or an open variable stands for lies in its base, stable across loads of
-/// one text: a site name by its lexical address, an answered name by its deciding term's id, or
+/// one text: a site name by its lexical address, an answered name by its term's id, a path class's
+/// by the class, or
 /// one position of an ask whose content held the variable `of`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum NameAddress {
     Site(Unknown),
     Answered(DerivedId),
     Asked { position: u16, of: DerivedId },
+    Path(PathClass),
 }
 
 /// A closed type under every one of `arms` at every binding: the meet of each read below its
@@ -196,7 +222,7 @@ impl DerivedTerm<'_> {
     /// under a signature, so a signature at every binding. One under `Any` declares no bound.
     pub fn carries_a_module(&self) -> bool {
         matches!(*self, DerivedTerm::Carried(carried)
-            if carried.bound != Parametric::from(KType::ANY))
+            if carried.holds == Holds::Module && carried.bound != Parametric::from(KType::ANY))
     }
 }
 
@@ -211,6 +237,9 @@ impl NameAddress {
             }
             NameAddress::Asked { position, of } => {
                 hasher.count(2).count(usize::from(position)).feed(of);
+            }
+            NameAddress::Path(class) => {
+                hasher.count(3).feed(class);
             }
         }
     }
@@ -675,6 +704,7 @@ fn spell_address(f: &mut Spelled<'_>, name: NameAddress) -> std::fmt::Result {
         NameAddress::Site(unknown) => write!(f, "{}.{:?}", unknown.segment.index(), unknown.at),
         NameAddress::Answered(id) => write!(f, "{:x}", short(id)),
         NameAddress::Asked { position, of } => write!(f, "{:x}.{position}", short(of)),
+        NameAddress::Path(class) => write!(f, "path {:x}", class.0[0] >> 40),
     }
 }
 

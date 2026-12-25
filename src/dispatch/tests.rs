@@ -25,6 +25,7 @@ mod generate;
 mod generic;
 mod graphs;
 mod held;
+mod held_modules;
 mod inexact_reads;
 mod instances;
 mod lexical;
@@ -44,6 +45,7 @@ mod opaque_modules;
 mod order;
 mod owners;
 mod pairs;
+mod parts;
 mod passes;
 mod paths;
 #[cfg(feature = "perf")]

@@ -51,9 +51,6 @@ A member read through a view's tree builds the nested view through the door
 the lay's tree case takes (`nested_view_tree` in
 [`trees.rs`](../../src/dispatch/graph/trees.rs)), so one fix serves both.
 
-**Requires:**
-
-- [One tree application](../one-build/one-tree-application.md) — the one door a
-  nested view is built through.
+**Requires:** none — the one evaluation that reads a content tree is built.
 
 **Unblocks:** none — a leaf.

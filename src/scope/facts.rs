@@ -30,7 +30,15 @@ pub enum Address {
     Slot(Slot),
     Capture(CaptureSlot),
     Held(Site),
+    /// The value members a chain reads off a binder, a field of a record or a newtype over one,
+    /// itself a name: what it holds is known apart from what the binder's type says.
+    Part(PartAt),
 }
+
+/// A [`BinderPart`](super::tree::BinderPart)'s place among the parts its binding graph lays, which alone reads
+/// it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct PartAt(pub u32);
 
 impl From<Target> for Address {
     fn from(target: Target) -> Self {

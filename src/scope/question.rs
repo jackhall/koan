@@ -17,11 +17,13 @@ use crate::values::ContentDigest;
 use crate::values::digest::{DigestHasher, Tag};
 use crate::values::{Chain, Restamping};
 
-use super::derived::{Binds, Decider, DerivedName, DerivedTerm, Spellings, decided_arm, handed};
+use super::derived::{
+    Binds, Decider, DerivedName, DerivedTerm, Holds, Spellings, decided_arm, handed,
+};
 use super::facts::{Binding, Bound, OpenKind};
 use super::heads::judge_signed;
 use super::record_types::Closed;
-use super::rigid::lower_end_outside_signed;
+use super::rigid::{lower_end_outside_signed, spelled_point};
 use super::rule::Rule;
 use super::runs::Run;
 use super::runs::solve_read;
@@ -1165,13 +1167,27 @@ fn term_bound(
     term: DerivedTerm<'_>,
     binds: &dyn Binds,
 ) -> Option<Parametric> {
-    // A carried name is the type the binding binds its binder to, else its bound written over.
-    if let DerivedTerm::Carried(term) = term
-        && let Some(carried) = binds.carried(term.binder())
-    {
-        return Some(carried.into());
+    let (written, changed) = term.substituted(types, scratch, binds);
+    // A carried name is the one type a binding closes both its ends to, else the type the binding
+    // binds its binder to, else its bound written over. A union parameter is given no member, so
+    // once its ends close it reads as the declared union types it: its lower end.
+    if let DerivedTerm::Carried(carried) = written {
+        let ends = carried.ends();
+        let closed = |end| types.concrete(end).is_some();
+        let (closed, given) = (
+            closed(ends.lower) && closed(ends.upper),
+            binds.carried(carried.binder()),
+        );
+        match given {
+            _ if closed && spelled_point(ends).is_some() => return Some(ends.upper),
+            Some(given) => return Some(given.into()),
+            None if closed && carried.holds() != Holds::Module => {
+                return Some(ends.lower);
+            }
+            None => {}
+        }
     }
-    let (term, changed) = term.substituted(types, scratch, binds);
+    let term = written;
     if !changed {
         return None;
     }

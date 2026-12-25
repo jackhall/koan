@@ -1,8 +1,8 @@
 //! Each rule's closed function by hand, and what it writes over names at every binding.
 
 use crate::memory::Bump;
-use crate::symbols::{SymbolInterner, TypeSymbol};
-use crate::type_lattice::{DeclaredType, KType, Parametric, Step};
+use crate::symbols::{BinderSymbol, SymbolInterner, TypeSymbol};
+use crate::type_lattice::{DeclaredType, KType, Parametric, Step, is_subtype_of, satisfied_by};
 use crate::values::tests::TestTypes;
 
 use super::Rule;
@@ -198,4 +198,23 @@ fn a_path_through_a_bound_lies_anywhere() {
         Rule::PathThrough(carrier).ends((&types, &scratch), &operands, 0),
         (KType::NEVER, KType::ANY)
     );
+}
+
+/// A view's closed type fits the application its rule's upper end is, and by the order lies under
+/// `Module` alone, the end the binding graph declares its name at.
+#[test]
+fn a_view_fits_its_application_and_lies_under_module() {
+    let (registry, scratch) = (Bump::new(), Bump::new());
+    let types = TestTypes::new(&registry).load();
+    let symbols = SymbolInterner::new();
+    let carrier = name("Carrier", &symbols);
+    let (counter, _) = counter_and_module(&types, &scratch, &symbols, KType::NUMBER);
+    let pins = [(BinderSymbol::Type(carrier), KType::NUMBER)];
+    let shown: KType = types.signature_apply(&scratch, counter, &pins);
+    let view = Rule::View
+        .closed(&types, &scratch, &[shown.into(), counter.into()])
+        .expect("each head parameter is pinned")[0];
+    let under = |upper| is_subtype_of(&types, &scratch, view, upper);
+    assert!(!under(counter) && under(KType::EMPTY_SIGNATURE));
+    assert!(satisfied_by(&types, &scratch, counter, view));
 }

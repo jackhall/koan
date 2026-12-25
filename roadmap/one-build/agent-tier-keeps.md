@@ -26,6 +26,14 @@ facts name types the frozen load does not hold more often, since its depot
 slot holds no type
 ([instances and compositions](../../design/build-storage.md#instances-and-compositions)).
 
+A frame closing such a type also works out part of it itself. What a binder's
+carried name closes to, where the frame binds no module there and its declared
+ends are written over other names, is worked out by `Framed::narrowed` in
+[`graph.rs`](../../src/dispatch/graph.rs), where every other derived name is
+answered by the crate. It reads each such binder's ends afresh, so modules each
+built from the two before, none bound yet, would cost twice as much per step;
+no program is known to reach that.
+
 **Acceptance criteria.**
 
 - A list of what the tier holds, measured over the example programs:
@@ -42,6 +50,11 @@ slot holds no type
   callable under one binding closes each such type once, not once per hop,
   and what it keeps warm lies under a budget.
 - No depot slot holds a type.
+- A frame reads what a binder's carried name closes to through the crate, as it
+  reads every other derived name, and works none out itself. A test over the
+  example programs counts none a frame worked out.
+- Closing a type over modules each built from the two before, none bound yet,
+  grows no faster than their number.
 - [The build image](build-image.md) knows what to write: what the tier keeps
   is in the image's warm layer, merged by key, and never in its cold layer.
 
@@ -65,6 +78,16 @@ slot holds no type
   loop mints it per hop. The load's facts naming the closed term, so a frame
   mints it in O(1), still mints once per hop. Sized by the measurement of
   the composed loop.
+- *How the crate answers a carried name a frame reads — open.* An answered name
+  for each, laid at its body's closing and typed by the name's own rule; or the
+  name's declared bounds, which the crate already works out and no frame can
+  ask for. A trial of the first gave a frame the same types but for a few, and
+  left three things to settle. A frame leaves an unbound name as itself, where
+  the load and a run's instances read it as open, and both file answers in one
+  store. An unbound name read so reaches a run as a type it asserts it never
+  meets. And asking for one name finishes every answer bound at its site, 16
+  where 10 were made. The second needs a door in `bindgraph`, and a rule for a
+  `MODULE` statement's binder, which has none there.
 - *The overlay — decided.* The symbol overlay stays beside the tier as a
   structure of the agent's own: it is run content, so no part of the
   remainder.

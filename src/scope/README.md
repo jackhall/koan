@@ -758,8 +758,9 @@ holds, each table sorted by its key:
   name's closed point or a closed type value — or a type name of the site's own
   body passed on bare. A module is the content tree its callee's parameter
   binds: the argument's tree retyped to the parameter's closed declared type,
-  over load content or one leaf on a binder of the site's lexical chain or a
-  call's holder; and each minting site;
+  over load content, one leaf on a binder of the site's lexical chain or a
+  call's holder, or a view over either; a record or a newtype that may hold a
+  module passes its tree alike; and each minting site;
 - what an inline body folds into its owner's closing: its exits, its minting
   sites and a `MODULE` or `GROUP` body's exact signature.
 
@@ -775,8 +776,9 @@ its class (`PathClass`), a digest of the class's label, application and tree
 identity. A layer indexes each unit record's paths by chain root and name
 (`Held::Path`), which is where a reader finds a path's entry and resolution.
 A closing holds an owning body's class, exits,
-summary and recursion flag, each parameter's and the return's restamp — how
-its retype re-stamps, beside the declared type a binding's table closes —
+summary and recursion flag, each parameter's declared type, which a binding's
+table closes and a path reads the pins written on it off, beside how a retype
+to it re-stamps where the walk decides that, the return's restamp —
 and for a quote's code its typing refusal and its overlap, which an `EVAL`
 reports beside the builder's own (`BodyShape::refusal`).
 
@@ -785,7 +787,9 @@ A load-time type is `Unknown`, a closed value, or a rigid value beside the
 (`Variable::Type`), or a path class's variable, by its class, beside the path
 it is read through — its chain root's segment and its name there — and the
 coordinate of its root (`Variable::Path`), which the layer binding the root
-resolves closed before the run reads it. A born
+resolves closed before the run reads it. Where the binding gives the class no
+type, the run asks the graph which module it was read off
+([`Rebinds::unread`](site.rs)) and refuses the path over that module. A born
 instance is a `StaticInstance`, closed or rigid, its type recorded beside its
 solution, or nothing: it has no unknown arm. The vocabulary lives here, beside
 the shape the unit records key on: `Static`, `StaticInstance`, `Variable`,

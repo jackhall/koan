@@ -19,7 +19,8 @@
 //!   Any other derived name but a decided one is no name: a question reading it reads the names
 //!   its term is written over. A path class's variable is no name either: a question reading it
 //!   reads the names its recipe does, the content name only where the class reads the binder's
-//!   identity, under a view or any other tree over the binder.
+//!   identity, under a view or any other tree over the binder; and, of the binders the class is
+//!   read off, those the question reads already ([`Fold::under_read`]), so it waits on no other.
 //! - **Answered names** are the decided derived names ([`DerivedTerm::Decided`]), one per segment
 //!   reading it, since its types are written in that segment's levels: its deciding question is
 //!   laid at the segment's closing, and an `AnswersName` edge on each of its arms gives the name
@@ -55,6 +56,7 @@
 //! may change asked through the crate's doors and every other answered as at the load; and a
 //! deciding question's ask, its answer's index the arm.
 
+mod calls;
 mod held;
 
 use bindgraph::{
@@ -62,27 +64,39 @@ use bindgraph::{
     Site as GraphSite, Text,
 };
 
+use self::calls::{CallAt, LaidCall};
 use crate::memory::{BumpAllocator, BumpBackedMap, BumpVec, Lays, bump_table, collect};
 use crate::scope::Summary;
 use crate::scope::{
-    Address, Answer, Asks, Binder, Called, Decider, DerivedName, DerivedTerm, Fixed, Leaf,
-    LexicalLevel, LoadFacts, NameAddress, Passes, Passing, PathEntry, Payload, PointAsk, Question,
-    Reach, Resolution, Rule, Run, Segment, Selectable, Selecting, ShapeKind, Shapes, Site,
-    SiteAnswer, SiteLayout, SiteQuestion, SiteRule, Slot, Target, Tree, UnitIndex, Unknown, Visit,
-    below_every, decide, free_variables, tree_own_types,
+    Address, Answer, Asks, Binder, BinderAt, BinderPart, Called, Decider, DerivedName, DerivedTerm,
+    Fixed, Holding, Leaf, LexicalLevel, LoadFacts, NameAddress, PartAt, Passes, Passing, PathEntry,
+    Payload, PointAsk, Question, Reach, Resolution, Resolved, Rule, Run, Segment, Selectable,
+    Selecting, ShapeKind, Shapes, Site, SiteAnswer, SiteLayout, SiteQuestion, SiteRule, Slot,
+    Target, Tree, UnitIndex, Unknown, Visit, below_every, decide, fixes_member, free_variables,
+    tree_own_types,
 };
 use crate::source::SourceRef;
 use crate::type_lattice::{
     DeclaredType, DerivedId, Interval, KKind, KType, Parametric, PathClass, TypeNode, Variable,
+    bound_above,
 };
 use crate::values::{Chain, ContentDigest};
 
-/// Where a name stands in the types written over it: a site name's lexical level, or a derived
-/// name by its term's id.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// The name of the part at `at`, read off the binder `of`.
+fn part_name(of: Unknown, at: PartAt) -> Unknown {
+    Unknown {
+        segment: of.segment,
+        at: Address::Part(at),
+    }
+}
+
+/// Where a name stands in the types written over it: a site name's lexical level, a derived name
+/// by its term's id, or a path class's variable.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum NameVariable {
     Level(usize),
     Derived(DerivedId),
+    Path(PathClass),
 }
 
 impl NameVariable {
@@ -91,6 +105,7 @@ impl NameVariable {
         match variable {
             Variable::Lexical { level, .. } => Some(NameVariable::Level(level)),
             Variable::Derived { term, .. } => Some(NameVariable::Derived(term)),
+            Variable::Path { class, .. } => Some(NameVariable::Path(class)),
             _ => None,
         }
     }
@@ -134,6 +149,29 @@ pub struct GraphName {
     pub upper: KType,
 }
 
+impl GraphName {
+    /// The bound the graph keeps the name's content under, by the order: a type minted at the run
+    /// *fits* the porous type a name is declared at, itself or as a union's member, but the order
+    /// never looks at a signature's members, at any depth. So a module lies there under `Module`
+    /// alone, and any other such type under `Any`; what is declared still bounds the name left open.
+    pub fn under(&self, types: &Chain<'_, '_, '_, '_>, scratch: BumpAllocator<'_>) -> KType {
+        let one = |ty: KType| match ty.kind_of(types) {
+            KKind::Signature => KType::EMPTY_SIGNATURE,
+            _ if types.porous(ty) => KType::ANY,
+            _ => ty,
+        };
+        let TypeNode::Union { members } = types.node(self.upper) else {
+            return one(self.upper);
+        };
+        let mut under = BumpVec::with_capacity_in(members.len(), scratch);
+        under.extend(members.iter().map(one));
+        match members.iter().eq(under.iter().copied()) {
+            true => self.upper,
+            false => types.union_of(scratch, &under),
+        }
+    }
+}
+
 /// What a call maps a callee's name to.
 #[derive(Clone, Copy, Debug)]
 pub enum GraphTerm<'g> {
@@ -141,6 +179,16 @@ pub enum GraphTerm<'g> {
     /// such name is in it.
     Type {
         ty: DeclaredType<Parametric>,
+        mentions: &'g [(NameId, Nesting)],
+        variables: &'g [(NameId, NameVariable)],
+    },
+    /// What the variable `ty` of the path class `class`, read in `segment`, is under a binding of
+    /// the names its recipe reads (module substitution): each name's type
+    /// written into the types the recipe holds, each module binder's read by its content tree.
+    Path {
+        ty: Parametric,
+        class: PathClass,
+        segment: Segment,
         mentions: &'g [(NameId, Nesting)],
         variables: &'g [(NameId, NameVariable)],
     },
@@ -154,21 +202,38 @@ pub enum GraphTerm<'g> {
         mentions: &'g [(NameId, Nesting)],
         variables: &'g [(NameId, NameVariable)],
     },
-    /// A module a call passes by its content tree, written at `site` of `segment` over the module
-    /// binders `binders` lists, each binder's carried name then its content name: the content a
+    /// A module a call passes by its content tree, written at `site` of `segment` over the names
+    /// `mentions` lists, `variables` the variable each type name among them is: the content a
     /// binding gives the callee's carried name (`carried`) or its content name, read off the tree
     /// with the binding written in by tree application, where it fits `declared`, the parameter's
     /// closed declared type, or, `None` for a parameter typed at a bare `FOR ALL` name, where it
-    /// is a module's. Read as a type, the carried type is what the call binds that `FOR ALL` name
-    /// to.
+    /// is a module's. With `part`, a part of the callee's parameter, the content is that of what
+    /// the tree holds there, where it is a module's. Read as a type, the carried type is what the
+    /// call binds that `FOR ALL` name to.
     Tree {
         tree: &'g Tree<'g>,
         segment: Segment,
         site: Site,
         declared: Option<KType>,
-        binders: &'g [NameId],
+        mentions: &'g [(NameId, Nesting)],
+        variables: &'g [(NameId, NameVariable)],
+        part: Option<BinderPart<'g>>,
         reading: TreeReading,
     },
+}
+
+impl<'g> GraphTerm<'g> {
+    /// Each name the term mentions, beside how.
+    fn mentions(&self) -> impl Iterator<Item = (NameId, Nesting)> + use<'g> {
+        let (mentions, passed) = match *self {
+            GraphTerm::Type { mentions, .. }
+            | GraphTerm::Path { mentions, .. }
+            | GraphTerm::Carried { mentions, .. }
+            | GraphTerm::Tree { mentions, .. } => (mentions, None),
+            GraphTerm::Name(name) => (&[][..], Some((name, Nesting::Bare))),
+        };
+        mentions.iter().copied().chain(passed)
+    }
 }
 
 /// What a [`GraphTerm::Tree`] gives the name it maps: the type the passed module carries, as a
@@ -230,6 +295,8 @@ pub struct GraphFacts<'g> {
     /// One path of each path class the load resolved, beside its resolution — what the class reads
     /// — in class order.
     pub classes: &'g [(PathClass, PathEntry<'g>, Resolution<'g>)],
+    /// Each path of each class rooted at a binder, sorted by class.
+    class_paths: &'g [(PathClass, PathEntry<'g>)],
     /// How many stored questions the fold left out, each reading a name no binding writes in.
     pub left: usize,
     /// Each owning body's id, by segment: `None` for an inline body, which runs in its encloser.
@@ -240,6 +307,21 @@ pub struct GraphFacts<'g> {
     /// The owning body and the unit's run index of each statement laid before that unit's own, a
     /// part's or an inline body's, sorted: what places a unit's statement after them.
     pub before: &'g [(BodyId, u32)],
+    /// The answered name each derived name and path class read in a body is, sorted.
+    pub answered: &'g [((Segment, NameVariable), NameId)],
+    /// The name each path class read in a body has under the binder holding its root, sorted.
+    rooted: &'g [((Segment, PathClass), NameId)],
+    /// How many names the questions, terms and calls read, laid first.
+    asked: usize,
+    /// The derived name each module binder's carried name is, where its declared ends are written
+    /// over names, sorted.
+    bounded: &'g [(NameId, DerivedId)],
+    /// `bounded`, the other way round.
+    bounded_names: &'g [(DerivedId, NameId)],
+    /// Each part of a record or a newtype the graph's sites read, by its place ([`PartAt`]).
+    pub parts: &'g [BinderPart<'g>],
+    /// Each part's place, by the name of the binder it is read off, sorted.
+    parts_of: &'g [(Unknown, PartAt)],
     /// Each unit of an inline body, by segment and unit, beside the statement of its own it sits
     /// at, sorted.
     pub inline: &'g [((Segment, UnitIndex), GraphSite)],
@@ -257,6 +339,7 @@ impl<'g> GraphFacts<'g> {
         for term in self.terms {
             match *term {
                 GraphTerm::Type { ty, .. } => each(ty),
+                GraphTerm::Path { ty, .. } => each(ty.into()),
                 GraphTerm::Carried { typed, .. } => {
                     each(typed.lower.into());
                     each(typed.upper.into());
@@ -287,6 +370,92 @@ impl<'g> GraphFacts<'g> {
 
     pub fn name(&self, name: NameId) -> &'g GraphName {
         &self.names[name.index()]
+    }
+
+    /// The parts read off the binder `of`, each beside its name.
+    pub fn parts(&self, of: Unknown) -> impl Iterator<Item = (Unknown, BinderPart<'g>)> + use<'g> {
+        let (parts, from) = (
+            self.parts,
+            self.parts_of.partition_point(|(held, _)| *held < of),
+        );
+        let named = self.parts_of[from..]
+            .iter()
+            .take_while(move |(held, _)| *held == of);
+        named.map(move |(_, at)| (part_name(of, *at), parts[at.0 as usize]))
+    }
+
+    /// The part `unknown` names, `None` for any other name.
+    pub fn part(&self, unknown: Unknown) -> Option<BinderPart<'g>> {
+        match unknown.at {
+            Address::Part(at) => Some(self.parts[at.0 as usize]),
+            _ => None,
+        }
+    }
+
+    /// The binder `unknown` is read off, where it names a part; any other name, itself.
+    pub fn root(&self, unknown: Unknown) -> Unknown {
+        self.part(unknown).map_or(unknown, |part| part.of.unknown())
+    }
+
+    /// The answered name the variable `read`, met in a type `segment` reads, is: `None` for a type
+    /// name, and for one constant or read through what it is written over.
+    pub fn answered(&self, segment: Segment, read: NameVariable) -> Option<NameId> {
+        let key = (segment, read);
+        let at = (self.answered)
+            .binary_search_by_key(&key, |(held, _)| *held)
+            .ok()?;
+        Some(self.answered[at].1)
+    }
+
+    /// The name the path class `class`, read in `segment` or the nearest body around it that reads
+    /// it, has under the binder holding its root: `None` where no open tree is held there.
+    pub fn rooted(
+        &self,
+        shapes: &Shapes<'_>,
+        mut segment: Segment,
+        class: PathClass,
+    ) -> Option<NameId> {
+        loop {
+            let key = (segment, class);
+            if let Ok(at) = self.rooted.binary_search_by_key(&key, |(held, _)| *held) {
+                return Some(self.rooted[at].1);
+            }
+            segment = shapes.parent(segment)?.0;
+        }
+    }
+
+    /// Whether a question, a term or a call reads `name`. An instance is made, and filed, under
+    /// these alone: any other name only a frame reads, closing a type of a record.
+    pub fn asked(&self, name: NameId) -> bool {
+        name.index() < self.asked
+    }
+
+    /// The derived name the carried name `name` is, where its declared ends are written over names.
+    pub fn bounded(&self, name: NameId) -> Option<DerivedId> {
+        let at = (self.bounded).binary_search_by_key(&name, |(held, _)| *held);
+        at.ok().map(|at| self.bounded[at].1)
+    }
+
+    /// The carried name whose derived name `id` is ([`bounded`](Self::bounded)).
+    pub fn bounded_name(&self, id: DerivedId) -> Option<NameId> {
+        let at = (self.bounded_names).binary_search_by_key(&id, |(held, _)| *held);
+        at.ok().map(|at| self.bounded_names[at].1)
+    }
+
+    /// [`answered`](Self::answered) where `segment` or the nearest body around it reads the
+    /// variable: a callable is born at a type its encloser's use gives it.
+    pub fn answered_around(
+        &self,
+        shapes: &Shapes<'_>,
+        mut segment: Segment,
+        read: NameVariable,
+    ) -> Option<NameId> {
+        loop {
+            if let Some(name) = self.answered(segment, read) {
+                return Some(name);
+            }
+            segment = shapes.parent(segment)?.0;
+        }
     }
 
     pub fn term(&self, term: TermId) -> &'g GraphTerm<'g> {
@@ -360,6 +529,14 @@ impl<'g> GraphFacts<'g> {
         Some((entry, resolution))
     }
 
+    /// Each path of `class` rooted at a binder, beside what it is read off: all one type in a run.
+    pub fn class_paths(
+        &self,
+        class: PathClass,
+    ) -> impl Iterator<Item = (BinderPart<'g>, PathEntry<'g>)> + use<'g> {
+        paths_of(self.class_paths, class)
+    }
+
     /// Where the call `edge` is written.
     pub fn call(&self, edge: EdgeId) -> Option<SourceRef> {
         self.calls[edge.index()].1
@@ -404,18 +581,7 @@ impl Facts for GraphFacts<'_> {
     type Kept = GraphKept;
 
     fn mentions(&self, term: TermId, visit: &mut impl FnMut(NameId, Nesting)) {
-        match *self.term(term) {
-            GraphTerm::Type { mentions, .. } | GraphTerm::Carried { mentions, .. } => {
-                mentions
-                    .iter()
-                    .for_each(|&(name, nesting)| visit(name, nesting));
-            }
-            GraphTerm::Name(name) => visit(name, Nesting::Bare),
-            // A leaf under a retype, a member chain, a field read or an arm deepens no content.
-            GraphTerm::Tree { binders, .. } => {
-                binders.iter().for_each(|&name| visit(name, Nesting::Bare));
-            }
-        }
+        (self.term(term).mentions()).for_each(|(name, nesting)| visit(name, nesting));
     }
 
     fn arm(&self, answer: SiteAnswer) -> Option<u32> {
@@ -656,6 +822,7 @@ pub struct Instances<'g> {
     pub load: &'g LoadFacts<'g>,
     pub spellings: crate::scope::Spellings<'g>,
     rebind: Rebind<'g>,
+    unread: Unread<'g>,
     make: Make<'g>,
     bound: std::cell::RefCell<bindgraph::Bound<'g, 'g, 'g, GraphFacts<'g>>>,
     resting: &'g bindgraph::Resting<'g, GraphKept>,
@@ -712,6 +879,17 @@ pub type Rebind<'g> = fn(
     crate::scope::Binding<'_>,
     DeclaredType<Parametric>,
 ) -> crate::scope::Closed;
+
+/// The door the module a path class with no type under a frame's binding is read off comes through,
+/// the language's monomorphized in: [`Rebinds::unread`](crate::scope::Rebinds::unread).
+pub type Unread<'g> = fn(
+    &Instances<'g>,
+    &Chain<'_, '_, '_, '_>,
+    BumpAllocator<'_>,
+    Segment,
+    crate::scope::Binding<'_>,
+    PathClass,
+) -> Option<KType>;
 
 /// The door a bind site's instance is made through, the language's monomorphized in: `node`'s
 /// instance under what `bound` binds its names to, its handle written into `into`, and the first
@@ -792,6 +970,17 @@ impl crate::scope::Rebinds for Instances<'_> {
         (self.rebind)(self, types, scratch, segment, binding, ty)
     }
 
+    fn unread(
+        &self,
+        types: &Chain<'_, '_, '_, '_>,
+        scratch: BumpAllocator<'_>,
+        segment: Segment,
+        binding: crate::scope::Binding<'_>,
+        class: PathClass,
+    ) -> Option<KType> {
+        (self.unread)(self, types, scratch, segment, binding, class)
+    }
+
     #[cfg(test)]
     fn foreign(&self, types: &Chain<'_, '_, '_, '_>, ty: DeclaredType<Parametric>) -> bool {
         let scratch = crate::memory::Bump::new();
@@ -805,12 +994,12 @@ impl crate::scope::Rebinds for Instances<'_> {
 impl<'g> Instances<'g> {
     /// The instances of `binding`, folded from `load`, kept in `lend`, answers resting there
     /// within `budget` bytes, each node keeping [`INSTANCE_SLOTS`] views that do not last. A
-    /// frame's binding is written into a type through `rebind`, and an instance made through
-    /// `make`.
+    /// frame's binding is written into a type through `rebind`, a fault's module read through
+    /// `unread`, and an instance made through `make`.
     pub fn new(
         binding: BindingGraph<'g>,
         (load, spellings): (&'g LoadFacts<'g>, crate::scope::Spellings<'g>),
-        (rebind, make): (Rebind<'g>, Make<'g>),
+        (rebind, unread, make): (Rebind<'g>, Unread<'g>, Make<'g>),
         lend: &'g crate::memory::Bump,
         budget: usize,
     ) -> Self {
@@ -826,6 +1015,7 @@ impl<'g> Instances<'g> {
             load,
             spellings,
             rebind,
+            unread,
             make,
             bound: std::cell::RefCell::new(bound),
             resting: bindgraph::Resting::new(lend, Some(budget)),
@@ -844,20 +1034,15 @@ impl<'g> Instances<'g> {
         &self,
         node: NodeId,
         binding: &bindgraph::Binding<D>,
-        domain: &D,
+        (domain, scratch): (&D, BumpAllocator<'_>),
         into: &mut [u64],
     ) -> Option<(QuestionId, u16)> {
-        let mut answers = Counted {
-            answers: GraphAnswers {
-                facts: self.binding.facts,
-            },
-            #[cfg(test)]
-            runs: &self.runs,
-            #[cfg(not(test))]
-            runs: std::marker::PhantomData,
-        };
+        let mut answers = self.counted();
         let bound = &mut *self.bound.borrow_mut();
-        let handle = bound.instance(self.resting, node, binding, domain, &mut answers, into);
+        let mut binding = binding.clone();
+        let over = (domain, scratch);
+        self.give_answered(bound, node, &mut binding, over, &mut answers);
+        let handle = bound.instance(self.resting, node, &binding, domain, &mut answers, into);
         let owns = self.binding.graph.node(node).owns();
         let (facts, shapes) = (self.binding.facts, self.load.shapes());
         (owns.iter())
@@ -869,6 +1054,93 @@ impl<'g> Instances<'g> {
                 }
             })
             .min_by_key(|(question, arm)| facts.refusal_order(shapes, *question, *arm))
+    }
+
+    /// What the answered name `name` is under `binding`, a frame's site names, as the node binding
+    /// it derives it: `None` where the binding leaves it open.
+    pub fn content<D: bindgraph::Domain<Facts = GraphFacts<'g>>>(
+        &self,
+        name: NameId,
+        binding: &bindgraph::Binding<D>,
+        (domain, scratch): (&D, BumpAllocator<'_>),
+    ) -> Option<D::Content> {
+        let graph = self.binding.graph;
+        let node = graph.node_at(graph.name_site(name))?;
+        let mut answers = self.counted();
+        let bound = &mut *self.bound.borrow_mut();
+        let mut binding = binding.clone();
+        let over = (domain, scratch);
+        self.give_answered(bound, node, &mut binding, over, &mut answers);
+        match bound.content(self.resting, node, &binding, name, domain, &mut answers) {
+            bindgraph::Known::Content(content) => Some(content),
+            bindgraph::Known::Between { .. } | bindgraph::Known::Nothing => None,
+        }
+    }
+
+    fn counted(&self) -> Counted<'g, 'g, '_> {
+        Counted {
+            answers: GraphAnswers {
+                facts: self.binding.facts,
+            },
+            #[cfg(test)]
+            runs: &self.runs,
+            #[cfg(not(test))]
+            runs: std::marker::PhantomData,
+        }
+    }
+
+    /// Gives `binding` what is known of each answered name `node` reads that an earlier node binds,
+    /// as that node's view of `binding` derives it: a frame binds site names alone, and the crate
+    /// reads a name left out at its declared bounds. A node derives all of its names under one
+    /// view, so its evaluation is made for the first and found filed for the rest.
+    fn give_answered<D: bindgraph::Domain<Facts = GraphFacts<'g>>>(
+        &self,
+        bound: &mut bindgraph::Bound<'g, 'g, 'g, GraphFacts<'g>>,
+        node: NodeId,
+        binding: &mut bindgraph::Binding<D>,
+        (domain, scratch): (&D, BumpAllocator<'_>),
+        answers: &mut impl Answers<GraphFacts<'g>>,
+    ) {
+        let mut earlier = BumpVec::new_in(scratch);
+        self.earlier(node, binding, &mut earlier);
+        for (at, names) in earlier {
+            let mut derived = binding.clone();
+            for name in names {
+                let known = bound.content(self.resting, at, binding, name, domain, answers);
+                derived.know(name, known);
+            }
+            *binding = derived;
+        }
+    }
+
+    /// Lists in `earlier` each earlier node binding an answered name `node` reads and `binding`
+    /// leaves out, beside those names, after the nodes it reads itself.
+    fn earlier<'x, D: bindgraph::Domain<Facts = GraphFacts<'g>>>(
+        &self,
+        node: NodeId,
+        binding: &bindgraph::Binding<D>,
+        earlier: &mut BumpVec<'x, (NodeId, BumpVec<'x, NameId>)>,
+    ) {
+        let graph = self.binding.graph;
+        for &name in graph.relevant(node) {
+            if !graph.is_answered(name) || binding.get(name).is_some() {
+                continue;
+            }
+            let at = graph.node_at(graph.name_site(name));
+            let Some(at) = at.filter(|at| *at != node) else {
+                continue;
+            };
+            match earlier.iter_mut().find(|(held, _)| *held == at) {
+                Some((_, names)) if names.contains(&name) => {}
+                Some((_, names)) => names.push(name),
+                None => {
+                    self.earlier(at, binding, earlier);
+                    let mut names = BumpVec::new_in(*earlier.allocator());
+                    names.push(name);
+                    earlier.push((at, names));
+                }
+            }
+        }
     }
 
     /// What a frame's binding closed a type to, under `key`, where a frame kept it.
@@ -936,6 +1208,9 @@ impl<'g> Instances<'g> {
 pub struct Folded<'g> {
     pub text: Text<GraphKept>,
     pub facts: GraphFacts<'g>,
+    /// A call on a recursion that gives a name a type built over itself, where one is left to
+    /// refuse, and a name of that recursion it passes.
+    pub grows: Option<(NameId, SourceRef)>,
 }
 
 /// The text of the binding graph of the base `load` holds, its tables laid through `lay`.
@@ -962,12 +1237,28 @@ pub fn folded<'g>(
         named: bump_table(scratch),
         answered: bump_table(scratch),
         followed: bump_table(scratch),
+        bounding: false,
+        declaring: false,
+        given: bump_table(scratch),
+        bounded: bump_table(scratch),
+        ends: BumpVec::new_in(scratch),
+        asked: 0,
+        parts: BumpVec::new_in(scratch),
+        placed: bump_table(scratch),
+        paths: bump_table(scratch),
         classes: bump_table(scratch),
+        class_paths: BumpVec::new_in(scratch),
+        holders: BumpVec::new_in(scratch),
+        recipes: bump_table(scratch),
+        under: bump_table(scratch),
+        rooted: BumpVec::new_in(scratch),
+        roots: BumpVec::new_in(scratch),
         terms: BumpVec::new_in(scratch),
         asks: BumpVec::new_in(scratch),
         questions: BumpVec::new_in(scratch),
         sites: BumpVec::new_in(scratch),
         calls: BumpVec::new_in(scratch),
+        typing: BumpVec::new_in(scratch),
         left: 0,
     };
     fold.lay_bodies();
@@ -976,8 +1267,37 @@ pub fn folded<'g>(
             if let Some(class) = resolution.recipe_of(*root, entry) {
                 fold.classes.entry(class).or_insert((*entry, *resolution));
             }
+            // An alias, which reads another path's class off a pin, is that type too.
+            if let Resolved::Class(class) = resolution.resolved
+                && root_part(entry).is_some()
+            {
+                let own = resolution.recipe_of(*root, entry).is_some();
+                let through = match entry.through {
+                    Some(through) if !own => match unpinned(types, scratch, through) {
+                        Some(bare) => Some(bare),
+                        None => continue,
+                    },
+                    through => through,
+                };
+                fold.class_paths
+                    .push((class, PathEntry { through, ..*entry }));
+            }
         }
     }
+    for (_, (facts, _)) in load.own_units() {
+        for (segment, typed) in facts.typed.entries() {
+            for (at, giver) in typed.givers.entries() {
+                let identity = giver.tree_held().map(|tree| tree.identity());
+                if let Some(open @ crate::scope::Identity::Open(_)) = identity {
+                    let (segment, at) = (*segment, *at);
+                    fold.holders.push((open, Unknown { segment, at }));
+                }
+            }
+        }
+    }
+    fold.holders.sort_unstable();
+    (fold.class_paths).sort_by_key(|(class, entry)| (*class, entry.name));
+    (fold.class_paths).dedup_by_key(|(class, entry)| (*class, entry.name));
     let stored = fold.stored();
     // Every name a question reads first, so a call's mapping finds a callee's name with its bound.
     for (_, question) in stored.iter() {
@@ -1016,15 +1336,19 @@ pub fn folded<'g>(
             let (mapping, _) =
                 fold.slots_mapped((segment, *site), traced.callee, traced.passes, None);
             let at = fold.call_site((segment, *site), unit);
-            fold.text.passes_at(at, callee, mapping.to_vec());
             fold.calls.push(LaidCall {
                 callee,
                 written: Some(traced.call),
+                at: CallAt::Site(at),
+                mapping,
             });
         }
     }
     fold.lay_holders();
+    fold.lay_framed();
+    fold.lay_rooted();
     fold.lay_bounds();
+    let grows = fold.lay_calls();
     for shape in shapes.bodies() {
         let segment = shape.segment();
         let Some(body) = fold.body(segment) else {
@@ -1035,49 +1359,120 @@ pub fn folded<'g>(
             fold.text.open_caller(body);
         }
     }
-    let facts = GraphFacts {
-        names: collect(lay, fold.names.iter().copied()),
-        terms: collect(lay, fold.terms.iter().copied()),
-        asks: collect(lay, fold.asks.iter().copied()),
-        questions: collect(lay, fold.questions.iter().copied()),
-        sites: {
-            let mut sites = BumpVec::with_capacity_in(fold.sites.len(), scratch);
-            sites.extend(fold.sites.iter().copied());
-            sites.sort_by_key(|(key, _)| *key);
-            collect(lay, sites.iter().copied())
-        },
-        calls: collect(
-            lay,
-            (fold.calls.iter()).map(|call| (call.callee, call.written)),
-        ),
-        classes: {
-            let mut classes = BumpVec::with_capacity_in(fold.classes.len(), scratch);
-            classes.extend(
-                (fold.classes.iter())
-                    .map(|(class, (entry, resolution))| (*class, *entry, *resolution)),
-            );
-            classes.sort_by_key(|(class, _, _)| *class);
-            collect(lay, classes.iter().copied())
-        },
-        left: fold.left,
-        bodies: collect(lay, fold.bodies.iter().copied()),
-        held: collect(lay, fold.held.iter().copied()),
-        before: collect(lay, fold.before.iter().copied()),
-        inline: collect(lay, fold.inline.iter().copied()),
-    };
+    let facts =
+        GraphFacts {
+            names: collect(lay, fold.names.iter().copied()),
+            terms: collect(lay, fold.terms.iter().copied()),
+            asks: collect(lay, fold.asks.iter().copied()),
+            questions: collect(lay, fold.questions.iter().copied()),
+            sites: {
+                let mut sites = BumpVec::with_capacity_in(fold.sites.len(), scratch);
+                sites.extend(fold.sites.iter().copied());
+                sites.sort_by_key(|(key, _)| *key);
+                collect(lay, sites.iter().copied())
+            },
+            calls: collect(
+                lay,
+                (fold.calls.iter()).map(|call| (call.callee, call.written)),
+            ),
+            classes: {
+                let mut classes = BumpVec::with_capacity_in(fold.classes.len(), scratch);
+                classes.extend(
+                    (fold.classes.iter())
+                        .map(|(class, (entry, resolution))| (*class, *entry, *resolution)),
+                );
+                classes.sort_by_key(|(class, _, _)| *class);
+                collect(lay, classes.iter().copied())
+            },
+            class_paths: collect(lay, fold.class_paths.iter().copied()),
+            answered: {
+                let derived = (fold.answered.iter()).map(|((segment, term), answered)| {
+                    ((*segment, NameVariable::Derived(*term)), *answered)
+                });
+                let paths = (fold.paths.iter()).map(|((segment, class), answered)| {
+                    ((*segment, NameVariable::Path(*class)), *answered)
+                });
+                let mut answered = BumpVec::new_in(scratch);
+                answered.extend(derived.chain(paths).filter_map(
+                    |(read, answered)| match answered? {
+                        Answered::Name(name) => Some((read, name)),
+                        Answered::Constant => None,
+                    },
+                ));
+                answered.sort_unstable_by_key(|(read, _)| *read);
+                collect(lay, answered.iter().copied())
+            },
+            rooted: {
+                fold.roots.sort_unstable_by_key(|(read, _)| *read);
+                collect(lay, fold.roots.iter().copied())
+            },
+            asked: fold.asked,
+            bounded: {
+                let mut bounded = BumpVec::with_capacity_in(fold.bounded.len(), scratch);
+                bounded.extend(fold.bounded.iter().map(|(name, id)| (*name, *id)));
+                bounded.sort_unstable_by_key(|(name, _)| *name);
+                collect(lay, bounded.iter().copied())
+            },
+            bounded_names: {
+                let mut names = BumpVec::with_capacity_in(fold.bounded.len(), scratch);
+                names.extend(fold.bounded.iter().map(|(name, id)| (*id, *name)));
+                names.sort_unstable();
+                collect(lay, names.iter().copied())
+            },
+            parts: collect(lay, fold.parts.iter().map(|(part, _)| *part)),
+            parts_of: {
+                let mut placed = BumpVec::with_capacity_in(fold.parts.len(), scratch);
+                placed.extend(
+                    (fold.parts.iter().enumerate())
+                        .map(|(at, (part, _))| (part.of.unknown(), PartAt(at as u32))),
+                );
+                placed.sort_unstable();
+                collect(lay, placed.iter().copied())
+            },
+            left: fold.left,
+            bodies: collect(lay, fold.bodies.iter().copied()),
+            held: collect(lay, fold.held.iter().copied()),
+            before: collect(lay, fold.before.iter().copied()),
+            inline: collect(lay, fold.inline.iter().copied()),
+        };
     Folded {
         text: fold.text,
         facts,
+        grows,
     }
 }
 
-/// What a decided derived name is to the graph: an answered name, constant at every binding the
-/// chain reading it sees, or read through its question and arms.
+/// What a derived name or a path class is to the graph: an answered name, or constant at every
+/// binding the chain reading it sees.
 #[derive(Clone, Copy, Debug)]
 enum Answered {
     Name(NameId),
     Constant,
-    Through,
+}
+
+/// The names a tree a call passes is written over, each once with how the tree holds it, beside the
+/// variable each type name among them is there.
+struct TreeNames<'x> {
+    mentions: BumpVec<'x, (NameId, Nesting)>,
+    variables: BumpVec<'x, (NameId, NameVariable)>,
+}
+
+impl<'x> TreeNames<'x> {
+    fn new(scratch: BumpAllocator<'x>) -> Self {
+        TreeNames {
+            mentions: BumpVec::new_in(scratch),
+            variables: BumpVec::new_in(scratch),
+        }
+    }
+
+    /// Note `name`, held as `nesting` says, or as deep as it is noted already.
+    fn mention(&mut self, name: NameId, nesting: Nesting) {
+        match self.mentions.iter_mut().find(|(held, _)| *held == name) {
+            Some((_, held)) if depth_rank(nesting) > depth_rank(*held) => *held = nesting,
+            Some(_) => {}
+            None => self.mentions.push((name, nesting)),
+        }
+    }
 }
 
 /// A call's callee, what it maps the callee's names to, and the names the mapping reads.
@@ -1112,17 +1507,61 @@ struct Fold<'f, 'g, 'x, 'tier, 'pair, 'reg, 'door, L> {
     answered: BumpBackedMap<'x, (Segment, DerivedId), Option<Answered>>,
     /// One path of each path class beside its resolution: what the class reads.
     classes: BumpBackedMap<'x, PathClass, (PathEntry<'g>, Resolution<'g>)>,
+    /// Each path of each class rooted at a binder, sorted by class: all are one type in a run,
+    /// whichever of their roots a frame binds.
+    class_paths: BumpVec<'x, (PathClass, PathEntry<'g>)>,
+    /// Each binder the load holds an open content tree for, by the tree's identity, sorted.
+    holders: BumpVec<'x, (crate::scope::Identity, Unknown)>,
+    /// The term giving each path class's name.
+    recipes: BumpBackedMap<'x, NameId, TermId>,
+    /// Each name a class has in the questions reading a binder it is read off
+    /// ([`Fold::under_read`]), by its own name and what they read.
+    under: BumpBackedMap<'x, (NameId, &'x [NameId]), NameId>,
     /// What each term or class a read followed reads in full, by its visit and whether the read
     /// gathers `through` ([`Fold::followed`]): what a term or a class reads is the same wherever a
     /// read meets it, so a load follows each once.
-    followed: BumpBackedMap<'x, (Visit, bool), FollowedReads<'x>>,
+    followed: BumpBackedMap<'x, (Visit, bool, bool, bool), FollowedReads<'x>>,
+    /// Whether a bound's term is being laid: a bound reads only names bound before the name it
+    /// bounds, so each derived name in it is read through its operands, never as a name answered
+    /// where the bounded name is bound.
+    bounding: bool,
+    /// Whether a question asking if a path's member is declared is being posed: it reads the
+    /// module the path is read off, so the names its class's recipe reads, never the path's own.
+    /// A derived name met there is laid once for every reader, so its own operands are read as
+    /// outside such a question.
+    declaring: bool,
+    /// What each answered name is answered over: the names its term reads, or its question and
+    /// each arm's type.
+    given: BumpBackedMap<'x, NameId, &'x [NameId]>,
+    /// The derived name of each carried name whose declared ends are written over names.
+    bounded: BumpBackedMap<'x, NameId, DerivedId>,
+    /// Those ends, each beside the body it is read in.
+    ends: BumpVec<'x, (Segment, Parametric)>,
+    /// How many names were laid before those a frame alone reads ([`GraphFacts::asked`]).
+    asked: usize,
+    /// Each part laid, beside the one laid before it off its binder; and each binder's last.
+    parts: BumpVec<'x, (BinderPart<'g>, Option<PartAt>)>,
+    placed: BumpBackedMap<'x, Unknown, PartAt>,
+    /// What each path class read in a body is to the graph, `None` while it is being laid.
+    paths: BumpBackedMap<'x, (Segment, PathClass), Option<Answered>>,
+    /// Each path class laid whose root is held as an open tree, beside its variable, the binder at
+    /// the root and the tree it holds; and the name each has under its holders
+    /// ([`Fold::lay_rooted`]).
+    rooted: BumpVec<'x, RootedClass<'g>>,
+    roots: BumpVec<'x, ((Segment, PathClass), NameId)>,
     terms: BumpVec<'x, GraphTerm<'g>>,
     asks: BumpVec<'x, GraphAsk<'g>>,
     questions: BumpVec<'x, GraphQuestion<'g>>,
     sites: BumpVec<'x, (SiteKey, QuestionId)>,
-    calls: BumpVec<'x, LaidCall>,
+    /// Each call met, laid last ([`calls`]).
+    calls: BumpVec<'x, LaidCall<'x>>,
+    /// Each term that gives a name its type or bounds it, beside the name.
+    typing: BumpVec<'x, (NameId, TermId)>,
     left: usize,
 }
+
+/// A path class read in a body, its variable, and the open tree its paths are read off.
+type RootedClass<'g> = ((Segment, PathClass), Variable, Tree<'g>);
 
 /// What a term or a class reads in full: the names a read gathers into its `into` and its
 /// `through`, in walk order; `None` where it reads a name no binding writes in.
@@ -1148,13 +1587,6 @@ impl<'x> Walk<'x> {
             cut: usize::MAX,
         }
     }
-}
-
-/// A call laid, by its edge's id: its callee and where it is written.
-#[derive(Clone, Copy)]
-struct LaidCall {
-    callee: BodyId,
-    written: Option<SourceRef>,
 }
 
 impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
@@ -1271,12 +1703,43 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     }
 
     /// Whether a question at `asked` may read the name `name`: one bound no later in its body, or
-    /// in a body enclosing it, as the crate reads a chain.
+    /// in a body enclosing it, as the crate reads a chain. A name a term gives is read where every
+    /// name its term reads is.
     fn visible(&self, name: NameId, asked: GraphSite) -> bool {
-        let NameAddress::Site(unknown) = self.names[name.index()].address else {
-            return true;
-        };
-        let bound = self.bound_at(unknown);
+        self.every_binding(name, |bound| self.bound_before(bound, asked))
+    }
+
+    /// Whether what `name` is known as rests on a name bound at `site`, through each term giving
+    /// a name it reads.
+    fn rests_on(&self, name: NameId, site: GraphSite) -> bool {
+        !self.every_binding(name, |bound| bound != site)
+    }
+
+    /// Whether `holds` answers for the site of each name bound at one that `name` is known by:
+    /// its own, or through the term giving it, each name read once.
+    fn every_binding(&self, name: NameId, holds: impl Fn(GraphSite) -> bool) -> bool {
+        let (mut met, mut at) = (BumpVec::new_in(self.scratch), 0);
+        met.push(name);
+        while let Some(&name) = met.get(at) {
+            at += 1;
+            match self.names[name.index()].address {
+                NameAddress::Site(unknown) => {
+                    if !holds(self.bound_at(unknown)) {
+                        return false;
+                    }
+                }
+                _ => {
+                    for read in self.given.get(&name).copied().unwrap_or_default() {
+                        push_name(&mut met, *read);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether a name bound at `bound` is one a question at `asked` may read.
+    fn bound_before(&self, bound: GraphSite, asked: GraphSite) -> bool {
         let rank = |site: GraphSite| match site {
             GraphSite::Entry(_) => 0,
             GraphSite::Statement(_, index) => index + 1,
@@ -1336,13 +1799,14 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     /// The site of the graph `unknown` binds at: a part held in place at its own statement, any
     /// other at its unit's.
     fn bound_at(&self, unknown: Unknown) -> GraphSite {
+        let unknown = self.rooted(unknown);
         if let Address::Held(site) = unknown.at
             && let Ok(at) =
                 (self.held).binary_search_by_key(&(unknown.segment, site), |(held, _)| *held)
         {
             return self.held[at].1;
         }
-        let bound = self.shapes.bind_site(unknown);
+        let bound = self.bind_site(unknown);
         self.site(bound.segment, bound.unit)
     }
 
@@ -1378,14 +1842,21 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         }
     }
 
+    /// The unknown `unknown` is where it is a capture crossing into a quote's code: the one its
+    /// source reads where the code is born.
+    fn source(&self, mut unknown: Unknown) -> Unknown {
+        while let Some(source) = self.shapes.crossed(unknown) {
+            unknown = source;
+        }
+        unknown
+    }
+
     /// The name `kind` of those `unknown` binds, laid at the site it binds at on first sight,
     /// between the ends a reader's variable lies between. A capture crossing into a quote's code is
     /// the name its source reads where the code is born. A name first laid where no end is known
     /// takes the ends a reader knows.
     fn site_name(&mut self, mut unknown: Unknown, kind: NameKind, ends: Interval<KType>) -> NameId {
-        while let Some(source) = self.shapes.crossed(unknown) {
-            unknown = source;
-        }
+        unknown = self.source(unknown);
         if let Some(&name) = self.named.get(&(unknown, kind)) {
             let held = &mut self.names[name.index()];
             if held.upper == KType::ANY {
@@ -1407,12 +1878,164 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         name
     }
 
+    /// Lays each name a type the base's records name is written over, and each a module binder's
+    /// declared ends are: what a frame closing such a type reads, beside the names the questions
+    /// read ([`GraphFacts::asked`]).
+    fn lay_framed(&mut self) {
+        self.asked = self.names.len();
+        let load = self.load;
+        for (_, (facts, _)) in load.own_units() {
+            crate::scope::read_types(facts, &mut |segment, ty| self.framed(segment, ty));
+        }
+        for (segment, (closing, _)) in load.own_closings() {
+            closing.each_type(&mut |ty| self.framed(segment, ty));
+        }
+        let mut ended = 0;
+        while ended < self.ends.len() {
+            let (segment, end) = self.ends[ended];
+            ended += 1;
+            self.framed(segment, end.into());
+        }
+    }
+
+    /// Each binder holding the open content tree of `identity`: all hold one module in a run.
+    fn holders_of(&self, identity: crate::scope::Identity) -> impl Iterator<Item = Unknown> + '_ {
+        let from = (self.holders).partition_point(|(held, _)| *held < identity);
+        (self.holders[from..].iter())
+            .take_while(move |(held, _)| *held == identity)
+            .map(|(_, holder)| *holder)
+    }
+
+    /// The name the path class `class`, which `name` names, has in a question reading `names`:
+    /// where the question already reads a binder the class is read off that `name`'s recipe does
+    /// not, a name whose recipe reads it too. It waits on nothing the question does not.
+    fn under_read(
+        &mut self,
+        segment: Segment,
+        class: PathClass,
+        name: NameId,
+        names: &[NameId],
+    ) -> NameId {
+        let Some(&(_, resolution)) = self.classes.get(&class) else {
+            return name;
+        };
+        let given = self.given.get(&name).copied().unwrap_or_default();
+        let mut off: BumpVec<'x, NameId> = BumpVec::new_in(self.scratch);
+        let roots = paths_of(&self.class_paths, class).map(|(root, _)| root.of.unknown());
+        for binder in roots.chain(self.holders_of(resolution.tree.identity())) {
+            for kind in [NameKind::Carried, NameKind::Content] {
+                let held = self.named.get(&(self.source(binder), kind)).copied();
+                off.extend(held.filter(|held| names.contains(held) && !given.contains(held)));
+            }
+        }
+        off.sort_unstable();
+        off.dedup();
+        if off.is_empty() {
+            return name;
+        }
+        let off: &'x [NameId] = off.leak();
+        if let Some(&held) = self.under.get(&(name, off)) {
+            return held;
+        }
+        let Some(&GraphTerm::Path {
+            ty,
+            mentions,
+            variables,
+            ..
+        }) = (self.recipes.get(&name)).map(|term| &self.terms[term.0 as usize])
+        else {
+            return name;
+        };
+        let mut read = BumpVec::new_in(self.scratch);
+        read.extend_from_slice(mentions);
+        read.extend(off.iter().map(|held| (*held, Nesting::Bare)));
+        let content = self.term(GraphTerm::Path {
+            ty,
+            class,
+            segment,
+            mentions: collect(self.lay, read.iter().copied()),
+            variables,
+        });
+        let held = self.names[name.index()];
+        let under = self.text.answered_name();
+        self.names.push(held);
+        self.gives(self.closing_site(segment), (under, content), &read);
+        self.under.insert((name, off), under);
+        under
+    }
+
+    /// Lays a second name for each path class whose root is held as an open tree, whose content is
+    /// its recipe under what the binding gives each binder holding that tree or a part of it: the
+    /// binders of one open tree hold one module in a run.
+    /// A question reads the class through the names its tree reads, so no question waits on a
+    /// holder; a frame holds the module itself ([`GraphFacts::rooted`]).
+    fn lay_rooted(&mut self) {
+        if self.rooted.is_empty() {
+            return;
+        }
+        for at in 0..self.rooted.len() {
+            let ((segment, class), variable, tree) = self.rooted[at];
+            let Variable::Path { name, bound, .. } = variable else {
+                unreachable!("a path class's variable is read here")
+            };
+            let site = self.closing_site(segment);
+            let mut held = BumpVec::new_in(self.scratch);
+            let mut roots = BumpVec::new_in(self.scratch);
+            roots.extend(paths_of(&self.class_paths, class).map(|(root, _)| root));
+            for root in roots {
+                self.push_names(root.of.unknown(), true, &mut held);
+                self.push_read(root, true, &mut held);
+            }
+            tree.reach(|part| {
+                let mut same = BumpVec::new_in(self.scratch);
+                same.extend(self.holders_of(part.identity()));
+                for holder in same {
+                    self.push_names(holder, true, &mut held);
+                }
+                Reach::Enter
+            });
+            held.retain(|name| self.visible(*name, site));
+            if held.is_empty() {
+                continue;
+            }
+            let variables = self.pins_over(segment, class);
+            for (name, _) in &variables {
+                push_name(&mut held, *name);
+            }
+            let mentions = collect(self.lay, held.iter().map(|name| (*name, Nesting::Bare)));
+            let content = self.term(GraphTerm::Path {
+                ty: self.types.path_variable(class, name, bound),
+                class,
+                segment,
+                mentions,
+                variables: collect(self.lay, variables.iter().copied()),
+            });
+            let ends = variable.interval();
+            let name = self.text.answered_name();
+            self.names.push(GraphName {
+                address: NameAddress::Path(class),
+                kind: NameKind::Type,
+                lower: ends.lower,
+                upper: ends.upper,
+            });
+            self.gives(site, (name, content), mentions);
+            self.roots.push(((segment, class), name));
+        }
+    }
+
+    /// Lays each name `ty`, read in `segment`, is written over.
+    fn framed(&mut self, segment: Segment, ty: DeclaredType<Parametric>) {
+        let (mut read, mut walk) = (BumpVec::new_in(self.scratch), Walk::new(self.scratch));
+        self.reads(segment, ty, &mut read, None, &mut walk);
+    }
+
     /// Declares the bounds of every name laid, each a closed type's term but the upper bound of a
     /// `FOR ALL` name written over an encloser's names, which is that bound's term
     /// ([`rebound_term`](Self::rebound_term)): run once every name has the bound its readers know
     /// ([`site_name`](Self::site_name)). A bound's term may lay the names it reads.
     fn lay_bounds(&mut self) {
-        let mut over_names: BumpBackedMap<'x, NameId, TermId> = bump_table(self.scratch);
+        let mut over_names: BumpBackedMap<'x, NameId, (Option<TermId>, Option<TermId>)> =
+            bump_table(self.scratch);
         let mut seen = 0;
         while seen < self.names.len() {
             let fresh: BumpVec<'x, NameId> = {
@@ -1423,17 +2046,25 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             seen += fresh.len();
             for name in fresh {
                 let held = self.names[name.index()];
-                let (NameAddress::Site(unknown), NameKind::Type) = (held.address, held.kind) else {
+                let NameAddress::Site(unknown) = held.address else {
                     continue;
                 };
-                if let Some(term) = self.rebound_term(unknown) {
-                    over_names.insert(name, term);
+                self.bounding = true;
+                let ends = match held.kind {
+                    NameKind::Type => (None, self.rebound_term(unknown)),
+                    NameKind::Carried => self.carried_ends(unknown),
+                    NameKind::Content => (None, None),
+                };
+                self.bounding = false;
+                if ends != (None, None) {
+                    over_names.insert(name, ends);
                 }
             }
         }
         let mut closed: BumpBackedMap<'x, KType, TermId> = bump_table(self.scratch);
         for name in self.text.names() {
-            let GraphName { lower, upper, .. } = self.names[name.index()];
+            let held = self.names[name.index()];
+            let (lower, upper) = (held.lower, held.under(self.types, self.scratch));
             let mut bounds = Bounds { lower, upper }.map(|end| {
                 *closed.entry(end).or_insert_with(|| {
                     self.term(GraphTerm::Type {
@@ -1443,9 +2074,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     })
                 })
             });
-            if let Some(&term) = over_names.get(&name) {
-                bounds.upper = term;
+            if let Some(&(lower, upper)) = over_names.get(&name) {
+                bounds.lower = lower.unwrap_or(bounds.lower);
+                bounds.upper = upper.unwrap_or(bounds.upper);
             }
+            self.typing
+                .extend([(name, bounds.lower), (name, bounds.upper)]);
             self.text.bound(name, bounds);
         }
     }
@@ -1459,6 +2093,27 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         Some(term)
     }
 
+    /// The ends, over names, the carried name of `unknown` is written with, where it is a
+    /// parameter a call gives its type: `x :Elt`'s are what a retype to `Elt` re-stamps at and
+    /// `Elt`. `None` for an end that reads a name no binding writes in, and for a module's, which
+    /// keeps its closed bounds.
+    fn carried_ends(&mut self, unknown: Unknown) -> (Option<TermId>, Option<TermId>) {
+        let Some(ends) = self.solved_ends(unknown) else {
+            return (None, None);
+        };
+        let mut end = |ty: Parametric| {
+            let (term, _) = self.carried_term(unknown.segment, Interval::point(ty))?;
+            Some(term)
+        };
+        (end(ends.lower), end(ends.upper))
+    }
+
+    /// The ends of `unknown`'s carried term, where its call gives its type.
+    fn solved_ends(&self, unknown: Unknown) -> Option<Interval> {
+        let shape = self.shapes.shape_at(unknown.segment);
+        self.load.solved_ends(self.types, shape, unknown.at)
+    }
+
     /// The name a call into `callee` maps at `target`: a type name bound at its entry.
     fn entry_name(&mut self, callee: Segment, target: Target) -> Option<NameId> {
         let unknown = Unknown {
@@ -1466,7 +2121,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             at: target.into(),
         };
         self.shapes.level(callee, unknown.at)?;
-        let entry = self.shapes.bind_site(unknown).unit == UnitIndex::ENTRY;
+        let entry = self.bind_site(unknown).unit == UnitIndex::ENTRY;
         entry.then(|| self.site_name(unknown, NameKind::Type, WIDEST))
     }
 
@@ -1483,7 +2138,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             segment: callee,
             at: Address::Slot(slot),
         };
-        if self.shapes.bind_site(unknown).unit != UnitIndex::ENTRY {
+        if self.bind_site(unknown).unit != UnitIndex::ENTRY {
             return None;
         }
         // A parameter whose declared type holds a scheme variable, other than one bare `FOR ALL`
@@ -1537,6 +2192,15 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     match name.term {
                         DerivedTerm::Carried(carried) => {
                             let name = self.site_name(carried.binder(), NameKind::Carried, ends);
+                            let declared = carried.ends();
+                            let over_names = [declared.lower, declared.upper]
+                                .iter()
+                                .any(|end| self.types.concrete(*end).is_none());
+                            if over_names && self.bounded.insert(name, term).is_none() {
+                                let within = carried.binder().segment;
+                                self.ends.push((within, declared.lower));
+                                self.ends.push((within, declared.upper));
+                            }
                             push(into, (name, NameVariable::Derived(term)));
                             continue;
                         }
@@ -1550,10 +2214,17 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                                 continue;
                             }
                             Some(Answered::Constant) => continue,
-                            Some(Answered::Through) => {}
                             None => return false,
                         },
-                        _ => {}
+                        _ if self.bounding => {}
+                        _ => match self.derived(segment, (term, ends), name.term) {
+                            Some(Answered::Name(name)) => {
+                                push(into, (name, NameVariable::Derived(term)));
+                                continue;
+                            }
+                            Some(Answered::Constant) => continue,
+                            None => return false,
+                        },
                     }
                     let visit = Visit::Derived(segment, term);
                     let read = self.followed(
@@ -1581,6 +2252,16 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     }
                 }
                 Variable::Path { class, .. } => {
+                    if !self.bounding && !self.declaring {
+                        match self.path(segment, class, *variable, walk) {
+                            Some(Answered::Name(name)) => {
+                                push(into, (name, NameVariable::Path(class)));
+                                continue;
+                            }
+                            Some(Answered::Constant) => continue,
+                            None => return false,
+                        }
+                    }
                     let Some(through) = through.as_deref_mut() else {
                         return false;
                     };
@@ -1626,7 +2307,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             &mut Walk<'w>,
         ) -> bool,
     ) -> bool {
-        let key = (visit, through.is_some());
+        let key = (visit, through.is_some(), self.bounding, self.declaring);
         let held = match self.followed.get(&key).copied() {
             Some(held) => held,
             None if let Some(at) = walk.stack.iter().position(|on| *on == visit) => {
@@ -1702,8 +2383,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
 
     /// Each name the content tree `tree`, read in `segment`, reads, gathered as
     /// [`class_reads`](Self::class_reads) gathers them: a bound binder's carried name, and its
-    /// content name too where the tree reads the binder's identity — anywhere but a bare leaf; each
-    /// name the types it holds are written over; and the names a call leaf's selection and arguments
+    /// content name too where the tree reads the binder's identity — anywhere but a leaf that is the
+    /// binder itself, since the type a module carries states a member at its declared type; each name the types it holds are written over; and the names a call leaf's selection and arguments
     /// read where every candidate [unfolds](Self::unfolds), so a binding that selects one reads the
     /// result off its summary, else its holder's alone: the run binds the holder whole at its seam,
     /// where the question is answered.
@@ -1715,7 +2396,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         through: &mut BumpVec<'_, NameId>,
         walk: &mut Walk<'_>,
     ) -> bool {
-        let bare = matches!(tree, Tree::Leaf(Leaf::Bound { within: None, .. }));
+        let bare =
+            matches!(tree, Tree::Leaf(Leaf::Bound { chain, within: None, .. }) if chain.is_empty());
         !tree.reach(|tree| {
             let mut at = segment;
             match *tree {
@@ -1724,15 +2406,16 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 // A binder of another run is what that run's captures or call make it.
                 Tree::Leaf(Leaf::Bound {
                     binder,
+                    chain,
                     within: None,
                     ..
                 }) => {
-                    self.push_names(binder, !bare, through);
+                    self.push_read(BinderPart { of: binder, chain }, !bare, through);
                     return Reach::Skip;
                 }
                 Tree::Leaf(Leaf::Call { call, holder, .. }) => {
                     if let Some(holder) = holder.filter(|_| !self.unfolds(call)) {
-                        self.push_names(holder, true, through);
+                        self.push_names(holder.unknown(), true, through);
                         return Reach::Skip;
                     }
                     at = call.at;
@@ -1870,7 +2553,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         (segment, site): (Segment, Site),
         tree: &'g Tree<'g>,
         declared: Option<KType>,
-    ) -> Option<([TermId; 2], BumpVec<'x, NameId>)> {
+    ) -> Option<([TermId; 2], TreeNames<'x>)> {
         if let Tree::Leaf(Leaf::Bound {
             binder,
             chain: [],
@@ -1881,13 +2564,16 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         {
             let names = [NameKind::Carried, NameKind::Content]
                 .map(|kind| self.site_name(binder.unknown(), kind, WIDEST));
-            let mut reads = BumpVec::with_capacity_in(2, self.scratch);
-            reads.extend(names);
+            let mut reads = TreeNames::new(self.scratch);
+            names
+                .iter()
+                .for_each(|name| reads.mention(*name, Nesting::Bare));
             return Some((names.map(|name| self.term(GraphTerm::Name(name))), reads));
         }
-        let reads = self.passed_names(*tree)?;
-        let terms = [TreeReading::Carried, TreeReading::Content]
-            .map(|reading| self.tree_term((segment, site), tree, declared, &reads, reading));
+        let reads = self.passed_names(segment, *tree)?;
+        let terms = [TreeReading::Carried, TreeReading::Content].map(|reading| {
+            self.tree_term((segment, site), tree, declared, &reads, (None, reading))
+        });
         Some((terms, reads))
     }
 
@@ -1898,16 +2584,19 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         (segment, site): (Segment, Site),
         tree: &'g Tree<'g>,
         declared: Option<KType>,
-        reads: &[NameId],
-        reading: TreeReading,
+        reads: &TreeNames<'x>,
+        (part, reading): (Option<BinderPart<'g>>, TreeReading),
     ) -> TermId {
-        let binders = collect(self.lay, reads.iter().copied());
+        let mentions = collect(self.lay, reads.mentions.iter().copied());
+        let variables = collect(self.lay, reads.variables.iter().copied());
         self.term(GraphTerm::Tree {
             tree,
             segment,
             site,
             declared,
-            binders,
+            mentions,
+            variables,
+            part,
             reading,
         })
     }
@@ -1915,42 +2604,132 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     /// The names the passed tree `tree` reads: every leaf's binder's carried then content name, an
     /// answer's holder's carried name alone, and none for load content. `None` for a tree the walk
     /// does not follow.
-    fn passed_names(&mut self, tree: Tree<'g>) -> Option<BumpVec<'x, NameId>> {
-        let mut names = BumpVec::with_capacity_in(2, self.scratch);
-        self.passed_into(tree, &mut names).then_some(names)
+    fn passed_names(&mut self, segment: Segment, tree: Tree<'g>) -> Option<TreeNames<'x>> {
+        let mut names = TreeNames::new(self.scratch);
+        (self.passed_into(segment, tree, &mut names)).then_some(names)
     }
 
     /// Gather into `names` what [`passed_names`](Self::passed_names) gathers for `tree`: `false`
     /// where the walk does not follow it.
-    fn passed_into(&mut self, tree: Tree<'g>, names: &mut BumpVec<'x, NameId>) -> bool {
+    fn passed_into(&mut self, segment: Segment, tree: Tree<'g>, names: &mut TreeNames<'x>) -> bool {
         !tree.reach(|tree| {
-            let (binder, content) = match *tree {
+            let (binder, chain, content) = match *tree {
                 _ if tree.closed() => return Reach::Skip,
                 Tree::Retyped { .. } | Tree::Arm { .. } | Tree::Building { .. } => {
                     return Reach::Enter;
                 }
+                // A view is its application over what it views: the names its pins are written
+                // over are built into it, and what it views is no deeper for it.
+                Tree::View {
+                    application,
+                    admitted,
+                    ..
+                } => {
+                    let written = [application, admitted].map(DeclaredType::Type);
+                    let Some((mentions, variables, _)) = self.written_over(segment, &written)
+                    else {
+                        return Reach::Stop;
+                    };
+                    for (name, nesting) in mentions {
+                        names.mention(*name, *nesting);
+                    }
+                    for variable in variables {
+                        if !names.variables.contains(variable) {
+                            names.variables.push(*variable);
+                        }
+                    }
+                    return Reach::Enter;
+                }
                 Tree::Leaf(Leaf::Bound {
                     binder,
+                    chain,
                     within: None,
                     ..
-                }) => (binder, true),
+                }) => (binder, chain, true),
                 // An answer gives a holder its carried name alone.
                 Tree::Leaf(Leaf::Call {
                     holder: Some(holder),
                     ..
-                }) => (holder, false),
+                }) => (holder, &[][..], false),
                 _ => return Reach::Stop,
             };
-            self.push_names(binder, content, names);
+            let mut read = BumpVec::new_in(self.scratch);
+            self.push_read(BinderPart { of: binder, chain }, content, &mut read);
+            (read.iter()).for_each(|name| names.mention(*name, Nesting::Bare));
             Reach::Skip
         })
     }
 
+    /// Gather into `names` the names a read of `part` reads: a part's own, laid on first sight,
+    /// save where its binder is a module whose type fixes that member's; and a module binder's,
+    /// whose type gives each member it pins. Its content name only where `content`, or where it is
+    /// a part's.
+    fn push_read(&mut self, part: BinderPart<'g>, content: bool, names: &mut BumpVec<'_, NameId>) {
+        let binder = part.of.unknown();
+        if part.chain.is_empty() || self.binds_module(part.of) {
+            self.push_names(binder, content, names);
+            if part.chain.is_empty() || self.fixes_member(part) {
+                return;
+            }
+        }
+        let laid = (self.parts_off(binder)).find(|(_, laid)| laid.chain == part.chain);
+        let at = laid.map(|(at, _)| at).unwrap_or_else(|| {
+            let at = PartAt(self.parts.len() as u32);
+            self.parts.push((part, self.placed.insert(binder, at)));
+            at
+        });
+        self.push_names(part_name(binder, at), true, names);
+    }
+
+    /// The parts laid off the binder `of`.
+    fn parts_off(&self, of: Unknown) -> impl Iterator<Item = (PartAt, BinderPart<'g>)> + '_ {
+        let (parts, last) = (&self.parts, self.placed.get(&of).copied());
+        std::iter::successors(last, |at| parts[at.0 as usize].1)
+            .map(|at| (at, parts[at.0 as usize].0))
+    }
+
+    /// The unit `unknown` binds at: a part's is that of the binder it is read off.
+    fn bind_site(&self, unknown: Unknown) -> crate::scope::BindSite {
+        self.shapes.bind_site(self.rooted(unknown))
+    }
+
+    /// The binder `unknown` is read off, where it names a part; any other name, itself.
+    fn rooted(&self, unknown: Unknown) -> Unknown {
+        match unknown.at {
+            Address::Part(at) => self.parts[at.0 as usize].0.of.unknown(),
+            _ => unknown,
+        }
+    }
+
+    /// Whether the type the load holds `part`'s binder at fixes the type of the member there.
+    fn fixes_member(&self, part: BinderPart<'_>) -> bool {
+        (self.held_under(part.of))
+            .is_some_and(|held| fixes_member(self.types, self.scratch, held, part.chain))
+    }
+
+    /// Whether the load types `binder` at a signature.
+    fn binds_module(&self, binder: Binder) -> bool {
+        (self.held_under(binder)).is_some_and(|held| held.kind_of(self.types) == KKind::Signature)
+    }
+
+    /// The closed type the load holds `binder` under: `None` for a scheme.
+    fn held_under(&self, binder: Binder) -> Option<KType> {
+        let shape = self.shapes.shape_at(binder.body);
+        let typed = match binder.at {
+            BinderAt::Slot(slot) => match self.load.binder_type(self.types, shape, slot) {
+                Some(Holding::Type(typed)) => typed,
+                _ => return None,
+            },
+            BinderAt::Held(site) => self.load.value_type(self.types, shape, site)?,
+        };
+        Some(bound_above(self.types, self.scratch, typed.upper))
+    }
+
     /// Gather into `names` the carried name of `binder`, and its content name where `content`.
-    fn push_names(&mut self, binder: Binder, content: bool, names: &mut BumpVec<'_, NameId>) {
+    fn push_names(&mut self, binder: Unknown, content: bool, names: &mut BumpVec<'_, NameId>) {
         let content = content.then_some(NameKind::Content);
         for kind in std::iter::once(NameKind::Carried).chain(content) {
-            let name = self.site_name(binder.unknown(), kind, WIDEST);
+            let name = self.site_name(binder, kind, WIDEST);
             push_name(names, name);
         }
     }
@@ -1989,6 +2768,71 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         Some((callee, mapping, reads))
     }
 
+    /// Maps each part `callee`'s own sites read of its parameter `slot`, which a call at `site` of
+    /// `segment` passes `tree`: to the caller's own part, where the tree is a leaf on a binder
+    /// whose part there the caller's sites read, else to what the tree holds there. A caller
+    /// passing a record or a newtype on without reading the part maps nothing, so a recursion down
+    /// a chain of values lays no part past those its text reads; the callee's frame binds it.
+    fn parts_mapped(
+        &mut self,
+        (segment, site): (Segment, Site),
+        (callee, slot): (Segment, Slot),
+        tree: &'g Tree<'g>,
+        mapping: &mut BumpVec<'x, (NameId, TermId)>,
+        reads: &mut BumpVec<'x, NameId>,
+    ) {
+        let holder = Binder::at_slot(callee, slot).unknown();
+        let mut placed = BumpVec::new_in(self.scratch);
+        placed.extend(self.parts_off(holder));
+        for (at, part) in placed {
+            let name = part_name(holder, at);
+            let names = [NameKind::Carried, NameKind::Content]
+                .map(|kind| self.site_name(name, kind, WIDEST));
+            // The caller's own part, at the type the callee declares: retyped, it is another.
+            let leaf = match tree.bare() {
+                Tree::Leaf(Leaf::Bound {
+                    binder,
+                    chain,
+                    within: None,
+                    ..
+                }) => Some((binder, chain)),
+                _ => None,
+            };
+            let own = leaf.and_then(|(binder, chain)| {
+                let own = (self.parts_off(binder.unknown())).find(|(_, held)| {
+                    held.chain.strip_prefix(chain) == Some(part.chain)
+                        && tree.bare().identity() == tree.identity()
+                });
+                own.map(|(held, _)| part_name(binder.unknown(), held))
+            });
+            let (terms, read) = match (own, leaf) {
+                (Some(held), _) => {
+                    let passed = [NameKind::Carried, NameKind::Content]
+                        .map(|kind| self.site_name(held, kind, WIDEST));
+                    let mut read = TreeNames::new(self.scratch);
+                    (passed.iter()).for_each(|name| read.mention(*name, Nesting::Bare));
+                    (passed.map(|name| self.term(GraphTerm::Name(name))), read)
+                }
+                (None, Some((binder, _))) if !self.binds_module(binder) => continue,
+                _ => {
+                    let Some(read) = self.passed_names(segment, *tree) else {
+                        continue;
+                    };
+                    let terms = [TreeReading::Carried, TreeReading::Content].map(|reading| {
+                        self.tree_term((segment, site), tree, None, &read, (Some(part), reading))
+                    });
+                    (terms, read)
+                }
+            };
+            mapping.extend(names.into_iter().zip(terms));
+            for (name, _) in read.mentions {
+                if !reads.contains(&name) {
+                    reads.push(name);
+                }
+            }
+        }
+    }
+
     /// What a call written at `site` of `segment` into `callee` maps its names to, slot by slot,
     /// beside the names the mapping reads: each type name its entry binds, and each module
     /// parameter's carried and content names, by two terms over the tree it passes. A point passes
@@ -2015,7 +2859,7 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 {
                     mapping.push((carried, carried_term));
                     mapping.push((content, content_term));
-                    for name in read.iter() {
+                    for (name, _) in read.mentions.iter() {
                         if !reads.contains(name) {
                             reads.push(*name);
                         }
@@ -2023,6 +2867,15 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                     if let Err(named) = declared {
                         carrying.push((named, tree));
                     }
+                }
+                if let Target::Local(slot) = *target {
+                    self.parts_mapped(
+                        (segment, site),
+                        (callee, slot),
+                        tree,
+                        &mut mapping,
+                        &mut reads,
+                    );
                 }
                 continue;
             }
@@ -2056,12 +2909,18 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
             if mapping.iter().any(|(mapped, _)| *mapped == name) {
                 continue;
             }
-            let Some(read) = self.passed_names(**tree) else {
+            let Some(read) = self.passed_names(segment, **tree) else {
                 continue;
             };
-            let term = self.tree_term((segment, site), tree, None, &read, TreeReading::Type);
+            let term = self.tree_term(
+                (segment, site),
+                tree,
+                None,
+                &read,
+                (None, TreeReading::Type),
+            );
             mapping.push((name, term));
-            for name in read.iter() {
+            for (name, _) in read.mentions.iter() {
                 if !reads.contains(name) {
                     reads.push(*name);
                 }
@@ -2089,10 +2948,11 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 && let Some((callee, mapping, _)) =
                     self.mapping(question.segment, question.site, candidate, passes)
             {
-                self.text.passes_at(site, callee, mapping.to_vec());
                 self.calls.push(LaidCall {
                     callee,
                     written: self.written(question),
+                    at: CallAt::Site(site),
+                    mapping,
                 });
             }
             return;
@@ -2143,21 +3003,25 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         // as the load did: the text decides it, and its taken arm's call passes at the site.
         let Some(id) = self.text.question(draft) else {
             let taken = taken.arm().map(u32::from);
-            if let Some((_, callee, mapping)) = calls.iter().find(|(arm, ..)| Some(*arm) == taken) {
-                self.text.passes_at(site, *callee, mapping.to_vec());
+            if let Some((_, callee, mapping)) =
+                (calls.into_iter()).find(|(arm, ..)| Some(*arm) == taken)
+            {
                 self.calls.push(LaidCall {
-                    callee: *callee,
+                    callee,
                     written: self.written(question),
+                    at: CallAt::Site(site),
+                    mapping,
                 });
             }
             return;
         };
         let written = self.written(question);
-        for (arm, callee, mapping) in calls.iter() {
-            self.text.passes(id, *arm, *callee, mapping.to_vec());
+        for (arm, callee, mapping) in calls {
             self.calls.push(LaidCall {
-                callee: *callee,
+                callee,
                 written,
+                at: CallAt::Arm(id, arm),
+                mapping,
             });
         }
         self.questions.push(GraphQuestion::Site {
@@ -2181,9 +3045,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         let (mut read, mut through) =
             (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
         let (mut mapped, mut walk) = (true, Walk::new(self.scratch));
+        let declaring = matches!(question, Question::Declared { .. });
+        let outer = std::mem::replace(&mut self.declaring, declaring);
         question.each_type(&mut |ty| {
             mapped = mapped && self.reads(segment, ty, &mut read, Some(&mut through), &mut walk);
         });
+        self.declaring = outer;
         if !mapped {
             return None;
         }
@@ -2209,6 +3076,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 push_name(&mut names, *name);
             }
         }
+        for (at, variable) in variables.iter() {
+            if let NameVariable::Path(class) = *variable {
+                let at = usize::from(*at);
+                names[at] = self.under_read(segment, class, names[at], &names);
+            }
+        }
         for name in names.iter() {
             push_name(reads, *name);
         }
@@ -2224,9 +3097,8 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
     /// What the decided derived name `id`, read in `segment` under `upper`, is to the graph: an
     /// answered name, its deciding question laid at the segment's closing, each arm's type the
     /// content an `AnswersName` edge on that arm gives it. It is constant where neither the
-    /// question nor an arm reads a name the chain binds, and read through its question and arms
-    /// where an arm is written over a path class, which no term spells. `None` where its question
-    /// reads a name no binding writes in.
+    /// question nor an arm reads a name the chain binds. `None` where its question or an arm reads
+    /// a name no binding writes in.
     fn answered(
         &mut self,
         segment: Segment,
@@ -2240,9 +3112,12 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
         let mut reads = BumpVec::new_in(self.scratch);
         let mut contents = BumpVec::with_capacity_in(arms.len(), self.scratch);
         for arm in arms {
-            let Some((content, read)) = self.type_term(segment, (*arm).into()) else {
-                self.answered.insert((segment, id), Some(Answered::Through));
-                return Some(Answered::Through);
+            let outer = std::mem::take(&mut self.declaring);
+            let term = self.type_term(segment, (*arm).into());
+            self.declaring = outer;
+            let Some((content, read)) = term else {
+                self.answered.insert((segment, id), None);
+                return None;
             };
             for name in read.iter() {
                 push_name(&mut reads, *name);
@@ -2274,13 +3149,228 @@ impl<'g, 'x, L: Lays<'g>> Fold<'_, 'g, 'x, '_, '_, '_, '_, L> {
                 self.questions
                     .push(GraphQuestion::Decides { question, ask });
                 for (arm, content) in contents.iter().enumerate() {
+                    self.typing.push((name, *content));
                     self.text.answers(decides, arm as u32, name, *content);
                 }
             }
+            let read = collect(self.scratch, reads.iter().copied());
+            self.given.insert(name, read);
             Answered::Name(name)
         };
         self.answered.insert((segment, id), Some(answered));
         Some(answered)
+    }
+
+    /// What the derived name `id` no question decides, read in `segment` between `ends`, is to the
+    /// graph: an answered name whose content is its one rule over the names its operands read,
+    /// given where the last of them is bound. It is constant where they read none. `None` where an
+    /// operand reads a name no binding writes in.
+    fn derived(
+        &mut self,
+        segment: Segment,
+        (id, ends): (DerivedId, Interval<KType>),
+        term: DerivedTerm<'g>,
+    ) -> Option<Answered> {
+        if let Some(&held) = self.answered.get(&(segment, id)) {
+            return held;
+        }
+        let mut operands = BumpVec::new_in(self.scratch);
+        term.each_type(&mut |operand| operands.push(operand));
+        let outer = std::mem::take(&mut self.declaring);
+        let written = self.written_over(segment, &operands);
+        self.declaring = outer;
+        let answered = match written {
+            None => None,
+            Some((_, [], _)) => Some(Answered::Constant),
+            Some((mentions, variables, _)) => {
+                let ty = (self.load.derived_name(id))
+                    .expect("a read name is held")
+                    .ty;
+                let mentions = self.rule_mentions(ty, variables, mentions);
+                let content = self.term(GraphTerm::Type {
+                    ty: ty.into(),
+                    mentions,
+                    variables,
+                });
+                let name = self.text.answered_name();
+                self.names.push(GraphName {
+                    address: NameAddress::Answered(id),
+                    kind: NameKind::Type,
+                    lower: ends.lower,
+                    upper: ends.upper,
+                });
+                let site = self.closing_site(segment);
+                self.gives(site, (name, content), mentions);
+                Some(Answered::Name(name))
+            }
+        };
+        self.answered.insert((segment, id), answered);
+        answered
+    }
+
+    /// Gives `name` the content `content`, a term read at `site` over the names `mentions` lists.
+    fn gives(
+        &mut self,
+        site: GraphSite,
+        (name, content): (NameId, TermId),
+        mentions: &[(NameId, Nesting)],
+    ) {
+        let read = collect(self.scratch, mentions.iter().map(|(name, _)| *name));
+        self.given.insert(name, read);
+        self.typing.push((name, content));
+        self.text.answers_at(site, name, content);
+    }
+
+    /// What the variable `variable` of the path class `class`, read in `segment`, is to the graph:
+    /// an answered name whose content is its recipe under what a binding gives the names it reads,
+    /// constant where it reads none a binding of `segment`'s chain writes in. `None` where it reads
+    /// a name no binding writes in, or the class is being laid: no recipe reads its own class.
+    fn path(
+        &mut self,
+        segment: Segment,
+        class: PathClass,
+        variable: Variable,
+        walk: &mut Walk<'_>,
+    ) -> Option<Answered> {
+        if let Some(held) = self.paths.get(&(segment, class)) {
+            return *held;
+        }
+        self.paths.insert((segment, class), None);
+        let Variable::Path { name, bound, .. } = variable else {
+            unreachable!("a path class's variable is read here")
+        };
+        let (mut read, mut through) =
+            (BumpVec::new_in(self.scratch), BumpVec::new_in(self.scratch));
+        if !self.class_reads(segment, class, &mut read, &mut through, walk) {
+            self.paths.remove(&(segment, class));
+            return None;
+        }
+        let site = self.closing_site(segment);
+        // A type the recipe is written over is built into what the path is read through; a module
+        // is read for a part of it.
+        let mut mentions: BumpVec<'_, (NameId, Nesting)> = BumpVec::new_in(self.scratch);
+        for (name, _) in read.iter() {
+            if !mentions.iter().any(|(held, _)| held == name) {
+                mentions.push((*name, Nesting::Built));
+            }
+        }
+        for name in through.iter() {
+            // A name of another body's chain is no binding's the reader sees: the class reads it
+            // as the load does.
+            if self.visible(*name, site) && !mentions.iter().any(|(held, _)| held == name) {
+                mentions.push((*name, Nesting::Bare));
+            }
+        }
+        // A body's own member is the type it is written at, whose names it mentions as they lie.
+        let own = self.classes.get(&class).and_then(|(entry, resolution)| {
+            let (load, types, shapes) = (self.load, self.types, self.shapes);
+            shapes.own_member(
+                (entry, resolution),
+                segment,
+                (types, self.scratch),
+                |body, slot| load.declared_type(types, shapes.shape_at(body), slot),
+            )
+        });
+        if let Some((written, variables, _)) =
+            own.and_then(|own| self.written_over(segment, &[own.into()]))
+        {
+            for (name, nesting) in written {
+                if self.visible(*name, site) && !mentions.iter().any(|(held, _)| held == name) {
+                    mentions.push((*name, *nesting));
+                }
+            }
+            for variable in variables {
+                if self.visible(variable.0, site) && !read.contains(variable) {
+                    read.push(*variable);
+                }
+            }
+        }
+        for variable in self.pins_over(segment, class) {
+            if !read.contains(&variable) {
+                read.push(variable);
+                if !mentions.iter().any(|(held, _)| *held == variable.0) {
+                    mentions.push((variable.0, Nesting::Bare));
+                }
+            }
+        }
+        let answered = if mentions.is_empty() {
+            Answered::Constant
+        } else {
+            let content = self.term(GraphTerm::Path {
+                ty: self.types.path_variable(class, name, bound),
+                class,
+                segment,
+                mentions: collect(self.lay, mentions.iter().copied()),
+                variables: collect(self.lay, read.iter().copied()),
+            });
+            let ends = variable.interval();
+            let name = self.text.answered_name();
+            self.names.push(GraphName {
+                address: NameAddress::Path(class),
+                kind: NameKind::Type,
+                lower: ends.lower,
+                upper: ends.upper,
+            });
+            self.gives(site, (name, content), &mentions);
+            self.recipes.insert(name, content);
+            Answered::Name(name)
+        };
+        if let Some(&(_, resolution)) = self.classes.get(&class)
+            && matches!(resolution.tree.identity(), crate::scope::Identity::Open(_))
+            && paths_of(&self.class_paths, class).any(|(root, _)| {
+                !matches!(resolution.tree, Tree::Leaf(Leaf::Bound { binder, within: None, .. }) if binder == root.of)
+            })
+        {
+            (self.rooted).push(((segment, class), variable, resolution.tree));
+        }
+        self.paths.insert((segment, class), Some(answered));
+        Some(answered)
+    }
+
+    /// The names what the module of `class` was written to be pinned at is written over, each
+    /// beside the variable it is there: they decide only whether a path of the class has a type.
+    fn pins_over(
+        &mut self,
+        segment: Segment,
+        class: PathClass,
+    ) -> BumpVec<'x, (NameId, NameVariable)> {
+        let mut over = BumpVec::new_in(self.scratch);
+        let Some(&(entry, resolution)) = self.classes.get(&class) else {
+            return over;
+        };
+        let (types, site) = (self.types, self.closing_site(segment));
+        let mut pins: BumpVec<'_, DeclaredType<Parametric>> = BumpVec::new_in(self.scratch);
+        let of = (class, &entry, resolution.tree);
+        (self.load).each_written_pin(types, self.scratch, of, &mut |pin| pins.push(pin.into()));
+        for pin in &pins {
+            if let Some((_, variables, _)) = self.written_over(segment, &[*pin]) {
+                over.extend((variables.iter()).filter(|(name, _)| self.visible(*name, site)));
+            }
+        }
+        over
+    }
+
+    /// How the derived name `ty` mentions each of `held`, the names its operands read: as its rule
+    /// takes them, bare where it takes a part of one.
+    fn rule_mentions(
+        &self,
+        ty: Parametric,
+        variables: &[(NameId, NameVariable)],
+        held: &[(NameId, Nesting)],
+    ) -> &'g [(NameId, Nesting)] {
+        let mut spelled = BumpVec::with_capacity_in(variables.len(), self.scratch);
+        spelled.extend(variables.iter().map(|(_, variable)| *variable));
+        let terms = |id| self.load.derived_name(id);
+        let found = mentions(self.types, self.scratch, &terms, ty.into(), &spelled);
+        let mut by_name: BumpVec<'_, (NameId, Nesting)> = BumpVec::new_in(self.scratch);
+        for (name, _) in held {
+            let deepest = (found.iter())
+                .filter(|(at, _)| variables[*at].0 == *name)
+                .map(|(_, how)| *how)
+                .max_by_key(|how| depth_rank(*how));
+            by_name.extend(deepest.map(|how| (*name, how)));
+        }
+        collect(self.lay, by_name.iter().copied())
     }
 }
 
@@ -2455,6 +3545,49 @@ fn every<'n>(
 
 fn position_of(names: &[NameVariable], name: NameVariable) -> Option<usize> {
     names.iter().position(|held| *held == name)
+}
+
+/// The part of a binder's value the path `entry` is read off, where a binder roots it.
+fn root_part<'g>(entry: &PathEntry<'g>) -> Option<BinderPart<'g>> {
+    let crate::scope::Root::Binder(of) = entry.root else {
+        return None;
+    };
+    let chain = entry.chain;
+    Some(BinderPart { of, chain })
+}
+
+/// The signature `through` applies, its pins dropped, or the meet of those a meet's parts apply:
+/// what an alias of a class is read through, since a pin may name the class itself. The module
+/// at its root fits the one as it fits the other, and gives each head parameter one type under
+/// both. `None` for any other type.
+fn unpinned(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    through: Parametric,
+) -> Option<Parametric> {
+    Some(match types.node(through) {
+        TypeNode::Signature { .. } => through,
+        TypeNode::SignatureApply { signature, .. } => signature.into(),
+        TypeNode::SignatureMeet { members } => {
+            let mut parts = BumpVec::with_capacity_in(members.len(), scratch);
+            for part in members.iter() {
+                parts.push(unpinned(types, scratch, part)?);
+            }
+            types.signature_meet(scratch, &parts)
+        }
+        _ => return None,
+    })
+}
+
+/// The paths `paths`, sorted by class, lists for `class`, each beside what it is read off.
+fn paths_of<'p, 'g>(
+    paths: &'p [(PathClass, PathEntry<'g>)],
+    class: PathClass,
+) -> impl Iterator<Item = (BinderPart<'g>, PathEntry<'g>)> + use<'p, 'g> {
+    let from = paths.partition_point(|(held, _)| *held < class);
+    (paths[from..].iter())
+        .take_while(move |(held, _)| *held == class)
+        .filter_map(|(_, entry)| Some((root_part(entry)?, *entry)))
 }
 
 /// Whether `rule`'s output is a part of its first operand, never deeper than it: a piece, a member

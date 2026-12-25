@@ -8,6 +8,8 @@
 //!   binding declared, and [the instance law](super::made) against the instances the load makes.
 //!   So does each instance a run of the program makes, `SUBJECT` called with values: the frame
 //!   gathers its binding off its own slots, captures and held slots.
+//! - A module a call hands down, bare or in a holder or as a view, is read as itself, every name on
+//!   the way answered by the crate.
 //! - **Confluent**: making the instances under a widening chain of bindings, its names in any
 //!   order, reads as a fresh store making them under the whole at once.
 
@@ -17,10 +19,11 @@ use bindgraph::{NameId, NodeId};
 use proptest::prelude::*;
 
 use crate::build::lay::GraphQuestion;
+use crate::dispatch::graph::COMPARED;
 use crate::scope::{Bound, NameAddress, SiteAnswer, Unknown};
 use crate::type_lattice::KType;
 
-use super::generate::{Resumable, called, resumable};
+use super::generate::{Resumable, called, passed, resumable};
 use super::stored::{decided_at, written};
 use super::under::laws::staged;
 use super::under::{Door, opened, ran, subject};
@@ -191,6 +194,21 @@ proptest! {
     fn a_frame_s_instance_answers_as_the_stored_law(case in resumable()) {
         let (drift, _) = drift(&case);
         prop_assert!(drift.is_empty(), "{:#?} in\n{}\nunder {:?}", drift, case.render(), case.bound);
+    }
+
+    /// A module handed down bare, in a newtype, in a record or as a view is read as itself, through
+    /// however many functions pass it on, and each reduction of the load and the run gives what
+    /// working every name out where it is met gives.
+    #[test]
+    fn a_module_handed_down_reads_as_itself(program in passed()) {
+        let (source, printed) = program.render();
+        COMPARED.with(|compared| compared.set(Some((0, 0))));
+        let ran = super::run(&source);
+        let counts = COMPARED.with(|compared| compared.replace(None));
+        prop_assert_eq!(ran, printed, "{}", &source);
+        let (seen, apart) = counts.expect("the law set it");
+        prop_assert!(seen > 0, "nothing is reduced in\n{}", &source);
+        prop_assert_eq!(apart, 0, "of {} reductions in\n{}", seen, source);
     }
 
     /// The instances a store makes along a chain of bindings, one more name bound at a time in

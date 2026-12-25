@@ -333,6 +333,7 @@ pub(super) fn walk<'graph: 'o, 'tier: 'o, 'o, S: Store<'o>>(
         module_mints: bump_table(scratch),
         term_leaves: WalkMemo::named(scratch, MemoName::TermLeaves),
         carried: std::cell::RefCell::new(bump_table(scratch)),
+        members: binders::Members::new(scratch),
     };
     pass.body(None, shapes.root())?;
     debug_assert!(
@@ -484,6 +485,8 @@ struct Pass<'p, 'o, 'x, 'graph, 'tier, 'pair, 'reg, S: Store<'o>> {
     /// The term of the name of the type each module binder carries, by binder: minted once
     /// ([`carried`](Pass::carried)).
     carried: std::cell::RefCell<BumpBackedMap<'p, Unknown, crate::scope::CarriedTerm>>,
+    /// What the declared union types each derived name at.
+    members: binders::Members<'p>,
 }
 
 /// What the load knows of one candidate's registered expression shape.
@@ -1447,6 +1450,12 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 self.set_binder(level, slot, own);
             }
         }
+        if let Bound::Type(typed) = own
+            && let Some(lower) = self.carried_below(level, slot, entering, typed)
+        {
+            own = Bound::Type(Interval { lower, ..typed });
+            self.set_binder(level, slot, own);
+        }
         // The seed a binding of the binder writes into: pinned at its paths where it is.
         let shape = self.chain[level].shape();
         if shape.position_of(slot) == Position::PARAMETER
@@ -1455,6 +1464,34 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.settle_binder(level, Address::Slot(slot), typed, None, BoundBy::Parameter);
         }
         Ok(())
+    }
+
+    /// The lower end of a read of the callable's parameter at `slot`, of static type `typed`,
+    /// where it is declared at a type variable or at a union and holds no module: the name of the
+    /// type its argument carries, between `typed`'s ends.
+    fn carried_below(
+        &self,
+        level: ChainLevel,
+        slot: Slot,
+        entering: Entering,
+        typed: Interval,
+    ) -> Option<Parametric> {
+        let shape = self.chain[level].shape();
+        let declared = match entering {
+            Entering::Plain => self.retyped_parameter(level, slot, entering)?,
+            _ => return None,
+        };
+        let BinderSymbol::Value(name) = shape.slot_name(slot) else {
+            return None;
+        };
+        // Spelled as one type, it carries that type (renames).
+        if judge::spelled_point(typed).is_some() || self.holds_module(typed) {
+            return None;
+        }
+        let holds = judge::given_by_a_call(self.types, declared)?;
+        let binder = self.unknown_at(level, slot);
+        let carried = self.carried_holding(binder, Carrier::Binder(name), holds, typed);
+        Some(carried.ty())
     }
 
     /// The type the run retypes the parameter at `slot` of the shape at `level` to: a callable's
@@ -2115,17 +2152,14 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         Ok((closing, tag))
     }
 
-    /// What a frame of the callable body at `level` re-stamps each argument and its value at, where
-    /// the walk closes the declared type of each.
+    /// What a frame of the callable body at `level` re-stamps each argument and its value at, beside
+    /// how where the walk decides it.
     fn retypes(&self, level: ChainLevel) -> Retypes<'o> {
         let (shape, types) = (self.chain[level].shape(), self.types);
         if shape.kind() != ShapeKind::Callable {
             return Retypes::NONE;
         }
-        let closed = |part| {
-            let declared = self.in_body(level, part)?;
-            judge::restamp(self, types, self.scratch, declared)
-        };
+        let restamp = |declared| judge::restamp(self, types, self.scratch, declared);
         let mut parameters = BumpVec::new_in(self.scratch);
         parameters.extend((0..shape.slots() as u32).map(Slot).filter_map(|slot| {
             if shape.position_of(slot) != Position::PARAMETER {
@@ -2134,11 +2168,13 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let BinderSymbol::Value(name) = shape.slot_name(slot) else {
                 return None;
             };
-            Some((name.symbol(), closed(Part::Parameter(name.symbol()))?))
+            let declared = self.in_body(level, Part::Parameter(name.symbol()))?;
+            let how = restamp(declared).map(|restamp| restamp.how);
+            Some((name.symbol(), declared, how))
         }));
         Retypes {
             parameters: collect(self.lay, parameters.iter().copied()),
-            returns: closed(Part::Return),
+            returns: self.in_body(level, Part::Return).and_then(restamp),
         }
     }
 
@@ -2148,22 +2184,17 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             .write_close(segment, resident(self.lay, closing), frontier);
     }
 
-    /// A kept call from the innermost callable the walk types into `callee`: whether it unfolds,
-    /// walking `callee` first where the walk has not reached it. A call into a body still on the
-    /// demand stack never unfolds.
-    fn kept_call(&mut self, callee: &'graph BodyShape<'graph>) -> Result<bool, ShapeError<'o>> {
+    /// Note a call from the innermost callable the walk types into `callee`, walking `callee` first
+    /// where the walk has not reached it, so a tree unfolding the call reads its closing record.
+    fn typed_before(&mut self, callee: &'graph BodyShape<'graph>) -> Result<(), ShapeError<'o>> {
         let segment = callee.segment();
-        if self.demand.reaches(segment, false) {
-            return Ok(false);
-        }
-        if !self.demand.walked(segment)
-            && (!self.typed_on_demand(callee)? || self.demand.reaches(segment, true))
+        if !self.demand.reaches(segment, false)
+            && !self.demand.walked(segment)
+            && self.typed_on_demand(callee)?
         {
-            return Ok(false);
+            self.demand.reaches(segment, true);
         }
-        Ok(self
-            .closed(segment)
-            .is_some_and(|closing| !matches!(closing.summary, Summary::Recursive)))
+        Ok(())
     }
 
     /// The closing record of `segment` as the walk has it, its frontier gathered: `None` where it
@@ -4219,7 +4250,29 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     anys.extend(open.iter().copied());
                     Ok((wanted, anys))
                 };
+                // A member of a module the load cannot see is a function to instance only where its
+                // binding's module declares it so: wanted at `Any` where the slot is open, which a
+                // quantified member has no instance under, it is read as it is anywhere else.
+                let member = matches!(site.instancing, Instancing::Member { .. });
+                let any = Parametric::from(KType::ANY);
                 match fixed.and_then(wanted) {
+                    Ok((wanted, open)) if member => {
+                        (open.iter()).fold(wanted, |wanted, unfixing| {
+                            let mut arm = |answer| match answer {
+                                Answer::Bool(answered) if answered == unfixing.when => any,
+                                _ => wanted,
+                            };
+                            judge::decided_by(
+                                self,
+                                types,
+                                scratch,
+                                unfixing.question,
+                                &mut arm,
+                                any,
+                            )
+                        })
+                    }
+                    Err(Unsolved::Open(_)) if member => any,
                     Ok((wanted, open)) => {
                         // Answered so, it leaves the variables it shares with the slot open.
                         checks.extend(open.iter().map(|unfixing| Check {
@@ -4833,7 +4886,16 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             body: self.chain[level].shape().segment(),
             at,
         };
-        self.at_its_paths(level, Root::Binder(binder), &[], typed.upper, typed)
+        // Its paths read what the fit stamps, which a lower end short of the upper only bounds.
+        let most = under(typed.upper);
+        if typed.lower == typed.upper || !self.pins_at_paths(typed.upper, most) {
+            return Ok(typed);
+        }
+        let pinned = self.at_its_paths(level, Root::Binder(binder), &[], typed.upper, most)?;
+        Ok(match pinned == most {
+            true => typed,
+            false => pinned,
+        })
     }
 
     /// The static type of a node or part the evaluator reads as `form`, wanted at `wanted`. A
@@ -6713,7 +6775,8 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             self.lay_question(question);
         }
         self.trace_by_name(level, node, judged.solve.intervals());
-        Ok(self.registered_return(callee.shape.ty, judged.solve.intervals(), false))
+        let open = opened(types, scratch, arguments, solved);
+        Ok(self.registered_return(callee.shape.ty, judged.solve.intervals(), open, false))
     }
 
     /// `callee`'s shape with each variable a parameter binds pinned to the type the call by name
@@ -6765,7 +6828,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
         let judged = judge::verdict(self, types, scratch, verdict);
         match judged.verdict {
             Verdict::Never => Interval::point(KType::NEVER.into()),
-            _ => self.registered_return(callee.shape.ty, judged.solve.intervals(), false),
+            _ => self.registered_return(callee.shape.ty, judged.solve.intervals(), &[], false),
         }
     }
 
@@ -7481,10 +7544,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                         .filter(|(_, solves)| **solves)
                         .fold(0u64, |mask, (position, _)| mask | 1 << position);
                     let alike = solve_read(types, scratch, here, pinned & solves);
-                    let rigid = judge::judged(types, scratch, shaped, alike);
+                    let rigid = judge::judged(self, types, scratch, shaped, alike);
                     // The verdict over the arguments as the solve reads them, which a binding
                     // making an upper end `Any` reads whole, as a fresh load does.
                     let question = Question::verdict(types, scratch, shaped, here, pinned & solves);
+                    let open = opened(types, scratch, here, pinned & solves);
                     if contributes {
                         here = self.solved_from(read.solving, here, contributions);
                     }
@@ -7494,7 +7558,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     (
                         judged.verdict,
                         judged.solve.intervals(),
-                        Some((registered, rigid, alike)),
+                        Some((registered, rigid, alike, open)),
                     )
                 }
                 None => {
@@ -7502,7 +7566,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                     (Verdict::Maybe, None, None)
                 }
             };
-            let alike = running.map_or(Verdict::Maybe, |(_, rigid, _)| rigid.verdict);
+            let alike = running.map_or(Verdict::Maybe, |(_, rigid, ..)| rigid.verdict);
             // A verdict a binding may give otherwise selects only through an answer.
             answered |= running.is_some() && verdict != alike;
             let mut ruled = None;
@@ -7581,11 +7645,11 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
                 // What it returns where it runs.
                 arms.push(match (ruled, running) {
                     (Some(ruled), _) => ruled,
-                    (None, Some((registered, rigid, read))) => {
+                    (None, Some((registered, rigid, read, open))) => {
                         let read = (registered, read);
                         let solved = judge::judged_intervals(self, types, scratch, read, rigid);
                         let surfaced = surfaced.is_some() && !retyped;
-                        self.registered_return(registered, solved, surfaced)
+                        self.registered_return(registered, solved, open, surfaced)
                     }
                     (None, None) => unknown(),
                 });
@@ -8577,15 +8641,23 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
     /// What a call of the registered shape `registered` returns, its group solved to `intervals`:
     /// its return read through them — exactly that return where the retype makes it so and the
     /// solve is the call's, the shape unquantified or every interval a point, since its frame
-    /// retypes its value to it, and at most it otherwise. A `surfaced` head's return is at most
-    /// whatever the solve: the module's own definition answers the call, and the head states only
-    /// a bound on what it returns — save a closed signature head, which the call's frame retypes
-    /// to under the selection's solution, and which the caller passes as not `surfaced`. The lower
-    /// end is the type on the solve's exactness, the same at load and under every binding.
+    /// retypes its value to it, and at most it otherwise. The solve is the call's own where no
+    /// argument in `open`, each one it read at an upper end a rule gives, is one a binding has the
+    /// call read at its carried type ([`open_ask`]). Where one is, the return is at most its
+    /// reading between two ends, or, where it only gives what the solve names, its reading at
+    /// `Any`. Each end is the type on those answers, the same at load and under every binding —
+    /// save the upper end of a module or a meet, one signature whatever they are, since the load
+    /// reads its members through it: at the pins the solve gives, or at none where an argument is
+    /// `open`, which its paths give back ([`at_its_paths`](Self::at_its_paths)). A `surfaced`
+    /// head's return is at most whatever the solve: the module's own definition answers the call,
+    /// and the head states only a bound on what it returns — save a closed signature head, which
+    /// the call's frame retypes to under the selection's solution, and which the caller passes as
+    /// not `surfaced`.
     fn registered_return(
         &self,
         registered: DeclaredType<Parametric>,
         intervals: Option<&[Interval]>,
+        open: &[Interval],
         surfaced: bool,
     ) -> Interval {
         let (types, scratch) = (self.types, self.scratch);
@@ -8595,25 +8667,84 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             (_, DeclaredType::Type(_), _) => &[][..],
             (_, DeclaredType::Scheme(_), Some(intervals)) => intervals,
         };
+        let through = |read: fn(&Interval) -> Interval| match solved {
+            [] => returned,
+            _ => {
+                let read = scratch.alloc_slice_fill_iter(solved.iter().map(read));
+                self.returned(registered, Some(read))
+            }
+        };
         // Exactly the return where every interval of the solve is exact: a decided lower end.
         let mut exact = BumpVec::with_capacity_in(solved.len(), scratch);
         exact.extend(solved.iter().map(|each| crate::scope::Question::Same {
             a: each.lower.into(),
             b: each.upper.into(),
         }));
-        let mut retyped = || judge::retyped(self, types, scratch, returned).lower;
-        let lower = judge::when_all(
-            self,
-            types,
-            scratch,
-            &exact,
-            &mut retyped,
-            KType::NEVER.into(),
-        );
-        Interval {
-            lower,
-            upper: returned,
-        }
+        let when = |held: Parametric, otherwise| match held == otherwise {
+            true => held,
+            false => judge::when_all(self, types, scratch, &exact, &mut || held, otherwise),
+        };
+        let never = Parametric::from(KType::NEVER);
+        let retyped = |at| when(judge::retyped(self, types, scratch, at).lower, never);
+        // Read at a point a pin keeps its variable; read between two ends it is dropped.
+        let pinned = through(|each| Interval::point(each.upper));
+        // `held` where no binding makes an open argument's upper end stand for a type it hides.
+        let shown = |held: Parametric, otherwise| {
+            (open.iter()).fold(held, |held, argument| {
+                let ask = |second| {
+                    let (a, b) = open_ask(*argument, second);
+                    Question::Same { a, b }
+                };
+                let mut point = |answer| match answer {
+                    Answer::Bool(true) => held,
+                    _ => otherwise,
+                };
+                let mut any = |answer| match answer {
+                    Answer::Bool(true) => {
+                        judge::decided_by(self, types, scratch, ask(true), &mut point, otherwise)
+                    }
+                    _ => held,
+                };
+                match held == otherwise {
+                    true => held,
+                    false => {
+                        judge::decided_by(self, types, scratch, ask(false), &mut any, otherwise)
+                    }
+                }
+            })
+        };
+        let lower = shown(retyped(pinned), never);
+        let most = match open {
+            [] => returned,
+            _ => through(|each| under(each.upper)),
+        };
+        let upper = match judge::node_unless_variable(types, returned) {
+            Some(
+                TypeNode::Signature { .. }
+                | TypeNode::SignatureApply { .. }
+                | TypeNode::SignatureMeet { .. },
+            ) => most,
+            _ => {
+                let held = when(pinned, returned);
+                match open {
+                    [] => held,
+                    // A return that only gives what the solve names fits at `Never` its reading at
+                    // `Any`, which then bounds every other; one that takes it does not.
+                    _ => {
+                        let gives = Question::Fits {
+                            a: through(|_| Interval::point(KType::NEVER.into())).into(),
+                            b: through(|_| Interval::point(KType::ANY.into())).into(),
+                        };
+                        let mut arm = |answer| match answer {
+                            Answer::Bool(true) => held,
+                            _ => shown(held, most),
+                        };
+                        judge::decided_by(self, types, scratch, gives, &mut arm, most)
+                    }
+                }
+            }
+        };
+        Interval { lower, upper }
     }
 
     /// The code shape the part `operand` runs, where the load traces it to a written quote: the
@@ -8750,6 +8881,27 @@ fn written_names<'x>(
         part => names.push(quoted(part)?),
     }
     Some(names.leak())
+}
+
+/// The arguments a solve reads, a bit each of `solved`, at an upper end a binding may make `Any`
+/// while the ends differ, where the call solves from the carried type instead ([`open_ask`]): an
+/// upper end a rule gives, whose `Any` stands for a type the binding does not show. A value
+/// declared at a name is opaque where the name is `Any`.
+fn opened<'x>(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'x>,
+    arguments: &[Interval],
+    solved: u64,
+) -> &'x [Interval] {
+    let mut open = BumpVec::new_in(scratch);
+    open.extend(
+        (arguments.iter().enumerate()).filter_map(|(position, argument)| {
+            let read = position < 64 && solved & 1 << position != 0;
+            let derived = judge::is_derived(types, argument.upper);
+            (read && derived && argument.lower != argument.upper).then_some(*argument)
+        }),
+    );
+    open.leak()
 }
 
 /// Each argument's static type, read off what a call is given.

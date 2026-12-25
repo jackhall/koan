@@ -498,7 +498,11 @@ under a type — a signature or an application of one, a variable read through
 its bound, each pin substituted as it is (a variable in one kept, since a pin is
 invariant and its variable has no bound to read it through), and naming the
 first head parameter the application leaves unpinned; a union's value member is
-the join of its members'.
+the join of its members'. A meet's is the meet of what its parts declare, over
+the parts that pin every head parameter their declaration names. Where no part
+does, no one type is known from the type alone. A binder held at a meet leaves
+no part so, since [dispatch](../dispatch/README.md#static-types) pins each at its
+path through the binder.
 A signature names a keyworded member by its shape, never by a slot, so the
 registrations are the tail past every named member. The sort is by interned
 symbol, not by the text of a name.
@@ -985,7 +989,14 @@ never a guess:
   leaving it open, open parts under different bounds or one reading it other
   than covariantly, or a manifest member over a head parameter its part leaves
   open beside a pin or a part leaving the label open, with no closed manifest
-  member fixing it ([a path](#what-a-type-expression-is)). It names the meet;
+  member fixing it ([a path](#what-a-type-expression-is)). It names the meet.
+  A path the load admits off a module held at a meet, such as one through a name
+  bound to a parameter, reads the join of the types the parts fix the label at,
+  where the module fits every part there and that join is each pin written on a
+  part. A pin counts where it is written on what the path reads the module
+  through: an annotation, a parameter's declared type, or the field of a record
+  type, a newtype or a signature's `VAL` member. A run refuses any other as
+  `MemberDisagrees`, or as `NoSuchMember` where no part declares the label;
 - `PinOutsideBound` — a closed `WITH` pin outside the bound of the head
   parameter it pins, so no module fits the application:
   `Counter WITH {Carrier = (Number | Str)}`

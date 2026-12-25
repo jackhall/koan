@@ -217,7 +217,7 @@ impl<'p, 'o: 'p, 'graph: 'o + 'p, 'tier: 'o, S: Store<'o>>
             let last = |pass: &mut Self, at: ChainLevel| Ok(pass.last_statement(at));
             let (last, popped) = self.inline(level, arm, Entering::Arm(read.it, tag), last)?;
             self.fold(level, &popped);
-            typed.push(last.unwrap_or_else(unknown));
+            typed.push(last.map_or_else(unknown, |last| self.leaving(arm, last)));
         }
         // A scrutinee that never arrives takes no arm.
         if self.never_arrives(&[scrutinee.upper]) {

@@ -359,7 +359,10 @@ fixed:
   or an expression shape, a code kind below `Code`, a kind, or a signature
   type pinning every head parameter — since its frame
   [retypes](../program/README.md#the-body-runner) the argument to it, and at
-  most its declared type otherwise, a union keeping each variant's own type. A
+  most its declared type otherwise, a union keeping each variant's own type. One
+  declared at a bare `FOR ALL` name or at a union has for its lower end the name
+  of the type its argument carries, so `x :Elt` and `y :Elt` are typed apart,
+  and a union parameter is judged at its declared union in every call. A
   signature type leaving a head parameter unpinned is exactly itself pinned at
   the paths through the value, as below. A
   local has its right-hand side's, an annotated local, `LET n :T = v`, what
@@ -387,7 +390,20 @@ fixed:
   points, since the frame retypes its value to it, and at most it otherwise —
   or at most the join of every kept candidate's return: `Any` where one of them
   is a candidate the load cannot read, a spread or a registration of unknown
-  shape. Its lower end is at least the meet of the lower ends of the candidates
+  shape. A solve is not the call's own where a binding makes the upper end of an
+  argument it reads `Any` in place of a type: the call then solves from the type
+  the argument carries, so the load gives only an upper bound. That bound is the
+  return with each name read between `Never` and its upper end, since a function
+  in it takes what the solve names: `:(FN :{v :Elt} -> Str)` is at most
+  `:(FN :{v :Never} -> Str)`, never `:(FN :{v :Any} -> Str)`. Where the return at
+  `Never` *fits* the return at `Any`, as `:(LIST OF Elt)` does, it is the return
+  at those upper ends, whose pins a reader still sees. A module returned, or one at a meet,
+  has one signature as its upper end whatever the answers: at the pins the solve
+  gives, or at none where an argument's two ends differ and its upper end is a
+  [derived name](../build/README.md#derived-names) or a union with one as a
+  member. A
+  binder holding that result pins it again at its paths (below). The use's lower
+  end is at least the meet of the lower ends of the candidates
   that may run, each one a binding may drop read as `Any` under that binding,
   so a binding meets the rest alone, as a fresh load does. Under a binding
   where none runs the two ends cross, and a type named over them is `Never`
@@ -554,7 +570,11 @@ fixed:
   head parameter the application leaves unpinned and the operand is a name or a
   chain of member reads rooted at one, that parameter is read as the
   [path](#paths) through the operand, so `m.zero` and `m.succ` share one type;
-  through any other operand the read is unknown. A lower end that is a
+  through any other operand the read is unknown. Under a meet the member is read
+  off the parts that pin such a parameter. A binder held at a meet has every
+  part [pinned at its paths](#static-types), so each part declaring the member
+  counts, and through any other operand a member only unpinned parts declare is
+  unknown. A lower end that is a
   signature lacking the member makes the candidate *never*, so `geometry.tau`
   refuses the load as `SIG (pi: Number) has no member tau`;
 - a `MATCH` spans the static types of the arms the load keeps
@@ -636,8 +656,11 @@ a part, as a call is, so a path the view's rule reads through it has a binder to
 annotated local is pinned by its annotation's hold alone, never through its
 right-hand side, which it binds retyped.
 A read through a record's field stays at most its type too, since the run
-reads a path through module members alone. A meet of applications stays at
-most itself.
+reads a path through module members alone. A meet a binder holds, whether its
+pins are closed or written over names, is exactly the meet of its parts, each
+pinned so, as the run's fit pins each. So every body that reads the binder reads
+a member at one type. It stays at most itself where the path of some part is out
+of reach.
 
 "At most" leaves the lower end at `Never`. A static type whose upper end is
 `Number`, `Str`, `Bool` or `Null` is exact, since no value carries a type
@@ -796,6 +819,11 @@ around the same function (`barrier_instance`). Only where no path through the
 operand is reachable — a name read across a quote's code — does the read refuse
 the load as `UnpinnedMember`. A read off an operand whose type declares no such
 member is refused as any read is.
+
+A member read off a `:Module` parameter, whose declaration the load does not
+see, is typed once a call binds the parameter. Where the other arguments leave
+its slot open it is wanted at `Any`: a member the module declares at a type is
+passed as it is, and a quantified one has no instance there.
 
 A wanted type is never split: a union or `Any` fixes nothing. The site is
 instantiated at the least instance of its scheme under the wanted type
@@ -1455,20 +1483,32 @@ the frame's binding
 ([what a frame binds](../build/README.md#what-a-frame-binds)). A class's **recipe** is the path
 of the class that its own application and tree name; a path reading the class
 off a pin of its root's application is an alias of it, whose application may
-name the class itself, and is never its recipe. Module substitution reads the
-recipe's root where the binding binds it, else any binder the binding binds
-whose content tree is the class's tree, read at an empty chain: holders of one
-open tree are one module. So which path of a class the lay keeps as its recipe
-changes no answer. Module substitution closes a class off the module the
-recipe's tree shows: a bound leaf's module by the type its binder carries under
-the binding, read through the leaf's chain; a retype's restamp target over what
-its source shows, so a header hiding a pin, `(mb :! Outer)` under
-`SIG Outer = #[(VAL inner :Shaped)]`, shows the pin `mb`'s member carries; and
-a closed tree by the signature it shows, which the load reads too, so a path
-through a closed tree is closed at load. The load keeps a closed retype at a
+name the class itself, and is never its recipe. Module substitution tries
+each path of the class rooted at a binder, off its root and then off the part
+its chain reads, then any binder the binding binds whose content tree is the
+class's tree, read at an empty chain: holders of one open tree are one module.
+All give one type in a run, so the first the binding answers stands, and which
+path of a class the lay keeps as its recipe changes no answer. An alias read
+through an application is tried through the signature alone, its pins dropped,
+or through the meet of its parts' signatures, since a pin may name the class;
+the type its binder carries holds the pins already. Module substitution closes a
+class off the module the recipe's tree shows: a bound leaf's module by the type
+its binder carries under the binding, read through the leaf's chain; a retype's
+restamp target over what its source shows, so a header hiding a pin,
+`(mb :! Outer)` under `SIG Outer = #[(VAL inner :Shaped)]`, shows the pin `mb`'s
+member carries. A retype to a meet with a part leaving a head parameter open
+shows no type where its source shows none: a path read through such a meet is
+the parameter's bound, and the module may carry less. A closed tree shows its
+own signature, which the load reads too, so a path through a closed tree is
+closed at load. The load keeps a closed retype at a
 header pinning every head parameter, and reads a retype of a body whose binder
 is typed as the type it carries through a leaf on that binder, which the run
-binds at its statement.
+binds at its statement. Where no binding of names shows the signature of the
+module a path reads — under any number of retypes, a `MODULE` body typed over
+what it captures, a member of what a binder holds, whose signature the binder's
+type may leave open, or a tree not closed that is neither a body nor a leaf on a
+binder — the path names its root binder: the frame binds the root and its
+parts at its statement, and the path is read off what it holds.
 
 A path whose root holds, at every run, a signature declaring no such member
 refuses the load as `NoSuchMember`. Where that signature is written over the
@@ -2112,7 +2152,8 @@ question decides; [framed](tests/framed.rs) — each instance a frame makes
 answering alike, each instance a run of `SUBJECT` called with values makes
 answering as the stored question under the type names its frame bound, a
 name bound to a signature type among them; a `FOR ALL` name bound to a
-signature reading as a fresh load with it declared does; and
+signature reading as a fresh load with it declared does; a module handed down
+bare, held or viewed read as itself; and
 the instances made along a widening chain of bindings, in any order, reading
 at every step as a fresh store's;
 [owners](tests/owners.rs) — each question owned at the latest bind site its
@@ -2130,10 +2171,15 @@ once, the load's count of the units each walk types unchanged across a run
 whose compositions' loads are counted, and a recursion over a union declared
 over itself holding one instance at every depth;
 [passes](tests/passes.rs) — a module a call passes on through an alias, a
-capture, a retype, a member read or a surfaced name, and one whose binding
-gives its carried type alone, refusing the load where the text decides a
-refusal and instanced at the load where it does not, and a recursion passing
-a member of its parameter to itself building;
+capture, a retype, a member read, a surfaced name or a view, and one whose
+binding gives its carried type alone, refusing the load where the text decides a
+refusal and instanced at the load where it does not, and a recursion passing a
+member of its parameter to itself building;
+[parts](tests/parts.rs) — a path through a field of a record or a newtype a body
+is handed, read through relays, captures, nesting and a recursion down a chain;
+[held modules](tests/held_modules.rs) — a path through a module a body is handed
+or builds, by every way there to make it, to hold it and to read it, over two
+modules carrying different types;
 [nominal](tests/nominal.rs) — a module a call passes through a record value,
 a variant or a `MATCH` arm's `it`, under `UNDER` and under `WITH`, refusing
 the load where the text decides a refusal, an arm the value misses passing
@@ -2313,7 +2359,8 @@ tutorial snippet is checked against its shown output by
   — a member of a view read through its signature's bound.
 - [Elaboration builds the graph](../../roadmap/one-build/elaborate-into-the-graph.md)
   — the typing rules asking the graph, in
-  [`elaborate`](../elaborate/README.md).
+  [`elaborate`](../elaborate/README.md), and what a generic call returns
+  bounded by the order alone.
 - [The types project's unplanned work](../../roadmap/types/README.md#unplanned-work)
   — the call-only split and the `FellowInstance` refusal lifted once every
   instance is made at load; a scheme with a slot-bound or piece variable as an

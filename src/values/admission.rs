@@ -11,7 +11,7 @@
 //! under `Any` alone, so only a slot naming the carrier takes it, and only the view's own functions,
 //! behind their barriers, see the payload.
 
-use crate::memory::{Bump, BumpAllocator, BumpVec};
+use crate::memory::{Bump, BumpAllocator, BumpBackedSet, BumpVec, bump_set};
 use crate::parse::{ExpressionPart, KLiteral, ListItem, template_fields};
 use crate::symbols::BinderSymbol;
 use crate::type_lattice::{
@@ -142,6 +142,31 @@ pub fn untagged(types: &Chain<'_, '_, '_, '_>, scratch: BumpAllocator<'_>, ty: K
         layer = next;
     }
     layer
+}
+
+/// Whether a value declared at `declared`, a record or a tagged value, may hold a module where a
+/// chain of field reads reaches it: through records' fields, tagged layers and unions' members,
+/// each type entered once.
+pub fn may_hold_module(
+    types: &Chain<'_, '_, '_, '_>,
+    scratch: BumpAllocator<'_>,
+    declared: KType,
+) -> bool {
+    let mut stack = BumpVec::new_in(scratch);
+    let mut entered: BumpBackedSet<_> = bump_set(scratch);
+    stack.push(declared);
+    while let Some(at) = stack.pop() {
+        if !entered.insert(at) {
+            continue;
+        }
+        match types.node(at) {
+            _ if at.kind_of(types) == KKind::Signature || at == KType::ANY => return true,
+            TypeNode::Record { fields } => stack.extend(fields.iter().map(|(_, field)| field)),
+            TypeNode::Union { members } => stack.extend(members.iter()),
+            _ => stack.extend(representation(types, scratch, at)),
+        }
+    }
+    false
 }
 
 /// [`representation`] of a variant written over names, `:(Elt -> Option)`'s `Some`: a family

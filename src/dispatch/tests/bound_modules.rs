@@ -1269,7 +1269,10 @@ fn two_holders_of_one_call_type_a_read_across_them_by_their_binding() {
         );
         let typed = opened(&source, |door| {
             let f = quantified(door);
-            let x = (unknown(door.symbols(), f, "x"), Bound::Type(KType::NUMBER));
+            let x = (
+                unknown(door.symbols(), f, "x"),
+                Bound::Carried(KType::NUMBER),
+            );
             ["a", "b"].map(|holder| {
                 let made = |name| {
                     (
@@ -1339,11 +1342,10 @@ fn a_meet_with_a_paths_variable_is_a_derived_name_a_binding_closes() {
 
 /// A type member a `MODULE` body binds closed is the module's own, though a value member stays
 /// open: under `c := held`, with `Elt` left open, `t :(inner.Tag)` is what a fresh load with `c`
-/// declared reads it, the carrier `c` binds, where the load leaves it over the path. A frame reads
-/// `inner`'s content off its slot value: `activation`'s
-/// `a_type_member_of_a_body_s_module_is_checked_at_run_as_a_fresh_load_checks_it` runs it.
+/// declared reads it, the carrier `c` binds, where the load leaves it over the path. `activation`'s
+/// `a_type_member_of_a_body_s_module_is_checked_at_the_call_as_a_fresh_load_checks_it` loads a
+/// call of it.
 #[test]
-#[ignore = "a member read through a body that captures is a tree no binder names until one-tree-application ships"]
 fn a_type_member_a_binding_closes_is_read_off_a_body_with_a_member_left_open() {
     let source = format!(
         "{WRAPS}EXPR FOR ALL #[Elt] #(WRAP c :Counter extra :Elt) -> Str = #(\n  \

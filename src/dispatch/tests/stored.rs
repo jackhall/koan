@@ -28,10 +28,10 @@ use crate::parse::ExpressionPart;
 use crate::program::{CellSubstrate, LoadError};
 use crate::scope::{
     Answer, Asked, AskedBy, Asks, BodyShape, CandidateRoute, CloseLaying, Closed, Closer,
-    Contribution, DerivedId, DerivedTerm, Fixed, InstanceRead, Laying, MatchArm, Members,
-    NameAddress, Passing, Payload, Point, Question, Run, Segment, Selectable, Selection,
-    ShapeError, SiteAnswer, SiteAsk, SiteQuestion, SiteRule, Slot, Spellings, StaticInstance,
-    Target, decide, each_part, free_variables, rigid_answer,
+    Contribution, DerivedId, Fixed, InstanceRead, Laying, MatchArm, Members, NameAddress, Passing,
+    Payload, Point, Question, Run, Segment, Selectable, Selection, ShapeError, SiteAnswer, SiteAsk,
+    SiteQuestion, SiteRule, Slot, Spellings, StaticInstance, Target, decide, each_part,
+    free_variables, rigid_answer,
 };
 use crate::symbols::SymbolInterner;
 use crate::type_lattice::{
@@ -347,7 +347,7 @@ fn reads_a_module(
                     let Some(name) = load.derived_name(*term) else {
                         continue;
                     };
-                    if matches!(name.term, DerivedTerm::Carried(_)) {
+                    if name.term.carries_a_module() {
                         return true;
                     }
                     name.term.each_type(&mut |ty| pending.push(ty));
